@@ -26,6 +26,7 @@ from unittest import mock
 from agent_tools.delivery import engine, engine_reply, procedure_check, procedure_terms
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
+from tests.engine_procedure_copies import marked_on_the_direct_lane
 from tests.engine_walks import reply_schemas, step_outcomes, walk_edges
 from tests.engine_stubbed_world import VALIDATOR_UNIMPORTABLE_ENGINE
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -41,7 +42,7 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "look", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 
 
@@ -1221,6 +1222,14 @@ UNREACHABLE_EXHAUSTED = {
 }
 
 
+# The issue members above carry no marked-and-direct-lane case, so the look gate's marked edge and the edges of the
+# `looking` call are no walk's here; the marked copy of the procedures walks them (the test beside this table).
+D1_UNWALKED = {"deliver": (("look-gate", "marked"), *(("looking", end) for end in (
+    "done", "setup", "claim-lost", "verify", "verify-unrelated", "verify-fix", "verify-fix-review", "head-moved",
+    "checks", "sync", "look", "look-approve", "look-fix", "look-fix-review", "claim", "checks-pending",
+    "awaiting-look")))}
+
+
 def shipped_coverage(name: str):
     return walk_edges(load(PROCEDURES, name), SHIPPED_INPUTS,
                       step_outcomes(PROCEDURES, name), reply_schemas(PROCEDURES, name), SHIPPED_MEMBERS)
@@ -1238,10 +1247,20 @@ class ShippedProcedureTest(unittest.TestCase):
         for name in ("setup", "deliver", "direct", "verify"):
             with self.subTest(name=name):
                 coverage = shipped_coverage(name)
-                self.assertEqual(coverage.unwalked, UNREACHABLE_EXHAUSTED.get(name, ()))
+                self.assertEqual(coverage.unwalked, UNREACHABLE_EXHAUSTED.get(name, ()) + D1_UNWALKED.get(name, ()))
                 stops = load(PROCEDURES, name)["stops"]
                 for walk in coverage.walks:
                     self.assertTrue(walk.end == "done" or walk.end in stops, (walk.edge, walk.end))
+
+    def test_the_look_edges_d1_leaves_unwalked_are_walked_on_the_marked_copy(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = marked_on_the_direct_lane(Path(scratch))
+            coverage = walk_edges(load(copy, "deliver"), SHIPPED_INPUTS, step_outcomes(copy, "deliver"),
+                                  reply_schemas(copy, "deliver"), SHIPPED_MEMBERS)
+            stops = load(copy, "deliver")["stops"]
+            self.assertEqual(coverage.unwalked, ())
+            for walk in coverage.walks:
+                self.assertTrue(walk.end == "done" or walk.end in stops, (walk.edge, walk.end))
 
     def test_close_out_holds_in_the_programs_order_with_a_check_on_each_mutating_step(self):
         close_out = load(PROCEDURES, "close-out")
@@ -1342,7 +1361,7 @@ class ShippedProcedureTest(unittest.TestCase):
         worktree = step(setup, "worktree")["on"]
         self.assertEqual((worktree["dirty"], worktree["mismatch"], worktree["error"]),
                          ("dirty", "setup", "claim"))
-        self.assertEqual(step(setup, "look")["on"]["marked"], "look-not-on-engine")
+        self.assertEqual(step(setup, "look")["on"]["marked"], "done")
         self.assertEqual(step(setup, "review")["on"]["blocked"], "review-blocked")
 
     def test_the_lane_outcomes_and_the_setup_stops_map_to_their_deliver_stops(self):
@@ -1361,7 +1380,8 @@ class ShippedProcedureTest(unittest.TestCase):
             for name in load(PROCEDURES, procedure)["stops"]:
                 self.assertEqual(mapped[name], name)
         self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
-        self.assertEqual(step(deliver, "verification")["on"]["done"], "landing")
+        self.assertEqual(step(deliver, "verification")["on"]["done"], "look-gate")
+        self.assertEqual(step(deliver, "look-gate")["on"], {"marked": "looking", "unmarked": "landing"})
         for name in ("ineligible", "task", "direct-review", "direct-fix", "codex-unavailable", "verify"):
             self.assertIn(name, deliver["stops"])
         self.assertNotIn("needs-design", deliver["stops"])

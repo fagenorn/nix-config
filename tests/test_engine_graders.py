@@ -137,6 +137,20 @@ class GraderTest(unittest.TestCase):
         ("direct-settled", settled("findings", [UNNAMED]), "unusable"),
         ("lane-rule", LANE_RESULTS, "direct"),
         ("lane-rule", dict(LANE_RESULTS, **{"issue.marked": True}), "standard"),
+        ("look-marked", {"issue.marked": False}, "unmarked"),
+        ("look-marked", {"issue.marked": True}, "marked"),
+        ("look-marked", {"issue.marked": None}, "marked"),
+        ("look-answer", {"reread.answer": "changes", "reread.words": "greet in French"}, "changes"),
+        ("look-answer", {"reread.answer": "fix", "reread.words": "make it bold"}, "fix"),
+        ("look-answer", {"reread.answer": "changes", "reread.words": "  "}, "wordless"),
+        ("look-answer", {"reread.answer": "fix", "reread.words": None}, "wordless"),
+        ("look-answer", {"reread.answer": None, "reread.words": "x"}, "unanswered"),
+        ("look-answer", {"reread.answer": "approved", "reread.words": "x"}, "unanswered"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": []}, "clear"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": [NAMED]}, "findings"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": [MINOR]}, "clear"),
+        ("look-reviewed", {"owner-review.verdict": "findings", "owner-review.findings": []}, "findings"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": None}, "findings"),
     ]
 
     def test_the_narrowing_grader_reruns_all_when_any_one_condition_fails(self):

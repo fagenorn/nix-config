@@ -1,0 +1,342 @@
+"""Scenario tests for the `look` procedure: a marked delivery stops at `awaiting-look` with an open pull
+request, and a continue reads the owner's answer first. Each run is a whole stubbed `engine deliver` on the
+fixture project (`tests/engine_stubbed_world.py`) over a copy of the shipped procedures that sends a marked
+issue down the direct lane (`marked_on_the_direct_lane`), plus the shape of `look.json` and `deliver.json`
+read as data. The module checks `look` coverage from its own runs, and its runs take their fixtures from its
+own `FIXTURES`."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from agent_tools.delivery import look_marker
+from tests.engine_fixture import AdoptedFixtures
+from tests.engine_procedure_copies import marked_on_the_direct_lane
+from tests.engine_step_coverage import StepCoverage, test_ids
+from tests.engine_stubbed_world import StubbedRun
+from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
+from tests.test_engine_stubbed_run import FINDING, LOOK_BODY, PROCEDURES, Scenario, committing
+
+TIER = "integration"  # every run case builds a repository and runs the engine as a child process
+
+FIXTURES = AdoptedFixtures()
+STEPS = StepCoverage(PROCEDURES, ("look",))
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Scenario)
+
+
+UNMARKED = LOOK_BODY.replace(LOOK_BODY.splitlines(keepends=True)[-1], "- [ ] [code] greet() exists — measured: a test\n")
+ASKED = [("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("reasked", "unanswered")]
+FIXED = committing("fixture/greet_fr.py", "GREETING = 'Bonjour'\n", tests=["checks/check_greet.py"])
+PASSING = {"verdict": "pass", "findings": []}
+FIXING = {"owner-fix": FIXED, "owner-review": PASSING}
+LOOK_STOPS = ("setup", "claim-lost", "verify", "verify-unrelated", "verify-fix", "verify-fix-review", "head-moved",
+              "checks", "sync", "look", "look-approve", "look-fix", "look-fix-review", "awaiting-look", "claim",
+              "checks-pending")
+PROMPTS = ("look-fix", "look-review")
+
+
+def procedure(name: str) -> dict:
+    return json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
+
+
+def steps_of(name: str) -> dict[str, dict]:
+    return {step["id"]: step for step in procedure(name)["steps"]}
+
+
+class LookRun(Scenario):
+    def asked(self, run: StubbedRun) -> tuple[Path, int, str]:
+        """Run the delivery to its first `awaiting-look` stop; the copy it ran on, the pull request and its head."""
+        procedures = marked_on_the_direct_lane(run.tmp)
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        return procedures, run.pulls()[0]["number"], run.origin_tip(run.branch)
+
+    def newest(self, run: StubbedRun) -> Path:
+        return self.child(run, "look", last=True)
+
+    def entered(self, run: StubbedRun, directory: Path) -> list[str]:
+        return [e["step"] for e in run.events(directory) if e["event"] == "step_entered"]
+
+    def merged(self, run: StubbedRun, sha: str) -> bool:
+        return subprocess.run([REAL_GIT, "-C", run.bare, "merge-base", "--is-ancestor", sha, "main"],
+                              check=False).returncode == 0
+
+    def changes(self, run: StubbedRun, pr: int, head: str, answer: str = "changes",
+                words: str | None = "greet in French too") -> None:
+        run.post_comment(look_marker.approval_body(run.issue, pr, head, answer, "m2", words=words))
+
+
+class LookTest(LookRun):
+    def test_a_marked_issue_stops_at_awaiting_look_with_an_open_pull_request_and_nothing_merged(self):
+        run = self.stubbed(body=LOOK_BODY)
+        procedures = marked_on_the_direct_lane(run.tmp)
+
+        done = run.deliver(procedures)
+
+        self.stopped(run, done, "awaiting-look", "owner-look")
+        look = self.child(run, "look")
+        seen = self.stored(look, "answer")
+        pull = run.pulls()[0]
+        self.assertEqual((seen["verdict"], seen["pr"], seen["head"]),
+                         ("needed", pull["number"], run.origin_tip(run.branch)))
+        self.assertEqual(pull["state"], "OPEN")
+        self.assertFalse(self.merged(run, seen["head"]))
+        transitions = run.transitions(look)
+        for edge in (("looked", "first"), ("gate", "green"), ("required", "green")):
+            self.assertIn(edge, transitions)
+        self.assertEqual(set(self.entered(run, look)),
+                         {"renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
+                          "gate", "required", "probe", "answer"})
+        self.assertEqual(run.lock_refs(), {})
+
+    def test_a_continue_with_no_approval_starts_no_session_and_one_after_an_approval_merges(self):
+        run = self.stubbed(body=LOOK_BODY)
+        procedures, pr, h1 = self.asked(run)
+        launched = len(run.launches())
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(len(run.launches()), launched)
+        self.assertEqual(run.transitions(self.newest(run)), ASKED)
+        self.assertEqual(len(run.runs()), 1)
+        self.assertEqual(self.entered(run, run.runs()[0]).count("verification"), 1)
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")
+        run.post_comment(look_marker.approval_body(run.issue, pr, h1, "approved", "m1"))
+
+        done = run.deliver(procedures)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        pull = run.pulls()[0]
+        self.assertEqual(pull["state"], "MERGED")
+        self.assertEqual(pull["headRefOid"], h1)
+        self.assertTrue(self.merged(run, h1))
+        transitions = run.transitions(run.runs()[0])
+        self.assertIn(("looking", "done"), transitions)
+        self.assertIn(("landing", "done"), transitions)
+
+    def test_a_continue_with_the_base_moved_and_no_answer_starts_no_session(self):
+        run = self.stubbed(body=LOOK_BODY)
+        procedures, _, h1 = self.asked(run)
+        run.commit_to_main("fixture/elsewhere.txt", "x\n")
+        launched = len(run.launches())
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(len(run.launches()), launched)
+        self.assertEqual(run.transitions(self.newest(run)), ASKED)
+        self.assertEqual(run.origin_tip(run.branch), h1)
+
+    def test_a_changes_answer_makes_one_fix_one_review_and_a_second_awaiting_look_at_the_new_head(self):
+        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1)
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(self.keys(run).count("owner-fix"), 1)
+        self.assertEqual(self.keys(run).count("owner-review"), 1)
+        self.assertIn("greet in French too", self.launch(run, "owner-fix")["prompt"])
+        h2 = run.origin_tip(run.branch)
+        self.assertNotEqual(h2, h1)
+        look = self.newest(run)
+        seen = self.stored(look, "answer")
+        self.assertEqual(seen["head"], h2)
+        self.assertIsNone(seen["answer"])
+        fix = self.stored(look, "owner-fix")
+        listed = subprocess.run([REAL_GIT, "-C", run.bare, "log", "--format=%H", f"{h1}..{h2}"],
+                                capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(listed, [fix["commit"]])
+        self.assertEqual(len(run.pulls()), 1)
+        pull = run.pulls()[0]
+        self.assertEqual((pull["number"], pull["state"]), (pr, "OPEN"))
+        transitions = run.transitions(look)
+        walk = [("reread", "needed"), ("reasked", "changes"), ("owner-fixed", "committed"), ("owner-review", "pass"),
+                ("owner-graded", "clear"), ("prepare", "unverified"), ("reverify", "done"), ("push", "ok"),
+                ("answer", "needed")]
+        cursor = 0
+        for edge in transitions:
+            if cursor < len(walk) and edge == walk[cursor]:
+                cursor += 1
+        self.assertEqual(cursor, len(walk), transitions)
+
+    def test_a_fix_answer_runs_one_fix_and_the_helpers_verdict_decides_the_moved_head(self):
+        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1, answer="fix", words="make it bold")
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(self.keys(run).count("owner-fix"), 1)
+        self.assertEqual(self.keys(run).count("owner-review"), 1)
+        h2 = run.origin_tip(run.branch)
+        self.assertNotEqual(h2, h1)
+        self.assertEqual(self.stored(self.newest(run), "answer")["head"], h2)
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")
+        self.assertFalse(self.merged(run, h2))
+
+    def test_three_pending_waits_stop_checks_pending_and_no_fourth_starts(self):
+        run = self.stubbed(body=LOOK_BODY, rollup=[])
+        procedures = marked_on_the_direct_lane(run.tmp)
+
+        self.stopped(run, run.deliver(procedures), "checks-pending", "retry")
+
+        look = self.child(run, "look")
+        transitions = run.transitions(look)
+        self.assertEqual(transitions.count(("gate", "pending")), 3)
+        self.assertEqual(transitions.count(("stalled", "clean")), 3)
+        self.assertEqual(transitions.count(("pending", "spent")), 1)
+        waits = [e for e in run.events(look) if e["event"] == "wait_started"]
+        self.assertEqual(len(waits), 3)
+        self.assertNotIn("answer", self.entered(run, look))
+
+    def test_a_forge_required_check_that_never_reported_keeps_the_look_pending(self):
+        run = self.stubbed(body=LOOK_BODY, forge_required=[{"context": "Nix Eval"}])
+        procedures = marked_on_the_direct_lane(run.tmp)
+
+        self.stopped(run, run.deliver(procedures), "checks-pending", "retry")
+
+        look = self.child(run, "look")
+        transitions = run.transitions(look)
+        self.assertEqual(transitions.count(("gate", "green")), 3)
+        self.assertEqual(transitions.count(("required", "pending")), 3)
+        self.assertNotIn("answer", self.entered(run, look))
+
+    def test_a_head_moved_on_the_pull_request_stops_head_moved(self):
+        run = self.stubbed(body=LOOK_BODY, rollup=[], forge_events=("move-head",))
+        procedures = marked_on_the_direct_lane(run.tmp)
+
+        self.stopped(run, run.deliver(procedures), "head-moved", "owner-decision")
+
+        self.assertIn(("gate", "moved"), run.transitions(self.child(run, "look")))
+
+    def test_a_changes_answer_with_no_words_stops_at_look_and_starts_no_fix(self):
+        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1, words=None)
+
+        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
+
+        self.assertIn(("reasked", "wordless"), run.transitions(self.newest(run)))
+        self.assertNotIn("owner-fix", self.keys(run))
+
+    def test_a_fix_with_no_commit_stops_at_look_fix(self):
+        nothing = {"reply": {"status": "done", "notes": "nothing to change", "tests": [], "declines": []},
+                   "same_head": {}}
+        run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": nothing, "owner-review": PASSING})
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1)
+
+        self.stopped(run, run.deliver(procedures), "look-fix", "owner-decision")
+
+        self.assertIn(("owner-fixed", "unchanged"), run.transitions(self.newest(run)))
+        self.assertNotIn("owner-review", self.keys(run))
+
+    def test_review_findings_on_the_owner_fix_stop_look_fix_review_and_a_continue_publishes_nothing(self):
+        findings = {"verdict": "findings", "findings": [FINDING]}
+        run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": FIXED, "owner-review": findings})
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1)
+        self.stopped(run, run.deliver(procedures), "look-fix-review", "owner-decision")
+        self.assertEqual(run.origin_tip(run.branch), h1)
+
+        self.stopped(run, run.deliver(procedures), "head-moved", "owner-decision")
+
+        look = self.newest(run)
+        self.assertIn(("looked", "moved"), run.transitions(look))
+        self.assertNotIn("push", self.entered(run, look))
+        self.assertEqual(run.origin_tip(run.branch), h1)
+        self.assertEqual(run.pulls()[0]["headRefOid"], h1)
+
+    def test_a_pass_verdict_with_an_important_finding_stops_look_fix_review(self):
+        run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": FIXED,
+                                                    "owner-review": {"verdict": "pass", "findings": [FINDING]}})
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1)
+
+        self.stopped(run, run.deliver(procedures), "look-fix-review", "owner-decision")
+
+        transitions = run.transitions(self.newest(run))
+        self.assertIn(("owner-review", "pass"), transitions)
+        self.assertIn(("owner-graded", "findings"), transitions)
+        self.assertEqual(run.origin_tip(run.branch), h1)
+
+    def test_a_marker_removed_while_waiting_stops_at_look_and_merges_nothing(self):
+        self.assertIs(look_marker.read_look(UNMARKED).marked, False)
+        run = self.stubbed(body=LOOK_BODY)
+        procedures, _, h1 = self.asked(run)
+        run.set_body(UNMARKED)
+
+        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
+
+        self.assertIn(("reread", "unmarked"), run.transitions(self.newest(run)))
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")
+        self.assertFalse(self.merged(run, h1))
+        self.assertNotIn(("deliver", "landing"), run.visited_steps())
+
+    def test_a_pull_request_closed_while_waiting_stops_at_look_approve_and_opens_no_other(self):
+        run = self.stubbed(body=LOOK_BODY)
+        procedures, pr, _ = self.asked(run)
+        run.close_pull(pr)
+
+        self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")
+
+        look = self.newest(run)
+        self.assertIn(("looked", "closed"), run.transitions(look))
+        self.assertEqual(len(run.pulls()), 1)
+        self.assertNotIn("create", self.entered(run, look))
+
+
+class LookShapeTest(unittest.TestCase):
+    def test_the_look_stops_and_stages_are_the_programs(self):
+        look = procedure("look")
+        for step in look["steps"]:
+            with self.subTest(step=step["id"]):
+                self.assertEqual(step["stage"], "awaiting look")
+        self.assertEqual(look["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "renew"})
+        for name in ("claim", "checks-pending"):
+            self.assertEqual(look["stops"][name]["need"], "retry")
+        self.assertEqual(procedure("deliver")["stops"]["awaiting-look"],
+                         {"need": "owner-look", "reenter": "looking", "pinned": True})
+
+    def test_the_look_bounds_and_answer_routes_are_the_programs(self):
+        steps = steps_of("look")
+        for name in ("owner-fix", "owner-fixed", "owner-review", "owner-graded", "create"):
+            self.assertEqual(steps[name]["max_visits"], 1, name)
+        self.assertEqual({key: steps["looked"]["on"][key] for key in ("first", "open", "closed", "moved")},
+                         {"first": "prepare", "open": "reread", "closed": "look-approve", "moved": "head-moved"})
+        for name in ("reread", "answer"):
+            self.assertEqual((steps[name]["on"]["unmarked"], steps[name]["on"]["error"], steps[name]["on"]["approved"]),
+                             ("look", "look", "done"), name)
+        self.assertEqual(steps["reasked"]["on"]["unanswered"], "awaiting-look")
+        self.assertEqual(steps["answer"]["on"]["needed"], "awaiting-look")
+        self.assertEqual(steps["gate"]["on"]["green"], "required")
+        self.assertEqual(steps["gate"]["on"]["pending"], "stalled")
+        self.assertEqual(steps["required"]["on"]["pending"], "stalled")
+        for name in ("push", "create"):
+            self.assertEqual(steps[name]["holds"], "run")
+
+    def test_every_look_stop_maps_to_the_deliver_stop_of_the_same_name(self):
+        looking = steps_of("deliver")["looking"]
+        deliver_stops = procedure("deliver")["stops"]
+        for name in procedure("look")["stops"]:
+            with self.subTest(stop=name):
+                self.assertEqual(looking["on"][name], name)
+                self.assertIn(name, deliver_stops)
+
+    def test_no_look_prompt_names_a_lifecycle_or_lock_command(self):
+        for name in PROMPTS:
+            text = (PROCEDURES / f"{name}.md").read_text("utf-8")
+            for word in ("git push", "gh pr create", "gh pr merge", "forge-claim"):
+                with self.subTest(prompt=name, word=word):
+                    self.assertNotIn(word, text)

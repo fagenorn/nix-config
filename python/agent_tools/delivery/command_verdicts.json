@@ -153,6 +153,12 @@
         "marked",
         "unmarked",
         "error"
+      ],
+      "status": [
+        "unmarked",
+        "approved",
+        "needed",
+        "error"
       ]
     }
   },

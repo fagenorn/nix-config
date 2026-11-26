@@ -25,8 +25,8 @@ from agent_tools.project_contract import resolve_project
 from agent_tools.verification import verify_block
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_guards import payloads
-from tests.engine_procedure_copies import (PROCEDURES, keeping_the_run, stopping_after_verify,
-                                           unstructured_procedures)
+from tests.engine_procedure_copies import (PROCEDURES, keeping_the_run, marked_on_the_direct_lane,
+                                           stopping_after_verify, unstructured_procedures)
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_stubbed_world import (CLEAN_LITE, EVIDENCE_BODY, EVIDENCE_CHECK, GREEN, IMPLEMENTED, NOT_BEFORE,
                                         ROLES, StubbedRun, drafted)
@@ -168,7 +168,8 @@ class StubbedRunTest(Scenario):
         self.assertEqual([(e["step"], e["verdict"]) for e in renewals], [("worktree", "renewed")])
         self.assertEqual(run.transitions(root), [("start", "done"), ("issue", "read"), ("lane", "direct"),
                                                  ("direct-lane", "done"), ("verification", "done"),
-                                                 ("landing", "done"), ("closing", "done")])
+                                                 ("look-gate", "unmarked"), ("landing", "done"),
+                                                 ("closing", "done")])
         direct = self.child(run, "direct")
         transitions = run.transitions(direct)
         for edge in (("implement", "done"), ("implemented", "lite"), ("lite-group", "pass"),
@@ -238,21 +239,39 @@ class LaneTest(Scenario):
         self.assertEqual([e["event"] for e in events].count("run_continued"), 1)
         self.assertEqual(len([e for e in events if e["event"] == "step_entered" and e.get("step") == "issue"]), 2)
 
-    def test_an_issue_with_a_look_marker_stops_at_look_not_on_engine_and_never_asks_the_lane(self):
+    def test_an_issue_with_a_look_marker_takes_the_standard_lane_and_stops_off_the_engine(self):
         run = self.stubbed(body=LOOK_BODY)
 
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
+        self.stopped(run, run.deliver(), "standard-not-on-engine", "nothing")
 
         self.assertEqual(run.transitions(self.child(run, "setup"))[-1], ("look", "marked"))
+        self.assertIn(("lane", "standard"), run.transitions(run.runs()[0]))
         self.assertEqual(self.keys(run), ["applies"])
+
+    def test_an_unmarked_issue_never_enters_look(self):
+        run = self.stubbed()
+
+        done = run.deliver()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(("look-gate", "unmarked"), run.transitions(run.runs()[0]))
+        self.assertEqual([c for c in run.children(run.runs()[0])
+                          if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "look"], [])
+
+    def test_a_marked_issue_on_the_direct_lane_reaches_the_look(self):
+        run = self.stubbed(body=LOOK_BODY)
+
+        self.stopped(run, run.deliver(marked_on_the_direct_lane(run.tmp)), "awaiting-look", "owner-look")
+
+        self.assertIn(("look-gate", "marked"), run.transitions(run.runs()[0]))
 
     def test_a_continued_run_reattaches_a_worktree_left_on_a_clean_detached_head_at_the_tip(self):
         run = self.stubbed(body=LOOK_BODY)
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
+        self.stopped(run, run.deliver(), "standard-not-on-engine", "nothing")
         run.world.git(run.worktree_path, "checkout", "--detach")
         self.assertEqual(self.branch_here(run, run.worktree_path), "")
 
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
+        self.stopped(run, run.deliver(), "standard-not-on-engine", "nothing")
 
         self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 

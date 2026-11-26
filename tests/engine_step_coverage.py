@@ -31,7 +31,7 @@ Step = tuple[str, str]
 PROCEDURE_NAMES = ("setup", "deliver", "direct", "verify", "land", "close-out")
 UNREACHABLE = ("toy", "toy-child")
 COVERAGE_MODULES = ("tests.test_engine_stubbed_run", "tests.test_engine_land_recovery",
-                    "tests.test_engine_verify_rounds")
+                    "tests.test_engine_verify_rounds", "tests.test_engine_look")
 
 
 class StepCoverage:
@@ -105,8 +105,8 @@ def reachable(procedures: Path, entry: str = "deliver") -> tuple[str, ...]:
 
 def scopes() -> dict[str, tuple[str, ...]]:
     # Imported here: each coverage module imports this one, so a top-level import would be circular.
-    from tests import test_engine_land_recovery, test_engine_stubbed_run, test_engine_verify_rounds
-    modules = (test_engine_stubbed_run, test_engine_land_recovery, test_engine_verify_rounds)
+    from tests import test_engine_land_recovery, test_engine_look, test_engine_stubbed_run, test_engine_verify_rounds
+    modules = (test_engine_stubbed_run, test_engine_land_recovery, test_engine_verify_rounds, test_engine_look)
     return {module.__name__: module.STEPS.names for module in modules}
 
 

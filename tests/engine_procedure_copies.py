@@ -22,7 +22,7 @@ def stopping_after_verify(tmp: Path) -> Path:
             step["on"]["refused"] = "done"  # the check wants one reachable step that still ends the run
         if step["id"] == "verification":
             step["on"]["done"] = "verified"
-            step["on"]["verify"] = "landing"  # the check wants the landing step reachable too
+            step["on"]["verify"] = "look-gate"  # the check wants the look gate and the landing step reachable too
     document["stops"]["verified"] = {"need": "owner-decision", "reenter": "verification"}
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return copy
@@ -37,6 +37,21 @@ def keeping_the_run(tmp: Path) -> Path:
     for step in document["steps"]:
         if step["id"] == "start":
             step["holds"] = "run"
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return copy
+
+
+def marked_on_the_direct_lane(tmp: Path) -> Path:
+    """A copy of the shipped procedures whose run is kept across a continue and sends a marked issue down the direct lane."""
+    copy = tmp / "marked-procedures"
+    shutil.copytree(PROCEDURES, copy)
+    path = copy / "deliver.json"
+    document = json.loads(path.read_text("utf-8"))
+    for step in document["steps"]:
+        if step["id"] == "start":
+            step["holds"] = "run"
+        if step["id"] == "lane":
+            step["on"]["standard"] = "direct-lane"
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return copy
 
