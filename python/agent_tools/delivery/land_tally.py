@@ -39,7 +39,7 @@ Rules, each with the program line it ports:
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.delivery import engine_ledger
@@ -260,16 +260,25 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
     return {sha for run in attempts(holder, root) for sha in locked_shas(run)}
 
 
-def latest_result(run_dir: Path, steps: Sequence[str]) -> dict | None:
-    """The stored result of the latest graded visit among `steps`; None when none was graded."""
+def latest_result(run_dir: Path, steps: Sequence[str],
+                  keep: Callable[[dict], bool] | None = None) -> dict | None:
+    """The stored result of the latest graded visit among `steps` (that `keep` accepts, when given); else None."""
     graded = [(step, visit) for step, visit, _ in _graded(run_dir) if step in steps]
-    return stored(run_dir, *graded[-1]) if graded else None
+    for step, visit in reversed(graded):
+        result = stored(run_dir, step, visit)
+        if keep is None or keep(result):
+            return result
+    return None
 
 
-def recorded(holder: str, steps: Sequence[str], root: Path | None = None) -> dict | None:
-    """The `latest_result` among `steps` of the last counting run that has one; None when no run has one."""
+def recorded(holder: str, steps: Sequence[str], root: Path | None = None,
+             keep: Callable[[dict], bool] | None = None) -> dict | None:
+    """The latest graded result among `steps` of the last counting run that has one; None when no run has one.
+
+    With `keep`, a result it refuses is passed over, so a later `error` answer cannot hide an earlier one that
+    `keep` accepts."""
     for run in reversed(counting(holder, root)):
-        found = latest_result(run, steps)
+        found = latest_result(run, steps, keep)
         if found is not None:
             return found
     return None

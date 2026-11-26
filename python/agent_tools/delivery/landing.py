@@ -25,7 +25,8 @@ sha, the `remote` member) or `absent` (origin has no such branch).
 headed at `<b>` and keeps those into `<i>`: `open` (`pr`, `head`, `url` of the one), `absent`
 (none); more than one is `error` `ambiguous_pull`. With `--holder <h>` and no open pull request into `<i>`, a pull
 request the delivery's ledger recorded (`land_tally.OPENED`, whether it created that pull request or reused it)
-answers `closed` (`pr`) instead of `absent`, so no second pull request replaces it.
+answers `closed` (`pr`) instead of `absent`, so no second pull request replaces it; an `opened` answer with no
+integer `pr` (an `error`, `absent` or `refused` one) is passed over for the latest one that has it.
 
 `looked --repo-root <path> --issue <n> --repo <owner/name> --holder <h>` is the look's re-entry read of the delivery's
 ledger. It needs a look read (`land_tally.LOOK_READS` verdict `approved` or `needed` with an integer `pr` and a 40-hex
@@ -297,8 +298,9 @@ def pull(args: argparse.Namespace) -> dict:
         raise Failure("payload_invalid", "the pull request list is not an array of objects")
     into = [entry for entry in listing if entry.get("baseRefName") == args.integration_branch]
     if not into:
-        opened = _tally(land_tally.recorded, args.holder, land_tally.OPENED) if args.holder else None
-        if opened is not None and isinstance(opened.get("pr"), int):
+        opened = (_tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
+                         lambda result: _int_pr(result) is not None) if args.holder else None)
+        if opened is not None:
             return {"verdict": "closed", "pr": opened["pr"]}
         return {"verdict": "absent"}
     if len(into) > 1:
@@ -324,7 +326,8 @@ def looked(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     where = {key: place[key] for key in ("worktree_path", "branch", "integration_branch")}
     read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
-    published = _tally(land_tally.recorded, args.holder, land_tally.OPENED)
+    published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
+                       lambda result: _int_pr(result) is not None and _head_of(result) is not None)
     if (read is None or read.get("verdict") not in ("approved", "needed") or _int_pr(read) is None
             or _head_of(read) is None or _int_pr(published) is None or _head_of(published) is None):
         return {"verdict": "first", **where}

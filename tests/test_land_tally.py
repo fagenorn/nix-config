@@ -207,6 +207,21 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land_tally.recorded(holder, ("reread",)), None)
         self.assertEqual(third.name, land_tally.counting(holder)[-1].name)
 
+    def test_recorded_with_keep_passes_over_results_it_refuses(self):
+        root = self.run_of("deliver")
+        first, second = (self.called(root, "look", number) for number in (1, 2))
+        self.visit(first, "opened", 1, "open", {"verdict": "open", "pr": 12})
+        self.visit(second, "opened", 1, "error", {"verdict": "error", "code": "gh_failed"})
+        self.visit(second, "opened", 2, "absent", {"verdict": "absent"})
+        holder = "host-a/" + root.name
+
+        def has_pr(result: dict) -> bool:
+            return isinstance(result.get("pr"), int)
+
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED), {"verdict": "absent"})
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED, keep=has_pr), {"verdict": "open", "pr": 12})
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED, keep=lambda result: False), None)
+
     def test_a_verify_run_of_the_same_delivery_does_not_count(self):
         root = self.run_of("deliver")
         self.enter(self.called(root, "verify", 1), land_tally.CI_FIX)

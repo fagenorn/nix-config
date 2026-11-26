@@ -787,6 +787,23 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land.call(*args), (0, {"verdict": "absent"}))
         self.assertEqual(land.call(*args, "--holder", self.delivery([])), (0, {"verdict": "absent"}))
 
+    def test_a_later_opened_answer_without_a_pull_request_does_not_hide_the_opened_one(self):
+        land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_LIST, [])
+        land.forge.respond_json("gh", PULL_STATE, {"state": "CLOSED", "headRefOid": head})
+        holder = self.delivery([("opened", "open", {"verdict": "open", "pr": 12, "head": head})],
+                               [("opened", "error", {"verdict": "error", "code": "gh_failed"})],
+                               [("opened", "absent", {"verdict": "absent"})], [])
+        args = ("pull", "--repo", SLUG, "--branch", "issue-41-x", "--integration-branch", "main")
+        self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "closed", "pr": 12}))
+        status, answer = self.looked(land, holder)
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        reads = [("answer", "needed", {"verdict": "needed", "pr": 12, "head": head})]
+        status, answer = self.looked(land, self.delivery(
+            [("opened", "open", {"verdict": "open", "pr": 12, "head": head}), *reads],
+            [("opened", "error", {"verdict": "error", "code": "gh_failed"})], []))
+        self.assertEqual((status, answer), (0, {"verdict": "closed", "pr": 12, "state": "CLOSED"}))
+
 
 def publish(land: LandingWorld, name: str, text: str) -> str:
     """Push a commit of `name` holding `text` onto origin's `main` from another clone; return its id."""
