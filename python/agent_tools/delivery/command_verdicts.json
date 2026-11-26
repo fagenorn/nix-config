@@ -121,7 +121,8 @@
     "subcommands": {
       "prepare": ["ready", "unverified", "error"],
       "pushed": ["pushed", "head-moved", "absent", "error"],
-      "pull": ["open", "absent", "error"],
+      "pull": ["open", "absent", "closed", "error"],
+      "looked": ["first", "open", "closed", "moved", "error"],
       "merged": ["merged", "open", "error"],
       "lock": ["held", "contended", "no-pull", "error"],
       "checks": ["green", "red", "pending", "moved", "error"],

@@ -683,6 +683,111 @@ class ReleaseTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land.forge.refs()[LOCK_REF], SHA)
 
 
+PULL_STATE = ["pr", "view", "12", "--repo", SLUG, "--json", "state,headRefOid"]
+
+
+class LookedTest(LedgerMaker, unittest.TestCase):
+    """`looked` answers from the delivery's look runs, the pull request and the worktree; `pull --holder` stops."""
+
+    def world(self) -> tuple[LandingWorld, Path, str]:
+        land = LandingWorld(self)
+        self.use_home(Path(land.env["HOME"]))
+        worktree = land.worktree()
+        return land, worktree, land.world.git(worktree, "rev-parse", "HEAD").strip()
+
+    def delivery(self, *runs: list[tuple[str, str, dict]]) -> str:
+        """The holder of a delivery with one look run per list of `(step, outcome, result)` visits."""
+        root = self.run_of("deliver")
+        for visit, steps in enumerate(runs, 1):
+            look = self.run_of("look", parent=root)
+            self.call(root, look, visit)
+            for step, outcome, result in steps:
+                self.visit(look, step, 1, outcome, result)
+        return f"host-a/{root.name}"
+
+    def looked(self, land: LandingWorld, holder: str) -> tuple[int, dict]:
+        return land.call("looked", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                         "--repo", SLUG, "--holder", holder)
+
+    def reads(self, head: str, verdict: str = "needed") -> tuple[list, list]:
+        """A look run that opened pull request 12 at `head` and read the look, then the current empty run."""
+        return ([("opened", "open", {"verdict": "open", "pr": 12, "head": head}),
+                 ("answer", verdict, {"verdict": verdict, "pr": 12, "head": head})], [])
+
+    def test_looked_is_open_when_the_look_read_names_the_published_head(self):
+        land, worktree, head = self.world()
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "open", 12, head), answer)
+        self.assertEqual({key: answer[key] for key in ("worktree_path", "integration_branch")},
+                         {"worktree_path": str(worktree), "integration_branch": "main"})
+        self.assertIn("branch", answer)
+
+    def test_looked_is_first_with_no_look_read(self):
+        land, _, head = self.world()
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        status, answer = self.looked(land, self.delivery(opened, []))
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        self.assertIn("worktree_path", answer)
+        self.assertEqual([argv for argv in land.forge.argvs("gh") if argv == PULL_STATE], [])
+
+    def test_looked_ignores_an_error_read(self):
+        land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        status, answer = self.looked(land, self.delivery(*self.reads(head, "error")))
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+
+    def test_looked_is_closed_when_the_recorded_pull_request_is_not_open(self):
+        land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_STATE, {"state": "CLOSED", "headRefOid": head})
+        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        self.assertEqual((status, answer), (0, {"verdict": "closed", "pr": 12, "state": "CLOSED"}))
+
+    def test_looked_is_moved_when_the_remote_head_moved(self):
+        land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": OTHER})
+        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        self.assertEqual((status, answer["verdict"], answer["remote"], answer["head"]), (0, "moved", OTHER, head))
+        self.assertEqual((answer["worktree"], answer["dirty"]), (head, False))
+
+    def test_looked_is_moved_for_an_unpublished_commit(self):
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "local.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
+                         (0, "moved", local, head), answer)
+
+    def test_looked_is_moved_for_a_dirty_worktree(self):
+        land, worktree, head = self.world()
+        tracked = next(iter(land.world.git(worktree, "ls-files").split()))
+        with (worktree / tracked).open("a", encoding="utf-8") as handle:
+            handle.write("edit\n")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        self.assertEqual((status, answer["verdict"], answer["dirty"], answer["worktree"]),
+                         (0, "moved", True, head), answer)
+
+    def test_looked_is_first_when_a_newer_head_was_published(self):
+        land, worktree, head = self.world()
+        newer = land.commit(worktree, "newer.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": newer})
+        published = [("opened", "open", {"verdict": "open", "pr": 12, "head": newer})]
+        reads, current = self.reads(head)
+        status, answer = self.looked(land, self.delivery(reads, published, current))
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        self.assertIn("worktree_path", answer)
+
+    def test_pull_with_a_holder_is_closed_after_the_deliverys_pull_request_closed(self):
+        land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_LIST, [])
+        holder = self.delivery([("opened", "open", {"verdict": "open", "pr": 12, "head": head})], [])
+        args = ("pull", "--repo", SLUG, "--branch", "issue-41-x", "--integration-branch", "main")
+        self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "closed", "pr": 12}))
+        self.assertEqual(land.call(*args), (0, {"verdict": "absent"}))
+        self.assertEqual(land.call(*args, "--holder", self.delivery([])), (0, {"verdict": "absent"}))
+
+
 def publish(land: LandingWorld, name: str, text: str) -> str:
     """Push a commit of `name` holding `text` onto origin's `main` from another clone; return its id."""
     git = land.world.git

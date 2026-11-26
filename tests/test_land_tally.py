@@ -195,6 +195,18 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         holder = "host-a/" + root.name
         self.assertEqual(land_tally.entered(land_tally.counting(holder), land_tally.CI_FIX), 1)
 
+    def test_recorded_is_the_latest_result_of_the_last_run_that_has_one(self):
+        root = self.run_of("deliver")
+        first, second, third = (self.called(root, "look", number) for number in (1, 2, 3))
+        self.visit(first, "opened", 1, "open", {"verdict": "open", "pr": 11})
+        self.visit(second, "opened", 1, "open", {"verdict": "open", "pr": 12})
+        self.visit(second, "answer", 1, "needed", {"verdict": "needed", "pr": 12})
+        holder = "host-a/" + root.name
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED), {"verdict": "open", "pr": 12})
+        self.assertEqual(land_tally.recorded(holder, land_tally.LOOK_READS), {"verdict": "needed", "pr": 12})
+        self.assertEqual(land_tally.recorded(holder, ("reread",)), None)
+        self.assertEqual(third.name, land_tally.counting(holder)[-1].name)
+
     def test_a_verify_run_of_the_same_delivery_does_not_count(self):
         root = self.run_of("deliver")
         self.enter(self.called(root, "verify", 1), land_tally.CI_FIX)

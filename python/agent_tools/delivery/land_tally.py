@@ -30,6 +30,8 @@ Rules, each with the program line it ports:
 - `locked_shas(run_dir)`: the `lock.lock_sha` of every result graded in `HOLDS`: the shas this landing held.
 - `held_shas(holder)`: the union of `locked_shas` over every attempt run of the delivery: a continue after a stop
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
+- `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
+  that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
   was entered in a look run or a land attempt.
 """
@@ -51,6 +53,9 @@ LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
 RERUN_FROM = "ci-fixed"
+# The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
+LOOK_READS = ("answer", "reread")
+OPENED = ("opened",)
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
@@ -259,3 +264,12 @@ def latest_result(run_dir: Path, steps: Sequence[str]) -> dict | None:
     """The stored result of the latest graded visit among `steps`; None when none was graded."""
     graded = [(step, visit) for step, visit, _ in _graded(run_dir) if step in steps]
     return stored(run_dir, *graded[-1]) if graded else None
+
+
+def recorded(holder: str, steps: Sequence[str], root: Path | None = None) -> dict | None:
+    """The `latest_result` among `steps` of the last counting run that has one; None when no run has one."""
+    for run in reversed(counting(holder, root)):
+        found = latest_result(run, steps)
+        if found is not None:
+            return found
+    return None

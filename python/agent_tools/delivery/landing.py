@@ -23,7 +23,18 @@ sha, the `remote` member) or `absent` (origin has no such branch).
 
 `pull --repo <owner/name> --branch <b> --integration-branch <i>` reads the open pull requests
 headed at `<b>` and keeps those into `<i>`: `open` (`pr`, `head`, `url` of the one), `absent`
-(none); more than one is `error` `ambiguous_pull`.
+(none); more than one is `error` `ambiguous_pull`. With `--holder <h>` and no open pull request into `<i>`, a pull
+request the delivery's ledger recorded (`land_tally.OPENED`, whether it created that pull request or reused it)
+answers `closed` (`pr`) instead of `absent`, so no second pull request replaces it.
+
+`looked --repo-root <path> --issue <n> --repo <owner/name> --holder <h>` is the look's re-entry read of the delivery's
+ledger. It needs a look read (`land_tally.LOOK_READS` verdict `approved` or `needed` with an integer `pr` and a 40-hex
+`head`) and a recorded published pull request (`land_tally.OPENED`), else it answers `first` (`worktree_path`,
+`branch`, `integration_branch`). Then it reads the published pull request: `closed` (`pr`, `state`) when it is not
+`OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming the first of: the remote
+head, the worktree head, uncommitted edits) when the remote head or the worktree's `HEAD` is not the published head
+or the worktree is dirty; else `open` (`pr`, `head`, and the placement) when the look read names that pull request
+and head, and `first` when the head was published after the last look read, so its checks are read again.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).
@@ -286,6 +297,9 @@ def pull(args: argparse.Namespace) -> dict:
         raise Failure("payload_invalid", "the pull request list is not an array of objects")
     into = [entry for entry in listing if entry.get("baseRefName") == args.integration_branch]
     if not into:
+        opened = _tally(land_tally.recorded, args.holder, land_tally.OPENED) if args.holder else None
+        if opened is not None and isinstance(opened.get("pr"), int):
+            return {"verdict": "closed", "pr": opened["pr"]}
         return {"verdict": "absent"}
     if len(into) > 1:
         raise Failure("ambiguous_pull", [entry.get("number") for entry in into])
@@ -294,6 +308,44 @@ def pull(args: argparse.Namespace) -> dict:
         raise Failure("payload_invalid", "the pull request has no number or head")
     return {"verdict": "open", "pr": only["number"], "head": only["headRefOid"],
             "url": only.get("url") or ""}
+
+
+def _int_pr(result: dict | None) -> int | None:
+    pr = result.get("pr") if isinstance(result, dict) else None
+    return pr if isinstance(pr, int) and not isinstance(pr, bool) else None
+
+
+def _head_of(result: dict | None) -> str | None:
+    head = result.get("head") if isinstance(result, dict) else None
+    return head if isinstance(head, str) and TREE_ID.match(head) else None
+
+
+def looked(args: argparse.Namespace) -> dict:
+    place = placement(args.repo_root, args.issue)
+    where = {key: place[key] for key in ("worktree_path", "branch", "integration_branch")}
+    read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
+    published = _tally(land_tally.recorded, args.holder, land_tally.OPENED)
+    if (read is None or read.get("verdict") not in ("approved", "needed") or _int_pr(read) is None
+            or _head_of(read) is None or _int_pr(published) is None or _head_of(published) is None):
+        return {"verdict": "first", **where}
+    pr, head = published["pr"], published["head"]
+    view = _forge(["pr", "view", str(pr), "--repo", args.repo, "--json", "state,headRefOid"])
+    if not isinstance(view, dict) or not isinstance(view.get("state"), str):
+        raise Failure("payload_invalid", "the pull request has no state")
+    if view["state"] != "OPEN":
+        return {"verdict": "closed", "pr": pr, "state": view["state"]}
+    remote = view.get("headRefOid") if isinstance(view.get("headRefOid"), str) else ""
+    worktree = _git(place["worktree_path"], "rev-parse", "HEAD").strip()
+    dirty = bool(_git(place["worktree_path"], "status", "--porcelain", "--untracked-files=no").strip())
+    detail = ("the pull request's head is not the one the delivery published" if remote != head
+              else "the worktree's head is not the one the delivery published" if worktree != head
+              else "the worktree has uncommitted edits" if dirty else "")
+    if detail:
+        return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
+                "dirty": dirty, "detail": detail}
+    if read["pr"] == pr and read["head"] == head:
+        return {"verdict": "open", "pr": pr, "head": head, **where}
+    return {"verdict": "first", **where}
 
 
 def merged(args: argparse.Namespace) -> dict:
@@ -661,6 +713,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--branch", required=True)
     sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--holder")
+    sub = commands.add_parser("looked")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--holder", required=True)
     sub = commands.add_parser("merged")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -715,7 +773,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "merged": merged, "lock": lock,
+COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
