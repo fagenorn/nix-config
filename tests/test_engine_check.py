@@ -1227,7 +1227,7 @@ UNREACHABLE_EXHAUSTED = {
 D1_UNWALKED = {"deliver": (("look-gate", "marked"), *(("looking", end) for end in (
     "done", "setup", "claim-lost", "verify", "verify-unrelated", "verify-fix", "verify-fix-review", "head-moved",
     "checks", "sync", "look", "look-approve", "look-fix", "look-fix-review", "claim", "checks-pending",
-    "awaiting-look")))}
+    "awaiting-look", "checks-fix", "checks-fix-review", "sync-review", "sync-fix", "sync-contention")))}
 
 
 def shipped_coverage(name: str):

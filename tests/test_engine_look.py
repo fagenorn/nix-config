@@ -19,7 +19,9 @@ from tests.engine_procedure_copies import marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import FINDING, LOOK_BODY, PROCEDURES, Scenario, committing
+from tests.test_engine_stubbed_run import (
+    CONFLICTED, FINDING, LOOK_BODY, PROCEDURES, RED, RESOLVED, SYNCED, UPSTREAM_IMPLEMENTED, Scenario, committing)
+from tests.engine_stubbed_world import GREEN
 
 TIER = "integration"  # every run case builds a repository and runs the engine as a child process
 
@@ -297,6 +299,131 @@ class LookTest(LookRun):
         self.assertNotIn("create", self.entered(run, look))
 
 
+CI_FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
+CI_FIXING = {"ci-fix": CI_FIXED, "ci-review": PASSING}
+RERAN = {"reply": {"status": "done", "notes": "runner lost", "tests": [], "declines": []}, "same_head": {}}
+
+
+class LookRecoveryTest(LookRun):
+    def walk(self, run: StubbedRun) -> list[tuple[str, str]]:
+        return run.transitions(self.newest(run))
+
+    def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
+        at = 0
+        for edge in edges:
+            self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
+            at = walk.index(edge, at) + 1
+
+    def count(self, run: StubbedRun, step: str) -> int:
+        return self.keys(run).count(step)
+
+    def asked_run(self, **members) -> tuple[StubbedRun, Path]:
+        run = self.stubbed(body=LOOK_BODY, **members)
+        return run, marked_on_the_direct_lane(run.tmp)
+
+    def test_one_red_check_in_the_look_gets_one_fix_its_review_and_a_reverified_head(self):
+        run, procedures = self.asked_run(rollups=[RED, GREEN], replies=CI_FIXING)
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.in_order(self.walk(run), ("gate", "red"), ("red", "fix"), ("ci-fixed", "committed"),
+                      ("ci-review", "pass"), ("prepare", "unverified"), ("reverify", "done"), ("gate", "green"),
+                      ("required", "green"))
+        self.assertEqual(self.count(run, "ci-fix"), 1)
+        self.assertEqual(self.stored(self.newest(run), "answer")["head"], run.origin_tip(run.branch))
+        self.assertEqual(run.lock_refs(), {})
+
+    def test_a_second_red_read_in_the_look_stops_checks_after_the_one_fix(self):
+        run, procedures = self.asked_run(rollups=[RED, RED], replies=CI_FIXING)
+
+        self.stopped(run, run.deliver(procedures), "checks", "owner-decision")
+
+        self.assertIn(("red", "checks"), self.walk(run))
+        self.assertEqual(self.count(run, "ci-fix"), 1)
+
+    def test_a_stale_red_after_a_rerun_in_the_look_polls_once_more(self):
+        run, procedures = self.asked_run(rollups=[RED], replies={
+            "ci-fix": RERAN, "stale": {"verdict": "stale", "reran": [1], "notes": "n"}})
+
+        self.stopped(run, run.deliver(procedures), "checks", "owner-decision")
+
+        self.in_order(self.walk(run), ("ci-fixed", "unchanged"), ("red", "stale"), ("stale", "stale"))
+        self.assertEqual(self.count(run, "stale"), 1)
+
+    def test_a_branch_behind_in_the_look_is_synced_outside_any_lock_and_reverified(self):
+        run, procedures = self.asked_run(advance_main=1, replies={"presync": SYNCED})
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.in_order(self.walk(run), ("probe", "behind"), ("presync", "done"), ("merge-of", "clean"),
+                      ("prepare", "unverified"), ("reverify", "done"), ("probe", "clean"))
+        self.assertNotIn("lock", {step for _, step in run.visited_steps()})
+        self.assertEqual(run.lock_refs(), {})
+
+    def test_a_behind_branch_with_pending_checks_syncs_before_counting_a_wait(self):
+        run, procedures = self.asked_run(rollup=[], advance_main=1, replies={"presync": SYNCED})
+
+        self.stopped(run, run.deliver(procedures), "checks-pending", "retry")
+
+        look = self.newest(run)
+        walk = self.walk(run)
+        self.in_order(walk, ("gate", "pending"), ("stalled", "behind"), ("presync", "done"), ("pending", "wait"))
+        self.assertEqual((walk.count(("stalled", "clean")), walk.count(("gate", "pending"))), (3, 4))
+        self.assertEqual(len([e for e in run.events(look) if e["event"] == "wait_started"]), 4)
+        self.assertEqual(self.count(run, "presync"), 1)
+
+    def test_a_third_sync_in_the_look_stops_sync_contention(self):
+        run, procedures = self.asked_run(advance_main=3, replies={"presync": SYNCED})
+
+        self.stopped(run, run.deliver(procedures), "sync-contention", "retry")
+
+        self.assertEqual(self.count(run, "presync"), 2)
+
+    def test_a_conflict_in_the_look_is_resolved_reviewed_fixed_and_rereviewed(self):
+        run, procedures = self.asked_run(replies={
+            "implement": UPSTREAM_IMPLEMENTED, "presync": CONFLICTED, "resolve": RESOLVED,
+            "merge-review": {"verdict": "findings", "findings": [FINDING]},
+            "merge-fix": committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"]),
+            "merge-rereview": PASSING})
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.in_order(self.walk(run), ("probe", "conflicted"), ("presync", "conflicted"), ("resolve", "done"),
+                      ("merge-of", "review"), ("merge-review", "findings"), ("merge-fixes", "fix"),
+                      ("merge-fixed", "committed"), ("merge-rereview", "pass"), ("reverify", "done"))
+
+    def test_a_changes_answer_after_the_base_moved_is_fixed_before_any_sync(self):
+        run, procedures = self.asked_run(replies={**FIXING, "presync": SYNCED})
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        pr, h1 = run.pulls()[0]["number"], run.origin_tip(run.branch)
+        run.commit_to_main("fixture/elsewhere.txt", "x\n")
+        self.changes(run, pr, h1, words="greet in French too")
+        launched = len(run.launches())
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        after = run.launches()[launched:]
+        self.assertEqual(after[0]["key"], "owner-fix")
+        self.assertIn("greet in French too", after[0]["prompt"])
+        self.in_order(self.walk(run), ("reread", "needed"), ("owner-fix", "done"), ("probe", "behind"),
+                      ("presync", "done"))
+        self.assertEqual([launch["key"] for launch in after].count("presync"), 1)
+        self.assertLess([launch["key"] for launch in after].index("owner-fix"),
+                        [launch["key"] for launch in after].index("presync"))
+        self.assertNotEqual(run.origin_tip(run.branch), h1)
+        self.assertEqual(self.stored(self.newest(run), "answer")["head"], run.origin_tip(run.branch))
+        self.assertEqual(len(run.pulls()), 1)
+
+    def test_a_pull_request_closed_between_two_pushes_stops_at_look_approve(self):
+        run, procedures = self.asked_run(rollups=[RED, GREEN], forge_events=("close-pull",), replies=CI_FIXING)
+
+        self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")
+
+        self.assertIn(("find-pull", "closed"), self.walk(run))
+        self.assertEqual(len(run.pulls()), 1)
+        self.assertEqual(self.entered(run, self.newest(run)).count("create"), 1)
+
+
 class LookShapeTest(unittest.TestCase):
     def test_the_look_stops_and_stages_are_the_programs(self):
         look = procedure("look")
@@ -325,6 +452,9 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["required"]["on"]["pending"], "stalled")
         for name in ("push", "create"):
             self.assertEqual(steps[name]["holds"], "run")
+        self.assertEqual((steps["presync"]["max_visits"], steps["ci-fix"]["max_visits"]), (2, 1))
+        self.assertEqual((steps["gate"]["on"]["red"], steps["required"]["on"]["red"]), ("red", "red"))
+        self.assertEqual((steps["stalled"]["on"]["behind"], steps["probe"]["on"]["behind"]), ("presync", "presync"))
 
     def test_every_look_stop_maps_to_the_deliver_stop_of_the_same_name(self):
         looking = steps_of("deliver")["looking"]
