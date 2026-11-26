@@ -344,6 +344,29 @@ class RequiredTest(unittest.TestCase):
         self.assertEqual(self.required(land), (0, {"verdict": "moved", "remote": OTHER}))
         self.assertEqual([argv for argv in land.forge.argvs("gh") if any("check-runs" in part for part in argv)], [])
 
+    def test_required_answers_moved_when_the_pull_request_moves_between_its_two_reads(self):
+        """`required` reads the head, then `pr_green_state` reads the pull request again: a head that moved
+        in between is `moved`, never a verdict on the checks of a head `--head` does not name."""
+        land = self.world([], required=[("Fixture Checks", None), ("Nix Eval", None)])
+        land.forge.respond_json("gh", ["api", "--paginate", "--slurp",
+                                       f"repos/{SLUG}/commits/{OTHER}/check-runs?per_page=100"],
+                                [{"total_count": 2, "check_runs": [self.run_of("Fixture Checks"),
+                                                                   self.run_of("Nix Eval")]}])
+        land.forge.respond_json("gh", ["api", "--paginate", "--slurp",
+                                       f"repos/{SLUG}/commits/{OTHER}/statuses?per_page=100"], [[]])
+        real, reads = forge_api.api_get, []
+
+        def moving(path: str, *rest, **keywords):
+            if path != self.PULL:
+                return real(path, *rest, **keywords)
+            reads.append(path)
+            return {"head": {"sha": SHA if len(reads) == 1 else OTHER}, "base": {"ref": "main"}}
+
+        with mock.patch.object(forge_api, "api_get", moving):
+            answer = self.required(land)
+        self.assertEqual(answer, (0, {"verdict": "moved", "remote": OTHER}))
+        self.assertEqual(len(reads), 2)
+
     def test_required_is_green_when_every_required_check_passed(self):
         land = self.world([self.run_of("Fixture Checks"), self.run_of("Nix Eval")],
                           required=[("Fixture Checks", None), ("Nix Eval", 15368)])

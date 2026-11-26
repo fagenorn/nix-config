@@ -567,6 +567,9 @@ def required(args: argparse.Namespace) -> dict:
         state, detail = verify_checks.pr_green_state(args.repo, args.pr)
     except forge_api.ForgeError as error:
         raise Failure(error.code, error.detail, error.transient) from None
+    if detail["head"] != args.head:
+        # `pr_green_state` reads the pull request afresh: judge no head but the one asked about.
+        return {"verdict": "moved", "remote": detail["head"]}
     if state == "failed":
         return {"verdict": "red", "failing": sorted(detail.get("failing") or [])}
     if state == "pending":
