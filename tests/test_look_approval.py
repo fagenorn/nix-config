@@ -133,6 +133,13 @@ class PostFixTest(unittest.TestCase):
         self.assertEqual(lines[1], "The owner approved head 1a2b3c4 of pull request 12 with one fix.")
         self.assertEqual(lines[2], "The fix: make the label bold")
 
+    def test_a_changes_answer_posts_the_words(self):
+        self.world.comment_store(SLUG, ISSUE, [], labels=[])
+        code, out = run("post", *POST, "--answer", "changes", "--message", "m",
+                        "--words-file", self.words_file("move the label\n"))
+        self.assertEqual((code, out["verdict"]), (0, "posted"))
+        self.assertEqual(self.world.stored()[0]["body"].splitlines()[2], "The changes: move the label")
+
     def test_fix_word_errors_come_before_any_gh_call(self):
         cases = {
             "no words file": ["--answer", "fix", "--message", "m"],
@@ -167,6 +174,32 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((out["verdict"], out["comment_id"], out["answer"]), ("approved", 6, "approved"))
         self.assertEqual(out["covers"], [WHAT])
+
+    def test_status_prints_the_words_of_a_changes_answer(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "changes", "m5", words="say hello in French"))])
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["verdict"], out["answer"], out["words"]), ("needed", "changes", "say hello in French"))
+
+    def test_status_prints_the_words_of_a_fix_answer(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "fix", "m5", words="bold"))])
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["verdict"], out["answer"], out["words"]), ("needed", "fix", "bold"))
+
+    def test_status_prints_no_words_for_an_approval_or_a_wordless_changes_answer(self):
+        for answer in ("approved", "changes"):
+            with self.subTest(answer):
+                self.seed([comment(5, lm.approval_body(7, 12, HEAD, answer, "m5"))])
+                code, out = run(*STATUS)
+                self.assertEqual(code, 0)
+                self.assertIsNone(out["words"])
+
+    def test_status_prints_no_words_for_an_unmarked_issue_with_a_changes_comment(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "changes", "m5", words="say hello"))], body="plain")
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["verdict"], out["answer"], out["words"]), ("unmarked", "changes", None))
 
     def test_status_of_another_head_is_needed(self):
         self.seed([comment(5, lm.approval_body(7, 12, A, "approved", "m1"))])

@@ -20,7 +20,9 @@ with `answer` one of `approved`, `changes` or `fix`, `head` the 40-hex head comm
 console message it came from (a `forge_markers.VALUE`). Line 2 is `The owner approved head
 <head[:7]> of pull request <pr> after a look.`, or for `changes` `The owner asked for changes to
 head <head[:7]> of pull request <pr>.` For `fix` line 2 is `The owner approved head <head[:7]> of
-pull request <pr> with one fix.` and line 3 is `The fix: <the owner's words>`.
+pull request <pr> with one fix.` and line 3 is `The fix: <the owner's words>`. A `changes` approval may
+carry the owner's words the same way, as line 3 `The changes: <the owner's words>`; `answer_words` reads the
+words of a `fix` or `changes` marker and nothing else, and an `approved` approval never carries words.
 
 Trust and latest-wins: `look_answer` reads only comments whose `author_association` is in
 `TRUSTED` (OWNER or MEMBER), filtered before parsing so an untrusted `end` marker ends nothing.
@@ -185,6 +187,7 @@ CARRY_RUNS = 3
 READ_LIMIT = 48
 FILE_STATUSES: tuple[str, ...] = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")
 FIX_WORDS_LIMIT = 2000
+WORDS_PREFIX = {"fix": "The fix: ", "changes": "The changes: "}
 
 LINE = re.compile(r"- \[[ xX]\] \[human\] before merge: (?P<what>\S.*?) — measured: (?P<measured>\S.*)")
 HEAD_PATTERN = re.compile(r"[0-9a-f]{40}")
@@ -362,21 +365,36 @@ def approval_fields(issue: int, pr: int, head: str, answer: str, message: str,
 
 def approval_body(issue: int, pr: int, head: str, answer: str, message: str,
                   words: str | None = None, pictures: str | None = None) -> str:
-    """The comment body of a look approval; `words` is the owner's fix and goes with `fix` alone."""
+    """The comment body of a look approval; `words` is the owner's words: required with `fix`, optional with `changes`."""
     fields = approval_fields(issue, pr, head, answer, message, pictures)
-    if (answer == "fix") != (words is not None):
+    if words is not None and answer == "approved":
+        raise ValueError("words go with the answers fix and changes")
+    if answer == "fix" and words is None:
         raise ValueError("words go with the answer fix and no other")
+    extra = ""
+    if words is not None:
+        stripped = words.strip()
+        if not stripped or len(stripped) > FIX_WORDS_LIMIT:
+            raise ValueError(f"the words are empty or longer than {FIX_WORDS_LIMIT} characters")
+        extra = f"{WORDS_PREFIX[answer]}{stripped}"
     if answer == "fix":
-        fix = words.strip()
-        if not fix or len(fix) > FIX_WORDS_LIMIT:
-            raise ValueError(f"the fix words are empty or longer than {FIX_WORDS_LIMIT} characters")
         sentence = f"The owner approved head {head[:7]} of pull request {pr} with one fix."
-        return forge_markers.render(KIND, fields, sentence, f"The fix: {fix}")
-    if answer == "approved":
+    elif answer == "approved":
         sentence = f"The owner approved head {head[:7]} of pull request {pr} after a look."
     else:
         sentence = f"The owner asked for changes to head {head[:7]} of pull request {pr}."
-    return forge_markers.render(KIND, fields, sentence)
+    return forge_markers.render(KIND, fields, sentence, extra)
+
+
+def answer_words(marker: forge_markers.Marker | None) -> str | None:
+    """The owner's words of a `fix` or `changes` marker: line 3 on, after its prefix, stripped; else None."""
+    prefix = WORDS_PREFIX.get(marker.fields.get("answer", "")) if marker is not None else None
+    if marker is None or prefix is None:
+        return None
+    lines = marker.body.split("\n", 2)
+    if len(lines) < 3 or not lines[2].startswith(prefix):
+        return None
+    return lines[2][len(prefix):].strip() or None
 
 
 def look_answer(comments: Iterable[Mapping[str, Any]], issue: int, pr: int,
