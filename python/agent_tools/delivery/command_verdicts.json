@@ -125,6 +125,7 @@
       "merged": ["merged", "open", "error"],
       "lock": ["held", "contended", "no-pull", "error"],
       "checks": ["green", "red", "pending", "moved", "error"],
+      "required": ["green", "red", "pending", "moved", "error"],
       "held": ["held", "retaken", "contended", "no-pull", "error"],
       "pending": ["wait", "spent", "error"],
       "red": ["stale", "presync", "sync", "fix", "checks", "error"],

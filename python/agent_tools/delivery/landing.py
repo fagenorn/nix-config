@@ -46,6 +46,13 @@ entry and every entry naming it green; with none declared every entry counts and
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
 
+`required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
+checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
+app-bound check met only by that app's run); land's procedure does not use it. It reads the pull request's REST head
+once: `moved` (another head, `remote`; no check is read), else `red` (`failing`, the names), `pending` (`pending`, the
+names of the runs not completed and of the required checks not met) or `green`; a forge failure or an invalid
+payload is `error`.
+
 `pending --holder <h>` reads the current look or attempt run of the delivery's ledger (`land_tally`): `wait` or
 `spent` (in an attempt, the last check read that was pending used up `PENDING_WAITS`: reads before the lock reset on
 any other answer, reads under it never; in a look run, its clean stalls used up `PENDING_WAITS`, with no reset).
@@ -111,7 +118,7 @@ from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import issue_branch, land_tally
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import forge_api
-from agent_tools.verification import verified_tree
+from agent_tools.verification import verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
 CHECK_POLL_SECONDS = 30
@@ -548,8 +555,28 @@ def checks(args: argparse.Namespace) -> dict:
         sleep(CHECK_POLL_SECONDS)
 
 
+def required(args: argparse.Namespace) -> dict:
+    try:
+        pull_request = forge_api.api_get(f"repos/{args.repo}/pulls/{args.pr}")
+        head_ref = pull_request.get("head") if isinstance(pull_request, dict) else None
+        remote = head_ref.get("sha") if isinstance(head_ref, dict) else None
+        if not isinstance(remote, str) or not remote:
+            raise Failure("payload_invalid", "the pull request has no head sha")
+        if remote != args.head:
+            return {"verdict": "moved", "remote": remote}
+        state, detail = verify_checks.pr_green_state(args.repo, args.pr)
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    if state == "failed":
+        return {"verdict": "red", "failing": sorted(detail.get("failing") or [])}
+    if state == "pending":
+        return {"verdict": "pending",
+                "pending": sorted({*(detail.get("pending") or []), *(detail.get("missing") or [])})}
+    return {"verdict": "green"}
+
+
 def head(args: argparse.Namespace) -> dict:
-    sha = _git(args.worktree_path, "rev-parse", "HEAD").strip()
+    sha =_git(args.worktree_path, "rev-parse", "HEAD").strip()
     dirty = bool(_git(args.worktree_path, "status", "--porcelain", "--untracked-files=no").strip())
     return {"verdict": "dirty" if dirty else "clean", "head": sha}
 
@@ -678,11 +705,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("required")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
     return parser
 
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "merged": merged, "lock": lock,
-            "checks": checks, "held": held, "pending": pending, "red": red,
+            "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head}

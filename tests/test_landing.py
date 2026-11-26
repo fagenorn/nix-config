@@ -293,6 +293,70 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(len(reads), 2)
 
 
+class RequiredTest(unittest.TestCase):
+    """`required`: the green read by the forge-required checks and their apps (`pr_green_state`)."""
+
+    PULL = f"repos/{SLUG}/pulls/12"
+
+    def world(self, runs: list[dict], *, required: list[tuple[str, int | None]] = (), remote: str = SHA
+              ) -> LandingWorld:
+        """A forge whose pull request 12 is headed at `remote`, into `main`, with the check runs `runs` at
+        SHA; the rulesets of `main` require `required` (context, integration_id) and its classic protection
+        answers an empty required list."""
+        land = LandingWorld(self)
+        respond = land.forge.respond_json
+        respond("gh", ["api", self.PULL], {"head": {"sha": remote}, "base": {"ref": "main"}})
+        respond("gh", ["api", f"repos/{SLUG}/branches/main/protection/required_status_checks"],
+                {"checks": [], "contexts": []})
+        entries = [{"context": context, **({"integration_id": app} if app is not None else {})}
+                   for context, app in required]
+        respond("gh", ["api", "--paginate", "--slurp", f"repos/{SLUG}/rules/branches/main?per_page=100"],
+                [[{"type": "required_status_checks", "parameters": {"required_status_checks": entries}}]])
+        respond("gh", ["api", "--paginate", "--slurp", f"repos/{SLUG}/commits/{SHA}/check-runs?per_page=100"],
+                [{"total_count": len(runs), "check_runs": runs}])
+        respond("gh", ["api", "--paginate", "--slurp", f"repos/{SLUG}/commits/{SHA}/statuses?per_page=100"],
+                [[]])
+        return land
+
+    def run_of(self, name: str, conclusion: str = "success", app: int = 15368) -> dict:
+        return {"name": name, "status": "completed", "conclusion": conclusion,
+                "completed_at": "2026-11-06T10:00:00Z", "app": {"id": app}}
+
+    def required(self, land: LandingWorld, head: str = SHA) -> tuple[int, dict]:
+        return land.call("required", "--repo", SLUG, "--pr", "12", "--head", head)
+
+    def test_required_is_pending_while_a_forge_required_check_has_not_reported(self):
+        """The detail names the check that has not reported, so `pending` lists it."""
+        land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
+        self.assertEqual(self.required(land), (0, {"verdict": "pending", "pending": ["Nix Eval"]}))
+
+    def test_required_is_pending_when_only_another_apps_run_passed(self):
+        land = self.world([self.run_of("Nix Eval", app=999)], required=[("Nix Eval", 15368)])
+        self.assertEqual(self.required(land), (0, {"verdict": "pending", "pending": ["Nix Eval"]}))
+
+    def test_required_is_red_and_names_the_failed_check(self):
+        land = self.world([self.run_of("Fixture Checks"), self.run_of("Nix Eval", "failure")],
+                          required=[("Fixture Checks", None), ("Nix Eval", None)])
+        self.assertEqual(self.required(land), (0, {"verdict": "red", "failing": ["Nix Eval"]}))
+
+    def test_required_answers_moved_for_another_head(self):
+        land = self.world([], required=[("Nix Eval", None)], remote=OTHER)
+        self.assertEqual(self.required(land), (0, {"verdict": "moved", "remote": OTHER}))
+        self.assertEqual([argv for argv in land.forge.argvs("gh") if any("check-runs" in part for part in argv)], [])
+
+    def test_required_is_green_when_every_required_check_passed(self):
+        land = self.world([self.run_of("Fixture Checks"), self.run_of("Nix Eval")],
+                          required=[("Fixture Checks", None), ("Nix Eval", 15368)])
+        self.assertEqual(self.required(land), (0, {"verdict": "green"}))
+
+    def test_required_reports_a_forge_failure_as_an_error(self):
+        land = self.world([])
+        land.forge.not_found("gh", ["api", "--paginate", "--slurp",
+                                    f"repos/{SLUG}/rules/branches/main?per_page=100"])
+        status, answer = self.required(land)
+        self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
+
+
 class PrepareTest(unittest.TestCase):
     def test_prepare_answers_ready_with_the_verified_head_only_for_the_recorded_tree(self):
         land = LandingWorld(self)
