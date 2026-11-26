@@ -46,7 +46,7 @@ root. A pending reload with a model loaded waits for an idle server, and
 
 oMLX is the only held daemon. Every other daemon still reloads when its plist
 changes: `omlx-models`, `iogpu-wired-limit` (which re-runs the sysctl),
-`colima` and `docker-socket`, the GitHub runners, `fseventsd-trim`, `memory-floor`, and the owner's
+`colima` and `docker-socket`, the GitHub runners, `fseventsd-trim`, `memory-floor`, `memory-census`, and the owner's
 `agent-console`, `verify-pending`, `claude-cache-proxy`, `omlx-memory-watch` and
 `sops-nix` daemons. The serve script carries the relaunch gate, so a changed
 `floorGiB` or `fastSampleSeconds` becomes a pending oMLX reload at the next
@@ -118,6 +118,7 @@ owner's capacity number: whether it holds is a question for the lead.
 | `othersBudgetGiB` | 52 | What the model and the floor leave for the rows above. | Computed: `totalGiB` - `omlxCeilingGiB` - `omlxOverCeilingGiB` - `floorGiB`. |
 | `omlxJetsamPriority` | 190 | oMLX's jetsam priority; the kernel ends the lowest band first. 180 is its default band (`JETSAM_PRIORITY_DEFAULT`), where unmanaged processes such as the agents' test workers run. `memory-floor` raises the running pid to 190 and never lowers a higher value. | The xnu `kern_memorystatus.h` and `kern_memorystatus.c` sources linked in "The memory floor", and the 24 Nov `jetsam_priority ... from=180` line of `/var/log/memory-floor.log`. |
 | `fseventsdRestartMinutes` | 60 | The shortest time between two `fseventsd-trim` restarts. | See "What makes fseventsd grow". |
+| `unownedAlertGiB` | 5 | Unowned memory over which the watcher sends `unowned_memory`, once per episode. | The lead's 25 Nov reading: 35 GiB unowned before an oMLX restart, about 0 after. |
 
 `verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional: nobody has measured
 them. The day line shows whether they hold.
@@ -143,7 +144,8 @@ The margin is an estimate, not a guarantee. A burst that drains more than 7 GiB 
 under 11 s outruns it, and so does a fall with no eligible workload, one of at least
 `floorMinTreeGiB` that frees enough to matter. The daemon also sleeps after each
 sample, and it scans processes after each sample, so a scan slow under load adds to
-the 11 s; peak sub-minute drain and scan latency under load are unmeasured. If a
+the 11 s; peak sub-minute drain is unmeasured, and scan latency under load is named
+by the `slow_reading` lines (see the memory floor below). If a
 fall is ever seen that is faster than 39 GiB in one minute, or the reaction time
 grows, raise the floor again in `memory-budget.nix`.
 
@@ -179,6 +181,17 @@ kernel held oMLX at or above the declared priority.
 `~/.omlx/memory/memory-watch.json` holds today's
 values so far.
 
+Each sample also appends one line to `~/.omlx/memory/samples/<day>.jsonl`: the
+used, available, wired, anonymous and compressed bytes, and, from a census no
+older than 150 s, the system and process footprints, the unowned bytes and the
+top owners. The files of the last 14 days are kept. The day's line in
+`memory-peaks.jsonl` gains a `peak_<figure>_gib` and a `peak_<figure>_at` for
+`sys_footprint`, `process_footprint`, `unowned`, `wired`, `anonymous` and
+`compressions` (for example `peak_unowned_gib` and `peak_unowned_at`), the
+`peak_owners` of the day, `census_samples` (how many samples had a census) and
+`records_since`, the day the records began, so an earlier line without them is
+not a day with no peak.
+
 ### When you add a workload
 
 1. Give it an allowance in `memory-budget.nix`. A VM gets a fixed memory flag
@@ -200,8 +213,13 @@ values so far.
 when memory stays under `floorGiB`. It only ends a workload with a declared
 owner: the agent user (`--agent-user`), whose processes count when their working
 directory is under a worktree (`~/Projects/*/.worktrees/*`) or a verification
-run's temporary directory, and the CI runner accounts, whose `Runner.Worker`
-starts a job's workload. A process of any other user is never ended.
+run's temporary directory, or when it runs below a declared session program
+(`claude`, `.claude-unwrapped`; `--agent-session`): the processes below the
+session's child (the shell a tool call starts) are grouped as `agent:session:<pid>`
+whatever their working directory, and a session's own processes are never
+members of that session grouping (one inside a declared root still joins that
+rooted workload). The CI runner accounts count too: a `Runner.Worker` starts a job's
+workload. A process of any other user is never ended.
 
 Protected, whatever its owner: pids 0 and 1, the oMLX server and everything it
 started, and each service process the host runs for the system.
@@ -223,11 +241,20 @@ it may end would bring memory over the floor, it ends nothing and logs one
 candidate, 0.0 with none), keeps it in its record, and the sampler sends one `floor_unmet`
 alert. It logs again only when memory has been over the floor and a new episode starts.
 
+A reading slower than `fastSampleSeconds` (available memory, the service list,
+oMLX's pid or the process table) logs one
+`slow_reading reading=<available|services|omlx_pid|table> seconds=<n>` line and is
+kept in the record (`slow_readings`, the count, and `slow_reading_recent`, the last
+entries); it changes no decision.
+
 Each kill is one line:
 
 ```
-<time> memory_kill reason=<floor|run_bound> owner=<agent:dir|ci:user:pid> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill>
+<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill>
 ```
+
+The workload key is percent-encoded (`/` and `:` kept), so a directory name with a
+space or a newline stays on one line.
 
 It lands at once in the root daemon's `/var/log/memory-floor.log`, and within a
 minute in `~/.omlx/logs/memory-watch.log`, where the owner's sampler writes it:
@@ -275,6 +302,32 @@ sampler puts the record's value in `omlx_jetsam_priority`, so the day line shows
 whether the kernel kept it, and queues `jetsam_priority_unset` when the call
 failed or the resets are above zero.
 
+### Unowned memory
+
+The `memory-census` daemon runs as root every minute and runs `footprint -a --sysFootprint
+--noCategories` (only root can read every process's footprint). It replaces
+`/var/db/memory-watch/census.json` (directory `0755`, file `0644`) and logs to
+`/var/log/memory-census.log`.
+
+Unowned memory is the `sys_footprint` of that report minus footprint's own `total footprint`, and may
+be negative. The watcher never adds up the processes' footprints itself, because that double-counts
+shared memory such as Postgres shared buffers. Each record carries `census_seconds`, the time
+`footprint -a` took. A report with a non-empty `errors` list is an incomplete census: it records an
+`error` and no figure, and so does a timeout, a failed run or output that is not parseable.
+
+Each sample line also ends with `events`, what changed since the previous sample. `ram_disk_attached` and
+`ram_disk_detached` come from `hdiutil info -plist` (the `ram://` images, named by their whole disk and
+size, so a disk replaced at the same device by one of another size is a detach and an attach).
+`vm_started` and `vm_stopped` come from the pid in Colima's own `~/.colima/_lima/colima/vz.pid`, counted while
+that pid is a live process: other Virtualization processes are not Colima's. `ci_job_started` and
+`ci_job_ended` come from the `Runner.Worker` pids of `ps -axwwo pid=,args=`, and `floor_kill` from the new
+entries of the floor record. `verify_started` and `verify_ended` come from the live `verify-slot run`
+local processes of that listing (not a remote run through `ssh`), and `verify_run` (when the slot was
+held, from `held_from` to `held_until`) from
+the lines the verify-slot history gains. The first sample of a source records a baseline and no event, and a
+source that could not be read changes nothing. A CI job or a RAM disk that starts and ends between two samples
+is not recorded, because those are read as a snapshot each minute.
+
 ### Alerts
 
 Alerts go to the owner's Telegram bot. The owner sets it up on the console page,
@@ -287,7 +340,7 @@ the error is logged in `~/.omlx/logs/memory-watch.log`, and the watcher exits 3
 on every sample until the alert is sent. With `enabled` false, alerts are
 recorded in the alerts log only.
 
-There are eight kinds:
+There are nine kinds:
 
 - `jetsam`: the kernel's memory killer ended oMLX.
 - `low_memory`: available memory fell under `floorGiB` while a model was loaded
@@ -302,6 +355,7 @@ There are eight kinds:
   workload it may end that would bring it over (once per episode).
 - `jetsam_priority_unset`: `memory-floor` could not set oMLX's kernel jetsam
   priority, or the value did not hold after a set (once per episode).
+- `unowned_memory`: unowned memory passed `unownedAlertGiB` (once per episode).
 
 ### What makes fseventsd grow
 
