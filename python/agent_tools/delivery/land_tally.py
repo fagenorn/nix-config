@@ -6,7 +6,8 @@ a count that spans attempts), so each is read here from the ledger, as `deliver-
 
 The delivery's runs: the root run is `<runs root>/<the text after the last "/" of the holder>`; its runs are
 the root, then every run its `call` events name, each followed by its own descendants, in `call` event order.
-The attempt runs are those whose procedure is `ATTEMPT`; the current attempt is the last.
+The attempt runs are those whose procedure is `ATTEMPT`; the counting runs are those whose procedure is in
+`COUNTING` (a look run or a land attempt); the current run is the last counting run.
 
 Rules, each with the program line it ports:
 
@@ -15,6 +16,9 @@ Rules, each with the program line it ports:
   wait while the lock is held (never reset) and as a read before it otherwise (reset by any other outcome of a
   `CHECK_STEPS` step before the lock). Spent when the counter the last such pending incremented is
   `PENDING_WAITS` or more; none at all is not spent.
+- `look_pending_spent(trans)`: a look run counts its `(STALLED, "clean")` transitions, which are the pending reads
+  that found the branch up to date, and never resets: a red read, a fix or a sync between them resets nothing, and a
+  `behind` or `conflicted` stall is not counted. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
   `CHECK_STEPS` outcome after it but the last is pending and the last is red.
@@ -26,7 +30,8 @@ Rules, each with the program line it ports:
 - `locked_shas(run_dir)`: the `lock.lock_sha` of every result graded in `HOLDS`: the shas this landing held.
 - `held_shas(holder)`: the union of `locked_shas` over every attempt run of the delivery: a continue after a stop
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
-- Per-delivery counts (`entered` over `attempts`): one red-check fix and one sync-review fix a delivery.
+- Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
+  was entered in a look run or a land attempt.
 """
 
 from __future__ import annotations
@@ -38,7 +43,10 @@ from pathlib import Path
 from agent_tools.delivery import engine_ledger
 
 ATTEMPT = "land-attempt"
-CHECK_STEPS = ("gate", "retake", "policy")
+LOOK = "look"
+COUNTING = (ATTEMPT, LOOK)
+STALLED = "stalled"
+CHECK_STEPS = ("gate", "retake", "policy", "required")
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
@@ -99,11 +107,16 @@ def attempts(holder: str, root: Path | None = None) -> list[Path]:
     return [run for run in delivery_runs(holder, root) if _procedure(run) == ATTEMPT]
 
 
+def counting(holder: str, root: Path | None = None) -> list[Path]:
+    """The delivery's `COUNTING` runs (look runs and land attempts), in `delivery_runs` order."""
+    return [run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING]
+
+
 def current(holder: str, root: Path | None = None) -> Path:
-    """The last attempt run of the delivery."""
-    found = attempts(holder, root)
+    """The last look or attempt run of the delivery, whichever it entered last."""
+    found = counting(holder, root)
     if not found:
-        raise TallyError("no_attempt", "the delivery has no land attempt run")
+        raise TallyError("no_attempt", f"the delivery has no {LOOK} run and no {ATTEMPT} run")
     return found[-1]
 
 
@@ -145,6 +158,11 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
         elif outcome in FREES:
             holding = False
     return spent
+
+
+def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
+    """Whether a look run stalled clean on a pending read `PENDING_WAITS` times; no outcome resets the count."""
+    return sum(1 for step_outcome in trans if step_outcome == (STALLED, "clean")) >= PENDING_WAITS
 
 
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:

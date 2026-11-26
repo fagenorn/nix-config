@@ -493,7 +493,8 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(len(procedure("land-attempt")["steps"]), size_caps.PROCEDURE_STEPS)
 
     def test_every_counted_step_is_a_step_of_the_attempt(self):
-        self.assertLessEqual(set(land_tally.COUNTED_STEPS) - {land_tally.ATTEMPT}, set(steps_of("land-attempt")))
+        look_only = {land_tally.ATTEMPT, "required"}
+        self.assertLessEqual(set(land_tally.COUNTED_STEPS) - look_only, set(steps_of("land-attempt")))
 
     def test_a_red_check_fix_is_entered_only_through_the_release(self):
         steps = steps_of("land-attempt")

@@ -496,6 +496,46 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
         self.enter(attempt, "merge-fix")
         self.assertEqual(land.call("sync-fixes", "--holder", holder), (0, {"verdict": "spent"}))
 
+    def called(self, parent: Path, procedure: str, visit: int) -> Path:
+        child = self.run_of(procedure, parent=parent)
+        self.call(parent, child, visit)
+        return child
+
+    def test_pending_in_a_look_run_counts_clean_stalls_without_reset(self):
+        land = LandingWorld(self)
+        self.use_home(Path(land.env["HOME"]))
+        reads = [("gate", "pending"), ("stalled", "clean"), ("gate", "pending"), ("stalled", "clean"),
+                 ("gate", "red"), ("red", "fix"), ("gate", "pending"), ("stalled", "clean")]
+        for procedure, want in (("look", "spent"), ("land-attempt", "wait")):
+            with self.subTest(procedure):
+                root = self.run_of("deliver")
+                run = self.called(root, procedure, 1)
+                for visit, (step, outcome) in enumerate(reads, 1):
+                    self.visit(run, step, visit, outcome, {"verdict": outcome})
+                self.assertEqual(land.call("pending", "--holder", f"host-a/{root.name}"),
+                                 (0, {"verdict": want}))
+
+    def test_red_answers_checks_after_a_red_check_fix_in_the_look_run(self):
+        land = LandingWorld(self)
+        self.use_home(Path(land.env["HOME"]))
+        worktree = land.worktree()
+        root = self.run_of("deliver")
+        self.enter(self.called(root, "look", 1), "ci-fix")
+        attempt = self.called(root, "land-attempt", 2)
+        self.visit(attempt, "gate", 1, "red", {"verdict": "red", "failing": ["Fixture Checks"]})
+        status, answer = land.call("red", "--holder", f"host-a/{root.name}", "--worktree-path", str(worktree),
+                                   "--integration-branch", "main")
+        self.assertEqual((status, answer["verdict"]), (0, "checks"), answer)
+
+    def test_sync_fixes_is_spent_by_a_merge_fix_in_the_look_run(self):
+        land = LandingWorld(self)
+        self.use_home(Path(land.env["HOME"]))
+        root = self.run_of("deliver")
+        self.enter(self.called(root, "look", 1), "merge-fix")
+        self.called(root, "land-attempt", 2)
+        self.assertEqual(land.call("sync-fixes", "--holder", f"host-a/{root.name}"),
+                         (0, {"verdict": "spent"}))
+
     def test_a_holder_without_a_run_is_an_error(self):
         land, _, _ = self.world()
         status, answer = land.call("pending", "--holder", "host-a/9-20261124T090000Z-zzzz")

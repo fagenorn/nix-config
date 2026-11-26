@@ -46,15 +46,16 @@ entry and every entry naming it green; with none declared every entry counts and
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
 
-`pending --holder <h>` reads the delivery's ledger (`land_tally`): `wait` or `spent` (the last check read
-that was pending used up `PENDING_WAITS`: reads before the lock reset on any other answer, reads under it never).
+`pending --holder <h>` reads the current look or attempt run of the delivery's ledger (`land_tally`): `wait` or
+`spent` (in an attempt, the last check read that was pending used up `PENDING_WAITS`: reads before the lock reset on
+any other answer, reads under it never; in a look run, its clean stalls used up `PENDING_WAITS`, with no reset).
 `red --holder <h> --worktree-path <w> --integration-branch <i>` answers what a red check read does next: `stale`
 (the first poll after a rerun of the failed jobs), else `sync` (the worktree is behind `origin/<i>`, after a fetch,
-and the lock is held) or `presync` (behind, no lock), else `checks` (a red-check fix was already entered in some
-attempt of the delivery) or `fix`; `failing` carries the names of the latest check read and `behind` is true when
+and the lock is held) or `presync` (behind, no lock), else `checks` (a red-check fix was already entered in any look or
+attempt run of the delivery) or `fix`; `failing` carries the names of the latest check read and `behind` is true when
 the worktree is behind. `lock-budget --holder <h>` answers `again` or `spent` by the lock wait budget of the
 current attempt, with `waits` the contended answers counted. `sync-fixes --holder <h>` answers `spent` when a sync
-review fix was already entered in any attempt of the delivery, else `fix`. Each of the four is `error` (`no_run`,
+review fix was already entered in any look or attempt run of the delivery, else `fix`. Each of the four is `error` (`no_run`,
 `no_attempt`, `ledger_unreadable`) when the ledger cannot be counted.
 
 `free --repo <owner/name> --integration-branch <i> --holder <h>` frees the land lock of `<i>` when it is at a sha
@@ -379,7 +380,9 @@ def _is_behind(worktree: str, integration_branch: str) -> bool:
 
 def pending(args: argparse.Namespace) -> dict:
     attempt = _tally(land_tally.current, args.holder)
-    spent = land_tally.pending_spent(_tally(land_tally.transitions, attempt))
+    trans = _tally(land_tally.transitions, attempt)
+    look = _tally(land_tally._procedure, attempt) == land_tally.LOOK
+    spent = land_tally.look_pending_spent(trans) if look else land_tally.pending_spent(trans)
     return {"verdict": "spent" if spent else "wait"}
 
 
@@ -394,7 +397,7 @@ def red(args: argparse.Namespace) -> dict:
         verdict = "stale"
     elif behind:
         verdict = "sync" if land_tally.held(trans) else "presync"
-    elif _tally(land_tally.entered, _tally(land_tally.attempts, args.holder), land_tally.CI_FIX) >= 1:
+    elif _tally(land_tally.entered, _tally(land_tally.counting, args.holder), land_tally.CI_FIX) >= 1:
         verdict = "checks"
     else:
         verdict = "fix"
@@ -408,7 +411,7 @@ def lock_budget(args: argparse.Namespace) -> dict:
 
 
 def sync_fixes(args: argparse.Namespace) -> dict:
-    spent = _tally(land_tally.entered, _tally(land_tally.attempts, args.holder), land_tally.SYNC_FIX) >= 1
+    spent = _tally(land_tally.entered, _tally(land_tally.counting, args.holder), land_tally.SYNC_FIX) >= 1
     return {"verdict": "spent" if spent else "fix"}
 
 

@@ -73,6 +73,19 @@ class PendingTest(unittest.TestCase):
         self.assertIs(land_tally.pending_spent(trans), False)
 
 
+class LookPendingTest(unittest.TestCase):
+    def test_a_look_runs_pending_count_survives_a_red_read(self):
+        trans = [("gate", "pending"), ("stalled", "clean"), ("gate", "pending"), ("stalled", "clean"),
+                 ("gate", "red"), ("red", "fix"), ("gate", "pending"), ("stalled", "clean")]
+        self.assertIs(land_tally.look_pending_spent(trans), True)
+        self.assertIs(land_tally.pending_spent(trans), False)
+
+    def test_a_behind_stall_is_not_a_counted_pending_wait(self):
+        trans = [("gate", "pending"), ("stalled", "behind"), ("gate", "pending"), ("stalled", "clean"),
+                 ("gate", "pending"), ("stalled", "clean")]
+        self.assertIs(land_tally.look_pending_spent(trans), False)
+
+
 class StaleTest(unittest.TestCase):
     def test_only_the_first_red_after_a_rerun_is_stale_eligible(self):
         rerun = [("ci-fixed", "unchanged"), ("gate", "pending"), ("gate", "red")]
@@ -90,7 +103,7 @@ class LedgerMaker:
         self.home = home
         self.procedures = home / "procedures"
         self.procedures.mkdir(exist_ok=True)
-        for name in ("deliver", "land", "land-attempt"):
+        for name in ("deliver", "land", "land-attempt", "look", "verify"):
             (self.procedures / f"{name}.json").write_text("{}", encoding="utf-8")
         self.token = iter("abcdefghijklmnopqrstuvwxyz")
 
@@ -155,6 +168,45 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         with self.assertRaises(land_tally.TallyError) as none:
             land_tally.current("host-a/" + root.name)
         self.assertEqual(none.exception.code, "no_attempt")
+
+    def called(self, parent: Path, procedure: str, visit: int) -> Path:
+        child = self.run_of(procedure, parent=parent)
+        self.call(parent, child, visit)
+        return child
+
+    def test_the_current_run_is_the_last_look_or_attempt_run(self):
+        root = self.run_of("deliver")
+        holder = "host-a/" + root.name
+        self.called(root, "land-attempt", 1)
+        self.called(root, "verify", 2)
+        look = self.called(root, "look", 3)
+        self.assertEqual(land_tally.current(holder), look)
+        only_verify = self.run_of("deliver")
+        self.called(only_verify, "verify", 1)
+        with self.assertRaises(land_tally.TallyError) as none:
+            land_tally.current("host-a/" + only_verify.name)
+        self.assertEqual(none.exception.code, "no_attempt")
+
+    def test_a_ci_fix_entered_in_a_look_run_spends_the_deliverys_one_red_check_fix(self):
+        root = self.run_of("deliver")
+        look = self.called(root, "look", 1)
+        self.enter(look, land_tally.CI_FIX)
+        self.called(root, "land-attempt", 2)
+        holder = "host-a/" + root.name
+        self.assertEqual(land_tally.entered(land_tally.counting(holder), land_tally.CI_FIX), 1)
+
+    def test_a_verify_run_of_the_same_delivery_does_not_count(self):
+        root = self.run_of("deliver")
+        self.enter(self.called(root, "verify", 1), land_tally.CI_FIX)
+        self.enter(self.called(root, "look", 2), land_tally.CI_FIX)
+        holder = "host-a/" + root.name
+        self.assertEqual(land_tally.entered(land_tally.counting(holder), land_tally.CI_FIX), 1)
+
+    def test_a_look_run_holds_no_land_lock_sha(self):
+        root = self.run_of("deliver")
+        look = self.called(root, "look", 1)
+        self.visit(look, "lock", 1, "held", {"verdict": "held", "lock": {"lock_sha": "1" * 40}})
+        self.assertEqual(land_tally.held_shas("host-a/" + root.name), set())
 
     def test_ci_fixes_count_every_attempt_run_of_the_delivery_and_no_other(self):
         root, _, a1, _, a2 = self.delivery()
