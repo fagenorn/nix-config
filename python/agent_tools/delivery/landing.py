@@ -636,7 +636,7 @@ def checks(args: argparse.Namespace) -> dict:
 
 
 def required(args: argparse.Namespace) -> dict:
-    """`_required_reading` repeated every `CHECK_POLL_SECONDS` while it is pending, for at most `CHECK_BOUND_SECONDS`."""
+    """`_required_reading`, repeated every `CHECK_POLL_SECONDS` while pending, for at most `CHECK_BOUND_SECONDS`."""
     started = monotonic()
     while True:
         reading = _required_reading(args)

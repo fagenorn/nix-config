@@ -354,9 +354,9 @@ class RequiredTest(unittest.TestCase):
 
     def world(self, runs: list[dict], *, required: list[tuple[str, int | None]] = (), remote: str = SHA,
               state: str = "open") -> LandingWorld:
-        """A forge whose pull request (number 12) is `state`, headed at `remote`, into `main`, with the check runs `runs`
-        at SHA; the rulesets of `main` require `required` (context, integration_id) and its classic protection
-        answers an empty required list."""
+        """A forge whose pull request (number 12) is `state`, headed at `remote`, into `main`, with the check
+        runs `runs` at SHA; the rulesets of `main` require `required` (context, integration_id) and its classic
+        protection answers an empty required list."""
         land = LandingWorld(self)
         respond = land.forge.respond_json
         respond("gh", ["api", self.PULL], {"state": state, "head": {"sha": remote}, "base": {"ref": "main"}})

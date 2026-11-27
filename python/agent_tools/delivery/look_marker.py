@@ -365,7 +365,7 @@ def approval_fields(issue: int, pr: int, head: str, answer: str, message: str,
 
 def approval_body(issue: int, pr: int, head: str, answer: str, message: str,
                   words: str | None = None, pictures: str | None = None) -> str:
-    """The comment body of a look approval; `words` is the owner's words: required with `fix`, optional with `changes`."""
+    """The comment body of a look approval; `words` is the owner's: required with `fix`, optional with `changes`."""
     fields = approval_fields(issue, pr, head, answer, message, pictures)
     if words is not None and answer == "approved":
         raise ValueError("words go with the answers fix and changes")

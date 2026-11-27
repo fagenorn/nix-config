@@ -42,7 +42,7 @@ def keeping_the_run(tmp: Path) -> Path:
 
 
 def marked_on_the_direct_lane(tmp: Path) -> Path:
-    """A copy of the shipped procedures whose run is kept across a continue and sends a marked issue down the direct lane."""
+    """A copy of the shipped procedures, run kept across a continue, that sends a marked issue down the direct lane."""
     copy = tmp / "marked-procedures"
     shutil.copytree(PROCEDURES, copy)
     path = copy / "deliver.json"
