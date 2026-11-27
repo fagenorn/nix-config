@@ -10,7 +10,7 @@ newline, UTF-8, with exactly these keys:
      "started_micros":1763925860123456,"tree":"<40 hex>","tree_peak_at":"2026-11-23T19:24:30Z",
      "tree_peak_bytes":3221225472,"waited_seconds":12.0}
 
-`head` and `tree` (issue 1815) are the working directory's HEAD commit and the tree of its index with
+`head` and `tree` are the working directory's HEAD commit and the tree of its index with
 tracked working-tree edits applied (`agent_tools.verification.verified_tree.current_tree`), read when the
 run took its slot (when it never did, as the line is written), both null outside a git repository or
 when either cannot be read. A line is readable with them absent as in older lines, both null or both

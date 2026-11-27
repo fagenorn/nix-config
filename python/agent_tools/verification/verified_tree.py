@@ -181,7 +181,7 @@ verifies instead of erroring; a run at H0 itself with nothing changed also skips
 A skip also records the current tree as verified, as a passing run does, with the plan's `run` ids.
 
 Whatever the bindings, a `run` also skips a single command that already passed at the tree it is
-about to run (issue 1815). A run that left the tree clean and HEAD unmoved appends each command
+about to run. A run that left the tree clean and HEAD unmoved appends each command
 that ran and passed to `<git rev-parse --absolute-git-dir>/verified-tree-passes.json`, exactly
 {"passes": [{"changed": "<hex>", "command": {"argv": [...], "cwd": "<relative to the root>"},
 "contract": "<hex>", "head": "<full sha>", "id": "<id>", "tree": "<tree id>"}, ...], "schema":

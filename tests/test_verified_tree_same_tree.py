@@ -1,4 +1,4 @@
-"""verified-tree run: a command that passed at a tree is not run again at that tree (issue 1815).
+"""verified-tree run: a command that passed at a tree is not run again at that tree.
 
 Each test drives `python -m agent_tools.verification.verified_tree run` in a throwaway git
 repository, in a project with no `verification_before_pull_request` binding, through the

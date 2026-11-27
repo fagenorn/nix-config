@@ -1,4 +1,4 @@
-"""The verify-slot history records the head and tree a run ran at, and the report counts same-tree repeats (issue 1815).
+"""The verify-slot history records the head and tree a run ran at, and the report counts same-tree repeats.
 
 Runs `agent_tools.delivery.verify_slot` as a child against a scratch slot directory, in a throwaway git
 repository and outside one, and reads the history it wrote; the report is read from a written history.
