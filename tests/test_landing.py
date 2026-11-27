@@ -354,7 +354,7 @@ class RequiredTest(unittest.TestCase):
 
     def world(self, runs: list[dict], *, required: list[tuple[str, int | None]] = (), remote: str = SHA,
               state: str = "open") -> LandingWorld:
-        """A forge whose pull request 12 is `state`, headed at `remote`, into `main`, with the check runs `runs`
+        """A forge whose pull request (number 12) is `state`, headed at `remote`, into `main`, with the check runs `runs`
         at SHA; the rulesets of `main` require `required` (context, integration_id) and its classic protection
         answers an empty required list."""
         land = LandingWorld(self)
@@ -821,7 +821,7 @@ class LookedTest(LedgerMaker, unittest.TestCase):
                          "--repo", SLUG, "--holder", holder)
 
     def reads(self, head: str, verdict: str = "needed") -> tuple[list, list]:
-        """A look run that opened pull request 12 at `head` and read the look, then the current empty run."""
+        """A look run that opened the pull request numbered 12 at `head` and read the look, then the current run."""
         return ([("opened", "open", {"verdict": "open", "pr": 12, "head": head}),
                  ("answer", verdict, {"verdict": verdict, "pr": 12, "head": head})], [])
 
