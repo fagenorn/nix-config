@@ -47,7 +47,7 @@ RETRY = ("claim", "land-contended", "sync-contention", "checks-pending")
 def need_of(stop: str) -> str:
     return "retry" if stop in RETRY else "owner-look" if stop == "awaiting-look" else "owner-decision"
 PROMPTS = ("land-sync", "land-resolve", "land-sync-review", "land-sync-fix", "land-sync-rereview",
-           "land-ci-fix", "land-ci-review", "land-stale")
+           "land-ci-fix", "land-ci-review", "land-stale", "look-fix", "look-review")
 FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
 RERAN = {"reply": {"status": "done", "notes": "runner lost", "tests": [], "declines": []}, "same_head": {}}
 PRESYNCED = {"reply": {"status": "done", "notes": "n", "tests": ["checks/check_greet.py"]}, "merge": {}}
@@ -576,7 +576,7 @@ class ShapeTest(unittest.TestCase):
                     else:
                         self.assertEqual(step["holds"], "live")
 
-    def test_no_land_prompt_names_a_lifecycle_or_lock_command(self):
+    def test_no_land_or_look_prompt_names_a_lifecycle_or_lock_command(self):
         for name in PROMPTS:
             text = (PROCEDURES / f"{name}.md").read_text("utf-8")
             for word in ("git push", "gh pr create", "gh pr merge", "forge-claim"):

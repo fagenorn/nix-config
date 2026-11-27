@@ -46,7 +46,6 @@ FIXING = {"owner-fix": FIXED, "owner-review": PASSING}
 LOOK_STOPS = ("setup", "claim-lost", "verify", "verify-unrelated", "verify-fix", "verify-fix-review", "head-moved",
               "checks", "sync", "look", "look-approve", "look-fix", "look-fix-review", "awaiting-look", "claim",
               "checks-pending")
-PROMPTS = ("look-fix", "look-review")
 
 
 def procedure(name: str) -> dict:
@@ -562,10 +561,3 @@ class LookShapeTest(unittest.TestCase):
             with self.subTest(stop=name):
                 self.assertEqual(looking["on"][name], name)
                 self.assertIn(name, deliver_stops)
-
-    def test_no_look_prompt_names_a_lifecycle_or_lock_command(self):
-        for name in PROMPTS:
-            text = (PROCEDURES / f"{name}.md").read_text("utf-8")
-            for word in ("git push", "gh pr create", "gh pr merge", "forge-claim"):
-                with self.subTest(prompt=name, word=word):
-                    self.assertNotIn(word, text)
