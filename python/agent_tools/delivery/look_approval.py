@@ -37,7 +37,8 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    When the issue is marked and no trusted live look marker names the head, but
    `look_marker.carry_candidate` names an earlier approval, `status` reads `repos/<repo>/pulls/<pr>`
    once and asks `look_marker.settle` for the pinned base B, reading through `gh api` with a 404 as
-   an absent read. For a pull request merged at `head` (`look_marker.merged_head`), B is the merge
+   an absent read. `read_status(repo, issue, pr, head, merge_commit=None)` is the same reading, returned as
+   the object `status` prints (`landing held` reads it in a marked delivery). For a pull request merged at `head` (`look_marker.merged_head`), B is the merge
    commit's first parent, read as `tick` reads it (`look_marker.merged_under_look`:
    `repos/<repo>/commits/<merge_commit_sha>`), never the base branch after the merge. Any other pull
    request keeps the base branch tip: its `base.ref` and `repos/<repo>/branches/<ref>`
@@ -335,6 +336,13 @@ def _base_tip(args: argparse.Namespace, pull: Any) -> str:
 
 
 def status(args: argparse.Namespace) -> int:
+    emit(read_status(args.repo, args.issue, args.pr, args.head, args.merge_commit))
+    return 0
+
+
+def read_status(repo: str, issue: int, pr: int, head: str, merge_commit: str | None = None) -> dict[str, Any]:
+    """The object `status` prints, computed and not printed; a forge failure is a `forge_api.ForgeError`."""
+    args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, merge_commit=merge_commit)
     body = _issue_body(args)
     comments = forge_markers.list_comments(args.repo, args.issue)
     look = lm.read_look(body)
@@ -356,10 +364,9 @@ def status(args: argparse.Namespace) -> int:
             raise forge_api.ForgeError("payload_invalid", str(error)) from None
         if holds:
             verdict, answer, comment_id, kept_from = "approved", candidate.answer, candidate.comment_id, candidate.head
-    emit({"command": COMMAND, "action": "status", "repo": args.repo, "issue": args.issue, "pr": args.pr,
-          "head": args.head, "verdict": verdict, "covers": list(look.covers), "answer": answer,
-          "words": words, "comment_id": comment_id, "kept_from": kept_from})
-    return 0
+    return {"command": COMMAND, "action": "status", "repo": args.repo, "issue": args.issue, "pr": args.pr,
+            "head": args.head, "verdict": verdict, "covers": list(look.covers), "answer": answer,
+            "words": words, "comment_id": comment_id, "kept_from": kept_from}
 
 
 def tick(args: argparse.Namespace) -> int:

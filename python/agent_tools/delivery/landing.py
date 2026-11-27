@@ -29,8 +29,8 @@ answers `closed` (`pr`) instead of `absent`, so no second pull request replaces 
 integer `pr` (an `error`, `absent` or `refused` one) is passed over for the latest one that has it.
 
 `looked --repo-root <path> --issue <n> --repo <owner/name> --holder <h>` is the look's re-entry read of the delivery's
-ledger. It needs a look read (`land_tally.LOOK_READS` verdict `approved` or `needed` with an integer `pr` and a 40-hex
-`head`) and a recorded published pull request (`land_tally.OPENED`), else it answers `first` (`worktree_path`,
+ledger. It needs a look read (`land_tally.LOOK_READS` verdict `approved` or `needed`, or `look` from an attempt's
+`held` recheck, with an integer `pr` and a 40-hex `head`) and a recorded published pull request (`land_tally.OPENED`), else it answers `first` (`worktree_path`,
 `branch`, `integration_branch`). Then it reads the published pull request: `closed` (`pr`, `state`) when it is not
 `OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming the first of: the remote
 head, the worktree head, uncommitted edits) when the remote head or the worktree's `HEAD` is not the published head
@@ -48,6 +48,11 @@ state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is no
 The lock's own answer is the `lock` member. `held` with the same flags reads the lock once and
 never waits: `held` (`already_held` or `moved`), `retaken` (`acquired`: the lock was lost and taken
 again, which is never `held`), `contended`, `no-pull` or `error`. A lock is freed only by `free` and `release`.
+`held` takes the optional `--holder <h>`, `--issue <n>` and `--pr <n>`: when the lock reading is `held`, `--holder`
+is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
+`--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
+and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdict or a forge failure answers
+`look-refused` (`look`, `detail`). An unmarked delivery reads no look.
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
@@ -82,7 +87,8 @@ a lock step of any attempt of the delivery held (`land_tally.held_shas`, so a co
 what an earlier one took): `released` (freed, free already, at another sha, or the delivery has no attempt) or
 `unreleased` (any failure, `detail`); it never answers `error`. `release --repo-root <path> --issue <n> --repo
 <owner/name> --holder <h> --items <json>` frees it the same way after a call of the attempt and answers
-`items[0].end` when it is one of `RELEASE_ENDS` (else `land`), or `unreleased`; it never answers `error` either.
+`items[0].end` when it is one of `RELEASE_ENDS` (which includes `awaiting-look`, a head that needs a new look; else
+`land`), or `unreleased`; it never answers `error` either.
 
 `head --worktree-path <w>` prints `clean` or `dirty` (`git status --porcelain --untracked-files=no` prints anything, so an untracked file the fix left is not dirty) with `head`, the
 worktree's `HEAD`. `probe --worktree-path <w> --integration-branch <i>` fetches `origin`, then runs `git merge-tree
@@ -127,7 +133,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import issue_branch, land_tally
+from agent_tools.delivery import issue_branch, land_tally, look_approval
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
@@ -145,7 +151,7 @@ LOCK_HELD = ("already_held", "moved")
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
-                "merge", "unreleased-lock")
+                "merge", "unreleased-lock", "awaiting-look")
 # The poll's clock and sleep, module level so a test can move time (as forge_land_lock does).
 monotonic = time.monotonic
 sleep = time.sleep
@@ -328,7 +334,7 @@ def looked(args: argparse.Namespace) -> dict:
     read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
     published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
-    if (read is None or read.get("verdict") not in ("approved", "needed") or _int_pr(read) is None
+    if (read is None or read.get("verdict") not in ("approved", "needed", "look") or _int_pr(read) is None
             or _head_of(read) is None or _int_pr(published) is None or _head_of(published) is None):
         return {"verdict": "first", **where}
     pr, head = published["pr"], published["head"]
@@ -402,7 +408,20 @@ def lock(args: argparse.Namespace) -> dict:
 
 def held(args: argparse.Namespace) -> dict:
     status, answer = _land_lock("acquire", args, wait=False)
-    return _lock_reading(status, answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
+    reading = _lock_reading(status, answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
+    if reading["verdict"] != "held" or args.holder is None or not _tally(land_tally.looked, args.holder):
+        return reading
+    if args.issue is None or args.pr is None:
+        raise Failure("usage", "held in a marked delivery needs --issue and --pr")
+    try:
+        look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
+    except forge_api.ForgeError as error:
+        return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
+    if look["verdict"] == "approved":
+        return {**reading, "pr": args.pr, "head": args.head}
+    if look["verdict"] == "needed":
+        return {"verdict": "look", "pr": args.pr, "head": args.head, "lock": reading["lock"]}
+    return {"verdict": "look-refused", "look": look["verdict"], "detail": f"the look reads {look['verdict']}"}
 
 
 def _tally(read, *args):
@@ -731,6 +750,10 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--repo", required=True)
         sub.add_argument("--integration-branch", required=True)
         sub.add_argument("--head", required=True)
+        if name == "held":
+            sub.add_argument("--holder")
+            sub.add_argument("--issue", type=number)
+            sub.add_argument("--pr", type=number)
     for name in ("pending", "lock-budget", "sync-fixes"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)

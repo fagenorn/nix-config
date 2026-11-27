@@ -17,7 +17,8 @@
     "sync-fix": {"need": "owner-decision", "reenter": "renew"},
     "land-contended": {"need": "retry", "reenter": "renew"},
     "merge": {"need": "owner-decision", "reenter": "renew"},
-    "unreleased-lock": {"need": "owner-decision", "reenter": "renew"}
+    "unreleased-lock": {"need": "owner-decision", "reenter": "renew"},
+    "awaiting-look": {"need": "owner-look", "reenter": "renew"}
   },
   "steps": [
     {"id": "renew", "stage": "landing", "kind": "command", "command": "forge-claim", "subcommand": "renew", "holds": "live", "in": ["run.repo", "run.issue", "run.holder"], "on": {"renewed": "prepare", "not_held": "claim-lost", "error": "claim", "refused": "claim"}},
@@ -34,7 +35,7 @@
     {"id": "lock", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "lock", "holds": "live", "wait": "lock", "max_visits": 12, "in": ["run.repo", "prepare.integration_branch", "expect.head"], "on": {"held": "fresh", "contended": "lock-wait", "no-pull": "head", "error": "land", "refused": "land", "exhausted": "land", "out-of-bounds": "land"}},
     {"id": "fresh", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "probe", "holds": "live", "max_visits": 12, "in": ["prepare.worktree_path", "prepare.integration_branch"], "on": {"clean": "head", "behind": "lock-sync", "conflicted": "lock-sync", "error": "land", "refused": "land", "exhausted": "land"}},
     {"id": "head", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "pr-head", "holds": "live", "max_visits": 12, "in": ["run.repo", "opened.pr", "expect.head"], "on": {"pushed": "recheck", "head-moved": "head-moved", "error": "land", "refused": "land", "exhausted": "land"}},
-    {"id": "recheck", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "held", "holds": "live", "max_visits": 12, "in": ["run.repo", "prepare.integration_branch", "expect.head"], "on": {"held": "merge-pr", "retaken": "retake", "contended": "relock", "no-pull": "land", "error": "land", "refused": "land", "exhausted": "land"}},
+    {"id": "recheck", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "held", "holds": "live", "max_visits": 12, "in": ["run.repo", "prepare.integration_branch", "expect.head", "run.holder", "run.issue", "opened.pr"], "on": {"held": "merge-pr", "retaken": "retake", "contended": "relock", "no-pull": "land", "look": "awaiting-look", "look-refused": "land", "error": "land", "refused": "land", "exhausted": "land"}},
     {"id": "merge-pr", "stage": "landing", "kind": "command", "command": "pr-merge", "holds": "run", "max_visits": 6, "in": ["opened.pr", "run.repo", "expect.head"], "on": {"ok": "merged", "failed": "merged", "refused": "merge-state", "exhausted": "merge"}},
     {"id": "merged", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "merged", "holds": "live", "max_visits": 6, "in": ["run.repo", "opened.pr", "expect.head"], "on": {"merged": "done", "open": "merge-state", "error": "merge", "refused": "merge", "exhausted": "merge"}},
     {"id": "lock-wait", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "lock-budget", "holds": "live", "max_visits": 12, "in": ["run.holder"], "on": {"again": "lock", "spent": "land-contended", "error": "land", "refused": "land", "exhausted": "land-contended"}},

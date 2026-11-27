@@ -70,13 +70,14 @@
             "look-fix-review": "look-fix-review", "claim": "claim", "checks-pending": "checks-pending",
             "awaiting-look": "awaiting-look", "checks-fix": "checks-fix",
             "checks-fix-review": "checks-fix-review", "sync-review": "sync-review", "sync-fix": "sync-fix",
-            "sync-contention": "sync-contention"}},
+            "sync-contention": "sync-contention", "exhausted": "hold"}},
     {"id": "landing", "stage": "landing", "kind": "call", "procedure": "land", "holds": "live",
      "on": {"done": "closing", "land": "land", "claim-lost": "claim-lost", "claim": "claim",
             "head-moved": "head-moved", "checks": "checks", "checks-pending": "checks-pending",
             "checks-fix": "checks-fix", "checks-fix-review": "checks-fix-review", "sync": "sync",
             "sync-contention": "sync-contention", "sync-review": "sync-review", "sync-fix": "sync-fix",
-            "land-contended": "land-contended", "merge": "merge", "unreleased-lock": "unreleased-lock"}},
+            "land-contended": "land-contended", "merge": "merge", "unreleased-lock": "unreleased-lock",
+            "awaiting-look": "awaiting-look", "exhausted": "hold"}},
     {"id": "closing", "stage": "closing out", "kind": "call", "procedure": "close-out", "holds": "live",
      "on": {"done": "done", "close-out": "close-out", "hold": "hold", "code-unmet": "code-unmet"}}
   ]

@@ -40,8 +40,12 @@ PASS = {"verdict": "pass", "findings": []}
 FINDINGS = {"verdict": "findings", "findings": [FINDING]}
 STOPS = ["land", "claim-lost", "claim", "head-moved", "checks", "checks-fix", "checks-fix-review",
          "checks-pending", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-         "unreleased-lock"]
+         "unreleased-lock", "awaiting-look"]
 RETRY = ("claim", "land-contended", "sync-contention", "checks-pending")
+
+
+def need_of(stop: str) -> str:
+    return "retry" if stop in RETRY else "owner-look" if stop == "awaiting-look" else "owner-decision"
 PROMPTS = ("land-sync", "land-resolve", "land-sync-review", "land-sync-fix", "land-sync-rereview",
            "land-ci-fix", "land-ci-review", "land-stale")
 FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
@@ -519,7 +523,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(steps["release"]["in"], ["run.repo_root", "run.issue", "run.repo", "run.holder",
                                                   "attempt.items"])
         for name in STOPS:
-            need = "retry" if name in RETRY else "owner-decision"
+            need = need_of(name)
             self.assertEqual(wrapper["stops"][name], {"need": need, "reenter": "attempt"}, name)
             self.assertEqual(attempt["stops"][name], {"need": need, "reenter": "renew"}, name)
 
@@ -539,12 +543,14 @@ class ShapeTest(unittest.TestCase):
     def test_the_landing_step_maps_every_land_stop_to_the_deliver_stop_of_the_same_name(self):
         deliver = procedure("deliver")
         landing_step = next(step for step in deliver["steps"] if step["id"] == "landing")
-        self.assertEqual(landing_step["on"], {"done": "closing", **{name: name for name in STOPS}})
+        # `exhausted` is mapped because `landing` and `looking` are on a cycle through `awaiting-look`.
+        self.assertEqual(landing_step["on"], {"done": "closing", "exhausted": "hold", **{name: name for name in STOPS}})
         for name in STOPS:
             stop = deliver["stops"][name]
-            self.assertEqual(stop["reenter"], "landing" if name not in ("claim", "claim-lost") else "start", name)
-            self.assertEqual(stop["need"], "retry" if name in RETRY else "owner-decision", name)
-        for name in ("merge", "unreleased-lock"):
+            reenter = "start" if name in ("claim", "claim-lost") else "looking" if name == "awaiting-look" else "landing"
+            self.assertEqual(stop["reenter"], reenter, name)
+            self.assertEqual(stop["need"], need_of(name), name)
+        for name in ("merge", "unreleased-lock", "awaiting-look"):
             self.assertTrue(deliver["stops"][name]["pinned"], name)
         for gone in ("checks-not-green", "merge-not-landed"):
             self.assertNotIn(gone, landing_step["on"])

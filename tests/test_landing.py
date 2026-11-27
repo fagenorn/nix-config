@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
@@ -180,6 +181,59 @@ class LockTest(unittest.TestCase):
             status, answer = self.call("lock")
         self.assertEqual((status, answer["verdict"], answer["lock"]["verdict"]), (0, "held", "acquired"), answer)
         self.assertEqual(forge.refs()[LOCK_REF], SHA)
+
+
+class HeldLookTest(LedgerMaker, unittest.TestCase):
+    """`held` reads the look in a delivery that has a look run, and only then."""
+
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": tmp}))
+        self.use_home(Path(tmp))
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        register_lock(forge, SHA, {SHA: 12})
+        self.read = self.enterContext(mock.patch.object(landing.look_approval, "read_status"))
+
+    def holder(self, *, marked: bool) -> str:
+        root = self.run_of("deliver")
+        if marked:
+            self.call(root, self.run_of("look", parent=root), 1)
+        land = self.run_of("land", parent=root)
+        self.call(root, land, 2)
+        self.call(land, self.run_of("land-attempt", parent=land))
+        return f"host-a/{root.name}"
+
+    def held(self, holder: str) -> tuple[int, dict]:
+        return lock_main(self, "held", "--repo", SLUG, "--integration-branch", "main", "--head", SHA,
+                         "--holder", holder, "--issue", str(ISSUE), "--pr", "12")
+
+    def test_held_in_a_marked_delivery_answers_look_when_the_head_needs_a_new_look(self):
+        self.read.return_value = {"verdict": "needed", "pr": 12, "head": SHA}
+        status, answer = self.held(self.holder(marked=True))
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", 12, SHA), answer)
+        self.assertEqual(answer["lock"]["verdict"], "already_held")
+        self.read.assert_called_once_with(SLUG, ISSUE, 12, SHA)
+
+    def test_held_in_a_marked_delivery_merges_an_approved_head(self):
+        self.read.return_value = {"verdict": "approved", "pr": 12, "head": SHA}
+        status, answer = self.held(self.holder(marked=True))
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "held", 12, SHA), answer)
+
+    def test_held_in_a_marked_delivery_refuses_an_unmarked_or_unreadable_look(self):
+        for name, effect in (("unmarked", {"return_value": {"verdict": "unmarked"}}),
+                             ("error", {"return_value": {"verdict": "error"}}),
+                             ("forge", {"side_effect": forge_api.ForgeError("payload_invalid", "no body")})):
+            with self.subTest(name):
+                self.read.reset_mock(return_value=True, side_effect=True)
+                self.read.configure_mock(**effect)
+                status, answer = self.held(self.holder(marked=True))
+                self.assertEqual((status, answer["verdict"]), (0, "look-refused"), answer)
+
+    def test_held_in_an_unmarked_delivery_reads_no_look(self):
+        status, answer = self.held(self.holder(marked=False))
+        self.assertEqual((status, answer["verdict"]), (0, "held"), answer)
+        self.read.assert_not_called()
 
 
 class NoDeclaredChecks(FixtureProject):
@@ -659,6 +713,14 @@ class ReleaseTest(LedgerMaker, unittest.TestCase):
         status, answer = land.call("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
                                    "--repo", SLUG, "--holder", holder, "--items", items)
         self.assertEqual((status, answer["verdict"]), (0, "checks"), answer)
+        self.assertNotIn(LOCK_REF, land.forge.refs())
+
+    def test_release_passes_awaiting_look_on(self):
+        land, holder, attempt = self.world(SHA)
+        items = json.dumps([{"end": "awaiting-look", "item": None, "run": attempt.name}])
+        status, answer = land.call("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                                   "--repo", SLUG, "--holder", holder, "--items", items)
+        self.assertEqual((status, answer["verdict"]), (0, "awaiting-look"), answer)
         self.assertNotIn(LOCK_REF, land.forge.refs())
 
     def test_release_frees_a_lock_an_earlier_attempt_of_the_delivery_held(self):

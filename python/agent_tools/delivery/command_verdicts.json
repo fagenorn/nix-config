@@ -127,7 +127,7 @@
       "lock": ["held", "contended", "no-pull", "error"],
       "checks": ["green", "red", "pending", "moved", "error"],
       "required": ["green", "red", "pending", "moved", "error"],
-      "held": ["held", "retaken", "contended", "no-pull", "error"],
+      "held": ["held", "retaken", "contended", "no-pull", "look", "look-refused", "error"],
       "pending": ["wait", "spent", "error"],
       "red": ["stale", "presync", "sync", "fix", "checks", "error"],
       "lock-budget": ["again", "spent", "error"],
@@ -142,7 +142,7 @@
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
         "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-        "unreleased-lock", "unreleased"
+        "unreleased-lock", "awaiting-look", "unreleased"
       ]
     }
   },

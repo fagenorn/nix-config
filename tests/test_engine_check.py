@@ -1219,6 +1219,8 @@ UNREACHABLE_EXHAUSTED = {
     "verify": tuple((name, "exhausted") for name in (
         "checks", "round", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again", "narrowing-again",
         "rerun")),
+    # `looking` and `landing` are on a cycle through the pinned `awaiting-look` stop; neither declares a bound.
+    "deliver": (("looking", "exhausted"), ("landing", "exhausted")),
 }
 
 
@@ -1247,7 +1249,7 @@ class ShippedProcedureTest(unittest.TestCase):
         for name in ("setup", "deliver", "direct", "verify"):
             with self.subTest(name=name):
                 coverage = shipped_coverage(name)
-                self.assertEqual(coverage.unwalked, UNREACHABLE_EXHAUSTED.get(name, ()) + D1_UNWALKED.get(name, ()))
+                self.assertEqual(coverage.unwalked, D1_UNWALKED.get(name, ()) + UNREACHABLE_EXHAUSTED.get(name, ()))
                 stops = load(PROCEDURES, name)["stops"]
                 for walk in coverage.walks:
                     self.assertTrue(walk.end == "done" or walk.end in stops, (walk.edge, walk.end))
@@ -1258,7 +1260,7 @@ class ShippedProcedureTest(unittest.TestCase):
             coverage = walk_edges(load(copy, "deliver"), SHIPPED_INPUTS, step_outcomes(copy, "deliver"),
                                   reply_schemas(copy, "deliver"), SHIPPED_MEMBERS)
             stops = load(copy, "deliver")["stops"]
-            self.assertEqual(coverage.unwalked, ())
+            self.assertEqual(coverage.unwalked, UNREACHABLE_EXHAUSTED["deliver"])
             for walk in coverage.walks:
                 self.assertTrue(walk.end == "done" or walk.end in stops, (walk.edge, walk.end))
 

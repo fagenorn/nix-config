@@ -54,7 +54,7 @@ CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
 RERUN_FROM = "ci-fixed"
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
-LOOK_READS = ("answer", "reread")
+LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
@@ -115,6 +115,11 @@ def attempts(holder: str, root: Path | None = None) -> list[Path]:
 def counting(holder: str, root: Path | None = None) -> list[Path]:
     """The delivery's `COUNTING` runs (look runs and land attempts), in `delivery_runs` order."""
     return [run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING]
+
+
+def looked(holder: str, root: Path | None = None) -> bool:
+    """Whether the delivery has a `LOOK` run, which makes it a marked delivery."""
+    return any(_procedure(run) == LOOK for run in delivery_runs(holder, root))
 
 
 def current(holder: str, root: Path | None = None) -> Path:

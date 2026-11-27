@@ -160,6 +160,13 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land_tally.attempts("host-a/" + root.name), [a1, a2])
         self.assertEqual(land_tally.current("host-a/" + root.name), a2)
 
+    def test_looked_is_whether_the_delivery_has_a_look_run(self):
+        root, _, _, _, _ = self.delivery()
+        self.assertIs(land_tally.looked("host-a/" + root.name), False)
+        marked = self.run_of("deliver")
+        self.call(marked, self.run_of("look", parent=marked))
+        self.assertIs(land_tally.looked("host-a/" + marked.name), True)
+
     def test_a_holder_with_no_run_or_no_attempt_is_a_tally_error(self):
         with self.assertRaises(land_tally.TallyError) as missing:
             land_tally.delivery_runs("host-a/9-20261124T090000Z-zzzz")

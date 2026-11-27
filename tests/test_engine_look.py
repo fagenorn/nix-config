@@ -424,7 +424,50 @@ class LookRecoveryTest(LookRun):
         self.assertEqual(self.entered(run, self.newest(run)).count("create"), 1)
 
 
+class LookLandTest(LookRun):
+    def test_a_base_move_after_the_approval_hands_the_new_head_back_to_awaiting_look_with_no_lock_held(self):
+        run = self.stubbed(body=LOOK_BODY, replies={"lock-sync": SYNCED})
+        procedures, pr, h1 = self.asked(run)
+        run.post_comment(look_marker.approval_body(run.issue, pr, h1, "approved", "m4"))
+        run.commit_to_main("fixture/elsewhere.txt", "x\n")
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        land = self.child(run, "land", last=True)
+        attempt = run.children(land)[-1]
+        walk = run.transitions(attempt)
+        for edge in (("fresh", "behind"), ("lock-sync", "done"), ("recheck", "look")):
+            self.assertIn(edge, walk)
+        self.assertIn(("release", "awaiting-look"), run.transitions(land))
+        h2 = run.origin_tip(run.branch)
+        self.assertNotEqual(h2, h1)
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")  # the fake forge's head of a pull is its branch's tip, h2
+        self.assertFalse(self.merged(run, h2))
+        self.assertEqual(run.lock_refs(), {})
+        launched = len(run.launches())
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(len(run.launches()), launched)
+        newest = self.newest(run)
+        self.assertEqual(run.transitions(newest), ASKED)
+        self.assertEqual(self.stored(newest, "reread")["head"], h2)
+
+
 class LookShapeTest(unittest.TestCase):
+    def test_land_hands_a_head_needing_a_look_to_awaiting_look(self):
+        attempt, land = procedure("land-attempt"), procedure("land")
+        recheck = steps_of("land-attempt")["recheck"]
+        self.assertEqual((recheck["on"]["look"], recheck["on"]["look-refused"]), ("awaiting-look", "land"))
+        self.assertEqual(recheck["in"], ["run.repo", "prepare.integration_branch", "expect.head", "run.holder",
+                                         "run.issue", "opened.pr"])
+        self.assertEqual(attempt["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "renew"})
+        self.assertEqual(len(attempt["steps"]), 40)
+        self.assertEqual(steps_of("land")["release"]["on"]["awaiting-look"], "awaiting-look")
+        self.assertEqual(steps_of("land")["attempt"]["on"]["awaiting-look"], "release")
+        self.assertEqual(land["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "attempt"})
+        self.assertEqual(steps_of("deliver")["landing"]["on"]["awaiting-look"], "awaiting-look")
+
     def test_the_look_stops_and_stages_are_the_programs(self):
         look = procedure("look")
         for step in look["steps"]:

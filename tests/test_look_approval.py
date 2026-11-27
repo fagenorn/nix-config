@@ -181,6 +181,12 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((out["verdict"], out["answer"], out["words"]), ("needed", "changes", "say hello in French"))
 
+    def test_read_status_is_the_status_output(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "changes", "m5", words="say hello in French"))])
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual(look_approval.read_status(SLUG, ISSUE, PR, HEAD), out)
+
     def test_status_prints_the_words_of_a_fix_answer(self):
         self.seed([comment(5, lm.approval_body(7, 12, HEAD, "fix", "m5", words="bold"))])
         code, out = run(*STATUS)
