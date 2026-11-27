@@ -8,9 +8,12 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
+from agent_tools.delivery import verify_slot
 from tests import test_verify_slot as base
 
 TIER = "fast"
@@ -47,6 +50,28 @@ class HistoryTreeTest(base.SlotHarness, unittest.TestCase):
         self.assertEqual((entry["head"], entry["tree"]), (None, None))
 
 
+class StalledFilterTest(base.SlotHarness, unittest.TestCase):
+    def test_a_stalled_clean_filter_does_not_hold_the_revision_read_past_its_bound(self):
+        repo = self.repository("alpha")
+        env = {**os.environ, **HERMETIC_GIT}
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
+
+        (repo / ".gitattributes").write_text("* filter=stall\n")
+        (repo / "a.txt").write_text("one\n")
+        git("add", "-A")
+        git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "base")
+        git("config", "filter.stall.clean", "sleep 5; cat")
+        (repo / "a.txt").write_text("one and more\n")
+        with mock.patch.object(verify_slot, "GIT_TIMEOUT_SECONDS", 1):
+            begun = time.monotonic()
+            revision = verify_slot.repository_revision(repo)
+            elapsed = time.monotonic() - begun
+        self.assertEqual(revision, (None, None))
+        self.assertLess(elapsed, 4)
+
+
 class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
     def write_history(self, *records, raw=()):
         self.slots.mkdir(exist_ok=True)
@@ -54,11 +79,11 @@ class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
         (self.slots / "history.jsonl").write_text("".join(line + "\n" for line in lines))
 
     def rec(self, hours_ago, code=0, repository="example/alpha", command="just test",
-            head=HEAD_A, tree=TREE_A, held=60):
-        started = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+            head=HEAD_A, tree=TREE_A, held=60, started=None, **extra):
+        started = started or datetime.now(timezone.utc) - timedelta(hours=hours_ago)
         return {"command": command, "exit": code, "head": head, "held_seconds": held,
                 "repository": repository, "started": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "tree": tree, "waited_seconds": 1}
+                "tree": tree, "waited_seconds": 1, **extra}
 
     def report(self):
         result = subprocess.run(
@@ -96,6 +121,39 @@ class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
     def test_runs_that_carry_no_tree_are_never_repeats(self):
         self.write_history(self.rec(2, head=None, tree=None), self.rec(1, head=None, tree=None))
         self.assertIn(" same_tree=0", self.report()[0][0])
+
+    def test_commands_that_share_their_first_words_but_differ_in_argv_are_not_repeats(self):
+        words = "python -m unittest"
+        self.write_history(
+            self.rec(3, command=words, command_digest="a" * 64),
+            self.rec(2, command=words, command_digest="b" * 64))
+        self.assertIn(" same_tree=0", self.report()[0][0])
+        self.write_history(
+            self.rec(3, command=words, command_digest="a" * 64),
+            self.rec(2, command=words, command_digest="a" * 64))
+        self.assertIn(" same_tree=1", self.report()[0][0])
+
+    def test_two_runs_within_one_wall_clock_second_are_a_repeat_when_the_first_had_ended(self):
+        first = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+        begun = first + timedelta(microseconds=100_000)
+        again = first + timedelta(microseconds=600_000)
+
+        def micros(moment):
+            return (moment - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
+
+        self.write_history(
+            self.rec(0, started=begun, held=0.1, waited_seconds=0, started_micros=micros(begun)),
+            self.rec(0, started=again, held=0.1, waited_seconds=0, started_micros=micros(again)))
+        # Both lines carry the same whole-second `started`; only the precise start tells them apart.
+        self.assertIn(" same_tree=1", self.report()[0][0])
+
+    def test_a_readable_row_with_an_enormous_hold_does_not_block_the_report(self):
+        self.write_history(self.rec(24 * 365, held=1e20), self.rec(2), self.rec(1))
+        lines, err = self.report()
+        self.assertEqual(len(lines), 1)
+        self.assertIn(" runs=2 ", lines[0])
+        self.assertIn(" same_tree=1", lines[0])
+        self.assertNotIn("Traceback", err)
 
     def test_a_line_with_only_one_of_head_and_tree_or_a_malformed_one_is_skipped(self):
         self.write_history(

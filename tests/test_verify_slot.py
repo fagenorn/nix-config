@@ -1148,9 +1148,12 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         entries = {entry["repository"]: entry for entry in self.history()}
         self.assertEqual(len(self.history()), 2)
         for entry in entries.values():
-            self.assertEqual(set(entry), {"command", "exit", "head", "held_seconds", "lane", "owner",
-                                          "place", "repository", "started", "tree", "tree_peak_at",
+            self.assertEqual(set(entry), {"command", "command_digest", "exit", "head", "held_seconds",
+                                          "lane", "owner", "place", "repository", "started",
+                                          "started_micros", "tree", "tree_peak_at",
                                           "tree_peak_bytes", "waited_seconds"})
+            self.assertRegex(entry["command_digest"], r"^[0-9a-f]{64}$")
+            self.assertIsInstance(entry["started_micros"], int)
             self.assertEqual(entry["lane"], "long")
             self.assertIsNone(entry["owner"])
         command = " ".join(" ".join([sys.executable, "-c", CHILD]).split()[:3])

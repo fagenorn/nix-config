@@ -98,7 +98,10 @@ that held no slot records `held_seconds: null`. The line's `place` is the place 
 queue at, the place it took back for a resumed request, or null when it never joined. Its `lane` is
 `long` or `short`, the lane the run queued in. Its `owner` is
 `CLAUDE_CODE_SESSION_ID` when set and non-empty, else null. Its `head` and `tree` are the commit and
-tree of the working directory's repository when the command started (issue 1815; null outside one).
+tree of the working directory's repository when the command started (issue 1815; null outside one),
+each read with every git call bounded by `GIT_TIMEOUT_SECONDS` while the slot is held, so a stalled
+git filter leaves both null instead of holding the slot. Its `command_digest` is the SHA-256 of the
+whole argv and `started_micros` the start in whole microseconds since the epoch.
 Its `tree_peak_bytes` and `tree_peak_at`
 are the largest footprint of the command's whole process tree and the time it was read, measured
 while the command ran by `agent_tools.delivery.verify_tree` (both null when nothing was read, as
@@ -304,7 +307,8 @@ def repository_revision(cwd: Path) -> tuple[str | None, str | None]:
             capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
         if head.returncode != 0 or root.returncode != 0:
             return None, None
-        return head.stdout.strip(), verified_tree.current_tree(Path(root.stdout.strip()))
+        return head.stdout.strip(), verified_tree.current_tree(
+            Path(root.stdout.strip()), timeout=GIT_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired, verified_tree.VerifiedTreeError):
         return None, None
 

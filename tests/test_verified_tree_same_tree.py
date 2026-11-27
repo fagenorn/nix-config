@@ -5,9 +5,12 @@ repository, in a project with no `verification_before_pull_request` binding, thr
 fixture `tests.test_verified_tree.RunTest` builds.
 Run: just agent-workflow-tests
 """
+import copy
 import json
+import os
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from tests import test_verified_tree as base
 
@@ -19,12 +22,31 @@ class SameTreeSkipTest(base.RunTest):
         git_dir = self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)
         return Path(git_dir) / "verified-tree-passes.json"
 
-    def tamper(self, **changes):
-        """Rewrite every stored pass with `changes` replaced, as another command or contract would leave it."""
-        document = json.loads(self.ledger_path().read_text())
-        for entry in document["passes"]:
-            entry.update(changes)
-        self.ledger_path().write_text(json.dumps(document))
+    def run_stubbed(self, mutate=None):
+        """`verified_tree.run` over the worktree with every command stubbed to pass.
+
+        `mutate(snapshot)` changes the resolved contract before it is read, as another command or
+        contract would, while the tree and the stored ledger stay as they are. Returns the answer
+        and the (id, argv) of each command the stub was asked to run."""
+        real = base.verified_tree._resolved
+        calls = []
+
+        def resolved(root):
+            snapshot = copy.deepcopy(real(root))
+            if mutate is not None:
+                mutate(snapshot)
+            return snapshot
+
+        def passes(verification_id, command, changed, root):
+            calls.append((verification_id, list(command["argv"])))
+            return {"id": verification_id, "status": "pass", "exit": 0, "summary": "passed"}
+
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(base.verified_tree, "_resolved", resolved), \
+                mock.patch.object(base.verified_tree, "_run_command", passes):
+            code, answer = base.verified_tree.run(self.worktree)
+        self.assertEqual(code, 0, answer)
+        return answer, calls
 
     def passed_once(self, **declare):
         self.declare({"lint": "", "test": ""}, **declare)
@@ -66,19 +88,100 @@ class SameTreeSkipTest(base.RunTest):
         self.assertEqual([r["status"] for r in second["results"]], ["pass", "pass"])
         self.assertEqual(len(self.logged()), 4)
 
+    def test_the_same_resolved_inputs_are_skipped_in_process_too(self):
+        self.declare({"lint": "", "test": ""})
+        self.run_stubbed()
+        answer, calls = self.run_stubbed()
+        self.assertEqual(calls, [])
+        self.assertEqual([r["status"] for r in answer["results"]], ["skipped", "skipped"])
+
     def test_a_different_command_runs_again_at_the_same_tree(self):
-        self.passed_once()
-        self.tamper(command={"argv": ["python3", "-c", "pass"], "cwd": "."})
-        second = self.answer(self.run_verified())
-        self.assertEqual([r["status"] for r in second["results"]], ["pass", "pass"])
-        self.assertEqual(len(self.logged()), 4)
+        self.declare({"lint": "", "test": ""})
+        self.run_stubbed()
+
+        def another_argument(snapshot):
+            snapshot["bindings"]["commands"]["lint"]["argv"].append("--another")
+
+        answer, calls = self.run_stubbed(another_argument)
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+        self.assertEqual([r["status"] for r in answer["results"]], ["pass", "pass"])
+
+    def test_the_same_command_in_another_directory_runs_again_at_the_same_tree(self):
+        self.declare({"lint": "", "test": ""})
+        self.run_stubbed()
+
+        def another_directory(snapshot):
+            command = snapshot["bindings"]["commands"]["test"]
+            command["cwd"] = str(Path(command["cwd"]) / "elsewhere")
+
+        _, calls = self.run_stubbed(another_directory)
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+
+    def test_the_command_key_follows_the_argv_and_the_directory_under_the_root(self):
+        tool = base.verified_tree
+        root = self.worktree
+        command = {"argv": ["just", "lint"], "cwd": str(root)}
+        key = tool._command_key(root, command)
+        self.assertEqual(key, {"argv": ["just", "lint"], "cwd": "."})
+        self.assertNotEqual(key, tool._command_key(root, {**command, "argv": ["just", "test"]}))
+        self.assertNotEqual(key, tool._command_key(root, {**command, "cwd": str(root / "sub")}))
+        self.assertEqual(tool._command_key(root, {**command, "cwd": str(root / "sub")})["cwd"], "sub")
+
+    def test_the_contract_digest_follows_the_commands_and_the_workflow(self):
+        tool = base.verified_tree
+        self.declare({"lint": "", "test": ""})
+        with mock.patch.dict(os.environ, self.env):
+            snapshot = tool._resolved(self.worktree)
+        digest = tool._contract_digest(self.worktree, snapshot)
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertEqual(digest, tool._contract_digest(self.worktree, copy.deepcopy(snapshot)))
+        another_command = copy.deepcopy(snapshot)
+        another_command["bindings"]["commands"]["lint"]["argv"].append("--x")
+        another_workflow = copy.deepcopy(snapshot)
+        another_workflow["bindings"]["workflow"]["unrelated"] = "x"
+        self.assertNotEqual(digest, tool._contract_digest(self.worktree, another_command))
+        self.assertNotEqual(digest, tool._contract_digest(self.worktree, another_workflow))
 
     def test_a_different_contract_runs_again_at_the_same_tree(self):
-        self.passed_once()
-        self.tamper(contract="0" * 64)
+        self.declare({"lint": "", "test": ""})
+        self.run_stubbed()
+
+        def another_command_declared(snapshot):
+            snapshot["bindings"]["commands"]["other"] = {"argv": ["true"], "cwd": ".", "env": []}
+
+        _, calls = self.run_stubbed(another_command_declared)
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+
+        def another_workflow_member(snapshot):
+            snapshot["bindings"]["workflow"]["unrelated"] = "x"
+
+        _, calls = self.run_stubbed(another_workflow_member)
+        self.assertEqual([call[0] for call in calls], ["lint", "test"])
+
+    def test_more_passing_ids_than_the_ledger_cap_are_all_skipped_next_time(self):
+        ids = {f"check{number:03d}": "" for number in range(base.verified_tree.MAX_PASSES + 1)}
+        self.declare(ids)
+        _, first = self.run_stubbed()
+        self.assertEqual(len(first), len(ids))
+        answer, again = self.run_stubbed()
+        self.assertEqual(again, [])
+        self.assertEqual({r["status"] for r in answer["results"]}, {"skipped"})
+
+    def test_a_diff_dependent_pass_is_not_reused_when_the_merge_base_moved_and_the_tree_did_not(self):
+        self.declare({"lint": "", "test": ""})
+        (self.worktree / "notes.txt").write_text("docs only\n")
+        self.git("add", "-A", cwd=self.worktree)
+        self.git("commit", "-q", "-m", "docs only", cwd=self.worktree)
+        first = self.answer(self.run_verified())
+        self.assertEqual([r["status"] for r in first["results"]], ["pass", "pass"])
+        logged = self.logged()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.worktree)
         second = self.answer(self.run_verified())
+        self.assertEqual(second["tree"], first["tree"])
         self.assertEqual([r["status"] for r in second["results"]], ["pass", "pass"])
-        self.assertEqual(len(self.logged()), 4)
+        self.assertEqual(len(self.logged()), len(logged) + 2)
+        third = self.answer(self.run_verified())
+        self.assertEqual([r["status"] for r in third["results"]], ["skipped", "skipped"])
 
     def test_a_missing_integration_ref_runs_a_changed_tree_instead_of_erroring(self):
         self.passed_once(before=["lint", "test"])
