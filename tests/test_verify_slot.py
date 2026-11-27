@@ -1148,9 +1148,9 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         entries = {entry["repository"]: entry for entry in self.history()}
         self.assertEqual(len(self.history()), 2)
         for entry in entries.values():
-            self.assertEqual(set(entry), {"command", "exit", "held_seconds", "lane", "owner", "place",
-                                          "repository", "started", "tree_peak_at", "tree_peak_bytes",
-                                          "waited_seconds"})
+            self.assertEqual(set(entry), {"command", "exit", "head", "held_seconds", "lane", "owner",
+                                          "place", "repository", "started", "tree", "tree_peak_at",
+                                          "tree_peak_bytes", "waited_seconds"})
             self.assertEqual(entry["lane"], "long")
             self.assertIsNone(entry["owner"])
         command = " ".join(" ".join([sys.executable, "-c", CHILD]).split()[:3])
@@ -1357,9 +1357,9 @@ class VerifySlotReportTest(SlotHarness, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines, [
             "example/alpha runs=10 held_median=550s held_p90=900s held_total=5500s"
-            " waited_median=55s waited_p90=90s",
+            " waited_median=55s waited_p90=90s same_tree=0",
             "example/beta runs=4 held_median=800s held_p90=900s held_total=2400s"
-            " waited_median=20s waited_p90=600s over budget 600s"])
+            " waited_median=20s waited_p90=600s same_tree=0 over budget 600s"])
         self.assertIn(REPORT_SKIPPED_LINE.format(count=1, path=self.slots / "history.jsonl"),
                       err.splitlines())
 
@@ -1390,22 +1390,22 @@ class VerifySlotReportTest(SlotHarness, unittest.TestCase):
         self.write_history(*[self.rec("example/beta", held, 1) for held in (500, 600, 700)])
         self.assertEqual(self.report()[1], [
             "example/beta runs=3 held_median=600s held_p90=700s held_total=1800s"
-            " waited_median=1s waited_p90=1s"])
+            " waited_median=1s waited_p90=1s same_tree=0"])
 
     def test_with_no_budget_declared_nothing_is_marked(self):
         self.declare()
         self.write_history(*[self.rec("example/beta", 900, 1) for _ in range(3)])
         self.assertEqual(self.report()[1], [
             "example/beta runs=3 held_median=900s held_p90=900s held_total=2700s"
-            " waited_median=1s waited_p90=1s"])
+            " waited_median=1s waited_p90=1s same_tree=0"])
 
     def test_runs_outside_a_repository_and_runs_that_held_nothing_are_reported(self):
         self.write_history(self.rec(None, 30, 2), self.rec("example/gamma", None, 600, code=75))
         self.assertEqual(self.report()[1], [
             "(no repository) runs=1 held_median=30s held_p90=30s held_total=30s"
-            " waited_median=2s waited_p90=2s",
+            " waited_median=2s waited_p90=2s same_tree=0",
             "example/gamma runs=1 held_median=- held_p90=- held_total=0s"
-            " waited_median=600s waited_p90=600s"])
+            " waited_median=600s waited_p90=600s same_tree=0"])
 
     def test_p90_is_the_nearest_rank(self):
         self.assertEqual(verify_history.nearest_rank_p90(list(range(1, 11))), 9)
@@ -1431,7 +1431,7 @@ class VerifySlotReportTest(SlotHarness, unittest.TestCase):
         lines = self.report()[1]
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r"^example/alpha runs=1 held_median=\d+s held_p90=\d+s"
-                         r" held_total=\d+s waited_median=\d+s waited_p90=\d+s$")
+                         r" held_total=\d+s waited_median=\d+s waited_p90=\d+s same_tree=0$")
 
     def test_a_report_over_a_history_path_that_is_a_fifo_fails_instead_of_hanging(self):
         self.slots.mkdir()

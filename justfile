@@ -291,6 +291,7 @@ agent-workflow-tests *args:
     tests/test_forge_land_deadline.py \
     tests/test_landing_reading.py \
     tests/test_verified_tree.py \
+    tests/test_verified_tree_same_tree.py \
     tests/test_transaction_core.py \
     tests/test_transaction_custody.py \
     tests/test_transaction_invocation.py \
@@ -361,6 +362,7 @@ agent-workflow-tests *args:
     tests/test_suite_tiers.py \
     tests/test_suite_timing.py \
     tests/test_verify_slot.py \
+    tests/test_verify_slot_tree.py \
     tests/test_verify_slot_short_lane.py \
     tests/test_verify_slot_timeouts.py \
     tests/test_verify_queue.py \

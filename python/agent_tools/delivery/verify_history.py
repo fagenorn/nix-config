@@ -5,9 +5,15 @@ past setup: a run that held a slot, one that hit `--wait-limit` and one signalle
 A line is `json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)` plus a
 newline, UTF-8, with exactly these keys:
 
-    {"command":"just test","exit":0,"held_seconds":412.3,"lane":"long","owner":"...","place":2,
-     "repository":"owner/repo","started":"2026-11-23T19:24:20Z","tree_peak_at":"2026-11-23T19:24:30Z",
-     "tree_peak_bytes":3221225472,"waited_seconds":12.0}
+    {"command":"just test","exit":0,"head":"<40 hex>","held_seconds":412.3,"lane":"long","owner":"...",
+     "place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z","tree":"<40 hex>",
+     "tree_peak_at":"2026-11-23T19:24:30Z","tree_peak_bytes":3221225472,"waited_seconds":12.0}
+
+`head` and `tree` (issue 1815) are the working directory's HEAD commit and the tree of its index with
+tracked working-tree edits applied (`agent_tools.verification.verified_tree.current_tree`), read when the
+run took its slot (when it never did, as the line is written), both null outside a git repository or
+when either cannot be read. A line is readable with them absent as in older lines, both null or both
+full lowercase hex object names.
 
 `repository` is the run's lowercased `owner/repo`, or null outside a repository. `command` is the
 first `COMMAND_WORDS` whitespace-separated words of the argv, an argument that starts `NAME=` having its
@@ -39,10 +45,13 @@ started in the window, per repository (`NO_REPOSITORY` for null), it gives `runs
 the nearest-rank 90th percentile (the value at rank `ceil(0.9 * n)` of the sorted values) of the wait over every run,
 and of the hold over the runs that held a slot, plus the sum of those holds. Its line is
 
-    <label> runs=N held_median=Ns held_p90=Ns held_total=Ns waited_median=Ns waited_p90=Ns
+    <label> runs=N held_median=Ns held_p90=Ns held_total=Ns waited_median=Ns waited_p90=Ns same_tree=N
 
 with each figure rounded to whole seconds, the hold medians `-` and the total `0s` when no run held
 a slot, and ` over budget <budget>s` appended when the hold median is strictly above the budget.
+`same_tree` counts the window's runs that were repeats at a tree that had already passed: runs that
+carry a tree and for which another run of the same repository, command and tree, over the whole
+history, exited 0 and had ended (started plus waited plus held) no later than this run started.
 
 `read_from(path, identity, offset, baseline=False, limit=READ_LIMIT)` reads only what a caller has not
 consumed. It answers the readable
@@ -62,7 +71,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import errno
 import json
 import math
@@ -81,6 +90,7 @@ NO_REPOSITORY = "(no repository)"
 LANES = ("long", "short")
 MAX_TREE_BYTES = 1 << 63
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 def _redacted(word: str) -> str:
@@ -96,17 +106,20 @@ def history_path(directory: Path) -> Path:
 def entry(repository: str | None, argv: Sequence[str], started: datetime, waited: float,
           held: float | None, exit_code: int, place: int | None, owner: str | None = None,
           lane: str = "long", tree_peak_bytes: int | None = None,
-          tree_peak_at: str | None = None) -> dict:
+          tree_peak_at: str | None = None, head: str | None = None,
+          tree: str | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole."""
     return {
         "command": " ".join(" ".join(_redacted(word) for word in argv).split()[:COMMAND_WORDS]),
         "exit": exit_code,
+        "head": head,
         "held_seconds": None if held is None else round(held, 1),
         "lane": lane,
         "owner": owner or None,
         "place": place,
         "repository": repository,
         "started": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tree": tree,
         "tree_peak_at": tree_peak_at,
         "tree_peak_bytes": tree_peak_bytes,
         "waited_seconds": round(waited, 1),
@@ -169,6 +182,7 @@ class Summary:
     held_total: float
     waited_median: float
     waited_p90: float
+    same_tree_repeats: int = 0
 
 
 def _is_seconds(value: object) -> bool:
@@ -199,6 +213,14 @@ def _is_tree(record: Mapping) -> bool:
     return True
 
 
+def _is_revision(record: Mapping) -> bool:
+    """`head` and `tree` both absent, both null or both full hex object names."""
+    head, tree = record.get("head"), record.get("tree")
+    if head is None or tree is None:
+        return head is None and tree is None
+    return all(type(value) is str and REVISION.fullmatch(value) for value in (head, tree))
+
+
 def _readable(line: bytes) -> dict | None:
     """The record `line` holds, or None when it is not a readable record."""
     try:
@@ -214,7 +236,8 @@ def _readable(line: bytes) -> dict | None:
               and _is_place(record.get("place"))
               and _is_lane(record)
               and _is_owner(record.get("owner"))
-              and _is_tree(record))
+              and _is_tree(record)
+              and _is_revision(record))
     except (ValueError, KeyError, RecursionError, OverflowError):
         return None
     return record if ok else None
@@ -267,12 +290,43 @@ def nearest_rank_p90(values: Sequence[float]) -> float:
     return sorted(values)[math.ceil(0.9 * len(values)) - 1]
 
 
+def _run_key(record: Mapping) -> tuple | None:
+    """What makes two runs the same work: repository, command and tree; None for a run with no tree."""
+    return None if record.get("tree") is None else (
+        record["repository"], record["command"], record["tree"])
+
+
+def _same_tree_repeats(records: Sequence[Mapping]) -> set[int]:
+    """The positions of the runs that began at a tree where an earlier run of the same command passed.
+
+    An earlier pass is another run of the same repository, command and tree that exited 0 and had
+    ended (started, waited and held) no later than this run started."""
+    ends: dict[tuple, list[tuple[int, datetime]]] = defaultdict(list)
+    for position, record in enumerate(records):
+        key = _run_key(record)
+        if key is not None and record["exit"] == 0:
+            begun = canonical.parse_rfc3339_utc(record["started"])
+            ends[key].append((position, begun + timedelta(
+                seconds=record["waited_seconds"] + (record["held_seconds"] or 0))))
+    repeats = set()
+    for position, record in enumerate(records):
+        key = _run_key(record)
+        begun = canonical.parse_rfc3339_utc(record["started"])
+        if key is not None and any(other != position and end <= begun for other, end in ends[key]):
+            repeats.add(position)
+    return repeats
+
+
 def summarize(records: Iterable[Mapping], since: datetime) -> list[Summary]:
     """Per-repository figures over the records that started at or after `since`, by label."""
+    everything = list(records)
+    repeats = _same_tree_repeats(everything)
     groups: dict[str | None, list[Mapping]] = defaultdict(list)
-    for record in records:
+    repeated: dict[str | None, int] = defaultdict(int)
+    for position, record in enumerate(everything):
         if canonical.parse_rfc3339_utc(record["started"]) >= since:
             groups[record["repository"]].append(record)
+            repeated[record["repository"]] += position in repeats
     summaries = []
     for repository, runs in groups.items():
         waits = [record["waited_seconds"] for record in runs]
@@ -281,7 +335,8 @@ def summarize(records: Iterable[Mapping], since: datetime) -> list[Summary]:
             repository, len(runs),
             statistics.median(holds) if holds else None,
             nearest_rank_p90(holds) if holds else None,
-            float(sum(holds)), statistics.median(waits), nearest_rank_p90(waits)))
+            float(sum(holds)), statistics.median(waits), nearest_rank_p90(waits),
+            repeated[repository]))
     return sorted(summaries, key=lambda summary: summary.repository or NO_REPOSITORY)
 
 
@@ -292,7 +347,7 @@ def report_line(summary: Summary, budget: int | None) -> str:
     line = (f"{summary.repository or NO_REPOSITORY} runs={summary.runs}"
             f" held_median={seconds(summary.held_median)} held_p90={seconds(summary.held_p90)}"
             f" held_total={seconds(summary.held_total)} waited_median={seconds(summary.waited_median)}"
-            f" waited_p90={seconds(summary.waited_p90)}")
+            f" waited_p90={seconds(summary.waited_p90)} same_tree={summary.same_tree_repeats}")
     if budget is not None and summary.held_median is not None and summary.held_median > budget:
         line += f" over budget {budget}s"
     return line

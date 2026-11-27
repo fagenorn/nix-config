@@ -1346,13 +1346,13 @@ class SyncSkipTest(RunTest):
         self.assertEqual(len(self.logged()), logged + 2)
         self.assertNotIn("synced_since", answer)
 
-    def test_an_empty_commit_of_the_branch_after_the_pass_runs_again(self):
+    def test_an_empty_commit_of_the_branch_after_the_pass_is_no_sync_but_the_same_tree(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("commit", "-q", "--allow-empty", "-m", "empty", cwd=self.worktree)
         logged = len(self.logged())
         answer = self.answer(self.run_verified())
-        self.assertEqual(len(self.logged()), logged + 2)
+        self.assertEqual(len(self.logged()), logged)
         self.assertNotIn("synced_since", answer)
 
     def test_a_branch_rewound_off_the_head_it_passed_at_runs_again(self):
@@ -1435,15 +1435,13 @@ class SyncSkipTest(RunTest):
         self.assertEqual(answer["verdict"], "passed")
         self.assertIn("verified-tree: cannot record the pass", self.stderr.getvalue())
 
-    def test_a_missing_integration_ref_runs_instead_of_erroring(self):
+    def test_a_missing_integration_ref_does_not_error_and_leaves_no_sync_skip(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("update-ref", "-d", "refs/remotes/origin/main")
-        logged = len(self.logged())
         answer = self.answer(self.run_verified())
         self.assertNotEqual(answer["verdict"], "error")
         self.assertNotIn("synced_since", answer)
-        self.assertEqual(len(self.logged()), logged + 2)
 
 
 class SlotSecondsTest(unittest.TestCase):

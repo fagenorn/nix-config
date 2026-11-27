@@ -97,7 +97,9 @@ a run that took a slot, one that reached `--wait-limit` and one signalled while 
 that held no slot records `held_seconds: null`. The line's `place` is the place the run joined the
 queue at, the place it took back for a resumed request, or null when it never joined. Its `lane` is
 `long` or `short`, the lane the run queued in. Its `owner` is
-`CLAUDE_CODE_SESSION_ID` when set and non-empty, else null. Its `tree_peak_bytes` and `tree_peak_at`
+`CLAUDE_CODE_SESSION_ID` when set and non-empty, else null. Its `head` and `tree` are the commit and
+tree of the working directory's repository when the command started (issue 1815; null outside one).
+Its `tree_peak_bytes` and `tree_peak_at`
 are the largest footprint of the command's whole process tree and the time it was read, measured
 while the command ran by `agent_tools.delivery.verify_tree` (both null when nothing was read, as
 when the command never started or the host has no `footprint`); `VERIFY_SLOT_FOOTPRINT` names
@@ -180,6 +182,7 @@ import time
 
 from agent_tools.delivery import host_admission, verify_history, verify_queue, verify_tree
 from agent_tools.project_contract.derived_values import normalize_remote_url
+from agent_tools.verification import verified_tree
 
 CREDENTIALS = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
 NO_SLOT_LINE ="verify-slot: no verify slot came free within {limit}s; nothing ran"
@@ -288,6 +291,22 @@ def repository_group(cwd: Path) -> str | None:
     if result.returncode != 0 or not url:
         return None
     return (normalize_remote_url(url) or CREDENTIALS.sub(r"\1", url)).lower()
+
+
+def repository_revision(cwd: Path) -> tuple[str | None, str | None]:
+    """The (HEAD commit, tree) `cwd`'s repository is at, or (None, None) outside one or when unreadable."""
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--verify", "HEAD"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+        root = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+        if head.returncode != 0 or root.returncode != 0:
+            return None, None
+        return head.stdout.strip(), verified_tree.current_tree(Path(root.stdout.strip()))
+    except (OSError, subprocess.TimeoutExpired, verified_tree.VerifiedTreeError):
+        return None, None
 
 
 def _say(line: str) -> None:
@@ -725,6 +744,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     started = datetime.now(timezone.utc)
     begin = taken = time.monotonic()
     waited, held_seconds = 0.0, None
+    revision: tuple[str | None, str | None] | None = None
     try:
         try:
             held, code, joined = _acquire(
@@ -736,6 +756,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         waited = taken - begin
         if held is None:
             return code
+        revision = repository_revision(Path.cwd())
         code = _run_child(argv, run, bound)
         return code
     finally:
@@ -749,9 +770,11 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         for number, handler in previous.items():
             signal.signal(number, handler)
         if acquired:
+            head, tree = revision if revision is not None else repository_revision(Path.cwd())
             entry = verify_history.entry(group, argv, started, waited, held_seconds, code, joined,
                                          owner=os.environ.get(OWNER_ENV) or None, lane=lane,
-                                         tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1])
+                                         tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1],
+                                         head=head, tree=tree)
             _record(directory, entry)
             if report is not None:
                 _report(Path(report), entry)
