@@ -352,14 +352,14 @@ class RequiredTest(unittest.TestCase):
 
     PULL = f"repos/{SLUG}/pulls/12"
 
-    def world(self, runs: list[dict], *, required: list[tuple[str, int | None]] = (), remote: str = SHA
-              ) -> LandingWorld:
-        """A forge whose pull request 12 is headed at `remote`, into `main`, with the check runs `runs` at
-        SHA; the rulesets of `main` require `required` (context, integration_id) and its classic protection
+    def world(self, runs: list[dict], *, required: list[tuple[str, int | None]] = (), remote: str = SHA,
+              state: str = "open") -> LandingWorld:
+        """A forge whose pull request 12 is `state`, headed at `remote`, into `main`, with the check runs `runs`
+        at SHA; the rulesets of `main` require `required` (context, integration_id) and its classic protection
         answers an empty required list."""
         land = LandingWorld(self)
         respond = land.forge.respond_json
-        respond("gh", ["api", self.PULL], {"head": {"sha": remote}, "base": {"ref": "main"}})
+        respond("gh", ["api", self.PULL], {"state": state, "head": {"sha": remote}, "base": {"ref": "main"}})
         respond("gh", ["api", f"repos/{SLUG}/branches/main/protection/required_status_checks"],
                 {"checks": [], "contexts": []})
         entries = [{"context": context, **({"integration_id": app} if app is not None else {})}
@@ -376,8 +376,57 @@ class RequiredTest(unittest.TestCase):
         return {"name": name, "status": "completed", "conclusion": conclusion,
                 "completed_at": "2026-11-06T10:00:00Z", "app": {"id": app}}
 
-    def required(self, land: LandingWorld, head: str = SHA) -> tuple[int, dict]:
-        return land.call("required", "--repo", SLUG, "--pr", "12", "--head", head)
+    def required(self, land: LandingWorld, head: str = SHA, bound: int = 0) -> tuple[int, dict]:
+        """`required` with a poll bound of `bound` seconds and no real sleep."""
+        with mock.patch.object(landing, "CHECK_BOUND_SECONDS", bound), \
+                mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")):
+            return land.call("required", "--repo", SLUG, "--pr", "12", "--head", head)
+
+    def test_required_polls_a_pending_read_until_it_turns_green(self):
+        """A required check that has not reported yet is waited for on the poll the contract's checks use, so
+        a few quick reads never spend the look's pending waits before the forge has posted its first result."""
+        land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
+        reported = [self.run_of("Fixture Checks"), self.run_of("Nix Eval")]
+        slept, now = [], [0.0]
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            now[0] += seconds
+            land.forge.respond_json("gh", ["api", "--paginate", "--slurp",
+                                           f"repos/{SLUG}/commits/{SHA}/check-runs?per_page=100"],
+                                    [{"total_count": 2, "check_runs": reported}])
+
+        with mock.patch.object(landing, "sleep", sleep), mock.patch.object(landing, "monotonic", lambda: now[0]):
+            answer = land.call("required", "--repo", SLUG, "--pr", "12", "--head", SHA)
+        self.assertEqual(answer, (0, {"verdict": "green"}))
+        self.assertEqual(slept, [landing.CHECK_POLL_SECONDS])
+
+    def test_required_answers_pending_when_the_poll_bound_is_spent(self):
+        land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
+        now = [0.0]
+        with mock.patch.object(landing, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)), \
+                mock.patch.object(landing, "monotonic", lambda: now[0]):
+            status, answer = land.call("required", "--repo", SLUG, "--pr", "12", "--head", SHA)
+        self.assertEqual((status, answer["verdict"], answer["pending"]), (0, "pending", ["Nix Eval"]))
+        self.assertGreaterEqual(now[0], landing.CHECK_BOUND_SECONDS)
+
+    def test_required_answers_closed_for_a_pull_request_that_is_no_longer_open(self):
+        for state in ("closed", "merged"):
+            with self.subTest(state):
+                land = self.world([self.run_of("Nix Eval")], required=[("Nix Eval", None)], state=state)
+                self.assertEqual(self.required(land), (0, {"verdict": "closed", "state": state}))
+                self.assertEqual([argv for argv in land.forge.argvs("gh")
+                                  if any("check-runs" in part for part in argv)], [])
+
+    def test_required_answers_closed_before_moved_for_a_closed_pull_request_at_another_head(self):
+        land = self.world([], required=[("Nix Eval", None)], remote=OTHER, state="closed")
+        self.assertEqual(self.required(land), (0, {"verdict": "closed", "state": "closed"}))
+
+    def test_required_reports_a_pull_request_with_no_state_as_an_error(self):
+        land = self.world([], required=[("Nix Eval", None)])
+        land.forge.respond_json("gh", ["api", self.PULL], {"head": {"sha": SHA}, "base": {"ref": "main"}})
+        status, answer = self.required(land)
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "payload_invalid"), answer)
 
     def test_required_is_pending_while_a_forge_required_check_has_not_reported(self):
         """The detail names the check that has not reported, so `pending` lists it."""
@@ -414,7 +463,7 @@ class RequiredTest(unittest.TestCase):
             if path != self.PULL:
                 return real(path, *rest, **keywords)
             reads.append(path)
-            return {"head": {"sha": SHA if len(reads) == 1 else OTHER}, "base": {"ref": "main"}}
+            return {"state": "open", "head": {"sha": SHA if len(reads) == 1 else OTHER}, "base": {"ref": "main"}}
 
         with mock.patch.object(forge_api, "api_get", moving):
             answer = self.required(land)
@@ -840,6 +889,39 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
         self.assertIn("worktree_path", answer)
 
+    def test_looked_is_first_when_the_last_look_read_is_a_land_attempts_look(self):
+        """A head that moved inside a land attempt was never verified or read for its required checks: the look
+        run takes its first path (`prepare`, `reverify`, the checks) before the owner is asked about it."""
+        land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        root = self.run_of("deliver")
+        look, landing_run = self.run_of("look", parent=root), self.run_of("land", parent=root)
+        self.call(root, look, 1)
+        self.call(root, landing_run, 2)
+        attempt = self.run_of("land-attempt", parent=landing_run)
+        self.call(landing_run, attempt)
+        self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+        self.visit(look, "answer", 1, "approved", {"verdict": "approved", "pr": 12, "head": head})
+        self.visit(attempt, "recheck", 1, "look", {"verdict": "look", "pr": 12, "head": head})
+        status, answer = self.looked(land, f"host-a/{root.name}")
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        self.assertIn("worktree_path", answer)
+
+    def test_looked_stops_a_land_attempts_look_whose_pull_request_closed_or_moved(self):
+        land, _, head = self.world()
+        root = self.run_of("deliver")
+        look, landing_run = self.run_of("look", parent=root), self.run_of("land", parent=root)
+        self.call(root, look, 1)
+        self.call(root, landing_run, 2)
+        attempt = self.run_of("land-attempt", parent=landing_run)
+        self.call(landing_run, attempt)
+        self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+        self.visit(attempt, "recheck", 1, "look", {"verdict": "look", "pr": 12, "head": head})
+        for state, remote, want in (("CLOSED", head, "closed"), ("OPEN", OTHER, "moved")):
+            with self.subTest(want):
+                land.forge.respond_json("gh", PULL_STATE, {"state": state, "headRefOid": remote})
+                self.assertEqual(self.looked(land, f"host-a/{root.name}")[1]["verdict"], want)
+
     def test_pull_with_a_holder_is_closed_after_the_deliverys_pull_request_closed(self):
         land, _, head = self.world()
         land.forge.respond_json("gh", PULL_LIST, [])
@@ -1016,6 +1098,43 @@ class FixedTest(unittest.TestCase):
                 answer = lock_main(self, "fixed", "--status", status, "--start-head", start, "--commit", commit,
                                    "--tests", given, "--notes", notes, "--head", SHA)
                 self.assertEqual(answer, (0, {"verdict": want}))
+
+
+class FixedOneCommitTest(unittest.TestCase):
+    """`fixed --worktree-path`: a reported commit must be the worktree's tip with the head as its sole parent."""
+
+    def fixed(self, land: LandingWorld, worktree: Path, start: str, commit: str) -> dict:
+        status, answer = land.call("fixed", "--status", "done", "--start-head", start, "--commit", commit,
+                                   "--tests", json.dumps(["python3 -m unittest"]), "--notes", "n",
+                                   "--head", start, "--worktree-path", str(worktree))
+        self.assertEqual(status, 0, answer)
+        return answer
+
+    def test_a_fix_is_committed_only_when_it_is_one_commit_on_the_head_and_the_tip(self):
+        land = LandingWorld(self)
+        worktree = land.worktree()
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        first = land.commit(worktree, "one.txt")
+        self.assertEqual(self.fixed(land, worktree, head, first), {"verdict": "committed"})
+        second = land.commit(worktree, "two.txt")
+        self.assertEqual(self.fixed(land, worktree, head, second), {"verdict": "not-done"})
+        self.assertEqual(self.fixed(land, worktree, head, first), {"verdict": "not-done"})
+        self.assertEqual(self.fixed(land, worktree, head, "f" * 40), {"verdict": "not-done"})
+
+    def test_a_fix_that_is_a_merge_commit_is_not_done(self):
+        land = LandingWorld(self)
+        worktree = land.worktree()
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        land.world.git(worktree, "branch", "side")
+        land.world.git(worktree, "checkout", "--quiet", "side")
+        land.commit(worktree, "side.txt")
+        land.world.git(worktree, "checkout", "--quiet", land.world.git(worktree, "rev-parse", "--abbrev-ref",
+                                                                         "@{-1}").strip())
+        land.commit(worktree, "main.txt")
+        land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "--quiet",
+                       "--no-ff", "-m", "merge", "side")
+        merge = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.fixed(land, worktree, head, merge), {"verdict": "not-done"})
 
 
 class MergeStateTest(unittest.TestCase):

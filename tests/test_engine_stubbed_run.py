@@ -25,8 +25,8 @@ from agent_tools.project_contract import resolve_project
 from agent_tools.verification import verify_block
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_guards import payloads
-from tests.engine_procedure_copies import (PROCEDURES, keeping_the_run, marked_on_the_direct_lane,
-                                           stopping_after_verify, unstructured_procedures)
+from tests.engine_procedure_copies import (PROCEDURES, keeping_the_run, stopping_after_verify,
+                                           unstructured_procedures)
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_stubbed_world import (CLEAN_LITE, EVIDENCE_BODY, EVIDENCE_CHECK, GREEN, IMPLEMENTED, NOT_BEFORE,
                                         ROLES, StubbedRun, drafted)
@@ -257,13 +257,6 @@ class LaneTest(Scenario):
         self.assertIn(("look-gate", "unmarked"), run.transitions(run.runs()[0]))
         self.assertEqual([c for c in run.children(run.runs()[0])
                           if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "look"], [])
-
-    def test_a_marked_issue_on_the_direct_lane_reaches_the_look(self):
-        run = self.stubbed(body=LOOK_BODY)
-
-        self.stopped(run, run.deliver(marked_on_the_direct_lane(run.tmp)), "awaiting-look", "owner-look")
-
-        self.assertIn(("look-gate", "marked"), run.transitions(run.runs()[0]))
 
     def test_a_continued_run_reattaches_a_worktree_left_on_a_clean_detached_head_at_the_tip(self):
         run = self.stubbed(body=LOOK_BODY)

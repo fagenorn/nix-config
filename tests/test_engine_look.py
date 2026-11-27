@@ -16,7 +16,7 @@ from pathlib import Path
 from agent_tools.delivery import look_marker
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import marked_on_the_direct_lane
-from tests.engine_step_coverage import StepCoverage, test_ids
+from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 from tests.test_engine_stubbed_run import (
@@ -97,6 +97,7 @@ class LookTest(LookRun):
         transitions = run.transitions(look)
         for edge in (("looked", "first"), ("gate", "green"), ("required", "green")):
             self.assertIn(edge, transitions)
+        self.assertIn(("look-gate", "marked"), run.transitions(run.runs()[0]))
         self.assertEqual(set(self.entered(run, look)),
                          {"renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
                           "gate", "required", "probe", "answer"})
@@ -286,6 +287,31 @@ class LookTest(LookRun):
         self.assertFalse(self.merged(run, h1))
         self.assertNotIn(("deliver", "landing"), run.visited_steps())
 
+    def test_an_owner_fix_of_two_commits_stops_at_look_fix_and_publishes_nothing(self):
+        twice = {**FIXED, "commit_again": {"path": "fixture/greet_de.py", "text": "GREETING = 'Hallo'\n"}}
+        run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": twice, "owner-review": PASSING})
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1)
+
+        self.stopped(run, run.deliver(procedures), "look-fix", "owner-decision")
+
+        self.assertIn(("owner-fixed", "not-done"), run.transitions(self.newest(run)))
+        self.assertNotIn("owner-review", self.keys(run))
+        self.assertEqual(run.origin_tip(run.branch), h1)
+
+    def test_a_pull_request_closed_after_a_green_rollup_stops_at_look_approve_and_asks_no_one(self):
+        run = self.stubbed(body=LOOK_BODY, forge_events=("close-pull",))
+        procedures = marked_on_the_direct_lane(run.tmp)
+
+        self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")
+
+        look = self.child(run, "look")
+        transitions = run.transitions(look)
+        self.assertIn(("gate", "green"), transitions)
+        self.assertIn(("required", "closed"), transitions)
+        self.assertNotIn("answer", self.entered(run, look))
+        self.assertEqual(len(run.pulls()), 1)
+
     def test_a_pull_request_closed_while_waiting_stops_at_look_approve_and_opens_no_other(self):
         run = self.stubbed(body=LOOK_BODY)
         procedures, pr, _ = self.asked(run)
@@ -425,6 +451,28 @@ class LookRecoveryTest(LookRun):
 
 
 class LookLandTest(LookRun):
+    def moved_in_land(self, run: StubbedRun) -> tuple[Path, int, str, str]:
+        """Approve h1, move the base, and run to the `awaiting-look` stop land hands back: the copy, the pull
+        request, h1 and the new head h2."""
+        procedures, pr, h1 = self.asked(run)
+        run.post_comment(look_marker.approval_body(run.issue, pr, h1, "approved", "m4"))
+        run.commit_to_main("fixture/elsewhere.txt", "x\n")
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        return procedures, pr, h1, run.origin_tip(run.branch)
+
+    def test_approving_the_head_that_moved_in_land_merges_it_at_the_first_continue(self):
+        run = self.stubbed(body=LOOK_BODY, replies={"lock-sync": SYNCED})
+        procedures, pr, h1, h2 = self.moved_in_land(run)
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        run.post_comment(look_marker.approval_body(run.issue, pr, h2, "approved", "m5"))
+
+        done = run.deliver(procedures)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        self.assertTrue(self.merged(run, h2))
+        self.assertEqual(run.lock_refs(), {})
+
     def test_a_base_move_after_the_approval_hands_the_new_head_back_to_awaiting_look_with_no_lock_held(self):
         run = self.stubbed(body=LOOK_BODY, replies={"lock-sync": SYNCED})
         procedures, pr, h1 = self.asked(run)
@@ -450,8 +498,13 @@ class LookLandTest(LookRun):
 
         self.assertEqual(len(run.launches()), launched)
         newest = self.newest(run)
-        self.assertEqual(run.transitions(newest), ASKED)
-        self.assertEqual(self.stored(newest, "reread")["head"], h2)
+        walk = run.transitions(newest)
+        at = 0
+        for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
+                     ("gate", "green"), ("required", "green"), ("answer", "needed")):
+            self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
+            at = walk.index(edge, at) + 1
+        self.assertEqual(self.stored(newest, "answer")["head"], h2)
 
 
 class LookShapeTest(unittest.TestCase):
@@ -493,6 +546,9 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["gate"]["on"]["green"], "required")
         self.assertEqual(steps["gate"]["on"]["pending"], "stalled")
         self.assertEqual(steps["required"]["on"]["pending"], "stalled")
+        self.assertEqual((steps["required"]["on"]["closed"], steps["required"].get("wait")),
+                         ("look-approve", "checks"))
+        self.assertIn("looked.worktree_path", steps["owner-fixed"]["in"])
         for name in ("push", "create"):
             self.assertEqual(steps[name]["holds"], "run")
         self.assertEqual((steps["presync"]["max_visits"], steps["ci-fix"]["max_visits"]), (2, 1))

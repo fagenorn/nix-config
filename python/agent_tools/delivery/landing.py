@@ -35,7 +35,9 @@ ledger. It needs a look read (`land_tally.LOOK_READS` verdict `approved` or `nee
 `OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming the first of: the remote
 head, the worktree head, uncommitted edits) when the remote head or the worktree's `HEAD` is not the published head
 or the worktree is dirty; else `open` (`pr`, `head`, and the placement) when the look read names that pull request
-and head, and `first` when the head was published after the last look read, so its checks are read again.
+and head, and `first` when the head was published after the last look read, so its checks are read again. A look
+read of verdict `look` (a land attempt's hand-back of a head it moved, never verified or read for its required checks)
+is also `first`: the look run verifies the head and reads its checks before the owner is asked about it.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).
@@ -65,10 +67,12 @@ has a strictly later readable `startedAt` (the guard's rule; a tie or an unreada
 
 `required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
 checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
-app-bound check met only by that app's run); land's procedure does not use it. It reads the pull request's REST head
-once: `moved` (another head, `remote`; no check is read), else `red` (`failing`, the names), `pending` (`pending`, the
-names of the runs not completed and of the required checks not met) or `green`; a forge failure or an invalid
-payload is `error`.
+app-bound check met only by that app's run); land's procedure does not use it. It reads the pull request's REST state
+and head: `closed` (`state`, a pull request that is not `open`, whatever its head; no check is read), `moved` (another
+head, `remote`; no check is read), else `red` (`failing`, the names), `pending` (`pending`, the names of the runs not
+completed and of the required checks not met) or `green`; a forge failure or an invalid payload is `error`. A
+`pending` read is repeated as `checks` repeats its own, every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`,
+so a required check that has not reported yet is waited for and not counted against the look's pending waits.
 
 `pending --holder <h>` reads the current look or attempt run of the delivery's ledger (`land_tally`): `wait` or
 `spent` (in an attempt, the last check read that was pending used up `PENDING_WAITS`: reads before the lock reset on
@@ -103,6 +107,8 @@ ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merg
 `fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
+With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
+commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
 
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
@@ -352,7 +358,7 @@ def looked(args: argparse.Namespace) -> dict:
     if detail:
         return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
                 "dirty": dirty, "detail": detail}
-    if read["pr"] == pr and read["head"] == head:
+    if read["pr"] == pr and read["head"] == head and read["verdict"] != "look":
         return {"verdict": "open", "pr": pr, "head": head, **where}
     return {"verdict": "first", **where}
 
@@ -630,8 +636,23 @@ def checks(args: argparse.Namespace) -> dict:
 
 
 def required(args: argparse.Namespace) -> dict:
+    """`_required_reading` repeated every `CHECK_POLL_SECONDS` while it is pending, for at most `CHECK_BOUND_SECONDS`."""
+    started = monotonic()
+    while True:
+        reading = _required_reading(args)
+        if reading["verdict"] != "pending" or monotonic() - started >= CHECK_BOUND_SECONDS:
+            return reading
+        sleep(CHECK_POLL_SECONDS)
+
+
+def _required_reading(args: argparse.Namespace) -> dict:
     try:
         pull_request = forge_api.api_get(f"repos/{args.repo}/pulls/{args.pr}")
+        state = pull_request.get("state") if isinstance(pull_request, dict) else None
+        if not isinstance(state, str):
+            raise Failure("payload_invalid", "the pull request has no state")
+        if state != "open":
+            return {"verdict": "closed", "state": state}
         head_ref = pull_request.get("head") if isinstance(pull_request, dict) else None
         remote = head_ref.get("sha") if isinstance(head_ref, dict) else None
         if not isinstance(remote, str) or not remote:
@@ -683,6 +704,16 @@ def merge_of(args: argparse.Namespace) -> dict:
     return {"verdict": "clean" if clean else "review", "merge_commit": merge, "head": sha}
 
 
+def _one_commit(worktree: str, commit: str, head: str) -> bool:
+    """Whether `commit` is the worktree's `HEAD` and has `head` as its one parent: the fix is one commit on `head`."""
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+        parents = _git(worktree, "rev-list", "--parents", "--max-count=1", commit).split()
+    except Failure:
+        return False
+    return tip == commit and parents == [commit, head]
+
+
 def fixed(args: argparse.Namespace) -> dict:
     try:
         tests = json.loads(args.tests)
@@ -692,6 +723,9 @@ def fixed(args: argparse.Namespace) -> dict:
     if args.commit and args.commit != args.head and not tested:
         return {"verdict": "untested"}
     if args.status != "done" or args.start_head != args.head or not args.commit:
+        return {"verdict": "not-done"}
+    if args.worktree_path and args.commit != args.head and not _one_commit(args.worktree_path, args.commit,
+                                                                          args.head):
         return {"verdict": "not-done"}
     if args.commit == args.head:
         return {"verdict": "unchanged" if args.notes.strip() else "silent"}
@@ -780,6 +814,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
         sub.add_argument(f"--{name}", required=True)
+    sub.add_argument("--worktree-path")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
