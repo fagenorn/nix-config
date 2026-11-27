@@ -240,23 +240,31 @@ started, and each service process the host runs for the system.
 It samples available memory every `fastSampleSeconds` when it is under
 `floorGiB` + `floorMarginGiB`, or fell by `floorFallGiB` since the last sample,
 or is under the floor; otherwise every `slowSampleSeconds`. After
-`floorSamples` samples in a row under the floor it ends the largest workload, but
-only one that can help: a workload under `floorMinTreeGiB`, or one whose
-footprint added to available memory still leaves memory under the floor, is
-never ended.
+`floorSamples` samples in a row under the floor it ends workloads in a declared
+class order: `agent_run` (unslotted agent runs), `verify_run` (runs holding a
+verify slot, one tree per holder), `agent_session` (the declared session
+programs) and `ci_job` (CI runner jobs), a larger tree first within a class. It
+only ends trees that can help: trees under `floorMinTreeGiB` are passed over,
+and while the trees of at least that size, added together and to available
+memory, still leave memory under the floor, nothing is ended. A tree of a later
+class waits while a tree of an earlier class is still present, for instance one
+it signalled that has not left the process table yet; the next sample signals
+that one again first.
 It signals the workload's processes with SIGTERM, deepest in the process tree
 first (leaves first), waits `floorGraceSeconds`, and sends SIGKILL to what is
 left, then reads memory again. If memory is still under the floor, it ends the
-next largest. A workload over
-`runBoundGiB` is ended at once, whatever memory is free. When no workload
+next in the order. A workload over
+`runBoundGiB` is ended at once while memory is at or over the floor; under the
+floor it waits like any later-class tree while an earlier-class tree exists.
+When no workload
 it may end would bring memory over the floor, it ends nothing and logs one
 `floor_unmet available_gib=<n> largest_gib=<n>` line per episode (`largest_gib` is the largest
 candidate, 0.0 with none), keeps it in its record, and the sampler sends one `floor_unmet`
 alert. It logs again only when memory has been over the floor and a new episode starts.
 
 A reading slower than `fastSampleSeconds` (available memory, the service list,
-oMLX's pid or the process table) logs one
-`slow_reading reading=<available|services|omlx_pid|table> seconds=<n>` line and is
+oMLX's pid, the process table or the verify-slot holder records) logs one
+`slow_reading reading=<available|services|omlx_pid|table|holders> seconds=<n>` line and is
 kept in the record (`slow_readings`, the count, and `slow_reading_recent`, the last
 entries); it changes no decision.
 

@@ -386,6 +386,7 @@ class GuideTest(unittest.TestCase):
             "memory_kill", "reason=", "owner=", "root_pid=", "tree_gib=", "available_before_gib=",
             "available_after_gib=", "signals=", "launchd ignores", "without a restart",
             "JETSAM_PRIORITY_DEFAULT", "launchd's own", "never lowers", "floor_unmet", "floorMinTreeGiB",
+            "agent_run", "verify_run", "agent_session", "ci_job",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, floor)

@@ -1,0 +1,255 @@
+"""The memory floor ends trees by class: unslotted agent runs, verify runs, sessions, then CI jobs.
+
+Each case runs `workloads` or `enforce_once` over a stubbed process table, with the verify-slot
+holders and the table's lingering processes supplied through a `FakeIo` subclass.
+
+Run: just agent-workflow-tests
+"""
+
+import dataclasses
+import os
+import signal
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent_tools.delivery import verify_queue
+from agent_tools.hosts.memory_floor import (
+    CLASSES,
+    Proc,
+    _is_verify_slot,
+    holder_pids,
+    protected_pids,
+    workloads,
+)
+from agent_tools.hosts.omlx_memory_watch import ReadingError
+
+from .test_memory_floor import OWNERS, W1, W2, W3, W4, Daemon, FakeIo, proc, table_of, trees, w1_and_w2
+
+TIER = "fast"
+
+VERIFY = "/nix/store/abc-env/bin/python3 -I -m agent_tools.delivery.verify_slot run --wait-limit 600 -- just test"
+RUNNER = "_github-runner-jarbird"
+
+
+class ClassIo(FakeIo):
+    """The base readings plus the verify-slot holder pids, and processes that stay in the table once ended."""
+
+    def __init__(self, *args, holders=(), services=(), lingering=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.holder_set = set(holders)
+        self.service_set = set(services)
+        self.lingering = set(lingering)
+
+    def holders(self):
+        self._read("holders")
+        return set(self.holder_set)
+
+    def services(self):
+        self._read("services")
+        return set(self.service_set)
+
+    def table(self):
+        self._read("table")
+        return {pid: p for pid, p in self.base.items() if pid not in self.dead or pid in self.lingering}
+
+    def io(self):
+        return dataclasses.replace(super().io(), holders=self.holders)
+
+
+def daemon_of(readings, table, **kwargs):
+    daemon = Daemon(readings, table)
+    daemon.fake = ClassIo(readings, table, **kwargs)
+    daemon.io = daemon.fake.io()
+    return daemon
+
+
+def ci_job():
+    return [
+        proc(600, 1, 534, None, 0, "/x/Runner.Listener run"),
+        proc(601, 600, 534, None, 1, "/private/var/lib/github-runners/x/bin/Runner.Worker spawnclient 1 2"),
+        proc(602, 601, 534, None, 7, "node build"),
+    ]
+
+
+def every_class():
+    return table_of(
+        *ci_job(),
+        proc(700, 1, 501, W3, 6, "claude --session-id s1"),
+        proc(710, 1, 501, W2, 0.1, VERIFY),
+        proc(711, 710, 501, W2, 1, "just test"),
+        proc(712, 711, 501, W2, 4, "node vitest"),
+        proc(720, 1, 501, W1, 3, "node vitest run"),
+        proc(730, 1, 501, W4, 2, "cargo test"),
+    )
+
+
+def termed(daemon):
+    return [pid for sig, pid in daemon.fake.signals if sig == signal.SIGTERM]
+
+
+class ClassOrderTest(unittest.TestCase):
+    def test_under_the_floor_every_class_ends_in_order_and_the_ci_job_last(self):
+        daemon = daemon_of([10], every_class(), holders={710})
+        daemon.sample(3)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [720, 730, 710, 700, 601])
+        self.assertNotIn(600, termed(daemon))
+
+    def test_workloads_name_each_group_s_class_and_root_it_at_the_work(self):
+        table = every_class()
+        table.update(
+            table_of(
+                proc(740, 1, 501, W1, 0.5, "claude --session-id s2"),
+                proc(741, 740, 501, W1, 0, "/bin/zsh -c just verify"),
+                proc(742, 741, 501, W1, 0.1, VERIFY),
+                proc(743, 742, 501, W1, 2, "node vitest"),
+            )
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()), {710, 742})
+        self.assertEqual(
+            {(w.key, w.cls, w.root_pid): set(w.pids) for w in found},
+            {
+                ("agent:" + W1, "agent_run", 720): {720, 741},
+                ("agent:" + W1, "agent_session", 740): {740},
+                ("agent:" + W1, "verify_run", 742): {742, 743},
+                ("agent:" + W2, "verify_run", 710): {710, 711, 712},
+                ("agent:" + W3, "agent_session", 700): {700},
+                (f"ci:{RUNNER}:601", "ci_job", 601): {601, 602},
+                (f"ci:{RUNNER}:orphans", "ci_job", 600): {600},
+                ("agent:" + W4, "agent_run", 730): {730},
+            },
+        )
+        indexes = [CLASSES.index(w.cls) for w in found]
+        self.assertEqual(indexes, sorted(indexes))
+
+
+class HolderTest(unittest.TestCase):
+    def test_a_waiter_and_a_shell_naming_verify_slot_are_not_verify_runs(self):
+        table = every_class()
+        table.update(
+            table_of(
+                proc(715, 1, 501, W2, 0.05, VERIFY),
+                dataclasses.replace(
+                    proc(
+                        716, 1, 501, W2, 0.05,
+                        "/bin/zsh -c python3 -m agent_tools.delivery.verify_slot run -- x",
+                    ),
+                    executable="/bin/zsh",
+                ),
+            )
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()), {710, 716})
+        runs = {(w.key, w.cls): w for w in found}
+        self.assertLessEqual({715, 716}, set(runs[("agent:" + W2, "agent_run")].pids))
+        self.assertEqual([w.root_pid for w in found if w.cls == "verify_run" and w.key == "agent:" + W2], [710])
+        rows = {
+            VERIFY: True,
+            "python3 -m agent_tools.delivery.verify_slot run": True,
+            "python3 -I -m agent_tools.delivery.verify_slot count": False,
+            "python3 -c x -m agent_tools.delivery.verify_slot run": False,
+            "/bin/zsh -c python3 -m agent_tools.delivery.verify_slot run": False,
+        }
+        for command, expected in rows.items():
+            with self.subTest(command):
+                self.assertIs(_is_verify_slot(Proc(1, 1, 501, command, None, 0)), expected)
+
+    def test_two_holders_in_one_worktree_are_two_trees_and_only_the_larger_ends(self):
+        table = table_of(
+            proc(710, 1, 501, W2, 0.1, VERIFY),
+            proc(711, 710, 501, W2, 1, "just test"),
+            proc(712, 711, 501, W2, 4, "node vitest"),
+            proc(750, 1, 501, W2, 0.1, VERIFY),
+            proc(751, 750, 501, W2, 2, "node vitest"),
+        )
+        daemon = daemon_of([13, 13, 13, 18], table, holders={710, 750})
+        daemon.sample(3)
+        self.assertEqual(sorted(termed(daemon)), [710, 711, 712])
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [710])
+
+    def test_holder_records_are_read_without_a_lock_and_fail_closed(self):
+        long_lane, short_lane = verify_queue.LONG_LANE, verify_queue.SHORT_LANE
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch) / "slots"
+            directory.mkdir()
+            (directory / verify_queue.slot_name(long_lane, 0)).write_text(
+                '{"command": "x", "pid": 710, "repository": null}'
+            )
+            (directory / verify_queue.slot_name(long_lane, 1)).write_text("")
+            (directory / verify_queue.slot_name(short_lane, 0)).write_text(
+                '{"command": "y", "pid": 742, "repository": null}'
+            )
+            self.assertEqual(holder_pids(directory), {710, 742})
+            self.assertEqual(holder_pids(Path(scratch) / "absent"), set())
+            garbled = directory / verify_queue.slot_name(long_lane, 2)
+            garbled.write_text("not json")
+            with self.assertRaises(ReadingError):
+                holder_pids(directory)
+            garbled.unlink()
+            os.symlink(directory / verify_queue.slot_name(long_lane, 0), directory / verify_queue.slot_name(long_lane, 3))
+            with self.assertRaises(ReadingError):
+                holder_pids(directory)
+        daemon = daemon_of([10], w1_and_w2(), broken=("holders",))
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+        self.assertIn("holders could not run", daemon.stderr.getvalue())
+
+
+class HelpRuleTest(unittest.TestCase):
+    def test_the_first_tree_in_order_ends_while_every_eligible_tree_together_could_reach_the_floor(self):
+        daemon = Daemon([13, 13, 13, 14, 15.5, 16.5], trees(2.0, 1.5, 1.0))
+        daemon.sample(3)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [300, 310, 320])
+
+    def test_nothing_ends_when_every_eligible_tree_together_could_not_reach_the_floor(self):
+        daemon = Daemon([13], trees(2.0, 0.9))
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+        (line,) = daemon.lines
+        self.assertIn("floor_unmet available_gib=13.0 largest_gib=2.0", line)
+
+    def test_a_ci_job_large_enough_alone_still_waits_for_the_local_runs(self):
+        table = table_of(*ci_job(), proc(720, 1, 501, W1, 2), proc(730, 1, 501, W4, 2))
+        daemon = daemon_of([10, 10, 10, 13, 17], table)
+        daemon.sample(3)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [720, 730])
+        self.assertNotIn(601, termed(daemon))
+
+    def over_the_bound(self):
+        return table_of(
+            proc(601, 1, 534, None, 1, "/private/var/lib/github-runners/x/bin/Runner.Worker spawnclient 1 2"),
+            proc(602, 601, 534, None, 24, "node build"),
+            proc(720, 1, 501, W1, 3, "node vitest run"),
+        )
+
+    def test_under_the_floor_a_ci_job_over_the_run_bound_still_waits_for_the_local_runs(self):
+        daemon = daemon_of([10, 10, 10, 13, 40], self.over_the_bound())
+        daemon.sample(1)
+        self.assertEqual(daemon.fake.signals, [])
+        daemon.sample(2)
+        self.assertEqual(termed(daemon), [720, 602, 601])
+        self.assertEqual([e["reason"] for e in daemon.record["recent"]], ["floor", "floor"])
+
+    def test_a_run_bound_tree_over_the_floor_still_ends_at_once(self):
+        daemon = daemon_of([40], self.over_the_bound())
+        daemon.sample(1)
+        self.assertEqual(termed(daemon), [602, 601])
+        self.assertEqual([e["reason"] for e in daemon.record["recent"]], ["run_bound"])
+
+    def test_a_ci_job_waits_while_an_ended_local_tree_is_still_in_the_table(self):
+        table = table_of(*ci_job(), proc(720, 1, 501, W1, 3, "node vitest run"))
+        daemon = daemon_of([10], table, lingering={720})
+        daemon.sample(3)
+        self.assertEqual(termed(daemon), [720])
+        self.assertNotIn(601, [e["root_pid"] for e in daemon.record["recent"]])
+        daemon.sample(1)
+        self.assertEqual(termed(daemon), [720, 720])
+        self.assertNotIn(601, [e["root_pid"] for e in daemon.record["recent"]])
+        daemon.fake.lingering.clear()
+        daemon.sample(1)
+        self.assertEqual(termed(daemon)[2:], [602, 601])
+        last = daemon.record["recent"][-1]
+        self.assertEqual((last["root_pid"], last["reason"]), (601, "floor"))
+
+
+if __name__ == "__main__":
+    unittest.main()

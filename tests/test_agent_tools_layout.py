@@ -75,7 +75,8 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     }),
     "hosts": frozenset({
         "agent_tools.delivery.verify_history",  # omlx_memory_day
-        "agent_tools.delivery.verify_slot",  # omlx_memory_day
+        "agent_tools.delivery.verify_queue",  # memory_floor
+        "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor
     }),
     "project_contract": frozenset({
         "agent_tools.release.release_adapter",  # resolve_project, conformance_checks

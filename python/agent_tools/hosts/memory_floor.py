@@ -17,14 +17,29 @@ belongs to a declared owner: the agent user, or a CI runner user.
 Protected processes are never in a workload: pids 0 and 1, the oMLX server and every descendant of
 it, and each service process the host runs for the system (the process only, not its children).
 
+Each workload group has a class, and the floor ends trees in the class order `CLASSES`: `agent_run`
+(agent work no verify slot holds), `verify_run` (a verify-slot holder and the agent-user processes
+below it, one tree per holder), `agent_session` (a declared session program) and `ci_job` (every
+`ci:` workload); a larger tree first within a class. A holder is a pid named by a record in a slot
+file of either lane in the host's slot directory whose process is a Python program run as
+`-m agent_tools.delivery.verify_slot run`; a queued waiter has no record, and a shell whose
+arguments hold those words fails the program check, so neither is a holder. The records are read
+without a lock (`O_RDONLY | O_NOFOLLOW`): a missing directory is no holder, and any other failure
+or a record that is not a JSON object with an integer `pid` is an unreadable reading.
+
 The selection is pure over a process table, so it runs against stubbed tables. The enforcement loop
-reaches the machine only through `Io`: it samples available memory, ends the largest workload while
-memory stays under the floor for the declared samples (and any workload over the run bound), and
-records each kill. A reading slower than `fastSampleSeconds` logs one
-`slow_reading reading=<available|services|omlx_pid|table> seconds=<n>` line and is kept in the record
-(`slow_readings`, the count, and `slow_reading_recent`, the last entries), and changes no decision. A floor kill must be able to help: the largest remaining workload is ended only
-when its footprint is at least the declared minimum and, added to available memory, reaches the
-floor. When it is not, nothing is ended, and the episode logs one `floor_unmet` line (available
+reaches the machine only through `Io`: it samples available memory, ends workloads in class order
+while memory stays under the floor for the declared samples (and any workload over the run bound),
+and records each kill. A reading slower than `fastSampleSeconds` logs one
+`slow_reading reading=<available|services|omlx_pid|table|holders> seconds=<n>` line and is kept in the record
+(`slow_readings`, the count, and `slow_reading_recent`, the last entries), and changes no decision. A floor kill must be able to help:
+the trees of at least the declared minimum that were not yet ended in this sample, added together
+and to available memory, must reach the floor, and then the first of them in class order is ended,
+unless a tree of an earlier class of at least that minimum is still in the process table (one
+already signalled that has not left yet): then nothing more is ended that sample. A tree over the
+run bound is ended at once while memory is at or over the floor; under the floor it waits while any
+tree of an earlier class of at least the minimum exists. When no candidate can help, nothing is
+ended, and the episode logs one `floor_unmet` line (available
 memory and the largest candidate's size) and keeps it in the record (`floor_unmets`, the count, and `floor_unmet_recent`, the last entries, each with
 its `seq`) for the owner's sampler to alert on; the next episode starts after memory is over the floor
 again, and `floor_unmet_open` keeps an uninterrupted episode one episode across a restart. The daemon runs as root and polices the agent uid, so it writes no path that uid
@@ -60,6 +75,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from agent_tools.delivery import verify_queue, verify_slot
 from agent_tools.hosts.omlx_memory_watch import (
     GIB,
     CommandFailed,
@@ -87,6 +103,9 @@ PROPERTIES = struct.Struct("<i4xQ")  # memorystatus_priority_properties_t: prior
 # xnu bsd/sys/kern_memorystatus.h: the default band and the highest band; jetsam ends the lowest band first.
 JETSAM_PRIORITY_DEFAULT = 180
 JETSAM_PRIORITY_MAX = 210
+CLASSES = ("agent_run", "verify_run", "agent_session", "ci_job")
+VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
+HOLDER_READ_BYTES = 65536
 
 
 @dataclass(frozen=True)
@@ -117,6 +136,7 @@ class Workload:
     root_command: str
     pids: tuple[int, ...]
     size: int
+    cls: str
 
 
 def parse_ps(text: str) -> dict[int, tuple[int, int, str]]:
@@ -184,6 +204,49 @@ def _is_program(proc: Proc, names: Collection[str]) -> bool:
     return bool(first) and first[0].rsplit("/", 1)[-1] in names
 
 
+def _is_verify_slot(proc: Proc) -> bool:
+    """Whether the process is a Python program run as `-m agent_tools.delivery.verify_slot run`."""
+    words = proc.command.split()
+    program = proc.executable or (words[0] if words else "")
+    if not program.rsplit("/", 1)[-1].startswith("python"):
+        return False
+    rest = words[1:]
+    skipped = 0
+    while skipped < len(rest) and rest[skipped].startswith("-") and rest[skipped] not in ("-m", "-c"):
+        skipped += 1
+    return rest[skipped:skipped + 3] == ["-m", VERIFY_SLOT_MODULE, "run"]
+
+
+def holder_pids(directory: Path) -> set[int]:
+    """The pids the verify-slot records of both lanes name, read without a lock; unreadable fails closed."""
+    pids: set[int] = set()
+    for lane in verify_queue.LANES:
+        for path in verify_queue.slot_files(directory, lane):
+            try:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise ReadingError(f"holder record {path.name} not readable ({error.strerror})") from None
+            try:
+                data = os.read(descriptor, HOLDER_READ_BYTES)
+            except OSError as error:
+                raise ReadingError(f"holder record {path.name} not readable ({error.strerror})") from None
+            finally:
+                os.close(descriptor)
+            if not data:
+                continue
+            try:
+                record = json.loads(data)
+            except ValueError:
+                record = None
+            pid = record.get("pid") if isinstance(record, dict) else None
+            if isinstance(pid, bool) or not isinstance(pid, int):
+                raise ReadingError(f"holder record {path.name} is not a holder description")
+            pids.add(pid)
+    return pids
+
+
 def _depth(table: dict[int, Proc], pid: int) -> int:
     seen = {pid}
     depth = 0
@@ -195,8 +258,12 @@ def _depth(table: dict[int, Proc], pid: int) -> int:
     return depth
 
 
-def workloads(table: dict[int, Proc], owners: Owners, protected: set[int]) -> list[Workload]:
+def workloads(
+    table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset()
+) -> list[Workload]:
     runner_names = dict(owners.runners)
+    slot_holders = {pid for pid in holders if pid in table and _is_verify_slot(table[pid])}
+    held: dict[int, int | None] = {}
     assigned: dict[int, tuple[str, str] | None] = {}
 
     def assign(pid: int, visiting: frozenset[int] = frozenset()) -> tuple[str, str] | None:
@@ -248,6 +315,20 @@ def workloads(table: dict[int, Proc], owners: Owners, protected: set[int]) -> li
             seen.add(parent)
             current = parent
 
+    def holder_of(pid: int, visiting: frozenset[int] = frozenset()) -> int | None:
+        """The nearest verify-slot holder at or above `pid`, climbing as the workload climb does."""
+        if pid in held:
+            return held[pid]
+        proc = table.get(pid)
+        found = None
+        if proc is not None and pid > 1 and pid not in protected and pid not in visiting and proc.uid == owners.agent_uid:
+            if pid in slot_holders:
+                found = pid
+            elif not _is_program(proc, owners.agent_sessions):
+                found = holder_of(proc.ppid, visiting | {pid})
+        held[pid] = found
+        return found
+
     members: dict[str, tuple[str, list[int]]] = {}
     for pid in table:
         found = assign(pid)
@@ -258,8 +339,22 @@ def workloads(table: dict[int, Proc], owners: Owners, protected: set[int]) -> li
         if found is not None:
             members.setdefault(found[0], (found[1], []))[1].append(pid)
 
-    result = []
+    def classified(key: str, pid: int) -> tuple[str, int]:
+        if key.startswith("ci:"):
+            return "ci_job", 0
+        if _is_program(table[pid], owners.agent_sessions):
+            return "agent_session", 0
+        holder = holder_of(pid)
+        return ("verify_run", holder) if holder is not None else ("agent_run", 0)
+
+    groups: dict[tuple[str, str, int], tuple[str, list[int]]] = {}
     for key, (owner, pids) in members.items():
+        for pid in pids:
+            cls, holder = classified(key, pid)
+            groups.setdefault((key, cls, holder), (owner, []))[1].append(pid)
+
+    result = []
+    for (key, cls, _holder), (owner, pids) in groups.items():
         depths = {pid: _depth(table, pid) for pid in pids}
         root = min(pids, key=lambda pid: (depths[pid], pid))
         ordered = tuple(sorted(pids, key=lambda pid: (-depths[pid], -pid)))
@@ -271,9 +366,10 @@ def workloads(table: dict[int, Proc], owners: Owners, protected: set[int]) -> li
                 root_command=table[root].command,
                 pids=ordered,
                 size=sum(table[pid].footprint for pid in pids),
+                cls=cls,
             )
         )
-    return sorted(result, key=lambda w: (-w.size, w.key))
+    return sorted(result, key=lambda w: (CLASSES.index(w.cls), -w.size, w.key, w.root_pid))
 
 
 @dataclass(frozen=True)
@@ -303,6 +399,7 @@ class Io:
     now: Callable[[], datetime]
     priority_get: Callable[[int], int | None]
     priority_set: Callable[[int, int], None]
+    holders: Callable[[], set[int]] = frozenset
 
 
 @dataclass
@@ -412,15 +509,16 @@ def _timed(limits: Limits, io: Io, record: dict, out: Callable[[str], None], nam
 def _candidates(
     limits: Limits, io: Io, owners: Owners, record: dict, out: Callable[[str], None]
 ) -> tuple[list[Workload], int | None] | None:
-    """The workloads, largest first, and the oMLX pid; None, after naming the cause, when an input is unreadable."""
+    """The workloads in class order and the oMLX pid; None, after naming the cause, when an input is unreadable."""
     try:
         services = _timed(limits, io, record, out, "services", io.services)
         omlx_pid = _timed(limits, io, record, out, "omlx_pid", io.omlx_pid)
         table = _timed(limits, io, record, out, "table", io.table)
+        holders = _timed(limits, io, record, out, "holders", io.holders)
     except ReadingError as error:
         _complain(error)
         return None
-    return workloads(table, owners, protected_pids(table, omlx_pid, services)), omlx_pid
+    return workloads(table, owners, protected_pids(table, omlx_pid, services), holders), omlx_pid
 
 
 def enforce_once(
@@ -469,26 +567,35 @@ def enforce_once(
     fresh = first
     unreadable = first is None
     for workload in first[0] if first else ():
-        if workload.size > limits.run_bound_bytes and not end(workload, "run_bound"):
+        if workload.size <= limits.run_bound_bytes:
+            continue
+        # Under the floor a tree over the bound waits for any earlier-class tree the floor could end.
+        if available < limits.floor_bytes and any(
+            w.size >= limits.min_tree_bytes and CLASSES.index(w.cls) < CLASSES.index(workload.cls)
+            for w in first[0]
+        ):
+            continue
+        if not end(workload, "run_bound"):
             unreadable = True
             break
     while not unreadable and loop.streak >= limits.floor_samples:
         again, fresh = fresh or _candidates(limits, io, owners, record, out), None
         if again is None:
             break
-        remaining = [w for w in again[0] if w.root_pid not in attempted]
-        largest = remaining[0] if remaining else None
-        if (
-            largest is None
-            or largest.size < limits.min_tree_bytes
-            or available + largest.size < limits.floor_bytes
-        ):
-            # The largest candidate has the best chance, so when it cannot help nothing can.
+        eligible = [w for w in again[0] if w.size >= limits.min_tree_bytes]
+        candidates = [w for w in eligible if w.root_pid not in attempted]
+        if not candidates or available + sum(w.size for w in candidates) < limits.floor_bytes:
+            # The candidates together are the most the floor can free, so when they cannot help nothing can.
             if not loop.unmet_open:
                 loop.unmet_open = True
-                _unmet(io, record, available, largest.size if largest else 0, out)
+                largest = max((w.size for w in again[0] if w.root_pid not in attempted), default=0)
+                _unmet(io, record, available, largest, out)
             break
-        unreadable = not end(remaining[0], "floor")
+        chosen = candidates[0]
+        # A tree of an earlier class still in the table, one already signalled, holds this one back.
+        if any(CLASSES.index(w.cls) < CLASSES.index(chosen.cls) for w in eligible):
+            break
+        unreadable = not end(chosen, "floor")
     if first is not None:
         _prioritize(limits, io, loop, record, first[1], out)
     interval = next_interval(limits, available, loop.previous, loop.streak)
@@ -703,6 +810,9 @@ def build_io(args, owners: Owners) -> Io:
     def omlx_pid() -> int | None:
         return read_omlx_pid(args.launchctl, args.label)
 
+    def holders() -> set[int]:
+        return holder_pids(verify_slot.slot_dir())
+
     def alive(pid: int) -> bool:
         try:
             os.kill(pid, 0)
@@ -718,6 +828,7 @@ def build_io(args, owners: Owners) -> Io:
         lambda: datetime.now().astimezone(),
         lambda pid: kernel_priority(pid, control),
         lambda pid, priority: set_kernel_priority(pid, priority, control),
+        holders,
     )
 
 
