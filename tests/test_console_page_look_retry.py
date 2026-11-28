@@ -7,6 +7,8 @@ from agent_tools.console import answer as console_answer
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page import START, field, frame, full, has_class, look_of, nodes, question, render, round_posts
 
+TIER = "fast"
+
 
 class PageLookRetryTest(unittest.TestCase):
     def test_words_typed_after_a_failed_wordless_approval_withdraw_its_try_again(self) -> None:

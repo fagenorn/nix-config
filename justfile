@@ -465,6 +465,7 @@ agent-workflow-tests *args:
     tests/test_pr_green.py \
     tests/test_console_page.py \
     tests/test_console_page_action.py \
+    tests/test_console_page_look_retry.py \
     tests/test_console_page_move.py \
     tests/test_console_page_work.py \
     tests/test_console_page_done_for_now.py \
