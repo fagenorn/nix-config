@@ -4,11 +4,17 @@
 {
   pkgs,
   platform,
+  dotnet,
   standards,
   manifest,
 }:
 pkgs.runCommand "agent-platform-check"
   {
+    # The platform package's requisites, the store paths its closure holds.
+    exportReferencesGraph = [
+      "platform-requisites"
+      platform
+    ];
     nativeBuildInputs = [
       pkgs.python3
       pkgs.diffutils
@@ -34,12 +40,16 @@ pkgs.runCommand "agent-platform-check"
     diff -r ${standards} "$root/standards"
     cmp ${manifest} "$root/platform-manifest.json"
 
-    exe=${platform}/libexec/agent-platform/agent-tools
-    test -x "$exe" || { echo "libexec/agent-platform/agent-tools is not executable" >&2; exit 1; }
+    # The check names the .NET package's path with its context discarded, so it compares the path
+    # without building the package.
+    # The .NET executable stays out of the platform package until a command first uses it: it is
+    # neither linked in nor a requisite, and nothing puts it on PATH.
+    test ! -e ${platform}/libexec/agent-platform/agent-tools || { echo "libexec/agent-platform/agent-tools exists: the .NET executable is not part of the platform package" >&2; exit 1; }
     test ! -e ${platform}/bin/agent-tools || { echo "bin/agent-tools exists: the .NET executable must stay off PATH" >&2; exit 1; }
-    mkdir "$TMPDIR/dotnet-home"
-    HOME="$TMPDIR/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$TMPDIR/commands.txt"
-    grep -qx commands "$TMPDIR/commands.txt" || { echo "agent-tools commands does not list commands" >&2; exit 1; }
+    if grep -qF ${builtins.unsafeDiscardStringContext "${dotnet}"} "$TMPDIR/platform-requisites"; then
+      echo "agent-tools-dotnet is a requisite of agent-platform" >&2
+      exit 1
+    fi
 
     python3 - "$root/platform-revision.json" <<'PY'
     import json, re, sys
