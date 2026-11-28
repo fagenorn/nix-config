@@ -182,6 +182,39 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.call(marked, self.run_of("look", parent=marked))
         self.assertIs(land_tally.looked("host-a/" + marked.name), True)
 
+    def test_a_commit_is_unreviewed_until_a_review_of_its_kind_passes(self):
+        cases = (
+            ("look", [("ci-fixed", "committed")], True),
+            ("look", [("ci-fixed", "committed"), ("ci-review", "findings")], True),
+            ("look", [("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified")], False),
+            ("land-attempt", [("merge-of", "review"), ("merge-review", "pass")], False),
+            ("land-attempt", [("merge-of", "review"), ("merge-review", "findings"), ("merge-fixed", "committed"),
+                              ("merge-rereview", "findings")], True),
+            ("look", [("owner-fixed", "committed"), ("owner-graded", "clear")], False),
+            ("look", [("merge-of", "clean")], False),
+            ("verify", [("fixed", "done")], True),
+            ("verify", [("fixed", "unrelated")], True),
+            ("verify", [("fixed", "done"), ("round", "passed")], False),
+        )
+        for procedure, visits, want in cases:
+            with self.subTest(procedure=procedure, visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of(procedure, parent=root)
+                self.call(root, run)
+                for step, outcome in visits:
+                    self.visit(run, step, 1, outcome, {})
+                self.assertIs(land_tally.unreviewed("host-a/" + root.name), want)
+
+    def test_a_passing_verify_run_does_not_review_a_rejected_ci_fix(self):
+        root = self.run_of("deliver")
+        look, verify = self.called(root, "look", 1), self.called(root, "verify", 2)
+        self.visit(look, "ci-fixed", 1, "committed", {})
+        self.visit(look, "ci-review", 1, "findings", {})
+        self.visit(verify, "round", 1, "passed", {})
+        self.assertIs(land_tally.unreviewed("host-a/" + root.name), True)
+        self.visit(look, "ci-review", 2, "pass", {})
+        self.assertIs(land_tally.unreviewed("host-a/" + root.name), False)
+
     def test_a_holder_with_no_run_or_no_attempt_is_a_tally_error(self):
         with self.assertRaises(land_tally.TallyError) as missing:
             land_tally.delivery_runs("host-a/9-20261124T090000Z-zzzz")

@@ -358,6 +358,30 @@ class LookRecoveryTest(LookRun):
         self.assertEqual(self.stored(self.newest(run), "answer")["head"], run.origin_tip(run.branch))
         self.assertEqual(run.lock_refs(), {})
 
+    def test_a_reviewed_ci_fix_kept_from_the_push_by_a_verify_stop_is_published_at_the_continue(self):
+        broken = committing("fixture/greet.py", "def greet(name: str) -> str:\n    return 'nope'\n",
+                            tests=["checks/check_greet.py"])
+        run, procedures = self.asked_run(rollups=[RED, GREEN, GREEN, GREEN],
+                                         replies={"ci-fix": broken, "ci-review": PASSING})
+        self.stopped(run, run.deliver(procedures), "verify-fix", "owner-decision")
+        self.in_order(self.walk(run), ("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified"),
+                      ("reverify", "verify-fix"))
+        published = run.origin_tip(run.branch)
+        # the owner settles the verify stop: the fix is repaired by a commit of the worktree and retested
+        original = run.world.git(run.worktree_path, "show", f"{published}:fixture/greet.py")
+        (run.worktree_path / "fixture/greet.py").write_text(original, "utf-8")
+        run.world.git(run.worktree_path, "commit", "-qam", "owner repair")
+        repaired = run.world.git(run.worktree_path, "rev-parse", "HEAD").strip()
+        run.answer("retest", {"reply": {"status": "done", "notes": "n", "tests": ["checks/check_greet.py"],
+                                        "clean": True}, "same_head": {}})
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(run.origin_tip(run.branch), repaired)
+        self.assertNotEqual(repaired, published)
+        self.in_order(self.walk(run), ("looked", "first"), ("push", "ok"), ("answer", "needed"))
+        self.assertEqual(self.stored(self.newest(run), "answer")["head"], repaired)
+
     def test_a_second_red_read_in_the_look_stops_checks_after_the_one_fix(self):
         run, procedures = self.asked_run(rollups=[RED, RED], replies=CI_FIXING)
 
@@ -523,6 +547,25 @@ class LookLandTest(LookRun):
         self.assertEqual(len(run.launches()), launched)
         self.assertEqual(run.transitions(self.newest(run)), ASKED)
 
+    def test_four_base_moves_after_approvals_each_stop_at_awaiting_look_and_the_last_head_still_merges(self):
+        """The bound on the look and land loop is spent at the third move: its stop asks the owner at awaiting-look
+        and a continue starts the look again, so a busy base never leaves the delivery at a stop that cannot merge."""
+        run = self.stubbed(body=LOOK_BODY, replies={"lock-sync": SYNCED, "presync": SYNCED})
+        procedures, pr, head = self.asked(run)
+        for move in range(4):
+            run.post_comment(look_marker.approval_body(run.issue, pr, head, "approved", f"m{10 + move}"))
+            run.commit_to_main(f"fixture/elsewhere{move}.txt", f"{move}\n")
+            self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+            head = run.origin_tip(run.branch)
+            self.assertEqual(run.pulls()[0]["state"], "OPEN")
+        run.post_comment(look_marker.approval_body(run.issue, pr, head, "approved", "m20"))
+
+        done = run.deliver(procedures)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        self.assertTrue(self.merged(run, head))
+
     def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
         run = self.stubbed(body=LOOK_BODY, replies={"lock-sync": SYNCED, **FIXING})
         procedures, pr, _, h2 = self.moved_in_land(run)
@@ -560,8 +603,10 @@ class LookShapeTest(unittest.TestCase):
         # before it stops at awaiting-look, so the owner is never asked about it from land
         self.assertEqual(deliver["landing"]["on"]["awaiting-look"], "looking")
         self.assertEqual((deliver["looking"]["max_visits"], deliver["landing"]["max_visits"]), (3, 3))
+        # a spent bound asks the owner about the head: its stop re-enters the look, and a continue rewinds the
+        # visit counts, so a base move after an approval never leaves the owner at a stop that cannot merge
         self.assertEqual((deliver["looking"]["on"]["exhausted"], deliver["landing"]["on"]["exhausted"]),
-                         ("hold", "hold"))
+                         ("awaiting-look", "awaiting-look"))
         self.assertEqual(deliver["looking"]["on"]["awaiting-look"], "awaiting-look")
         self.assertEqual(deliver["look-gate"]["on"], {"marked": "looking", "unmarked": "landing"})
         self.assertNotIn("look-not-on-engine", procedure("deliver")["stops"])

@@ -558,8 +558,9 @@ class ShapeTest(unittest.TestCase):
     def test_the_landing_step_maps_every_land_stop_to_the_deliver_stop_of_the_same_name(self):
         deliver = procedure("deliver")
         landing_step = next(step for step in deliver["steps"] if step["id"] == "landing")
-        # `exhausted` is mapped because `landing` and `looking` are on a cycle: land hands a head it moved to the look.
-        self.assertEqual(landing_step["on"], {"done": "closing", "exhausted": "hold",
+        # `exhausted` is mapped because `landing` and `looking` are on a cycle: land hands a head it moved to the look;
+        # its stop asks the owner about the head and a continue starts the look again.
+        self.assertEqual(landing_step["on"], {"done": "closing", "exhausted": "awaiting-look",
                                               **{name: name for name in STOPS}, "awaiting-look": "looking"})
         for name in STOPS:
             stop = deliver["stops"][name]

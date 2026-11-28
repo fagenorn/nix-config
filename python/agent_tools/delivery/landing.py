@@ -32,9 +32,12 @@ integer `pr` (an `error`, `absent` or `refused` one) is passed over for the late
 ledger. It needs a recorded published pull request (`land_tally.OPENED`, an integer `pr` and a 40-hex `head`), else it
 answers `first` (`worktree_path`, `branch`, `integration_branch`). Then it reads the published pull request: `closed`
 (`pr`, `state`) when it is not `OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming
-the first of: the remote head, the worktree head, uncommitted edits) when the remote head or the worktree's `HEAD` is
-not the published head or the worktree is dirty, so a commit made after the head was published (a fix whose review
-stopped the run) is never verified and pushed by a continue; else `open` (`pr`, `head`, and the placement) when the
+the first of: the remote head, the worktree head, uncommitted edits) when the remote head is not the published head
+(unless the owner pushed the worktree's reviewed commit), the worktree's `HEAD` is not the published head and the
+delivery's ledger holds a commit no review passed (`land_tally.unreviewed`: a fix whose review rejected it or
+stopped the run), or the worktree is dirty, so such a commit is never verified and pushed by a continue, while a
+reviewed one that a later stop kept from the push is published by the look run's first path; else `open` (`pr`,
+`head`, and the placement) when the
 look read (`land_tally.LOOK_READS` verdict `approved` or `needed`) names that pull request and head, and `first`
 otherwise: no look read of that head, or one of verdict `look` (a land attempt's hand-back of a head it moved, never
 verified or read for its required checks). The look run then verifies the head and reads its checks before the owner
@@ -353,8 +356,12 @@ def looked(args: argparse.Namespace) -> dict:
     remote = view.get("headRefOid") if isinstance(view.get("headRefOid"), str) else ""
     worktree = _git(place["worktree_path"], "rev-parse", "HEAD").strip()
     dirty = bool(_git(place["worktree_path"], "status", "--porcelain", "--untracked-files=no").strip())
-    detail = ("the pull request's head is not the one the delivery published" if remote != head
-              else "the worktree's head is not the one the delivery published" if worktree != head
+    # a commit made after publishing is the delivery's own, to be verified and pushed, once its reviews passed;
+    # one that no review passed (or that a review rejected) is never pushed by a continue
+    unreviewed = worktree != head and _tally(land_tally.unreviewed, args.holder)
+    pushed_by_hand = remote == worktree and worktree != head and not unreviewed
+    detail = ("the pull request's head is not the one the delivery published" if remote != head and not pushed_by_hand
+              else "the worktree's head is not the one the delivery published" if unreviewed
               else "the worktree has uncommitted edits" if dirty else "")
     if detail:
         return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,

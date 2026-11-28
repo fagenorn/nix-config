@@ -855,9 +855,90 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         local = land.commit(worktree, "fix.txt")
         land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
         opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
-        status, answer = self.looked(land, self.delivery(opened, []))
+        rejected = [("ci-fixed", "committed", {}), ("ci-review", "findings", {})]
+        status, answer = self.looked(land, self.delivery(opened, rejected))
         self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
                          (0, "moved", local, head), answer)
+
+    def reviewed_fix(self, land: LandingWorld, worktree: Path, head: str, *after: tuple[str, str, dict],
+                     remote: str | None = None) -> tuple[str, dict]:
+        """`looked` over a look run that opened `head`, committed a CI fix that its review passed and then `after`."""
+        local = land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": remote or head})
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        fixed = [("ci-fixed", "committed", {}), ("ci-review", "pass", {}), *after]
+        status, answer = self.looked(land, self.delivery(opened, fixed))
+        self.assertEqual(status, 0, answer)
+        return local, answer
+
+    def test_looked_is_first_for_a_reviewed_commit_a_later_stop_kept_from_the_push(self):
+        """A CI fix whose review passed and whose reverify then stopped is published by the look run, not stopped
+        at `head-moved` on every continue."""
+        land, worktree, head = self.world()
+        _, answer = self.reviewed_fix(land, worktree, head, ("prepare", "unverified", {}))
+        self.assertEqual(answer["verdict"], "first", answer)
+        self.assertIn("worktree_path", answer)
+
+    def test_looked_is_first_for_a_reviewed_commit_whose_push_failed(self):
+        land, worktree, head = self.world()
+        _, answer = self.reviewed_fix(land, worktree, head, ("pushed", "absent", {}))
+        self.assertEqual(answer["verdict"], "first", answer)
+
+    def test_looked_is_first_when_the_owner_pushed_the_reviewed_commit(self):
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": local})
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        fixed = [("ci-fixed", "committed", {}), ("ci-review", "pass", {})]
+        status, answer = self.looked(land, self.delivery(opened, fixed))
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+
+    def test_looked_is_moved_for_a_reviewed_commit_when_the_remote_is_a_third_head(self):
+        land, worktree, head = self.world()
+        local, answer = self.reviewed_fix(land, worktree, head, remote=OTHER)
+        self.assertEqual((answer["verdict"], answer["remote"], answer["worktree"]), ("moved", OTHER, local), answer)
+
+    def test_looked_is_moved_for_a_rejected_commit_the_owner_pushed(self):
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": local})
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        rejected = [("ci-fixed", "committed", {}), ("ci-review", "findings", {})]
+        status, answer = self.looked(land, self.delivery(opened, rejected))
+        self.assertEqual((status, answer["verdict"], answer["remote"], answer["worktree"]),
+                         (0, "moved", local, local), answer)
+
+    def test_looked_is_moved_for_a_rejected_commit_a_passing_verify_run_followed(self):
+        """A verify run that passes does not review a CI fix whose review stopped the look."""
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        root = self.run_of("deliver")
+        look, verify = self.run_of("look", parent=root), self.run_of("verify", parent=root)
+        self.call(root, look, 1)
+        self.call(root, verify, 2)
+        self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+        self.visit(look, "ci-fixed", 1, "committed", {})
+        self.visit(look, "ci-review", 1, "findings", {})
+        self.visit(verify, "round", 1, "passed", {})
+        status, answer = self.looked(land, f"host-a/{root.name}")
+        self.assertEqual((status, answer["verdict"], answer["worktree"]), (0, "moved", local), answer)
+
+    def test_looked_is_moved_for_an_unreviewed_verify_fix_and_first_once_a_round_passed(self):
+        land, worktree, head = self.world()
+        land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        for later, want in (([], "moved"), ([("round", "passed", {})], "first")):
+            with self.subTest(want):
+                root = self.run_of("deliver")
+                look, verify = self.run_of("look", parent=root), self.run_of("verify", parent=root)
+                self.call(root, look, 1)
+                self.call(root, verify, 2)
+                self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+                self.visit(verify, "fixed", 1, "done", {})
+                for step, outcome, result in later:
+                    self.visit(verify, step, 1, outcome, result)
+                self.assertEqual(self.looked(land, f"host-a/{root.name}")[1]["verdict"], want)
 
     def test_looked_ignores_an_error_read(self):
         land, _, head = self.world()
@@ -882,7 +963,8 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         land, worktree, head = self.world()
         local = land.commit(worktree, "local.txt")
         land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
-        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        read, current = self.reads(head)
+        status, answer = self.looked(land, self.delivery(read + [("owner-fixed", "committed", {})], current))
         self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
                          (0, "moved", local, head), answer)
 

@@ -58,6 +58,17 @@ RERUN_FROM = "ci-fixed"
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
 LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
+VERIFY = "verify"
+# `unreviewed`: the `(procedure, step, outcome)` of a transition that leaves a local commit no review has passed,
+# and of one a review pass settles. A look run and a land attempt share step names.
+COMMITS = frozenset((proc, step, outcome) for proc in COUNTING
+                    for step, outcome in (("ci-fixed", "committed"), ("owner-fixed", "committed"),
+                                          ("merge-of", "review"), ("merge-fixed", "committed")))
+REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
+                     for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
+                                           ("merge-review", "pass"), ("merge-rereview", "pass")))
+VERIFY_COMMITS = frozenset((VERIFY, "fixed", outcome) for outcome in ("done", "unrelated"))
+VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "done")})
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
@@ -267,6 +278,25 @@ def locked_shas(run_dir: Path) -> set[str]:
 def held_shas(holder: str, root: Path | None = None) -> set[str]:
     """The union of `locked_shas` over every attempt run of the delivery (a release frees any of them)."""
     return {sha for run in attempts(holder, root) for sha in locked_shas(run)}
+
+
+def unreviewed(holder: str, root: Path | None = None) -> bool:
+    """Whether a run of the delivery left a local commit that no review passed and no push published.
+
+    A commit-making outcome (`COMMITS`) raises the flag of its kind, the review outcome that settles it
+    (`REVIEWED`) lowers that kind's flag. A fix to a red check or a merge is one kind and a verify fix another, so
+    a verify run that passes never clears a CI fix its review rejected."""
+    flags: dict[str, bool] = {"review": False, "verify": False}
+    for run in delivery_runs(holder, root):
+        procedure = _procedure(run)
+        for step, outcome in transitions(run):
+            for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS)):
+                if (procedure, step, outcome) in table:
+                    flags[kind] = True
+            for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED)):
+                if (procedure, step, outcome) in table:
+                    flags[kind] = False
+    return any(flags.values())
 
 
 def latest_result(run_dir: Path, steps: Sequence[str],
