@@ -812,8 +812,8 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         for visit, steps in enumerate(runs, 1):
             look = self.run_of("look", parent=root)
             self.call(root, look, visit)
-            for step, outcome, result in steps:
-                self.visit(look, step, 1, outcome, result)
+            for at, (step, outcome, result) in enumerate(steps):
+                self.visit(look, step, 1 + sum(1 for earlier, _, _ in steps[:at] if earlier == step), outcome, result)
         return f"host-a/{root.name}"
 
     def looked(self, land: LandingWorld, holder: str) -> tuple[int, dict]:
@@ -909,6 +909,48 @@ class LookedTest(LedgerMaker, unittest.TestCase):
                                 ("owner-graded", "clear", {}), *after]
                 status, answer = self.looked(land, self.delivery(fixed, current))
                 self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+
+    def test_looked_is_moved_for_a_commit_a_fix_left_that_no_review_passed(self):
+        """A fix that stops untested, not done or silent may have committed: no review passed that commit, so a
+        continue never answers first for it, whether or not the owner was asked about the published head."""
+        for outcome in ("untested", "not-done", "silent"):
+            for step, asked in (("ci-fixed", False), ("owner-fixed", True)):
+                with self.subTest(outcome=outcome, step=step):
+                    land, worktree, head = self.world()
+                    local = land.commit(worktree, "fix.txt")
+                    land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+                    if asked:
+                        read, current = self.reads(head)
+                        holder = self.delivery(read + [(step, outcome, {})], current)
+                    else:
+                        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+                        holder = self.delivery(opened, [(step, outcome, {})])
+                    status, answer = self.looked(land, holder)
+                    self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
+                                     (0, "moved", local, head), answer)
+
+    def test_looked_is_moved_for_a_commit_a_land_attempt_merge_fix_left_untested(self):
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        root = self.run_of("deliver")
+        look, attempt = self.run_of("look", parent=root), self.run_of("land-attempt", parent=root)
+        self.call(root, look, 1)
+        self.call(root, attempt, 2)
+        self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+        self.visit(attempt, "merge-fixed", 1, "untested", {})
+        status, answer = self.looked(land, f"host-a/{root.name}")
+        self.assertEqual((status, answer["verdict"], answer["worktree"]), (0, "moved", local), answer)
+
+    def test_looked_is_first_for_a_commit_a_reviewed_retry_replaced_after_an_untested_fix(self):
+        land, worktree, head = self.world()
+        land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        read, current = self.reads(head)
+        fixed = read + [("owner-fixed", "untested", {}), ("owner-fixed", "committed", {}),
+                        ("owner-review", "pass", {}), ("owner-graded", "clear", {})]
+        status, answer = self.looked(land, self.delivery(fixed, current))
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
 
     def test_looked_is_moved_for_a_reviewed_commit_when_the_remote_is_a_third_head(self):
         land, worktree, head = self.world()

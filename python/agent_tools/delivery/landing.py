@@ -34,14 +34,15 @@ answers `first` (`worktree_path`, `branch`, `integration_branch`). Then it reads
 (`pr`, `state`) when it is not `OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming
 the first of: the remote head, the worktree head, uncommitted edits) when the remote head is not the published head
 (unless the owner pushed the worktree's reviewed commit), the worktree's `HEAD` is not the published head and the
-delivery's ledger holds a commit no review passed (`land_tally.unreviewed`: a fix whose review rejected it or
-stopped the run), or the worktree is dirty, so such a commit is never verified and pushed by a continue, while a
-reviewed one that a later stop kept from the push is published by the look run's first path; else `open` (`pr`,
-`head`, and the placement) when the
-look read (`land_tally.LOOK_READS` verdict `approved` or `needed`) names that pull request and head, and `first`
-otherwise: no look read of that head, or one of verdict `look` (a land attempt's hand-back of a head it moved, never
-verified or read for its required checks). The look run then verifies the head and reads its checks before the owner
-is asked about it, and `land` hands such a head to that run, not to an owner stop.
+delivery's ledger may hold a commit no review passed (`land_tally.unreviewed`: a fix whose review rejected it or
+stopped the run, or a fix that stopped untested, not done or silent, which may have committed), or the worktree is
+dirty, so such a commit is never verified and pushed by a continue, while a reviewed one that a later stop kept from
+the push is published by the look run's first path; else `open` (`pr`, `head`, and the placement) when the look read
+(`land_tally.LOOK_READS` verdict `approved` or `needed`) names that pull request and head and the worktree and the
+pull request are both still at that head, and `first` otherwise: no look read of that head, a reviewed commit past
+it (the owner was asked about the old head, not this one), or a read of verdict `look` (a land attempt's hand-back
+of a head it moved, never verified or read for its required checks). The look run then verifies the head and reads
+its checks before the owner is asked about it, and `land` hands such a head to that run, not to an owner stop.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).

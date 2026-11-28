@@ -59,11 +59,14 @@ RERUN_FROM = "ci-fixed"
 LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
 VERIFY = "verify"
-# `unreviewed`: the `(procedure, step, outcome)` of a transition that leaves a local commit no review has passed,
-# and of one a review pass settles. A look run and a land attempt share step names.
-COMMITS = frozenset((proc, step, outcome) for proc in COUNTING
-                    for step, outcome in (("ci-fixed", "committed"), ("owner-fixed", "committed"),
-                                          ("merge-of", "review"), ("merge-fixed", "committed")))
+# `unreviewed`: the `(procedure, step, outcome)` of a transition that can leave a local commit no review has passed,
+# and of one a review pass settles. A look run and a land attempt share step names. A fix step that stops `untested`,
+# `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
+# stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit.
+FIX_STOPS = ("committed", "untested", "not-done", "silent")
+COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
+                    + [(proc, step, outcome) for proc in COUNTING
+                       for step in ("ci-fixed", "owner-fixed", "merge-fixed") for outcome in FIX_STOPS])
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("merge-review", "pass"), ("merge-rereview", "pass")))
@@ -281,9 +284,10 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
 
 
 def unreviewed(holder: str, root: Path | None = None) -> bool:
-    """Whether a run of the delivery left a local commit that no review passed and no push published.
+    """Whether a run of the delivery may have left a local commit that no review passed and no push published.
 
-    A commit-making outcome (`COMMITS`) raises the flag of its kind, the review outcome that settles it
+    A commit-making outcome (`COMMITS`: a fix that committed, or stopped where it may have) raises the flag of its
+    kind, the review outcome that settles it
     (`REVIEWED`) lowers that kind's flag. A fix to a red check or a merge is one kind and a verify fix another, so
     a verify run that passes never clears a CI fix its review rejected."""
     flags: dict[str, bool] = {"review": False, "verify": False}

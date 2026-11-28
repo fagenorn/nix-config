@@ -196,13 +196,28 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
             ("verify", [("fixed", "unrelated")], True),
             ("verify", [("fixed", "done"), ("round", "passed")], False),
         )
+        self.check_unreviewed(cases)
+
+    def test_a_fix_that_stopped_where_it_may_have_committed_is_unreviewed_until_a_review_passes(self):
+        """`untested`, `not-done` and `silent` of a fix step raise the flag a `committed` one does; `unchanged`
+        made no commit."""
+        cases = [(proc, [(step, outcome)], True)
+                 for proc, step in (("look", "owner-fixed"), ("look", "ci-fixed"), ("land-attempt", "merge-fixed"))
+                 for outcome in ("untested", "not-done", "silent")]
+        cases += [
+            ("look", [("owner-fixed", "untested"), ("owner-fixed", "committed"), ("owner-graded", "clear")], False),
+            ("look", [("owner-fixed", "unchanged")], False),
+        ]
+        self.check_unreviewed(cases)
+
+    def check_unreviewed(self, cases) -> None:
         for procedure, visits, want in cases:
             with self.subTest(procedure=procedure, visits=visits):
                 root = self.run_of("deliver")
                 run = self.run_of(procedure, parent=root)
                 self.call(root, run)
-                for step, outcome in visits:
-                    self.visit(run, step, 1, outcome, {})
+                for at, (step, outcome) in enumerate(visits):
+                    self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
                 self.assertIs(land_tally.unreviewed("host-a/" + root.name), want)
 
     def test_a_passing_verify_run_does_not_review_a_rejected_ci_fix(self):
