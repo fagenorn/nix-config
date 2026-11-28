@@ -366,8 +366,10 @@ def looked(args: argparse.Namespace) -> dict:
     if detail:
         return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
                 "dirty": dirty, "detail": detail}
+    # the owner was asked about the published head only while the worktree and the pull request still sit at it: a
+    # reviewed commit kept from the push (or pushed by hand) is a new head, taken by the first path to publish it
     asked = (read is not None and read.get("verdict") in ("approved", "needed") and read.get("pr") == pr
-             and read.get("head") == head)
+             and read.get("head") == head and worktree == head and remote == head)
     if asked:
         return {"verdict": "open", "pr": pr, "head": head, **where}
     return {"verdict": "first", **where}

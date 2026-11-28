@@ -893,6 +893,23 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         status, answer = self.looked(land, self.delivery(opened, fixed))
         self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
 
+    def test_looked_is_first_for_a_reviewed_commit_after_the_owner_was_asked_about_the_published_head(self):
+        """An owner fix whose review passed and that a later stop kept from the push, or that the owner pushed,
+        follows a look read of the published head: it is published by the look run, never read again as the
+        owner's old answer."""
+        for name, after, pushed in (("stopped", [("prepare", "unverified", {})], False),
+                                    ("push failed", [("pushed", "absent", {})], False),
+                                    ("pushed by hand", [], True)):
+            with self.subTest(name):
+                land, worktree, head = self.world()
+                local = land.commit(worktree, "fix.txt")
+                land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": local if pushed else head})
+                read, current = self.reads(head)
+                fixed = read + [("owner-fixed", "committed", {}), ("owner-review", "pass", {}),
+                                ("owner-graded", "clear", {}), *after]
+                status, answer = self.looked(land, self.delivery(fixed, current))
+                self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+
     def test_looked_is_moved_for_a_reviewed_commit_when_the_remote_is_a_third_head(self):
         land, worktree, head = self.world()
         local, answer = self.reviewed_fix(land, worktree, head, remote=OTHER)
