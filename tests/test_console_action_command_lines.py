@@ -3,7 +3,7 @@
 It measures the lead card's and the inbox row's `.action-command` at 480 and 1440 px: the line each
 character falls on, where a continued line starts, whether a word wider than the card scrolls inside
 the `pre`, what a selection of the `pre` copies and the order the characters of a right-to-left word
-are drawn in (#1715).
+are drawn in.
 
 Run: just agent-workflow-tests
 """
