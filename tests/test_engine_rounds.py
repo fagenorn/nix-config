@@ -117,6 +117,18 @@ class RoundTest(unittest.TestCase):
         self.assertEqual((events[once[0] + 1]["event"], events[once[0] + 1]["step"]), ("run_continued", "fix"))
         self.assertEqual(len(of_kind(events, "review_round")), 2)
 
+    def test_a_round_member_holding_non_objects_records_only_its_objects_and_never_faults(self):
+        project = EngineProject(self)
+        loose = {"stdout": json.dumps({"verdict": "ok", "decision": "revise", "findings": ["a gap", 3, F1]}),
+                 "exit": 0}
+        procedures = arrange(project, reviews=[loose, review("approve")])
+        self.assertEqual(check(project, procedures).returncode, 0)
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        (run,) = project.runs()
+        self.assertEqual([e["findings"] for e in of_kind(project.events(run), "review_round")], [[F1]])
+
     def test_a_child_procedure_gets_its_own_rounds(self):
         project = EngineProject(self)
         (project.tmp / "review-seq.json").write_text(json.dumps(

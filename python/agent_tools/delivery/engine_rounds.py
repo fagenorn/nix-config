@@ -5,7 +5,8 @@ ends a run. When the walk reaches it the shell records no `stop_reached`, writes
 not exit; `next_round` does this and the shell walks on:
 
 1. It appends `review_round {stop, findings}`, `findings` being the member the path names of the latest
-   stored result of its step (`results/<step>.<visit>.json`), or `[]` when that member is not a list. It
+   stored result of its step (`results/<step>.<visit>.json`) keeping only its objects, or `[]` when that
+   member is not a list (the ledger holds a list of objects only, so a string or number is dropped). It
    appends none when the ledger's last event already is a `review_round` of this stop, which a kill
    between the two appends left.
 2. It appends `run_continued {step: <reenter>, visit: <the visit of the reenter step's result the walk
@@ -72,6 +73,6 @@ def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Seque
             if step in visits else None
         engine_ledger.append_event(Path(run_dir), {
             "event": "review_round", "at": _now(), "stop": stop_name,
-            "findings": found if isinstance(found, list) else []})
+            "findings": [one for one in found if isinstance(one, dict)] if isinstance(found, list) else []})
     engine_ledger.append_event(Path(run_dir), {
         "event": "run_continued", "at": _now(), "step": stop["reenter"], "visit": visits[stop["reenter"]]})
