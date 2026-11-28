@@ -4,6 +4,7 @@ The command `job-time` reads the job's wall time from the run history of `ci.yam
 
     job-time file --repo <owner>/<name> --branch <branch>
     job-time observed --repo <owner>/<name> --branch <branch> --merge <sha> --runs <n>
+    job-time reused --repo <owner>/<name> --branch <branch> --merge <sha>
 
 CI runs it from source (`python -m agent_tools.delivery.job_time`); it has no row in
 the command table of the platform package.
@@ -39,7 +40,21 @@ median under `BUDGET_MS` is `met` and anything else `not_met`. It prints
 `{"state", "job", "runs", "median_seconds", "budget_seconds"}` and exits 0 met, 1 not met,
 `NOT_YET_EXIT` not yet.
 
-Both subcommands exit 2 with `job-time: <reason>` on stderr and nothing on stdout for a
+`reused` reads the job log of green runs (the token needs `actions: read`) for the lines of
+cache-nix-action v7. It walks the push runs at or after the merge run, the merge run
+included, oldest first, and stops at a run that has not completed. A run whose conclusion
+is not `success` is skipped unread, and so is a green run whose `JOB` job is missing or not
+green. In a green run, the key of the first `Restoring a cache with the key` line that a
+later `Finished restoring the cache.` confirms is the restored key, and that of the first
+`Saving a new cache with the key` line that a later `Saved the new cache.` confirms is the
+saved key. A green run restoring a key that an earlier green run of the walk saved is the
+reading: `met` when its wall time is under `BUDGET_MS`, else `not_met`; a key saved before
+the merge, or any other, is not. Nothing read is `not_yet`. It prints `{"state", "job",
+"saving_run", "reading_run", "reading_job", "key", "wall_seconds", "budget_seconds"}`, the
+unread members null (a `not_yet` carries the first saving run and its key) and exits as
+`observed` does.
+
+Every subcommand exits 2 with `job-time: <reason>` on stderr and nothing on stdout for a
 `Refusal`, a `ForgeError`, a `--repo` outside `<owner>/<name>`, a `--merge` that is not 40
 lowercase hex digits or a `--runs` below 1. A payload it cannot trust is a `ForgeError` too: a
 run with no `conclusion` key (an explicit null is read) and a green job whose times cannot be
@@ -210,14 +225,24 @@ class GitHubJobTime(cleanup_issue.GitHubTracker):
         branch = quote(self.branch or "", safe="")
         return f"repos/{self.slug}/actions/workflows/{WORKFLOW}/runs?branch={branch}&event=push"
 
-    def wall_of(self, run_id: int) -> int | None:
-        """The wall time of the run's `JOB` job of the latest attempt, `None` when it is not green."""
+    def job_of(self, run_id: int) -> dict | None:
+        """The run's `JOB` job of the latest attempt, `None` when it has none."""
         listing = forge_api.api_get(
             f"repos/{self.slug}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
         jobs = listing.get("jobs") if isinstance(listing, dict) else None
         if not isinstance(jobs, list):
             raise invalid(f"run {run_id}: the jobs are not a list")
         job = next((item for item in jobs if isinstance(item, dict) and item.get("name") == JOB), None)
+        if job is not None and (not isinstance(job.get("id"), int) or isinstance(job.get("id"), bool)):
+            raise invalid(f"run {run_id}: the {JOB} job has no integer id")
+        return job
+
+    def log_of(self, job_id: int) -> str:
+        return forge_api.run_gh(["api", f"repos/{self.slug}/actions/jobs/{job_id}/logs"])[1]
+
+    def wall_of(self, run_id: int) -> int | None:
+        """The wall time of the run's `JOB` job of the latest attempt, `None` when it is not green."""
+        job = self.job_of(run_id)
         return None if job is None else wall_ms(job)
 
     def samples(self) -> list[int]:
@@ -233,19 +258,55 @@ class GitHubJobTime(cleanup_issue.GitHubTracker):
                 break
         return found
 
-    def window(self, merge: str, runs: int) -> tuple[str, list[dict]]:
-        """(state, rows) of the first `runs` green runs after the merge run."""
+    def since(self, merge: str) -> tuple[tuple[str, int], list[dict]] | None:
+        """The merge run's `(created_at, id)` and the runs at or after it, oldest first; `None` without one."""
         at_merge = [item for item in listed(
             forge_api.api_get(f"{self.listing()}&head_sha={merge}&per_page=100"), True)
             if item["head_sha"] == merge]
         if not at_merge:
-            return "not_yet", []
+            return None
         first = min(at_merge, key=lambda item: (item["created_at"], item["id"]))
         pages = forge_api.api_pages(f"{self.listing()}&created=>={first['created_at']}&per_page=100")
         found = {item["id"]: item for page in pages for item in listed(page, True)}
+        return (first["created_at"], first["id"]), order(list(found.values()))
+
+    def reuse(self, merge: str) -> tuple[str, dict]:
+        """(state, reading) of the first green run restoring a store that a green run since the merge saved."""
+        since = self.since(merge)
+        if since is None:
+            return "not_yet", {}
+        start, runs = since
+        saved: dict[str, int] = {}
+        for item in runs:
+            if (item["created_at"], item["id"]) < start:
+                continue
+            if item.get("status") != "completed":
+                break
+            if item["conclusion"] != "success":
+                continue
+            job = self.job_of(item["id"])
+            wall = None if job is None else wall_ms(job)
+            if job is None or wall is None:
+                continue
+            restored, kept = cache_keys(self.log_of(job["id"]))
+            if restored in saved:
+                return ("met" if wall < BUDGET_MS else "not_met"), {
+                    "saving_run": saved[restored], "reading_run": item["id"],
+                    "reading_job": job["id"], "key": restored, "wall_seconds": wall / 1000}
+            if kept is not None:
+                saved.setdefault(kept, item["id"])
+        first = next(iter(saved.items()), None)
+        return "not_yet", {} if first is None else {"saving_run": first[1], "key": first[0]}
+
+    def window(self, merge: str, runs: int) -> tuple[str, list[dict]]:
+        """(state, rows) of the first `runs` green runs after the merge run."""
+        since = self.since(merge)
+        if since is None:
+            return "not_yet", []
+        first, found = since
         rows: list[dict] = []
-        for item in order(list(found.values())):
-            if (item["created_at"], item["id"]) <= (first["created_at"], first["id"]):
+        for item in found:
+            if (item["created_at"], item["id"]) <= first:
                 continue
             if item.get("status") != "completed":
                 break
@@ -269,22 +330,63 @@ def report(state: str, rows: list[dict]) -> tuple[int, str]:
     return {"met": 0, "not_met": 1, "not_yet": NOT_YET_EXIT}[state], line
 
 
+def report_reuse(state: str, row: dict) -> tuple[int, str]:
+    line = json.dumps({
+        "state": state, "job": JOB, "saving_run": row.get("saving_run"),
+        "reading_run": row.get("reading_run"), "reading_job": row.get("reading_job"),
+        "key": row.get("key"), "wall_seconds": row.get("wall_seconds"),
+        "budget_seconds": BUDGET_MS / 1000})
+    return {"met": 0, "not_met": 1, "not_yet": NOT_YET_EXIT}[state], line
+
+
+RESTORING = re.compile(r'Restoring a cache with the key "([^"]+)"')
+SAVING = re.compile(r'Saving a new cache with the key "([^"]+)"\.')
+
+
+def cache_keys(log: str) -> tuple[str | None, str | None]:
+    """`(restored, saved)`: the keys of the first restore and the first save that cache-nix-action confirms."""
+    restored = saved = restoring = saving = None
+    for line in log.splitlines():
+        found = RESTORING.search(line)
+        if found:
+            restoring = found[1]
+        elif "Failed to restore the cache." in line:
+            restoring = None
+        elif "Finished restoring the cache." in line and restoring is not None:
+            restored = restored or restoring
+            restoring = None
+        found = SAVING.search(line)
+        if found:
+            saving = saving or found[1]
+        elif "Could not save the new cache." in line:
+            saving = None
+        elif "Saved the new cache." in line and saving is not None:
+            saved = saved or saving
+            saving = None
+    return restored, saved
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog=COMMAND)
     commands = top.add_subparsers(dest="command", required=True)
-    for name in ("file", "observed"):
+    for name in ("file", "observed", "reused"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", required=True)
         sub.add_argument("--branch", required=True)
-        if name == "observed":
+        if name != "file":
             sub.add_argument("--merge", required=True)
+        if name == "observed":
             sub.add_argument("--runs", required=True)
     return top
 
 
-def window_size(args: argparse.Namespace) -> int:
+def merge_sha(args: argparse.Namespace) -> None:
     if not SHA.fullmatch(args.merge):
         raise Refusal(f"--merge is not 40 lowercase hex digits: {args.merge}")
+
+
+def window_size(args: argparse.Namespace) -> int:
+    merge_sha(args)
     try:
         runs = int(args.runs)
     except ValueError:
@@ -300,6 +402,9 @@ def execute(args: argparse.Namespace) -> tuple[int, str]:
     if args.command == "file":
         tracker = GitHubJobTime(args.repo, args.branch)
         return 0, output(run(tracker, tracker.samples(), args.branch))
+    if args.command == "reused":
+        merge_sha(args)
+        return report_reuse(*GitHubJobTime(args.repo, args.branch).reuse(args.merge))
     runs = window_size(args)
     return report(*GitHubJobTime(args.repo, args.branch).window(args.merge, runs))
 
