@@ -231,8 +231,9 @@ class DarwinAgent(unittest.TestCase):
             self.assertEqual(set(plist), keys | ({"UserName"} if got["atBoot"] else set()))
 
     def test_home_manager_declares_no_second_console_agent(self):
-        for got, _ in self.hosts():
-            self.assertIs(got["homeAgent"], False)
+        for host in self.HOSTS:
+            with self.subTest(host=host):
+                self.assertIs(self.got[host]["homeAgent"], False)
 
 
 class LinuxBuilderTest(unittest.TestCase):

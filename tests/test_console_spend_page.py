@@ -42,7 +42,11 @@ const ELEMENTS = {};
 const document = {
   createElement: (tag) => new Node(tag),
   getElementById(id) {
-    if (!(id in ELEMENTS)) ELEMENTS[id] = new Node("div");
+    if (!(id in PAGE_IDS)) throw new Error("the page has no element " + id);
+    if (!(id in ELEMENTS)) {
+      ELEMENTS[id] = new Node("div");
+      ELEMENTS[id].hidden = PAGE_IDS[id];
+    }
     return ELEMENTS[id];
   },
 };
@@ -69,7 +73,7 @@ const window = {
 """
 DRIVER = r"""
 const tree = (n) => ({
-  tag: n.tagName, cls: n.className, text: n.textContent, title: n.title,
+  tag: n.tagName, cls: n.className, text: n.textContent, title: n.title, hidden: !!n.hidden,
   attrs: {...n.attrs, ...Object.fromEntries(
     Object.entries(n.dataset).map(([k, v]) => ["data-" + k, String(v)]))},
   style: {...n.style},
@@ -101,6 +105,13 @@ console.log(JSON.stringify({snapshots, requests: REQUESTS}));
 """
 
 
+def page_ids(html: str) -> dict:
+    """Each `id` the page's markup declares (before its script), mapped to whether the tag is `hidden`."""
+    markup = html.split("<script>", 1)[0]
+    return {m.group(1): bool(re.search(r"\shidden(\s|>|=)", m.group(0)))
+            for m in re.finditer(r'<[a-z0-9]+\b[^>]*?\sid="([^"]+)"[^>]*>', markup)}
+
+
 def render_spend(steps: list) -> dict:
     """Run the Spend page's script under node (TZ=UTC) through `steps`; the snapshots and requests."""
     node = shutil.which("node")
@@ -111,7 +122,8 @@ def render_spend(steps: list) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "render.js"
         path.write_text(
-            HARNESS + "(function () {\n" + script + "\n})();\n" + DRIVER, encoding="utf-8")
+            f"const PAGE_IDS = {json.dumps(page_ids(html))};\n"
+            + HARNESS + "(function () {\n" + script + "\n})();\n" + DRIVER, encoding="utf-8")
         done = subprocess.run(
             [node, str(path), json.dumps(steps)],
             capture_output=True, text=True, timeout=30, check=False,
@@ -266,7 +278,16 @@ class SpendRenderTest(unittest.TestCase):
             {"frame": {**fx, "host": "eleven-m5"}}, {"snapshot": True},
             {"frame": fx}, {"snapshot": True}])["snapshots"]
         self.assertEqual(named["top-who"]["text"], "eleven-m5")
+        self.assertIs(named["top-who"]["hidden"], False)
         self.assertEqual(bare["top-who"]["text"], "")
+        self.assertIs(bare["top-who"]["hidden"], True)
+
+    def test_the_header_holds_the_host_name_beside_console(self) -> None:
+        html = SPEND.read_text(encoding="utf-8")
+        header = re.search(r'(?s)<header class="top">(.*?)</header>', html).group(1)
+        self.assertRegex(
+            header, r'<span class="brand">Console</span>\s*<span class="top-who" id="top-who" hidden>')
+        self.assertIs(page_ids(html)["top-who"], True)
 
     def test_each_span_draws_one_trend_point_per_day(self) -> None:
         fx = spend_view_fixture()
