@@ -5,6 +5,10 @@ and the .NET package's path is not. A missing or unreadable file, or one that do
 platform path, must fail it. The test runs the shell block between the `requisites-begin` and
 `requisites-end` comments of the Nix text against fabricated requisites files, with the Nix
 interpolations replaced by store-shaped paths.
+A second class evaluates the flake itself (no build): the flake's check must name the path of
+the flake's `agent-tools-dotnet` package, and neither the platform package's derivation nor the
+check's derivation may reach that package's derivation, so a flake that wires the check to
+another package, or a platform that depends on the .NET package, fails here.
 Run: just agent-workflow-tests
 """
 
@@ -15,9 +19,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-TIER = "fast"  # this module runs a shell block over temporary files
+try:
+    from . import accounts_sandbox
+except ImportError:  # run directly: no parent package, and tests/ is sys.path[0]
+    import accounts_sandbox
+
+TIER = "integration"  # this module evaluates the flake
 
 ROOT = Path(__file__).resolve().parent.parent
+SYSTEMS = ("x86_64-linux", "aarch64-darwin")
+EVAL_TIMEOUT = 1200
+NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 CHECK = ROOT / "lib" / "agent-platform-check.nix"
 PLATFORM = "/nix/store/" + "a" * 32 + "-agent-platform"
 DOTNET = "/nix/store/" + "b" * 32 + "-agent-tools-dotnet"
@@ -67,6 +79,50 @@ class RequisiteCheckTest(unittest.TestCase):
     def test_the_platform_path_must_be_a_whole_line(self):
         self.assertEqual(1, run([PLATFORM + "-extra", OTHER])[0])
         self.assertEqual(1, run(["x" + PLATFORM, OTHER])[0])
+
+
+def nix(*args):
+    done = subprocess.run(
+        list(args),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=EVAL_TIMEOUT,
+        env=accounts_sandbox.unsandboxed_environment(),
+    )
+    if done.returncode != 0:
+        raise AssertionError(f"{' '.join(args)} failed:\n{done.stderr[-4000:]}")
+    return done.stdout
+
+
+def evaluate(attribute):
+    return nix(*NIX, "eval", "--raw", f"{ROOT}#{attribute}")
+
+
+class FlakeWiringTest(unittest.TestCase):
+    """The real flake outputs, evaluated and never built."""
+
+    def test_the_check_names_the_flakes_dotnet_package_and_the_closures_exclude_it(self):
+        for system in SYSTEMS:
+            with self.subTest(system=system):
+                dotnet_out = evaluate(f"packages.{system}.agent-tools-dotnet.outPath")
+                dotnet_drv = evaluate(f"packages.{system}.agent-tools-dotnet.drvPath")
+                platform_out = evaluate(f"packages.{system}.agent-platform.outPath")
+                platform_drv = evaluate(f"packages.{system}.agent-platform.drvPath")
+                check_drv = evaluate(f"checks.{system}.agent-platform.drvPath")
+                script = evaluate(f"checks.{system}.agent-platform.buildCommand")
+                lines = script.splitlines()
+                self.assertTrue(
+                    any(f"grep -qxF {dotnet_out} " in line and "|| status=$?" in line for line in lines),
+                    f"the check does not look for {dotnet_out}",
+                )
+                self.assertTrue(
+                    any(f"grep -qxF {platform_out} " in line for line in lines),
+                    f"the check does not require {platform_out}",
+                )
+                for name, drv in (("platform package", platform_drv), ("platform check", check_drv)):
+                    closure = nix("nix-store", "--query", "--requisites", drv).split()
+                    self.assertFalse(dotnet_drv in closure, f"the {name} derivation reaches {dotnet_drv}")
 
 
 if __name__ == "__main__":
