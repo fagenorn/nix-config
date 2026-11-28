@@ -436,7 +436,6 @@ class MovedRuleTest(unittest.TestCase):
         self.deliver(project, procedures, None)
         (run,) = project.runs()
         self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("closed", "1" * 16)))
-        self.assertIsNone(engine_runs.replacement_holder(run, False))
 
 
 if __name__ == "__main__":

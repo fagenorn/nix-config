@@ -40,7 +40,7 @@ then ends `no-reply`; every step runs within the platform's bounds, and a fired 
 outcome `out-of-bounds`; default: the package's `procedures` directory) for the issue, in the project the
 current directory belongs to, to `done` or a stop, or continues the issue's open run on its own procedure copy (a copy in a format the engine does not read,
 or an issue closed or edited since the run read it, ends that run `superseded`, need `nothing`, and the same call starts a new run from `<dir>`,
-which takes over the claim of a run replaced for its issue; a run that has entered its landing is never replaced for that), and prints one line of compact sorted-key
+after the claim of a run replaced for its issue is ended, so the new run acquires its own; a run that has entered its landing is never replaced for that), and prints one line of compact sorted-key
 JSON when it ends (`engine_shell` is the contract). Once its run exists it drops the history
 lines older than 180 days and deletes the run directories of issues closed more than 14 days
 ago, never changing its own exit; a run that ends in `done`, a stop or a fault, and each child run

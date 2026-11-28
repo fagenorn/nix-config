@@ -186,22 +186,23 @@ class IssueMovedTest(Scenario):
         self.superseded_once(run)
         self.assertEqual(run.events(run.runs()[1])[0]["state"], "closed")
 
-    def test_an_issue_edited_after_its_claim_hands_the_claim_to_the_new_run(self):
+    def test_an_issue_edited_after_its_claim_ends_the_claim_and_the_new_run_delivers_under_its_own_holder(self):
         run = self.stubbed(body=OVER_THE_RULE, replies=REFUSED_REPLIES)
         self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-        self.assertEqual(len(run.claims()), 1)
+        (claimed,) = run.claims()
         run.edit_issue(body=DEFAULT_BODY)
 
-        run.deliver()
+        self.finish(run, "done")
 
         old, new = run.runs()
-        self.assertEqual(len(run.runs()), 2)
         holders = [json.loads((path / "run.json").read_text("utf-8"))["inputs"]["holder"] for path in (old, new)]
-        self.assertEqual(holders[0], holders[1])
+        self.assertEqual(holders[1].rsplit("/", 1)[-1], new.name)
+        self.assertNotEqual(holders[0], holders[1])
         children = [c for c in run.children(new) if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "setup"]
-        self.assertIn(("acquire", "already_held"), run.transitions(children[0]))
+        self.assertIn(("acquire", "acquired"), run.transitions(children[0]))
         self.assertIn(("lane", "direct"), run.transitions(new))
-        self.assertEqual(len(run.claims()), 1)
+        self.assertEqual(claimed.fields["holder"], holders[0])
+        self.assertEqual(run.claims(), [])
 
     def test_a_held_run_of_a_closed_issue_continues_its_closing(self):
         run = self.stubbed(body=SPLIT_BODY, blocks=(50,), fail_once=("add_label:needs-verification",),

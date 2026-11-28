@@ -4,7 +4,7 @@
 non-finite literal is refused, as is a document that is not an object). `open_runs` keeps the runs
 that are neither done nor superseded, and `unreadable_format` tells whether a run's procedure copy is
 in a format the engine does not read. `moved` tells whether a run's issue has been closed or edited since the
-run read it (`landed` and `replacement_holder` are its parts): the run's first event is the `issue_read` its
+run read it (`landed` is its part; `release_claim` ends the claim of a run it replaced): the run's first event is the `issue_read` its
 creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
 of its own copy re-enters is never moved. This module does not import the shell.
 """
@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import engine_housekeeping, engine_ledger, procedure_terms
+from agent_tools.delivery import engine_commands, engine_guard, engine_housekeeping, engine_ledger, procedure_terms
 
 
 class Refused(Exception):
@@ -101,13 +101,16 @@ def replacement(open_runs: list[Path], reading: engine_housekeeping.IssueReading
     return (open_runs[0] if gone or unreadable_format(open_runs[0]) else None), gone
 
 
-def replacement_holder(replaced: Path, moved: bool) -> str | None:
-    """The holder of the run that a moved issue replaces, which the new run takes over so that the claim the
-    replaced run took is its own; `None` for any other replacement, which gets a holder of its own."""
-    if not moved:
-        return None
+def release_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook, replaced: Path,
+                  repo: str | None, issue: int) -> None:
+    """End the claim the run that a moved issue replaces may hold, so that the new run, whose holder names its
+    own run (the ledger readers find a delivery's runs by it), acquires the claim afresh; a claim already ended
+    or held by another holder is left alone, and an answer other than `released` is left to that acquire."""
     try:
         holder = engine_ledger.read_run(replaced)["inputs"].get("holder")
     except (OSError, KeyError, AttributeError, engine_ledger.LedgerError):
-        return None
-    return holder if isinstance(holder, str) and holder else None
+        return
+    if repo and isinstance(holder, str) and holder:
+        engine_commands.run(table, "forge-claim", "release",
+                            [("run.repo", repo), ("run.issue", issue), ("run.holder", holder)],
+                            guard=guard, on_start=lambda pid: None, timeout=table.wall_seconds("forge-claim"))

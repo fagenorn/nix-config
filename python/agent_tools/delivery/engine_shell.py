@@ -521,6 +521,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     held: list[int] = []
     continued = False
     replaced: Path | None = None
+    edited = False
 
     def stage(staged: Path) -> None:
         # The copy that runs is the copy checked; the lock is held before the run is visible.
@@ -537,6 +538,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             try:
                 _end_leftover(replaced)
                 _supersede(replaced, clock)
+                if edited:  # the claim it took ends, so the new run's own holder acquires it afresh
+                    engine_runs.release_claim(table, guard, replaced, supplied["repo"], issue)
             finally:
                 os.close(old)
 
@@ -580,8 +583,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 now = datetime.now(timezone.utc)
                 token = "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4))
                 host = _host()
-                taken = engine_runs.replacement_holder(replaced, edited) if replaced else None
-                supplied["holder"] = taken or f"{host}/{engine_ledger.make_run_id(issue, now, token)}"
+                supplied["holder"] = f"{host}/{engine_ledger.make_run_id(issue, now, token)}"
                 inputs = {name: supplied[name] for name in procedure["inputs"]
                           if name not in engine_rounds.LEDGER_INPUTS}
                 for name, value in inputs.items():
