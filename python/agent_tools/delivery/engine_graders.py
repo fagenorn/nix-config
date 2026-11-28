@@ -148,7 +148,7 @@ def _earlier(results: Mapping[str, object], step: str, place: int) -> object:
     return earlier[place - 1] if isinstance(earlier, list) and 1 <= place <= len(earlier) else None
 
 
-def _about(finding: Mapping[str, object], results:Mapping[str, object], kinds: Mapping[str, object]) -> list[str]:
+def _about(finding: Mapping[str, object], results: Mapping[str, object], kinds: Mapping[str, object]) -> list[str]:
     """The criteria a finding is dropped for, none when it is kept: its own (`_own`), or, when it restates findings
     (kind `other` only, naming no code criterion itself), those of each finding it restates that `results` holds
     and `_own` drops."""
