@@ -135,9 +135,11 @@ def _own(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[str
 
 def _earlier(results: Mapping[str, object], step: str, place: int) -> object:
     """The finding `<step>:<place>` names, `None` when no recorded one: `round-<k>` is the `run.rounds` entry
-    numbered `k`, any other step reads `<step>.findings`."""
+    numbered `k`, any other step reads `<step>.findings`; a round number too long to be one is not known."""
     rounds = results.get("run.rounds")
     if step.startswith("round-") and step[6:].isdecimal() and isinstance(rounds, list):
+        if len(step) > 16:
+            return None
         k = int(step[6:])
         entry = rounds[k - 1] if 1 <= k <= len(rounds) else None
         earlier = entry.get("findings") if isinstance(entry, Mapping) and entry.get("round") == k else None

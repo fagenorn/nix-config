@@ -548,6 +548,16 @@ class RestatedTest(unittest.TestCase):
                 self.assertEqual(GRADERS["direct-round-settled"].grade(given), "findings")
                 self.assertEqual(GRADERS["direct-round-settled"].names(given), ())
 
+    def test_a_round_number_past_the_integer_digit_limit_is_not_known_and_never_raises(self):
+        one_round = [{"round": 1, "findings": [self.FINDING]}]
+        for digits in (4300, 4301, 5000):
+            with self.subTest(digits=digits):
+                given = self.given([dict(self.FINDING, restates=f"round-{'1' * digits}:1")], rounds=one_round)
+                self.assertEqual(GRADERS["direct-round-settled"].grade(given), "findings")
+                self.assertEqual(GRADERS["direct-round-settled"].names(given), ())
+                self.assertEqual(GRADERS["direct-round-settled"].drops(given), ())
+                self.assertEqual(GRADERS["direct-settled"].grade(given), "findings")
+
     def test_a_re_review_restating_its_own_step_is_a_new_finding(self):
         given = self.given([dict(self.FINDING, restates="lite-rereview:1")])
 
