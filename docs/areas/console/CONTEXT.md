@@ -170,7 +170,7 @@ The one account the owner pins with Pin in the accounts panel (Unpin while pinne
 _Avoid_: favourite profile, default account
 
 **Console service**:
-The user service that runs the console on each host. On Linux the systemd unit retries without limit, three seconds apart (`RestartSec`, and `StartLimitIntervalSec = 0` in place of systemd's default start limit), so a console that cannot bind its port because another process holds it keeps retrying and serves within one interval of the port being freed, with no manual restart (#884); launchd's `KeepAlive` does the same on macOS, whose job also leaves its children's process groups alone (`AbandonProcessGroup`, ADR-console-075), so a manager started in its own session outlives a restart of the console.
+The user service that runs the console on each host that runs one: every Linux host, and a Mac whose own configuration sets `ownerServices.console`. On Linux the systemd unit retries without limit, three seconds apart (`RestartSec`, and `StartLimitIntervalSec = 0` in place of systemd's default start limit), so a console that cannot bind its port because another process holds it keeps retrying and serves within one interval of the port being freed, with no manual restart (#884); launchd's `KeepAlive` does the same on macOS, whose job also leaves its children's process groups alone (`AbandonProcessGroup`, ADR-console-075), so a manager started in its own session outlives a restart of the console.
 _Avoid_: daemon
 
 **Registration**:
