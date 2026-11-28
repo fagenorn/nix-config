@@ -3,7 +3,9 @@ titles of the `live-several` issues, and the HTTP client of a guest door.
 
 This module imports nothing from `agent_tools`, so the screenshots can run it beside the base commit's
 `python/` and draw the before picture: `title_kwargs` and `poll_titles` do nothing when the console they are
-given has no titles read, and the stand-in tracker lives here rather than in the console.
+given has no titles read, and the stand-in tracker lives here rather than in the console. Every desk and Spend
+shot names `SCREENSHOT_HOST` in the top bar, and a base console without `host_name` names none, which gives the
+before pictures.
 """
 import http.client
 import inspect
@@ -14,6 +16,7 @@ TITLES = {21: "Keep the theme after a reload", 22: "Save the settings in one cli
           23: "Show which settings changed", 24: "Undo a settings change",
           31: "Import a large file in parts", 32: "Skip rows already imported",
           41: "Resume an upload after a drop", 42: "Show the upload's progress"}
+SCREENSHOT_HOST = "eleven-m5"
 
 
 def title_reader(slug: str, numbers, *, cancelled) -> dict[int, str]:
@@ -25,6 +28,13 @@ def title_kwargs(constructor) -> dict:
     """The constructor argument that gives a console its titles read, only when `constructor` takes one."""
     if "title_reader" in inspect.signature(constructor).parameters:
         return {"title_reader": title_reader}
+    return {}
+
+
+def host_kwargs(constructor) -> dict:
+    """The constructor argument that names the serving host, only when `constructor` takes one."""
+    if "host_name" in inspect.signature(constructor).parameters:
+        return {"host_name": SCREENSHOT_HOST}
     return {}
 
 

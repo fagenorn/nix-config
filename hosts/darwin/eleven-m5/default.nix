@@ -58,6 +58,9 @@ in
   # never loads login agents here: run the owner's services as boot daemons (issue 1290).
   ownerServices.atBoot = true;
 
+  # The shared Mac runs the managed sprints, so it serves the console.
+  ownerServices.console = true;
+
   # The memory budget (memory-budget.nix) with the runner count the configuration declares.
   system.build.memoryBudget = import ./memory-budget.nix // {
     ciRunners = builtins.length (builtins.attrNames config.services.github-runners);
