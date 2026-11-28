@@ -41,8 +41,12 @@ median under `BUDGET_MS` is `met` and anything else `not_met`. It prints
 `NOT_YET_EXIT` not yet.
 
 `reused` reads the job log of green runs (the token needs `actions: read`) for the lines of
-cache-nix-action v7, only inside the steps whose log section opens with `Run` or `Post Run`
-of that action: a line any other step prints is not evidence. It walks the push runs at or
+cache-nix-action v7, only those the job log stamps inside the time window of the job's
+`CACHE_STEP` step or of its `Post` step (the save), as the jobs API lists their `started_at`
+and `completed_at` (a second wide, the end second included): a line any other step prints
+is not evidence. The runner prints no group header for a post step, so the log is cut by
+those times, never by headers; a green job with no `steps` list is a payload error. It
+walks the push runs at or
 after the merge run, the merge run included, oldest first, and stops at a run that has not
 completed. A run whose conclusion is not `success` is skipped unread, and so is a green run
 whose latest-attempt `JOB` job is missing or not green. Every green attempt of a green run
@@ -72,7 +76,7 @@ import re
 import statistics
 import sys
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Protocol
 from urllib.parse import quote
 
@@ -314,7 +318,7 @@ class GitHubJobTime(cleanup_issue.GitHubTracker):
             for job, wall in walls:
                 if wall is None:
                     continue
-                restored, kept = cache_keys(self.log_of(job["id"]))
+                restored, kept = cache_keys(self.log_of(job["id"]), windows(job))
                 if restored in saved:
                     return ("met" if wall < BUDGET_MS else "not_met"), {
                         "saving_run": saved[restored], "reading_run": item["id"],
@@ -371,26 +375,48 @@ RESTORING = re.compile(r'Restoring a cache with the key "([^"]+)"')
 SAVING = re.compile(r'Saving a new cache with the key "([^"]+)"\.')
 
 
-STEP = re.compile(r"##\[group\](Post Run |Run |Set up job|Complete job|Post job cleanup)(\S*)")
-CACHE_ACTION = "nix-community/cache-nix-action@"
+CACHE_STEP = "Restore and save the Nix store"
+LOG_TIME = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ")
+Window = tuple[datetime, datetime]
 
 
-def cache_lines(log: str) -> list[str]:
-    """The lines of the log sections that the cache action's own steps (`Run` or `Post Run`) print."""
-    inside, found = False, []
+def windows(job: dict) -> list[Window]:
+    """The `[start, end)` windows of the job's cache step and its post step (the save).
+
+    The jobs API times a step to the second, so a window runs to the end of the second the
+    step completed in.
+    """
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        raise invalid(f"the {JOB} job has no steps list")
+    found = []
+    for step in steps:
+        if not isinstance(step, dict) or step.get("name") not in (CACHE_STEP, f"Post {CACHE_STEP}") \
+                or step.get("status") != "completed":
+            continue
+        started, ended = instant(step.get("started_at")), instant(step.get("completed_at"))
+        if started is None or ended is None or ended < started:
+            raise invalid(f"the {JOB} job's step {step['name']} has unreadable or reversed times")
+        found.append((started, ended + timedelta(seconds=1)))
+    return found
+
+
+def cache_lines(log: str, within: Sequence[Window]) -> list[str]:
+    """The lines of the log stamped inside a window; a line without a stamp takes the one before it."""
+    now, found = None, []
     for line in log.splitlines():
-        step = STEP.search(line)
-        if step:
-            inside = step[1] in ("Run ", "Post Run ") and step[2].startswith(CACHE_ACTION)
-        elif inside:
+        stamp = LOG_TIME.match(line)
+        if stamp:
+            now = datetime.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        if now is not None and any(begin <= now < end for begin, end in within):
             found.append(line)
     return found
 
 
-def cache_keys(log: str) -> tuple[str | None, str | None]:
+def cache_keys(log: str, within: Sequence[Window]) -> tuple[str | None, str | None]:
     """`(restored, saved)`: the keys of the first restore and the first save the cache action confirms."""
     restored = saved = restoring = saving = None
-    for line in cache_lines(log):
+    for line in cache_lines(log, within):
         found = RESTORING.search(line)
         if found:
             restoring = found[1]

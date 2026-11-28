@@ -46,7 +46,6 @@ JOB_TIME_WORKFLOW = WORKFLOWS / "job-time.yaml"
 WRAPPER = "home/common/verify-pending/checks/dotnet-job-wall"
 REUSE_WRAPPER = "home/common/verify-pending/checks/dotnet-store-reuse-wall"
 LOGS = "repos/o/r/actions/jobs/{}/logs"
-LOG_STAMP = "2026-11-28T15:16:25.4672868Z "
 MERGE = "a" * 40
 LISTING = "repos/o/r/actions/workflows/ci.yaml/runs?branch=main&event=push"
 JOBS = "repos/o/r/actions/runs/{}/jobs?filter=latest&per_page=100"
@@ -153,10 +152,28 @@ def make_run(run_id, conclusion="success", status="completed"):
             "status": status, "conclusion": conclusion}
 
 
+LOG_BASE = datetime(2026, 11, 28, 15, 16, 0, tzinfo=timezone.utc)
+CACHE_STEP_NAME = "Restore and save the Nix store"
+
+
+def make_step(name, begin, end):
+    """A completed step that ran from `begin` to `end` seconds after `LOG_BASE`."""
+    return {"name": name, "status": "completed", "conclusion": "success",
+            "started_at": stamp(LOG_BASE + timedelta(seconds=begin)),
+            "completed_at": stamp(LOG_BASE + timedelta(seconds=end))}
+
+
+def make_steps():
+    """The steps of the job: the cache step restores in seconds 10-20, its post step saves in 100-110."""
+    return [make_step("Checkout", 0, 5), make_step(CACHE_STEP_NAME, 10, 20),
+            make_step("Run the .NET tests", 30, 90), make_step(f"Post {CACHE_STEP_NAME}", 100, 110),
+            make_step("Post Checkout", 111, 115)]
+
+
 def make_job(wall, name=NET, status="completed", conclusion="success", run_id=100, attempt=1):
     begun = START + timedelta(minutes=run_id - 100)
     return {"id": run_id * 10 + attempt - 1, "run_attempt": attempt, "name": name,
-            "status": status, "conclusion": conclusion,
+            "status": status, "conclusion": conclusion, "steps": make_steps(),
             "started_at": stamp(begun), "completed_at": stamp(begun + timedelta(seconds=wall))}
 
 
@@ -298,25 +315,27 @@ class ObservedTest(unittest.TestCase):
         self.assertEqual((code, line["state"]), (1, "not_met"))
 
 
-def logged(*lines):
-    return "".join(f"{LOG_STAMP}{line}\n" for line in lines)
-
-
-CACHE_STEP = "##[group]Run nix-community/cache-nix-action@v7"
-POST_STEP = "##[group]Post Run nix-community/cache-nix-action@v7"
+def logged(*lines, at=12):
+    """The lines stamped `at` seconds after `LOG_BASE`, as the runner stamps a log."""
+    moment = (LOG_BASE + timedelta(seconds=at)).strftime("%Y-%m-%dT%H:%M:%S")
+    return "".join(f"{moment}.4672868Z {line}\n" for line in lines)
 
 
 def saved_log(key):
-    return logged(POST_STEP, f'Searching for a cache with the key "{key}".',
-                  f'Saving a new cache with the key "{key}".', "Saved the new cache.")
+    """The save, as a real post step logs it: no group header, only a bare `Post job cleanup.`."""
+    return logged("##[group]Run nix build --no-link .#checks", at=95) + logged(
+        "Post job cleanup.", f'Searching for a cache with the key "{key}".',
+        f'Saving a new cache with the key "{key}".', "Saved the new cache.", at=105)
 
 
 def restored_log(key):
-    return logged(CACHE_STEP, f'Restoring a cache with the key "{key}".', "Finished restoring the cache.")
+    return logged("##[group]Run nix-community/cache-nix-action@v7",
+                  f'Restoring a cache with the key "{key}".', "Finished restoring the cache.")
 
 
 def miss_log():
-    return logged(CACHE_STEP, 'Could not find a cache with the given "primary-key" and "paths".',
+    return logged("##[group]Run nix-community/cache-nix-action@v7",
+                  'Could not find a cache with the given "primary-key" and "paths".',
                   'Searching for a cache using the "restore-prefixes-first-match":',
                   "Could not find a cache.")
 
@@ -325,7 +344,7 @@ def other_step_log(key):
     """A step that is not the cache action printing the cache action's lines."""
     return logged("##[group]Run echo test", f'Restoring a cache with the key "{key}".',
                   "Finished restoring the cache.", f'Saving a new cache with the key "{key}".',
-                  "Saved the new cache.")
+                  "Saved the new cache.", at=50)
 
 
 class ReuseWorld:
@@ -539,34 +558,69 @@ class ReusedTest(unittest.TestCase):
 
 
 class CacheKeysTest(unittest.TestCase):
+    def keys(self, log):
+        return job_time.cache_keys(log, job_time.windows(make_job(100)))
+
     def test_only_confirmed_restores_and_saves_count(self):
-        keys = job_time.cache_keys
+        keys = self.keys
         self.assertEqual(keys(restored_log("K") + saved_log("S")), ("K", "S"))
         self.assertEqual(keys(miss_log()), (None, None))
-        self.assertEqual(keys(logged(CACHE_STEP, 'Restoring a cache with the key "K".',
+        self.assertEqual(keys(logged('Restoring a cache with the key "K".',
                                      "Failed to restore the cache.")), (None, None))
-        self.assertEqual(keys(logged(CACHE_STEP, 'Saving a new cache with the key "S".',
-                                     "Could not save the new cache.")), (None, None))
-        self.assertEqual(keys(logged(CACHE_STEP, 'Restoring a cache with the key "K".',
+        self.assertEqual(keys(logged('Saving a new cache with the key "S".',
+                                     "Could not save the new cache.", at=105)), (None, None))
+        self.assertEqual(keys(logged('Restoring a cache with the key "K".',
                                      "Failed to restore the cache.",
                                      "Finished restoring the cache.")), (None, None))
-        self.assertEqual(keys(logged(CACHE_STEP, 'Saving a new cache with the key "S".',
+        self.assertEqual(keys(logged('Saving a new cache with the key "S".',
                                      "Could not save the new cache.",
-                                     "Saved the new cache.")), (None, None))
-        self.assertEqual(keys(logged(CACHE_STEP,
-                                     'Restoring a cache with the key "K" and scoped to "refs/heads/main".',
+                                     "Saved the new cache.", at=105)), (None, None))
+        self.assertEqual(keys(logged('Restoring a cache with the key "K" and scoped to "refs/heads/main".',
                                      "Finished restoring the cache.")), ("K", None))
-        self.assertEqual(keys(logged(CACHE_STEP, 'Cache hit occurred on the "primary-key".')), (None, None))
+        self.assertEqual(keys(logged('Cache hit occurred on the "primary-key".')), (None, None))
 
-    def test_only_the_cache_actions_own_steps_count(self):
-        keys = job_time.cache_keys
+    def test_a_save_in_a_post_step_without_a_group_header_counts(self):
+        # The runner prints no `##[group]` header for a post step: the log goes from the last
+        # main step's header straight to the bare `Post job cleanup.` line.
+        log = logged("##[group]Run nix build --no-link .#checks", "built", at=95) + logged(
+            "Post job cleanup.", 'Saving a new cache with the key "S".', "Saved the new cache.", at=105)
+        self.assertEqual(self.keys(log), (None, "S"))
+
+    def test_only_the_cache_steps_time_windows_count(self):
+        keys = self.keys
         self.assertEqual(keys(other_step_log("K")), (None, None))
         self.assertEqual(keys(miss_log() + other_step_log("K")), (None, None))
         self.assertEqual(keys(other_step_log("X") + restored_log("K") + other_step_log("Y")
-                              + saved_log("S") + logged("##[group]Complete job", "Saved the new cache.")),
+                              + saved_log("S") + logged("##[group]Complete job", "Saved the new cache.",
+                                                        at=120)),
                          ("K", "S"))
         self.assertEqual(keys(logged("##[group]Run some/other-action@v1", 'Saving a new cache with the key "S".',
-                                     "Saved the new cache.")), (None, None))
+                                     "Saved the new cache.", at=60)), (None, None))
+        with self.subTest("the end second of a step is inside, the next second is not"):
+            self.assertEqual(keys(logged('Saving a new cache with the key "S".', "Saved the new cache.",
+                                         at=110)), (None, "S"))
+            self.assertEqual(keys(logged('Saving a new cache with the key "S".', "Saved the new cache.",
+                                         at=111)), (None, None))
+        with self.subTest("a line without a stamp takes the one before it"):
+            self.assertEqual(keys(logged('Saving a new cache with the key "S".', at=105)
+                                  + "Saved the new cache.\n"), (None, "S"))
+
+    def test_a_job_without_cache_steps_has_no_evidence_and_one_without_steps_is_a_payload_error(self):
+        job = dict(make_job(100), steps=[make_step("Checkout", 0, 5)])
+        self.assertEqual(job_time.cache_keys(restored_log("K") + saved_log("S"), job_time.windows(job)),
+                         (None, None))
+        bare = {key: value for key, value in make_job(100).items() if key != "steps"}
+        with self.assertRaises(job_time.forge_api.ForgeError):
+            job_time.windows(bare)
+        reversed_step = dict(make_job(100), steps=[make_step(CACHE_STEP_NAME, 20, 10)])
+        with self.assertRaises(job_time.forge_api.ForgeError):
+            job_time.windows(reversed_step)
+
+    def test_the_cache_step_is_the_one_ci_names_and_runs_the_cache_action(self):
+        steps = step_blocks("dotnet-solution")
+        self.assertIn(job_time.CACHE_STEP, steps)
+        self.assertTrue(any("uses: nix-community/cache-nix-action@" in line
+                            for line in steps[job_time.CACHE_STEP]))
 
 
 class UnreadableInputTest(unittest.TestCase):
