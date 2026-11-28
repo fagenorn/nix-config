@@ -21,4 +21,6 @@ The rubric, four defects only:
 Anything about how the code will look is not a finding: no style notes, naming, structure or implementation advice. Do not edit anything.
 Return verdict pass when every earlier finding is resolved and the revision added none, else verdict findings with each remaining or new defect as a finding naming the slice or criterion it concerns. Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
 
+Before the build there is no diff, no implementer evidence and no test run: read a test the plan or outline proposes as a proposal, and apply the next sentence to what the branch already holds.
+
 Read the diff, the named tests and the evidence the implementer gave; do not run test suites or the project's checks, which verify runs; run one named test only when a finding depends on it.

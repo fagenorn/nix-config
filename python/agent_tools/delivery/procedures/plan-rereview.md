@@ -9,4 +9,6 @@ The issue, with its comments:
 The plan:
 {{plan-reread.text}}
 
+Before the build there is no diff, no implementer evidence and no test run: read a test the plan or outline proposes as a proposal, and apply the next sentence to what the branch already holds.
+
 Read the diff, the named tests and the evidence the implementer gave; do not run test suites or the project's checks, which verify runs; run one named test only when a finding depends on it.
