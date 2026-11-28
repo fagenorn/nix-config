@@ -333,7 +333,7 @@ is given).
 
 The top-level `profile_sessions` member (#1030) maps each profile of the capacity view to the number of
 sessions under it that have not ended (`{}` for an empty capacity; a session with no profile counts for
-none): the page states it before a removal, since a running session keeps running.
+none): the page states it before a removal, since a running session keeps running. The top-level `host` member is the `host` argument, the short name of the machine the console is served from, and null without it; a guest's view is derived without it.
 
 A sprint's `state` is `quota` ("waiting on quota until") when its manager is `started` and the
 capacity view holds an `out` entry for the manager's profile (`manager.quota_wait`), unless the
@@ -2344,7 +2344,7 @@ def derive_view(
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None,
-    prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None,
+    prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2601,7 +2601,7 @@ def derive_view(
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "host_alerts": dict(host_alerts) if host_alerts is not None else None,
-        "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing),
+        "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing), "host": host,
     }
 
 

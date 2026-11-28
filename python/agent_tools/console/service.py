@@ -1,8 +1,8 @@
 """The console's loopback service: the log-derived view and the desk page over HTTP.
 
-The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no
-parameter names a host. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`
-for the port actually bound, else the answer is `403` `text/plain` `loopback only`.
+The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no parameter names a bind address:
+`host_name` (default `signin_run.default_host()`) is only the name the owner's view shows as `host`. `Host` must be
+`127.0.0.1:<port>` or `localhost:<port>` for the bound port, else the answer is `403` `text/plain` `loopback only`.
 
 Before the `Host` check and before any interim `100 Continue`, on every route and method of the
 owner port, the lookup (`peer_reader`, default `peer.reader_for(sys.platform)`) must find a process
@@ -4573,11 +4573,11 @@ class ConsoleService(ActionPermit):
                  guest_acl_reader: Callable[[str], bool] | None = guest.acl_reader_for(
                      sys.platform),
                  engine_runs_root: Path | None = None,
-                 host_alerts: host_alerts_panel.Panel | None = None):
+                 host_alerts: host_alerts_panel.Panel | None = None, host_name: str | None = None):
         if guest_socket is not None and not Path(guest_socket).is_absolute():
             raise GuestSocketError(str(guest_socket), OSError(
                 errno.EINVAL, "the guest socket path is not absolute"))
-        self.peer_reader = peer_reader
+        self.peer_reader, self._host_name = peer_reader, (signin_run.default_host() if host_name is None else host_name)
         self.peer_slots = threading.BoundedSemaphore(peer_lookups)
         self.owner_uid = os.geteuid() if owner_uid is None else owner_uid
         self.guest_peer_reader = guest_peer_reader
@@ -5209,7 +5209,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,

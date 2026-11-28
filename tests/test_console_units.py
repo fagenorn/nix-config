@@ -162,15 +162,28 @@ class DarwinAgent(unittest.TestCase):
     def setUpClass(cls):
         # Read from a pure evaluation: the required CI job runs on Linux, where only that works.
         cls.got = {host: host_readings.read(host, "console-darwin") for host in cls.HOSTS}
-        cls.plist = {host: plistlib.loads(cls.got[host]["plist"].encode()) for host in cls.HOSTS}
+        cls.plist = {host: plistlib.loads(cls.got[host]["plist"].encode())
+                     for host in cls.HOSTS if cls.got[host]["plist"] is not None}
 
     def hosts(self):
-        for host in self.HOSTS:
+        for host in self.plist:
             with self.subTest(host=host):
                 yield self.got[host], self.plist[host]
 
-    def test_the_agent_runs_the_console_command_after_the_nix_volume_is_mounted(self):
+    def test_the_console_runs_only_where_its_host_enables_it(self):
+        self.assertEqual({h: self.got[h]["enabled"] for h in self.HOSTS}, {"mbp": False, "eleven-m5": True})
         for host in self.HOSTS:
+            with self.subTest(host=host):
+                got = self.got[host]
+                self.assertIs(got["inUserAgents"], got["enabled"] and not got["atBoot"])
+                self.assertIs(got["inDaemons"], got["enabled"] and got["atBoot"])
+        idle = self.got["mbp"]
+        self.assertIsNone(idle["agentCommand"])
+        self.assertIsNone(idle["daemonCommand"])
+        self.assertIsNone(idle["plist"])
+
+    def test_the_agent_runs_the_console_command_after_the_nix_volume_is_mounted(self):
+        for host in self.plist:
             with self.subTest(host=host):
                 got, plist = self.got[host], self.plist[host]
                 command = got["command"]
@@ -218,14 +231,6 @@ class DarwinAgent(unittest.TestCase):
             self.assertIs(got["inUserAgents"], False)
             self.assertEqual(plist["UserName"], got["user"])
 
-    def test_a_login_host_runs_the_console_as_a_user_agent(self):
-        for got, plist in self.hosts():
-            if got["atBoot"]:
-                continue
-            self.assertIs(got["inUserAgents"], True)
-            self.assertIs(got["inDaemons"], False)
-            self.assertNotIn("UserName", plist)
-
     def test_the_agent_starts_at_login_and_is_restarted_on_exit(self):
         for _, plist in self.hosts():
             self.assertEqual(plist["Label"], self.LABEL)
@@ -258,8 +263,9 @@ class DarwinAgent(unittest.TestCase):
             self.assertEqual(set(plist), keys | ({"UserName"} if got["atBoot"] else set()))
 
     def test_home_manager_declares_no_second_console_agent(self):
-        for got, _ in self.hosts():
-            self.assertIs(got["homeAgent"], False)
+        for host in self.HOSTS:
+            with self.subTest(host=host):
+                self.assertIs(self.got[host]["homeAgent"], False)
 
 
 class LinuxBuilderTest(unittest.TestCase):

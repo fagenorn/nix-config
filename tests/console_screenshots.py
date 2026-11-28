@@ -2965,7 +2965,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         dispatch=lambda job: job(),
         repo_of=lambda cwd: cwd, ping_log=lambda: None,
         **({} if guest_dir is None else guest_door_kwargs(ConsoleService, guest_dir)),
-        **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}),
+        **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **stand_ins.host_kwargs(ConsoleService),
         **({} if telegram is None else alert_shot.service_kwargs(ConsoleService, fixture.root, telegram)),
         **forge, **shot_clock.service_clocks(now_s))
     bound.append(service)

@@ -94,7 +94,8 @@ sees no engine run line while its sprint reads their movement. `PASSED_INPUTS` p
 empty value whether or not it was given. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
-cannot: the `sharing` member, the unmanaged list, the per-profile session counts, the sign-in,
+cannot: the `sharing` and `host` members (a guest's view carries no `host` key; the page names the owner's
+console to a guest), the unmanaged list, the per-profile session counts, the sign-in,
 account, pin and registration members, the digest, the activation line, the spend view and the
 capacity profiles, and puts in their place the `pool` member (#1341, ADR-console-086). `pool_view`
 builds it from the owner's capacity view: `POOL_MEMBERS` are `state`, `tight`, `all_out`,
@@ -888,7 +889,8 @@ def scrub(view: Mapping, pool: Mapping | None = None,
             return [labelled(member) for member in node]
         return node
 
-    scrubbed = labelled({name: member for name, member in view.items() if name != "sharing"})
+    scrubbed = labelled({name: member for name, member in view.items()
+                         if name not in ("sharing", "host")})
     scrubbed["unstopped"] = [{**item, "text": UNSTOPPED_TEXT} for item in view.get("unstopped", ())]
     shown = EMPTY_POOL if pool is None else pool
     scrubbed.update({"unmanaged": [], "profile_sessions": {}, "signin_runs": {},

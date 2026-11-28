@@ -6547,10 +6547,10 @@ function renderGoal() {
 // The register's fold keeps its own state per repository (registerMore), so the key-wide restore below leaves it out.
 const draftMoreKey = "draft-more";
 function render(view) {
-  if (guestDoor) {
-    renderGuest(view);
-    return;
-  }
+  if (guestDoor) return renderGuest(view);
+  const who = document.getElementById("top-who");
+  who.textContent = view.host || "";
+  who.hidden = !view.host;
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
     const wasOpen = new Set();

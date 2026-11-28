@@ -1,4 +1,5 @@
-# The console as a user service on every host (issue 856): it serves the agent
+# The console as a user service on every Linux host and on a Mac that turns it on
+# (`ownerServices.console`) (issue 856): it serves the agent
 # console on loopback port 27184 and starts with the user's session.
 #
 # On NixOS it is the systemd user unit `agent-console` (`Restart=always`,
