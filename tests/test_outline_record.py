@@ -29,8 +29,8 @@ SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "sub
 
 def reply(second: str) -> dict:
     return {"approach": "Do it.", "rejected": "Not that.",
-            "slices": [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1"},
-                       {"n": 2, "change": second, "files": ["b.py", "c.py"], "test": "t2", "assertion": "a2"}],
+            "slices": [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
+                       {"n": 2, "change": second, "files": ["b.py", "c.py"], "test": "t2", "assertion": "a2", "carries": "a cache"}],
             "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"}],
             "risks": ["r1"], "questions": ["q1"]}
 
@@ -148,8 +148,8 @@ class OutlineRecordTest(unittest.TestCase):
             "## Approach\nDo it.\n\n"
             "## Rejected alternative\nNot that.\n\n"
             "## Slices\n"
-            "### Slice 1: first\n- Files: a.py\n- Proving test: t1: a1\n"
-            "### Slice 2: second\n- Files: b.py, c.py\n- Proving test: t2: a2\n\n"
+            "### Slice 1: first\n- Files: a.py\n- Proving test: t1: a1\n- Carries: (empty)\n"
+            "### Slice 2: second\n- Files: b.py, c.py\n- Proving test: t2: a2\n- Carries: a cache\n\n"
             "## Acceptance criteria\n- AC1 (code, slice 1): one\n- AC2 (human, slice 2): two\n\n"
             "## Risks\n- r1\n\n"
             "## Owner questions\n- none\n")

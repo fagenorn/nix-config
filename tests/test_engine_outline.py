@@ -17,8 +17,9 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_session, issue_setup
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import (DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, READS, SLICE_ONE, SLICE_TWO,
-                                           TWO_CRITERIA_BODY, TWO_SLICES, UNMAPPED, UNPROVEN, with_reads)
+from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, NO_CARRIES,
+                                           OUTLINE, READS, SLICE_ONE, SLICE_TWO, STATED, TWO_CRITERIA_BODY,
+                                           TWO_SLICES, UNMAPPED, UNPROVEN, UNSTATED, with_reads)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -329,7 +330,8 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions"})
         self.assertEqual(properties["status"], {"enum": ["planned", "blocked"]})
         slice_schema = properties["slices"]["items"]
-        self.assertEqual(set(slice_schema["properties"]), {"n", "change", "files", "test", "assertion"})
+        self.assertEqual(set(slice_schema["properties"]), {"n", "change", "files", "test", "assertion", "carries"})
+        self.assertEqual(slice_schema["properties"]["carries"], {"type": "string"})
         self.assertEqual(slice_schema["properties"]["files"], {"type": "array", "items": {"type": "string"}})
         criterion = properties["criteria"]["items"]
         self.assertEqual(set(criterion["properties"]), {"id", "text", "kind", "slice"})
@@ -339,6 +341,15 @@ class OutlineRefusalTest(OutlineScenario):
             self.assertEqual(set(node["required"]), set(node["properties"]))
         self.assertEqual(properties["risks"], {"type": "array", "items": {"type": "string"}})
         self.assertEqual(properties["questions"], {"type": "array", "items": {"type": "string"}})
+
+    def test_an_outline_reply_without_carries_on_a_slice_is_refused_before_the_design_review(self):
+        run = self.outlined({"outline": NO_CARRIES})
+
+        self.finish(run, "plan-failed", "retry")
+
+        self.assertIn(("outline", "no-reply"), run.transitions(run.runs()[0]))
+        self.assertEqual(self.launched(run, "design-review"), [])
+        self.assertEqual(self.launched(run, "build"), [])
 
     def test_an_outline_session_at_its_role_bound_ends_at_plan_failed(self):
         run = self.outlined({"outline": {"reply": OUTLINE, "result": "max-budget"}})
@@ -414,6 +425,34 @@ class OutlineRevisionTest(OutlineScenario):
         events = [(e["event"], e["step"]) for e in run.events(run.runs()[0])
                   if e["event"] in ("keep_alive_ran", "step_entered") and e["step"] == "outline-note"]
         self.assertEqual(events, [("keep_alive_ran", "outline-note"), ("step_entered", "outline-note")])
+
+
+class OutlineCarriesTest(OutlineScenario):
+    def test_the_outline_and_design_review_prompts_name_carries_and_the_rubric_question(self):
+        outline = " ".join((PROCEDURES / "outline.md").read_text("utf-8").split())
+        review = " ".join((PROCEDURES / "design-review.md").read_text("utf-8").split())
+
+        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
+        self.assertIn("empty string when it carries nothing", outline)
+        self.assertIn("Judge only this rubric, and report a finding only for one of these five", review)
+        self.assertIn("a slice whose change persists state between runs or rounds but whose `carries` is empty, "
+                      "or whose `carries` names no invalidation", review)
+
+    def test_a_design_review_flagging_a_slice_that_persists_state_with_empty_carries_sends_the_outline_to_its_revise(self):
+        run = self.outlined({"outline": UNSTATED, "design-review": CARRIES_FINDINGS, "outline-revise": STATED,
+                             "design-rereview": DESIGN_PASS})
+
+        self.finish(run, "done")
+
+        (review,), (revise,), (rereview,) = (self.launched(run, key)
+                                             for key in ("design-review", "outline-revise", "design-rereview"))
+        self.assertIn("- Carries: (empty)", review["prompt"])
+        self.assertIn("slice 1 carries state but states none", revise["prompt"])
+        self.assertIn(f"- Carries: {CARRIES}", rereview["prompt"])
+        edges = run.transitions(run.runs()[0])
+        self.assertIn(("design-review", "findings"), edges)
+        self.assertIn(("outline-revised-note", "posted"), edges)
+        self.assertEqual(len(self.launched(run, "build")), 1)
 
 
 class OutlineReviewHalfTest(OutlineScenario):

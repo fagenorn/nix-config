@@ -760,8 +760,8 @@ OUTLINE_STEPS = [
 ]
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
-OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1"},
-                  {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2"}]
+OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
+                  {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache"}]
 REPLY = {"approach": "Do it.", "rejected": "Not that.", "slices": OUTLINE_SLICES,
          "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"}],
          "risks": ["r1"], "questions": ["q1"]}
