@@ -27,6 +27,7 @@ from agent_tools.delivery import (
     engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
 )
 from agent_tools.delivery.engine_admission import Admission
+from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
 from tests.test_engine_check import step as check_step
 from tests.test_engine_deliver import EngineProject, step
@@ -34,6 +35,8 @@ from tests.test_engine_session import (
     DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub,
 )
 from tests.test_engine_slots import held_slots
+
+setUpModule = install_platform_manifest_in_environ
 
 TIER = "integration"
 
