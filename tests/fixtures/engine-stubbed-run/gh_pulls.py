@@ -17,7 +17,7 @@ a landing makes from the state file, against the bare `origin` the state names, 
 
 The state is `{"slug", "bare", "git", "next", "pulls", "rollup", "events", "rollups",
 "rollup_heads", "advance", "advanced", "main_change", "main_moves", "merge_behind", "merge_policy",
-"blocked_once"}`, read and written under an exclusive lock. A merge lands only the head named by
+"blocked_once", "strict"}`, read and written under an exclusive lock. A merge lands only the head named by
 `--match-head-commit` and only with `--delete-branch`; it is a real `--no-ff` merge into `main` of
 the bare, and it does not close the issue. Each event of `events` fires once. `move-head` (adds a
 commit on top of the head branch) and `steal-lock` (moves the land lock of `main`, in the tracker
@@ -33,7 +33,9 @@ are listed in `rollup_heads` in order of first read) with `rollups[min(i, len(ro
 After the answer of each of the first `advance` reads of `statusCheckRollup`, one commit goes to
 the bare's `main`: `main_change` (`{"path", "text"}`) for the first, `main-<k>.txt` otherwise (k
 counts every commit this fake makes to `main`, from 1). `mergeStateStatus` reads `BEHIND` when the
-bare's `main` tip is not an ancestor of an open pull request's head, else `CLEAN`. Each of the
+bare's `main` tip is not an ancestor of an open pull request's head, else `CLEAN`; with `strict`
+false (branch protection's up-to-date rule off; the state's default is true) it reads `CLEAN` either
+way, and a merge of a head that does not contain `main` is still the real `--no-ff` merge. Each of the
 first `merge_behind` merges commits to `main` and fails (exit 1, the base is not up to date)
 and each of the next `merge_policy` merges fails with the policy refusal and makes the next read of
 `mergeStateStatus` answer `BLOCKED`, once; a refused merge changes no pull request. Every commit
@@ -124,8 +126,8 @@ def commits_of(state: dict, pull: dict) -> list[dict]:
 
 
 def behind(state: dict, pull: dict, head: str) -> bool:
-    """True when the bare's `main` tip is not an ancestor of the open pull request's head."""
-    if pull["state"] != "OPEN" or "fixedHead" in pull:
+    """True when `strict` and the bare's `main` tip is not an ancestor of the open pull request's head."""
+    if not state.get("strict", True) or pull["state"] != "OPEN" or "fixedHead" in pull:
         return False
     done = subprocess.run([state["git"], "-C", state["bare"], "merge-base", "--is-ancestor",
                            "refs/heads/main", head], capture_output=True, text=True)
