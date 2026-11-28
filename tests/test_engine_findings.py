@@ -72,10 +72,11 @@ class ShippedSchemaTest(unittest.TestCase):
             steps.setdefault(step["id"], []).append((step, schema, prompt))
         for name in FIX_STEPS:
             with self.subTest(step=name):
-                self.assertEqual(len(steps[name]), 1)
-                schema = steps[name][0][1]
-                self.assertIn("declines", schema["required"])
-                self.assertEqual(schema["properties"]["declines"], DECLINES)
+                # `ci-fix` and `merge-fix` are declared by both `land-attempt` and `look`: every declaration counts
+                self.assertGreaterEqual(len(steps[name]), 1)
+                for _, schema, _ in steps[name]:
+                    self.assertIn("declines", schema["required"])
+                    self.assertEqual(schema["properties"]["declines"], DECLINES)
         renders_findings = {step["id"] for step, schema, prompt in agent_steps()
                             if FINDINGS_PLACEHOLDER.search(prompt) and "findings" not in schema["properties"]}
         self.assertLessEqual(renders_findings, set(FIX_STEPS))
