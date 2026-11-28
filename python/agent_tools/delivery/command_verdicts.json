@@ -66,6 +66,7 @@
         "free",
         "held_by",
         "stale",
+        "takeover-eligible",
         "error"
       ]
     }
@@ -89,8 +90,42 @@
         "posted",
         "error"
       ],
+      "outline-built": [
+        "built",
+        "error"
+      ],
+      "outline-note": [
+        "posted",
+        "error"
+      ],
+      "outline-note-check": [
+        "posted",
+        "absent",
+        "error"
+      ],
+      "outline-preflight": [
+        "clear",
+        "error"
+      ],
+      "outline-read": [
+        "read",
+        "error"
+      ],
+      "outline-slice": [
+        "read",
+        "built",
+        "error"
+      ],
       "plan-note": [
         "posted",
+        "error"
+      ],
+      "plan-preflight": [
+        "clear",
+        "closed",
+        "parked",
+        "duplicate",
+        "open-pr",
         "error"
       ],
       "plan-read": [

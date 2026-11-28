@@ -35,7 +35,9 @@
 # The command also names the guest socket Tailscale Serve proxies to (`--guest-socket`, #1299,
 # ADR-console-077), in a mode-0700 folder the console makes, and, when `agentConsole.tailscale`
 # is set, this host's Tailscale client, and, when `agentConsole.hostAlerts` is set, `--host-alerts`
-# which shows the Host alerts panel on the owner's settings file.
+# which shows the Host alerts panel on the owner's settings file. When `agentConsole.lockBump` is
+# set it also names the project whose lock the console bumps to each proven revision, its branch
+# and the platform repository (`--lock-bump-project`, `--lock-bump-branch`, `--platform-repo`).
 {
   config,
   lib,
@@ -55,7 +57,12 @@ let
     + lib.optionalString config.agentConsole.hostAlerts " --host-alerts"
     + lib.concatMapStrings (
       d: " --screenshots ${lib.escapeShellArg d}"
-    ) config.agentConsole.screenshotDirs;
+    ) config.agentConsole.screenshotDirs
+    + lib.optionalString (config.agentConsole.lockBump != null) (
+      " --lock-bump-project ${lib.escapeShellArg config.agentConsole.lockBump.project}"
+      + " --lock-bump-branch ${lib.escapeShellArg config.agentConsole.lockBump.branch}"
+      + " --platform-repo ${lib.escapeShellArg config.agentConsole.lockBump.platformRepo}"
+    );
 
   path = lib.concatStringsSep ":" (
     [ (lib.makeBinPath [ config.programs.gh.package ]) ]
@@ -84,6 +91,28 @@ in
       type = lib.types.bool;
       default = false;
       description = "Whether the console shows the Host alerts panel (`--host-alerts`, issue 1713), which writes this user's ~/.config/host-alerts/telegram.json, the file the memory watcher reads its alerts settings from.";
+    };
+    lockBump = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.submodule {
+          options = {
+            project = lib.mkOption {
+              type = lib.types.str;
+              description = "The registered project, as owner/name, whose platform lock the console bumps.";
+            };
+            branch = lib.mkOption {
+              type = lib.types.str;
+              description = "The integration branch of that project.";
+            };
+            platformRepo = lib.mkOption {
+              type = lib.types.str;
+              description = "The platform repository, as owner/name, whose proven revisions are offered.";
+            };
+          };
+        }
+      );
+      default = null;
+      description = "The one registered project whose lock the console bumps to each proven revision, its integration branch and the platform repository; null bumps no project.";
     };
     command = lib.mkOption {
       type = lib.types.str;

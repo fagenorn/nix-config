@@ -287,12 +287,37 @@ class LintEntryPointTest(JustCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.scratch, ignore_errors=True)
 
+    def formatter_stub(self) -> tuple[dict[str, str], Path]:
+        """An environment whose `nix` names a tools directory holding a `dotnet` that logs
+        its arguments and exits 0, so a live-tree lint builds no SDK and restores no
+        packages. HOME is temporary so no cached real SDK wins over the stub."""
+        root = self.tmp()
+        log = root / "dotnet.log"
+        tools = root / "tools"
+        (tools / "bin").mkdir(parents=True)
+        dotnet = tools / "bin" / "dotnet"
+        dotnet.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\nexit 0\n", "utf-8")
+        dotnet.chmod(0o755)
+        nix = root / "bin" / "nix"
+        nix.parent.mkdir()
+        nix.write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(str(tools))}\n", "utf-8")
+        nix.chmod(0o755)
+        env = child_env(
+            PATH=f"{nix.parent}{os.pathsep}{os.environ['PATH']}",
+            HOME=str(self.tmp()), TMPDIR=str(self.tmp()))
+        return env, log
+
     def test_lint_passes_on_a_copy_of_the_tree(self):
-        result = self.run_just(["lint"], self.scratch, child_env())
+        env, log = self.formatter_stub()
+        result = self.run_just(["lint"], self.scratch, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.splitlines()[-1],
             "lint: passed: agnostic-lint, context-map-lint, skill-lint, dotnet-format")
+        self.assertEqual(
+            log.read_text("utf-8").splitlines(),
+            [f"format {self.scratch / 'dotnet' / 'AgentTools.slnx'} --verify-no-changes"])
 
     def test_an_unformatted_csharp_file_fails_lint_naming_dotnet_format(self):
         fixtures = REPO_ROOT / "tests" / "fixtures" / "dotnet-format"
@@ -359,11 +384,15 @@ class LintEntryPointTest(JustCase):
         map_path.write_text(original.replace("| Check | Verification |", "| Check | Claims |"),
                             "utf-8")
         self.addCleanup(map_path.write_text, original, "utf-8")
-        result = self.run_just(["lint"], self.scratch, child_env())
+        env, log = self.formatter_stub()
+        result = self.run_just(["lint"], self.scratch, env)
         stderr = module_stderr(result)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("lint: context-map-lint failed (exit 1)", stderr)
         self.assertEqual(stderr[-1], "lint: failed: context-map-lint")
+        self.assertEqual(
+            log.read_text("utf-8").splitlines(),
+            [f"format {self.scratch / 'dotnet' / 'AgentTools.slnx'} --verify-no-changes"])
         self.assertFalse([l for l in stderr if l.startswith("lint: agnostic-lint failed")
                           or l.startswith("lint: skill-lint failed")])
 
@@ -595,20 +624,69 @@ BASE_PLATFORM_READ = "\n".join([
     "jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ])
 CHECKOUT, INSTALL = "actions/checkout@v4", "DeterminateSystems/nix-installer-action@v4"
+QUICK_INSTALL, NIX_CACHE = "nixbuild/nix-quick-install-action@v36", "nix-community/cache-nix-action@v7"
+DOTNET_FORMAT_PROOF = "\n".join([
+    "PYTHONPATH=python python3 -m agent_tools.delivery.dotnet_format_lint "
+    '--root "$GITHUB_WORKSPACE"',
+    "printf 'namespace AgentTools.Hosts;\\n\\npublic static class Planted\\n{\\n"
+    "public static int Value => 1;\\n}\\n' > dotnet/Hosts/Planted.cs",
+    "code=0",
+    "PYTHONPATH=python python3 -m agent_tools.delivery.dotnet_format_lint "
+    '--root "$GITHUB_WORKSPACE" 2> "$RUNNER_TEMP/format.err" || code=$?',
+    'cat "$RUNNER_TEMP/format.err"',
+    'test "$code" = 1',
+    "grep -qx 'dotnet-format-lint: dotnet format would change files' \"$RUNNER_TEMP/format.err\"",
+])
+DOTNET_GC_ROOTS = "\n".join([
+    'mkdir -p "$RUNNER_TEMP/gcroots"',
+    "nix build --out-link \"$RUNNER_TEMP/gcroots/package\" "
+    "'.#packages.x86_64-linux.agent-tools-dotnet'",
+    "nix build --out-link \"$RUNNER_TEMP/gcroots/package-inputs\" "
+    "'.#packages.x86_64-linux.agent-tools-dotnet.inputDerivation'",
+    "nix build --out-link \"$RUNNER_TEMP/gcroots/tests\" "
+    "'.#checks.x86_64-linux.agent-tools-dotnet-tests'",
+    "nix build --out-link \"$RUNNER_TEMP/gcroots/tests-inputs\" "
+    "'.#checks.x86_64-linux.agent-tools-dotnet-tests.inputDerivation'",
+])
+DOTNET_EXECUTABLE_RUN = "\n".join([
+    'mkdir "$RUNNER_TEMP/dotnet-home"',
+    "exe=\"$(nix build --no-link --print-out-paths "
+    "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+    'HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
+    '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
+    'grep -qx commands "$RUNNER_TEMP/commands.txt"',
+])
 SETUP = ("not-lint", "runner setup")
 
 CI_STEP_CLASSES = {
     ("ci.yaml", "flake-checker", CHECKOUT): SETUP,
     ("ci.yaml", "flake-checker", INSTALL): SETUP,
     ("ci.yaml", "nix-eval", CHECKOUT): SETUP,
-    ("ci.yaml", "nix-eval", INSTALL): SETUP,
+    ("ci.yaml", "nix-eval", QUICK_INSTALL): SETUP,
+    ("ci.yaml", "nix-eval", NIX_CACHE): ("not-lint", "restores the .NET Solution job's Nix store"),
+    ("ci.yaml", "dotnet-solution", CHECKOUT): SETUP,
+    ("ci.yaml", "dotnet-solution", QUICK_INSTALL): SETUP,
+    ("ci.yaml", "dotnet-solution", NIX_CACHE):
+        ("not-lint", "restores the Nix store and saves it on a push to main"),
+    ("ci.yaml", "dotnet-solution", "nix build --no-link '.#packages.x86_64-linux.agent-tools-dotnet'"):
+        ("not-lint", "builds the .NET package"),
+    ("ci.yaml", "dotnet-solution",
+     "nix build --no-link --print-build-logs '.#checks.x86_64-linux.agent-tools-dotnet-tests'"):
+        ("not-lint", "runs the .NET tests"),
+    ("ci.yaml", "dotnet-solution", DOTNET_EXECUTABLE_RUN):
+        ("not-lint", "runs the built .NET executable's commands verb"),
+    ("ci.yaml", "dotnet-solution", DOTNET_GC_ROOTS):
+        ("not-lint", "roots the .NET builds' outputs and inputs through the Nix store collection"),
+    ("ci.yaml", "dotnet-solution", DOTNET_FORMAT_PROOF):
+        ("not-lint", "proves the dotnet-format lint member fails a planted unformatted file"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
     ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
     ("ci.yaml", "agent-workflow-tests", CHECKOUT): SETUP,
     ("ci.yaml", "flake-checker", "DeterminateSystems/flake-checker-action@v5"):
         ("not-lint", "annotates flake.lock health and never fails a run"),
     ("ci.yaml", "nix-eval", CI_EVAL): ("not-lint", "evaluates a host configuration"),
-    ("ci.yaml", "nix-eval", "nix build --no-link '.#packages.x86_64-linux.agent-platform'"):
+    ("ci.yaml", "nix-eval",
+     "nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-platform'"):
         ("not-lint", "builds the platform package"),
     ("ci.yaml", "nix-eval", "nix eval --raw '.#packages.aarch64-darwin.agent-platform.drvPath'"):
         ("not-lint", "evaluates the macOS platform package"),

@@ -6,7 +6,13 @@
 # `agent_tools.delivery.engine_commands.PLATFORM_MODULES` mirrors the rows of the commands an
 # engine procedure may run, and tests/test_engine_commands.py pins the mirror to these rows.
 # The revision record is the flake revision a project's lock pins (adoption's lock entry).
-{ pkgs, revision }:
+# The package carries no .NET executable: building it made every check that builds the package wait
+# for the .NET build. The first slice that points a command row at the executable puts it back
+# (the flake's `agent-tools-dotnet` package; lib/agent-platform-check.nix pins its absence).
+{
+  pkgs,
+  revision,
+}:
 let
   inherit (pkgs) lib;
   python = pkgs.python3;
