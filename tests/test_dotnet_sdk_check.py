@@ -104,10 +104,13 @@ class VmrBlockTest(unittest.TestCase):
         digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]
         return f"{self.store}/{digest}-{name}"
 
-    def drv(self, name, refs=()):
+    def drv(self, name, refs=(), args=(), env=()):
         target = self.path(name)
         body = "".join(f'("{ref}",["out"]),' for ref in refs)
-        Path(target).write_text(f'Derive([("out","")],[{body}],[],"x","b",[],[])', encoding="utf-8")
+        arguments = ",".join(f'"{arg}"' for arg in args)
+        variables = ",".join(f'("{key}","{value}")' for key, value in env)
+        Path(target).write_text(
+            f'Derive([("out","")],[{body}],[],"x","b",[{arguments}],[{variables}])', encoding="utf-8")
         self.paths[name] = target
         return target
 
@@ -125,11 +128,11 @@ class VmrBlockTest(unittest.TestCase):
         self.assertNotIn("${", code)
         return code
 
-    def run_block(self, env=None):
+    def run_block(self, env=None, prelude=""):
         environment = {**os.environ, "NIX_STORE": self.store, "TMPDIR": self.tmp}
         if env is not None:
             environment = env(environment)
-        done = bash(self.block(), environment)
+        done = bash(prelude + self.block(), environment)
         return done.returncode, done.stderr
 
     def test_closures_without_dotnet_vmr_pass(self):
@@ -191,6 +194,31 @@ class VmrBlockTest(unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn("NIX_STORE is not set", message)
 
+    def test_a_derivation_path_outside_the_input_derivations_is_not_a_dependency(self):
+        self.clean_store()
+        unwritten = self.path("discarded-1.drv")
+        self.drv(SDK, [self.path(LEAF)], args=["--exclude", unwritten], env=[("excluded", unwritten)])
+        self.assertEqual(0, self.run_block()[0])
+
+    def test_a_path_that_only_looks_like_an_input_derivation_is_not_followed(self):
+        self.clean_store()
+        self.drv(VMR)
+        text = f'(\\"{self.path(VMR)}\\",[\\"out\\"])'
+        self.drv(SDK, [self.path(LEAF)], env=[("note", text)])
+        self.assertEqual(0, self.run_block()[0])
+
+    def test_a_wide_level_does_not_exceed_the_argument_limit(self):
+        self.clean_store()
+        siblings = [self.drv(f"sibling-{number:05d}.drv", [self.path(LEAF)]) for number in range(5000)]
+        self.drv(SDK, [self.path(LEAF), *siblings])
+        status, message = self.run_block(prelude="ulimit -s 1024 2> /dev/null || true\n")
+        self.assertEqual((0, ""), (status, message))
+        self.drv(VMR)
+        self.drv("sibling-04999.drv", [self.path(VMR)])
+        status, message = self.run_block(prelude="ulimit -s 1024 2> /dev/null || true\n")
+        self.assertEqual(1, status)
+        self.assertIn(self.path(VMR), message)
+
     def test_a_reference_ending_drv_json_is_not_followed(self):
         self.clean_store()
         self.drv(SDK, [self.path(LEAF), self.path("schema.drv.json")])
@@ -216,15 +244,9 @@ class FlakeWiringTest(unittest.TestCase):
     """The real flake outputs."""
 
     def test_every_evaluation_skips_the_evaluation_cache(self):
-        received = []
-        original = globals()["nix"]
-        globals()["nix"] = lambda *args: received.append(list(args)) or ""
-        try:
-            evaluate("packages.x.y")
-        finally:
-            globals()["nix"] = original
-        self.assertEqual(1, len(received))
-        self.assertIn("--no-eval-cache", received[0])
+        command = evaluation_command("packages.x.y")
+        self.assertIn("--no-eval-cache", command)
+        self.assertEqual("eval", command[command.index("--no-eval-cache") - 1])
 
     def test_no_dotnet_build_reaches_the_source_built_sdk(self):
         for system in SYSTEMS:

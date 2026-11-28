@@ -41,15 +41,18 @@ median under `BUDGET_MS` is `met` and anything else `not_met`. It prints
 `NOT_YET_EXIT` not yet.
 
 `reused` reads the job log of green runs (the token needs `actions: read`) for the lines of
-cache-nix-action v7. It walks the push runs at or after the merge run, the merge run
-included, oldest first, and stops at a run that has not completed. A run whose conclusion
-is not `success` is skipped unread, and so is a green run whose `JOB` job is missing or not
-green. In a green run, the key of the first `Restoring a cache with the key` line that a
-later `Finished restoring the cache.` confirms is the restored key, and that of the first
-`Saving a new cache with the key` line that a later `Saved the new cache.` confirms is the
-saved key. A green run restoring a key that an earlier green run of the walk saved is the
-reading: `met` when its wall time is under `BUDGET_MS`, else `not_met`; a key saved before
-the merge, or any other, is not. Nothing read is `not_yet`. It prints `{"state", "job",
+cache-nix-action v7, only inside the steps whose log section opens with `Run` or `Post Run`
+of that action: a line any other step prints is not evidence. It walks the push runs at or
+after the merge run, the merge run included, oldest first, and stops at a run that has not
+completed. A run whose conclusion is not `success` is skipped unread, and so is a green run
+whose latest-attempt `JOB` job is missing or not green. Every green attempt of a green run
+is read, so a rerun never erases what an earlier attempt saved or restored. In an attempt,
+the key of the first `Restoring a cache with the key` line that a later `Finished restoring
+the cache.` confirms is the restored key, and that of the first `Saving a new cache with the
+key` line that a later `Saved the new cache.` confirms is the saved key. A green attempt
+restoring a key that an earlier green run of the walk saved is the reading, its own job
+being the `reading_job`: `met` when its wall time is under `BUDGET_MS`, else `not_met`; a key
+saved before the merge, or any other, is not. Nothing read is `not_yet`. It prints `{"state", "job",
 "saving_run", "reading_run", "reading_job", "key", "wall_seconds", "budget_seconds"}`, the
 unread members null (a `not_yet` carries the first saving run and its key) and exits as
 `observed` does.
@@ -203,6 +206,11 @@ def invalid(detail: str) -> forge_api.ForgeError:
     return forge_api.ForgeError("payload_invalid", detail)
 
 
+def integer(job: dict, key: str, run_id: int) -> None:
+    if not isinstance(job.get(key), int) or isinstance(job.get(key), bool):
+        raise invalid(f"run {run_id}: the {JOB} job has no integer {key}")
+
+
 def listed(listing: object, with_sha: bool = False) -> list[dict]:
     found = listing.get("workflow_runs") if isinstance(listing, dict) else None
     if not isinstance(found, list) or not all(
@@ -233,9 +241,24 @@ class GitHubJobTime(cleanup_issue.GitHubTracker):
         if not isinstance(jobs, list):
             raise invalid(f"run {run_id}: the jobs are not a list")
         job = next((item for item in jobs if isinstance(item, dict) and item.get("name") == JOB), None)
-        if job is not None and (not isinstance(job.get("id"), int) or isinstance(job.get("id"), bool)):
-            raise invalid(f"run {run_id}: the {JOB} job has no integer id")
+        if job is not None:
+            integer(job, "id", run_id)
         return job
+
+    def attempts_of(self, run_id: int) -> list[dict]:
+        """The run's `JOB` jobs of every attempt, the earliest attempt first."""
+        pages = forge_api.api_pages(
+            f"repos/{self.slug}/actions/runs/{run_id}/jobs?filter=all&per_page=100")
+        jobs = []
+        for page in pages:
+            listing = page.get("jobs") if isinstance(page, dict) else None
+            if not isinstance(listing, list):
+                raise invalid(f"run {run_id}: the jobs are not a list")
+            jobs.extend(item for item in listing if isinstance(item, dict) and item.get("name") == JOB)
+        for job in jobs:
+            integer(job, "id", run_id)
+            integer(job, "run_attempt", run_id)
+        return sorted(jobs, key=lambda job: job["run_attempt"])
 
     def log_of(self, job_id: int) -> str:
         return forge_api.run_gh(["api", f"repos/{self.slug}/actions/jobs/{job_id}/logs"])[1]
@@ -284,16 +307,21 @@ class GitHubJobTime(cleanup_issue.GitHubTracker):
                 break
             if item["conclusion"] != "success":
                 continue
-            job = self.job_of(item["id"])
-            wall = None if job is None else wall_ms(job)
-            if job is None or wall is None:
+            walls = [(job, wall_ms(job)) for job in self.attempts_of(item["id"])]
+            if not walls or walls[-1][1] is None:
                 continue
-            restored, kept = cache_keys(self.log_of(job["id"]))
-            if restored in saved:
-                return ("met" if wall < BUDGET_MS else "not_met"), {
-                    "saving_run": saved[restored], "reading_run": item["id"],
-                    "reading_job": job["id"], "key": restored, "wall_seconds": wall / 1000}
-            if kept is not None:
+            kept_here = []
+            for job, wall in walls:
+                if wall is None:
+                    continue
+                restored, kept = cache_keys(self.log_of(job["id"]))
+                if restored in saved:
+                    return ("met" if wall < BUDGET_MS else "not_met"), {
+                        "saving_run": saved[restored], "reading_run": item["id"],
+                        "reading_job": job["id"], "key": restored, "wall_seconds": wall / 1000}
+                if kept is not None:
+                    kept_here.append(kept)
+            for kept in kept_here:
                 saved.setdefault(kept, item["id"])
         first = next(iter(saved.items()), None)
         return "not_yet", {} if first is None else {"saving_run": first[1], "key": first[0]}
@@ -343,10 +371,26 @@ RESTORING = re.compile(r'Restoring a cache with the key "([^"]+)"')
 SAVING = re.compile(r'Saving a new cache with the key "([^"]+)"\.')
 
 
-def cache_keys(log: str) -> tuple[str | None, str | None]:
-    """`(restored, saved)`: the keys of the first restore and the first save that cache-nix-action confirms."""
-    restored = saved = restoring = saving = None
+STEP = re.compile(r"##\[group\](Post Run |Run |Set up job|Complete job|Post job cleanup)(\S*)")
+CACHE_ACTION = "nix-community/cache-nix-action@"
+
+
+def cache_lines(log: str) -> list[str]:
+    """The lines of the log sections that the cache action's own steps (`Run` or `Post Run`) print."""
+    inside, found = False, []
     for line in log.splitlines():
+        step = STEP.search(line)
+        if step:
+            inside = step[1] in ("Run ", "Post Run ") and step[2].startswith(CACHE_ACTION)
+        elif inside:
+            found.append(line)
+    return found
+
+
+def cache_keys(log: str) -> tuple[str | None, str | None]:
+    """`(restored, saved)`: the keys of the first restore and the first save the cache action confirms."""
+    restored = saved = restoring = saving = None
+    for line in cache_lines(log):
         found = RESTORING.search(line)
         if found:
             restoring = found[1]

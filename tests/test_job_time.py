@@ -50,6 +50,7 @@ LOG_STAMP = "2026-11-28T15:16:25.4672868Z "
 MERGE = "a" * 40
 LISTING = "repos/o/r/actions/workflows/ci.yaml/runs?branch=main&event=push"
 JOBS = "repos/o/r/actions/runs/{}/jobs?filter=latest&per_page=100"
+ALL_JOBS = "repos/o/r/actions/runs/{}/jobs?filter=all&per_page=100"
 START = datetime(2026, 11, 27, 10, 0, 0, tzinfo=timezone.utc)
 NET = ".NET Solution"
 
@@ -152,9 +153,10 @@ def make_run(run_id, conclusion="success", status="completed"):
             "status": status, "conclusion": conclusion}
 
 
-def make_job(wall, name=NET, status="completed", conclusion="success", run_id=100):
+def make_job(wall, name=NET, status="completed", conclusion="success", run_id=100, attempt=1):
     begun = START + timedelta(minutes=run_id - 100)
-    return {"id": run_id * 10, "name": name, "status": status, "conclusion": conclusion,
+    return {"id": run_id * 10 + attempt - 1, "run_attempt": attempt, "name": name,
+            "status": status, "conclusion": conclusion,
             "started_at": stamp(begun), "completed_at": stamp(begun + timedelta(seconds=wall))}
 
 
@@ -300,29 +302,43 @@ def logged(*lines):
     return "".join(f"{LOG_STAMP}{line}\n" for line in lines)
 
 
+CACHE_STEP = "##[group]Run nix-community/cache-nix-action@v7"
+POST_STEP = "##[group]Post Run nix-community/cache-nix-action@v7"
+
+
 def saved_log(key):
-    return logged(f'Searching for a cache with the key "{key}".',
+    return logged(POST_STEP, f'Searching for a cache with the key "{key}".',
                   f'Saving a new cache with the key "{key}".', "Saved the new cache.")
 
 
 def restored_log(key):
-    return logged(f'Restoring a cache with the key "{key}".', "Finished restoring the cache.")
+    return logged(CACHE_STEP, f'Restoring a cache with the key "{key}".', "Finished restoring the cache.")
 
 
 def miss_log():
-    return logged('Could not find a cache with the given "primary-key" and "paths".',
+    return logged(CACHE_STEP, 'Could not find a cache with the given "primary-key" and "paths".',
                   'Searching for a cache using the "restore-prefixes-first-match":',
                   "Could not find a cache.")
 
 
+def other_step_log(key):
+    """A step that is not the cache action printing the cache action's lines."""
+    return logged("##[group]Run echo test", f'Restoring a cache with the key "{key}".',
+                  "Finished restoring the cache.", f'Saving a new cache with the key "{key}".',
+                  "Saved the new cache.")
+
+
 class ReuseWorld:
     """A forge for `reused`: `runs` maps a run id (100 is the merge run) to its run conclusion,
-    job conclusion, wall seconds and job log; the run conclusion `in_progress` is a running run."""
+    job conclusion, wall seconds and job log; the run conclusion `in_progress` is a running run.
+    `reruns` maps a run id to its later attempts, each a `(conclusion, wall, log)`; a rerun's job
+    id is the run id times 10 plus its attempt number minus 1."""
 
-    def __init__(self, runs, merge=True, jobs=None):
+    def __init__(self, runs, merge=True, jobs=None, reruns=None):
         self.table = runs
         self.merge = merge
         self.jobs = jobs or {}
+        self.reruns = reruns or {}
 
     def runs(self):
         return [make_run(run_id, None, "in_progress") if conclusion == "in_progress"
@@ -332,18 +348,28 @@ class ReuseWorld:
     def gets(self):
         gets = {f"{LISTING}&head_sha={MERGE}&per_page=100":
                 {"workflow_runs": [make_run(100)] if self.merge else []}}
-        for run_id, (_, conclusion, wall, _) in self.table.items():
-            gets[JOBS.format(run_id)] = {"jobs": [
-                make_job(1, name="Nix Eval", run_id=run_id),
-                self.jobs.get(run_id) or make_job(wall, conclusion=conclusion, run_id=run_id)]}
         return gets
 
+    def attempts(self, run_id):
+        _, conclusion, wall, _ = self.table[run_id]
+        return [make_job(1, name="Nix Eval", run_id=run_id),
+                self.jobs.get(run_id) or make_job(wall, conclusion=conclusion, run_id=run_id)] + [
+            make_job(wall, conclusion=conclusion, run_id=run_id, attempt=number)
+            for number, (conclusion, wall, _) in enumerate(self.reruns.get(run_id, []), 2)]
+
     def pages(self):
-        return {f"{LISTING}&created=>={stamp(START)}&per_page=100":
-                [{"workflow_runs": list(reversed(self.runs()))}]}
+        pages = {f"{LISTING}&created=>={stamp(START)}&per_page=100":
+                 [{"workflow_runs": list(reversed(self.runs()))}]}
+        for run_id in self.table:
+            pages[ALL_JOBS.format(run_id)] = [{"jobs": self.attempts(run_id)}]
+        return pages
 
     def logs(self):
-        return {LOGS.format(run_id * 10): text for run_id, (_, _, _, text) in self.table.items()}
+        logs = {LOGS.format(run_id * 10): text for run_id, (_, _, _, text) in self.table.items()}
+        for run_id, later in self.reruns.items():
+            for number, (_, _, text) in enumerate(later, 2):
+                logs[LOGS.format(run_id * 10 + number - 1)] = text
+        return logs
 
 
 def reused(world):
@@ -451,6 +477,50 @@ class ReusedTest(unittest.TestCase):
                              (102, 1020, 210.0))
             self.assertNotIn(LOGS.format(1010), result.read)
 
+    def test_a_rerun_does_not_erase_the_save_of_an_earlier_attempt(self):
+        world = ReuseWorld(
+            {100: green(150, saved_log("K")),
+             101: green(180, restored_log("K")),
+             102: green(200, miss_log())},
+            reruns={100: [("success", 90, restored_log("K"))]})
+
+        code, line, _, _ = reused(world)
+
+        self.assertEqual(code, 0)
+        self.assertEqual((line["saving_run"], line["reading_run"], line["reading_job"], line["wall_seconds"]),
+                         (100, 101, 1010, 180.0))
+
+    def test_every_green_attempt_is_read_but_a_red_one_is_not(self):
+        world = ReuseWorld(
+            {100: green(100, saved_log("K")), 101: green(200, miss_log())},
+            reruns={100: [("failure", 90, saved_log("X")), ("success", 95, miss_log())],
+                    101: [("success", 120, restored_log("K"))]})
+
+        result = reused(world)
+
+        self.assertEqual((result[0], result[1]["reading_run"], result[1]["reading_job"]), (0, 101, 1011))
+        self.assertNotIn(LOGS.format(1001), result.read)
+
+    def test_a_run_whose_latest_attempt_is_red_is_skipped(self):
+        world = ReuseWorld(
+            {100: green(100, saved_log("K")), 101: green(200, restored_log("K"))},
+            reruns={101: [("failure", 90, restored_log("K"))]})
+
+        result = reused(world)
+
+        self.assertEqual(result[0], 75)
+        self.assertNotIn(LOGS.format(1010), result.read)
+
+    def test_cache_lines_of_another_step_are_not_evidence(self):
+        with self.subTest("a cold job whose test prints restore lines"):
+            world = ReuseWorld({100: green(100, saved_log("K")),
+                                101: green(120, miss_log() + other_step_log("K"))})
+            self.assertEqual(reused(world)[0], 75)
+        with self.subTest("a save printed by another step"):
+            world = ReuseWorld({100: green(100, other_step_log("K")), 101: green(120, restored_log("K"))})
+            code, line, _, _ = reused(world)
+            self.assertEqual((code, line["saving_run"]), (75, None))
+
     def test_only_a_key_saved_since_the_merge_is_a_reuse(self):
         with self.subTest("a store from before the merge"):
             world = ReuseWorld({100: green(100, saved_log("K1")), 101: green(120, restored_log("K0"))})
@@ -473,17 +543,30 @@ class CacheKeysTest(unittest.TestCase):
         keys = job_time.cache_keys
         self.assertEqual(keys(restored_log("K") + saved_log("S")), ("K", "S"))
         self.assertEqual(keys(miss_log()), (None, None))
-        self.assertEqual(keys(logged('Restoring a cache with the key "K".',
+        self.assertEqual(keys(logged(CACHE_STEP, 'Restoring a cache with the key "K".',
                                      "Failed to restore the cache.")), (None, None))
-        self.assertEqual(keys(logged('Saving a new cache with the key "S".',
+        self.assertEqual(keys(logged(CACHE_STEP, 'Saving a new cache with the key "S".',
                                      "Could not save the new cache.")), (None, None))
-        self.assertEqual(keys(logged('Restoring a cache with the key "K".', "Failed to restore the cache.",
+        self.assertEqual(keys(logged(CACHE_STEP, 'Restoring a cache with the key "K".',
+                                     "Failed to restore the cache.",
                                      "Finished restoring the cache.")), (None, None))
-        self.assertEqual(keys(logged('Saving a new cache with the key "S".', "Could not save the new cache.",
+        self.assertEqual(keys(logged(CACHE_STEP, 'Saving a new cache with the key "S".',
+                                     "Could not save the new cache.",
                                      "Saved the new cache.")), (None, None))
-        self.assertEqual(keys(logged('Restoring a cache with the key "K" and scoped to "refs/heads/main".',
+        self.assertEqual(keys(logged(CACHE_STEP,
+                                     'Restoring a cache with the key "K" and scoped to "refs/heads/main".',
                                      "Finished restoring the cache.")), ("K", None))
-        self.assertEqual(keys(logged('Cache hit occurred on the "primary-key".')), (None, None))
+        self.assertEqual(keys(logged(CACHE_STEP, 'Cache hit occurred on the "primary-key".')), (None, None))
+
+    def test_only_the_cache_actions_own_steps_count(self):
+        keys = job_time.cache_keys
+        self.assertEqual(keys(other_step_log("K")), (None, None))
+        self.assertEqual(keys(miss_log() + other_step_log("K")), (None, None))
+        self.assertEqual(keys(other_step_log("X") + restored_log("K") + other_step_log("Y")
+                              + saved_log("S") + logged("##[group]Complete job", "Saved the new cache.")),
+                         ("K", "S"))
+        self.assertEqual(keys(logged("##[group]Run some/other-action@v1", 'Saving a new cache with the key "S".',
+                                     "Saved the new cache.")), (None, None))
 
 
 class UnreadableInputTest(unittest.TestCase):
