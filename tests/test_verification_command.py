@@ -724,7 +724,9 @@ CI_STEP_CLASSES = {
     ("ci.yaml", "nix-eval", "nix build --no-link '.#checks.x86_64-linux.agnostic-lint'"):
         ("lint", "agnostic-lint"),
     ("conformance.yaml", "conformance", CHECKOUT): SETUP,
-    ("conformance.yaml", "conformance", INSTALL): SETUP,
+    ("conformance.yaml", "conformance", QUICK_INSTALL): SETUP,
+    ("conformance.yaml", "conformance", NIX_CACHE):
+        ("not-lint", "restores the .NET Solution job's Nix store"),
     ("conformance.yaml", "conformance", "nix shell .#agent-platform --command conformance run --purpose ci --lint-times"):
         ("not-lint", "runs the conformance engine against the checkout"),
     ("conformance.yaml", "conformance", BASE_PLATFORM_READ):

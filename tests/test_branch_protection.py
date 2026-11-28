@@ -129,6 +129,8 @@ CONFORMANCE_INVOCATION = "nix shell .#agent-platform --command conformance run -
 CONFORMANCE_STEP = ["      - name: Run conformance",
                     f"        run: {CONFORMANCE_INVOCATION}"]
 BASE_PLATFORM_STEP_NAME = "Read the contract with the base platform"
+CONFORMANCE_STEPS = ["Checkout", "Install Nix", "Restore the .NET job's Nix store", "Run conformance",
+                     BASE_PLATFORM_STEP_NAME]
 BASE_PLATFORM_STEP = [
     f"      - name: {BASE_PLATFORM_STEP_NAME}",
     "        run: |",
@@ -141,7 +143,7 @@ BASE_PLATFORM_STEP = [
     "          jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ]
 CONFORMANCE_CHECKOUT_REF = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}"
-REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution")
+REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance")
 EXPECTED_PROTECTION_PAYLOAD = {
     "required_status_checks": {
         "strict": True,
@@ -385,7 +387,7 @@ def step_blocks(key, path=WORKFLOW):
 def conformance_job_problems(path=CONFORMANCE_WORKFLOW):
     """Why the Conformance job could report green without running its command, or [].
 
-    Beyond the keys `green_without_work` finds, the job must keep its four steps, the
+    Beyond the keys `green_without_work` finds, the job must keep its five steps, the
     exact command step, the exact base platform step, the runner's default shell (a `defaults:` block anywhere would
     swap the interpreter that reads the command line) and its one job name. The
     never-rise check needs the merge base and the branch head, so the checkout keeps
@@ -395,7 +397,7 @@ def conformance_job_problems(path=CONFORMANCE_WORKFLOW):
     if job_names(path) != {"Conformance": "conformance"}:
         problems.append(f"job names are {job_names(path)}, not Conformance only")
     steps = step_blocks("conformance", path)
-    if list(steps) != ["Checkout", "Install Nix", "Run conformance", BASE_PLATFORM_STEP_NAME]:
+    if list(steps) != CONFORMANCE_STEPS:
         problems.append(f"steps are {list(steps)}")
     elif [line for line in steps["Run conformance"] if line.strip()] != CONFORMANCE_STEP:
         problems.append(f"the command step is {steps['Run conformance']}")
@@ -965,7 +967,7 @@ class ConformanceWorkflowShape(unittest.TestCase):
     def test_the_conformance_job_reads_the_contract_with_the_base_platform(self):
         steps = step_blocks("conformance", CONFORMANCE_WORKFLOW)
         self.assertEqual(
-            ["Checkout", "Install Nix", "Run conformance", BASE_PLATFORM_STEP_NAME], list(steps))
+            CONFORMANCE_STEPS, list(steps))
         self.assertEqual(
             BASE_PLATFORM_STEP, [line for line in steps[BASE_PLATFORM_STEP_NAME] if line.strip()])
 

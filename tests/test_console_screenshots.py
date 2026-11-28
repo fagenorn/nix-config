@@ -1066,8 +1066,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_one_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 61)
+    def test_the_set_is_sixty_two_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 62)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1093,8 +1093,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-35:-9], ("goal-open", "goal-near", "goal-over", "inbox-card",
-                                              "question-words", "question-refused",
+        self.assertEqual(shots.STATES[-36:-9], ("goal-open", "goal-near", "goal-over", "inbox-card",
+                                              "question-words", "question-refused", "action-question",
                                               "look-card", "look-moved", "look-failed",
                                               "accounts-panel", "ask-box", "questions-closed",
                                               "questions-open", "ask-goal", "question-read",
