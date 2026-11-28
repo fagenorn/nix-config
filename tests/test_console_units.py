@@ -26,7 +26,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 PORT = 27184
 
 
-def check_command(case, command, home, launcher, tailscale=None, host_alerts=False, lock_bump=None):
+def check_command(case, command, home, launcher, tailscale=None, *, host_alerts=False, lock_bump=None):
     """The command's words; the first word is `launcher`, the console launcher of the platform package the host installs (from the host's own reading), `tailscale` the client path a host reads Serve status from (#1237, #1299), `lock_bump` the project, branch and platform repository its lock bumps name (a host that bumps nothing has none)."""
     words = shlex.split(command)
     case.assertEqual(words[0], launcher)
@@ -70,6 +70,30 @@ NO_LINUX_BUILDER = (
 )
 
 
+class CheckCommandArguments(unittest.TestCase):
+    """The helper's switches are keyword-only, so a positional value never lands in the wrong switch.
+
+    One did once, silently, in a Linux call that skips on a Mac.
+    """
+    HOME = "/home/u"
+    LAUNCHER = "/nix/store/x-console/bin/console"
+    BASE = f"{LAUNCHER} --port {PORT} --guest-socket {HOME}/.agents/state/console/guest/guest.sock"
+    SHOTS = f"--screenshots {HOME}/tmp/clarity-screenshots"
+    BUMP = {"project": "o/p", "branch": "main", "platformRepo": "o/r"}
+
+    def test_a_lock_bump_is_checked_by_keyword(self):
+        command = (f"{self.BASE} --tailscale /ts {self.SHOTS} "
+                   "--lock-bump-project o/p --lock-bump-branch main --platform-repo o/r")
+        check_command(self, command, self.HOME, self.LAUNCHER, "/ts", lock_bump=self.BUMP)
+        with self.assertRaises(AssertionError):
+            check_command(self, command, self.HOME, self.LAUNCHER, "/ts")
+
+    def test_a_positional_value_after_the_tailscale_client_is_refused(self):
+        command = f"{self.BASE} --tailscale /ts {self.SHOTS}"
+        with self.assertRaises(TypeError):
+            check_command(self, command, self.HOME, self.LAUNCHER, "/ts", self.BUMP)
+
+
 class LinuxUnit(unittest.TestCase):
     HOST = "anis-desktop"
     @classmethod
@@ -81,7 +105,7 @@ class LinuxUnit(unittest.TestCase):
     def test_the_port_is_the_consoles_fixed_port(self):
         self.assertEqual(PORT, service.DEFAULT_PORT)
         check_command(self, self.got["command"], self.got["home"], self.got["launcher"],
-                      "/mnt/c/Program Files/Tailscale/tailscale.exe", self.got["lockBump"])
+                      "/mnt/c/Program Files/Tailscale/tailscale.exe", lock_bump=self.got["lockBump"])
 
     def test_the_linux_host_bumps_no_project(self):
         self.assertIsNone(self.got["lockBump"])
