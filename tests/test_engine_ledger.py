@@ -231,6 +231,13 @@ class ChildRunTest(unittest.TestCase):
 
 
 class EventShapeTest(unittest.TestCase):
+    def test_a_continue_may_carry_an_answer(self):
+        event = {**EXAMPLES["run_continued"], "step": "draft", "answer": "x"}
+        self.assertEqual(engine_ledger.validate_event(dict(event)), event)
+        for bad in ("", 3):
+            with self.subTest(answer=bad), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**event, "answer": bad})
+
     def test_each_event_type_round_trips_and_a_wrong_shape_is_refused(self):
         self.assertEqual(set(EVENT_MEMBERS), set(EXAMPLES))
         for kind, example in EXAMPLES.items():

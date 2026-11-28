@@ -39,7 +39,8 @@ re-review finding that restates an earlier one, `engine_graders.restated`): each
 and a stop reached through a call carries those of its child runs' stops. `review_round` records the `findings` (a list of objects) of the round
 stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
-read, but `append_event` writes none without a `step`. A `call` event records that a step started the child run `child` for item `index`
+read, but `append_event` writes none without a `step`. It carries `answer`, a non-empty string, when the owner's
+`engine deliver --answer` made the continue (`engine_rounds`). A `call` event records that a step started the child run `child` for item `index`
 of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
 answer, is launched again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or
 more) and `session_answered` the account the launcher answered for a launch whose process started. A
@@ -121,7 +122,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "stop_reached": frozenset(("named",)),
-    "run_continued": frozenset(("step", "visit")),
+    "run_continued": frozenset(("step", "visit", "answer")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
 # written before them stays readable.
@@ -431,6 +432,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "named":
         if not isinstance(value, list) or not value or not all(_is_named(one) for one in value):
             raise LedgerError("named must be a non-empty list of restated findings")
+    elif key == "answer":
+        if not isinstance(value, str) or not value:
+            raise LedgerError("answer must be a non-empty string")
     elif key == "findings":
         if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
             raise LedgerError("findings must be a list of objects")

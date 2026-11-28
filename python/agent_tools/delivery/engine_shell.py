@@ -161,6 +161,13 @@ A stop that declares `round` is continued by the engine itself, in the same walk
 the round and rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers`
 and `rounds` that it derives from the run's ledger (never written to `run.json`, never given to a child).
 
+An `answer` (`engine deliver --answer`) continues a run stopped at `engine_rounds.ANSWERABLE_STOPS` and rides on the
+`run_continued` that continue appends, so a kill leaves the answer and the continue or neither, and a second answer
+is refused once one is recorded (the run is no longer at the stop). `engine_rounds.refuse_answer` refuses, under the
+creation lock and before anything is written, a call with no open run, one whose open run's last event is not such a
+stop, one that replaces the open run, and one whose procedure copy declares no `answers` input. A continue given an
+answer that appends no `run_continued` is a `Fault`.
+
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets
 one `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered
 none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the
@@ -209,7 +216,7 @@ from agent_tools.delivery import (
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
 from agent_tools.delivery.engine_ledger import creation_lock_path
-from agent_tools.delivery.engine_runs import load as _load
+from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
 
 EXIT_DONE = 0
@@ -228,10 +235,6 @@ QUOTA_NEED = "retry"
 ABSENT = "absent"
 REPOSITORY_ENV = engine_session.REPOSITORY_ENV
 NO_TOKENS = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
-
-
-class Refused(Exception):
-    """The procedure or the project cannot be run; nothing was created."""
 
 
 class ProcedureRefused(Refused):
@@ -484,7 +487,8 @@ def _supersede(run_dir: Path, clock: Callable[[], datetime]) -> None:
 
 def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             clock: Callable[[], datetime] | None = None,
-            tracker: engine_housekeeping.Tracker | None = None) -> tuple[int, dict]:
+            tracker: engine_housekeeping.Tracker | None = None,
+            answer: str | None = None) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
     snapshot, table = _resolve()
     project = snapshot["project"]["id"]
@@ -553,6 +557,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 raise Refused(f"runs {', '.join(run.name for run in open_runs)} of issue "
                               f"{issue} are all open; the engine continues one run only")
             replaced = open_runs[0] if open_runs and engine_runs.unreadable_format(open_runs[0]) else None
+            if answer is not None:
+                engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
@@ -589,7 +595,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if continued:
-            _continue(run_dir, table, inputs)
+            _continue(run_dir, table, inputs, answer)
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
         return _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots), clock)
@@ -608,8 +614,20 @@ def _end_leftover(run_dir: Path) -> None:
         engine_stop.end_leftover(state.process["pid"])
 
 
-def _continue(run_dir: Path, table: CommandTable, inputs: dict) -> None:
-    """Record where the run's next walk re-enters; a stored but ungraded visit is graded first."""
+def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None = None) -> None:
+    """Record where the run's next walk re-enters; a stored but ungraded visit is graded first.
+
+    An `answer` rides on the `run_continued` appended, so both are recorded or neither; a return with no
+    such append is a `Fault`, so an answer is never dropped silently."""
+    before = len(engine_ledger.replay(run_dir / "events.jsonl")) if answer is not None else 0
+    _continue_at(run_dir, table, inputs, answer)
+    if answer is not None and not any(
+            e["event"] == "run_continued" and e.get("answer") == answer
+            for e in engine_ledger.replay(run_dir / "events.jsonl")[before:]):
+        raise Fault("the answer was not recorded, because the run did not continue at its stop")
+
+
+def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None) -> None:
     _end_leftover(run_dir)
     procedure = _load(run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
     inputs = engine_rounds.run_inputs(run_dir, procedure, inputs)
@@ -669,6 +687,8 @@ def _continue(run_dir: Path, table: CommandTable, inputs: dict) -> None:
     event = {"event": "run_continued", "at": _now(), "step": point.step}
     if point.visit is not None:
         event["visit"] = point.visit
+    if answer is not None:
+        event["answer"] = answer
     engine_ledger.append_event(run_dir, event)
 
 

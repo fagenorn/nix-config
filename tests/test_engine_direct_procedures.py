@@ -314,6 +314,25 @@ class DirectProcedureTest(unittest.TestCase):
                     for kind in ("fix", "rereview", "settled"):
                         self.assertIn("run.rounds", step(doc, f"{route}-{kind}")["in"])
 
+    def test_every_fix_and_re_review_step_reads_the_answers_and_shows_them(self):
+        answers = [{"stop": "direct-review", "text": "ANSWER-TEXT",
+                    "named": [{"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1",
+                               "summary": "NAMED-SUMMARY"}]}]
+        for name in ("direct", "outline-build"):
+            doc = load(PROCEDURES, name)
+            self.assertIn("answers", doc["inputs"])
+            for one in doc["steps"]:
+                if not re.fullmatch(r"(lite|escalated|full)-(fix|rereview)", one["id"]):
+                    continue
+                with self.subTest(procedure=name, step=one["id"]):
+                    self.assertIn("run.answers", one["in"])
+                    text = engine_session.render_prompt(
+                        (PROCEDURES / one["prompt"]).read_text(encoding="utf-8"),
+                        tuple((path, answers if path == "run.answers" else f"<{path}>") for path in one["in"]))
+                    self.assertIn("ANSWER-TEXT", text)
+                    self.assertIn("NAMED-SUMMARY", text)
+                    self.assertLess(len(text.encode("utf-8")), 8192)
+
     def test_a_direct_copy_saved_before_rounds_still_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "procedures"
@@ -331,8 +350,8 @@ class DirectProcedureTest(unittest.TestCase):
                                      "unusable": f"{route}-rereview", "exhausted": "direct-review"}
                 save(copy, name, doc)
             for prompt in copy.glob("direct-*-*.md"):
-                prompt.write_text(prompt.read_text(encoding="utf-8").replace("{{run.rounds}}", "the rounds"),
-                                  encoding="utf-8")
+                prompt.write_text(prompt.read_text(encoding="utf-8").replace("{{run.rounds}}", "the rounds")
+                                  .replace("{{run.answers}}", "the answers"), encoding="utf-8")
             result, breaches = procedure_check.verdict(copy, ())
             self.assertEqual(result.refusals, ())
             self.assertEqual(breaches, ())

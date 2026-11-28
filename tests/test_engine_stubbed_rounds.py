@@ -15,7 +15,7 @@ from pathlib import Path
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_world import StubbedRun
+from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_stubbed_run import CLEAN_REREVIEW, FINDING, Scenario, committing, lite_findings
 
@@ -110,6 +110,36 @@ class RoundsTest(Scenario):
                 for e in run.events(self.child(run, "direct")))
         except (FileNotFoundError, ValueError, IndexError):
             return False  # a run directory was being published or an event line was being written
+
+
+class AnswerRouteTest(Scenario):
+    two_rounds = RoundsTest.two_rounds
+
+    def test_an_answer_naming_a_round_reaches_the_next_fix_with_the_stopped_finding(self):
+        run = self.two_rounds({"verdict": "findings", "findings": [dict(NEW, restates="round-1:1")]})
+        self.stopped(run, run.deliver(), "direct-review", "owner-decision")
+        text = "Decline round-1:1: the contract requires the shell call."
+        answer = run.tmp / "answer.txt"
+        answer.write_text(text, encoding="utf-8")
+        before = len(run.launches())
+        # the new direct child runs its steps again: the effects of the first child's sessions cannot run twice
+        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})
+        run.answer("lite-fix#3", {"reply": {"status": "done", "notes": "n", "tests": [], "declines": []},
+                                  "same_head": {}})
+        run.answer("lite-rereview#3", CLEAN_REREVIEW)
+
+        done = run.deliver(answer=answer)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        (root,) = run.runs()
+        continued = [e for e in run.events(root) if e["event"] == "run_continued"]
+        self.assertEqual([e.get("answer") for e in continued], [text])
+        self.assertEqual(len([c for c in run.children(root) if json.loads(
+            (c / "run.json").read_text("utf-8"))["procedure"] == "direct"]), 2)
+        fix = next(launch for launch in run.launches()[before:] if launch["key"] == "lite-fix")
+        for word in (text, "round-1:1", NEW["summary"]):
+            self.assertIn(word, fix["prompt"])
 
 
 if __name__ == "__main__":

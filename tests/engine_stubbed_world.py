@@ -290,19 +290,20 @@ class StubbedRun:
             shutil.copy(ROLES / f"{name}.md", home / ".claude/agents" / f"{name}.md")
 
     def deliver(self, procedures: Path | None = None, *, plan: str | None = None,
-                validator_unimportable: bool = False) -> subprocess.CompletedProcess:
-        """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given
-        and `--plan <plan>` when `plan` is.
+                validator_unimportable: bool = False, answer: Path | None = None) -> subprocess.CompletedProcess:
+        """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
+        `--plan <plan>` when `plan` is and `--answer <answer>` when `answer` is.
 
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
-        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan),
+        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer),
                               cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
-                     plan: str | None = None) -> list[str]:
+                     plan: str | None = None, answer: Path | None = None) -> list[str]:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
         extra += ["--plan", plan] if plan is not None else []
+        extra += ["--answer", str(answer)] if answer is not None else []
         entry = ["-c", VALIDATOR_UNIMPORTABLE_ENGINE] if validator_unimportable else ["-m", "agent_tools.delivery.engine"]
         return [sys.executable, *entry, "deliver", str(self.issue), *extra]
 

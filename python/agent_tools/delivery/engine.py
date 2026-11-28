@@ -29,7 +29,7 @@ nothing and creates no directory:
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
   an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline]` runs `<dir>/deliver.json`, or
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/deliver.json`, or
 `<dir>/outline.json` with `--plan outline`, the entry procedure a new run records in its `run.json`
 (`--plan` absent or `blueprint` is `deliver`; any other value is a usage error); an open run
 continues on the procedure its `run.json` records, whatever `--plan` says (a procedure of
@@ -63,6 +63,12 @@ child once one faults; `engine status` reads the root run, never a child:
   issue included), which creates no run directory;
 - exit 2 with one stdout line and nothing on stderr: the procedure set the verdict refuses prints
   `engine check`'s refused line instead, a new run's before any run directory is created.
+
+`--answer <file>` continues a run stopped at `direct-review` or `direct-fix` with the owner's binding answer, the
+file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review
+steps read it as `run.answers`. An unreadable or blank file, an issue with no open run, a run not at such a stop
+(a run an answered continue already left included), a call that replaces the open run and a run whose procedure
+copy declares no `answers` input are exit 2 with nothing written (`engine_shell` is the contract).
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host
 to stop: it writes the run's `stop-request` file naming the lock holder, signals no process,
@@ -131,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     deliver_parser.add_argument("issue", type=_issue_number)
     deliver_parser.add_argument("--procedures", type=Path, default=PROCEDURES_DIR)
     deliver_parser.add_argument("--plan", choices=tuple(PLAN_ENTRIES), default="blueprint")
+    deliver_parser.add_argument("--answer", type=Path)
     return parser
 
 
@@ -184,9 +191,17 @@ def _stop_run(issue: int, project: str | None) -> int:
     return 1
 
 
-def _deliver(issue: int, procedures: Path, plan: str) -> int:
+def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None) -> int:
+    text = None
+    if answer is not None:
+        try:
+            text = answer.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            return _usage(f"the answer file is not readable: {error}")
+        if not text.strip():
+            return _usage(f"the answer file {answer} is blank")
     try:
-        code, line = engine_shell.deliver(issue, procedures, entry=PLAN_ENTRIES[plan])
+        code, line = engine_shell.deliver(issue, procedures, entry=PLAN_ENTRIES[plan], answer=text)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -209,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return _stop_run(args.issue, args.project)
     if args.command == "deliver":
-        return _deliver(args.issue, args.procedures, args.plan)
+        return _deliver(args.issue, args.procedures, args.plan, args.answer)
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:

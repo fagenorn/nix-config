@@ -21,7 +21,13 @@ to `run.json` or given to a child run:
   only a round a later `run_continued` follows (the visible-rounds rule). The decision that opened round
   k is then re-graded, on a replay, on exactly the rounds it saw at its first visit, both after a kill
   between the two appends and in the steady state.
-- `answers`: `[]` for now.
+- `answers`: `[{"stop", "text", "named"}]`, one per `run_continued` that carries an `answer`, oldest first, taken
+  from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
+  `stop_reached` before it), the owner's text and the findings that stop named.
+
+Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` of `ANSWERABLE_STOPS`, and
+`refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written): no open run, a run
+this call replaces, a run not at such a stop and a run whose procedure copy declares no `answers` input.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
@@ -40,6 +46,7 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 
 LEDGER_INPUTS = ("answers", "rounds")
+ANSWERABLE_STOPS = ("direct-review", "direct-fix")
 
 
 def _now() -> str:
@@ -52,13 +59,60 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
     return [{"round": k, "findings": e["findings"]} for k, e in enumerate(held, 1)]
 
 
+def _root_ledger(run_dir: Path) -> list[dict]:
+    """The events of the root run of `run_dir`: the run itself, or the run its `parent` members lead up to."""
+    seen = set()
+    while (parent := engine_ledger.read_run(run_dir).get(engine_ledger.PARENT_MEMBER)) is not None:
+        if parent in seen:
+            raise engine_ledger.LedgerError(f"run {run_dir.name} has a parent that leads back to itself")
+        seen.add(parent)
+        run_dir = engine_ledger.runs_root() / parent
+    return engine_ledger.replay(run_dir / "events.jsonl")
+
+
+def _answers(ledger: Sequence[Mapping]) -> list[dict]:
+    """One entry per answered `run_continued`, oldest first: the stop it answered, its text and what the stop named."""
+    found: list[dict] = []
+    stop: Mapping | None = None
+    for event in ledger:
+        if event["event"] == "stop_reached":
+            stop = event
+        elif event["event"] == "run_continued" and "answer" in event:
+            if stop is None:
+                raise engine_ledger.LedgerError("an answered continue follows no stop")
+            found.append({"stop": stop["stop"], "text": event["answer"], "named": stop.get("named", [])})
+    return found
+
+
+def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
+    """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
+    it, its last event is a `stop_reached` of `ANSWERABLE_STOPS`, and a procedure of its copy declares `answers`."""
+    if not open_runs:
+        raise engine_runs.Refused("--answer has no open run of the issue to continue")
+    run_dir = open_runs[0]
+    if replaced is not None:
+        raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: this call replaces it")
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    if not ledger or ledger[-1]["event"] != "stop_reached" or ledger[-1]["stop"] not in ANSWERABLE_STOPS:
+        raise engine_runs.Refused(f"--answer needs a run stopped at {' or '.join(ANSWERABLE_STOPS)}, and "
+                                  f"{run_dir.name} is not")
+    for path in sorted((run_dir / "procedure").glob("*.json")):
+        try:
+            if "answers" in engine_runs.load(path).get("inputs", []):
+                return
+        except (OSError, ValueError):
+            continue
+    raise engine_runs.Refused(f"--answer would be dropped: no procedure of {run_dir.name} declares the input answers")
+
+
 def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
     """`recorded` (the `run.json` inputs) plus each ledger input the procedure declares."""
     inputs = dict(recorded)
     declared = [name for name in LEDGER_INPUTS if name in procedure["inputs"]]
     if declared:
         ledger = engine_ledger.replay(Path(run_dir) / "events.jsonl")
-        values = {"rounds": lambda: _visible_rounds(ledger), "answers": list}
+        values = {"rounds": lambda: _visible_rounds(ledger),
+                  "answers": lambda: _answers(_root_ledger(Path(run_dir)))}
         inputs.update({name: values[name]() for name in declared})
     return inputs
 
