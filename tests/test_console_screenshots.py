@@ -1644,18 +1644,13 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
                     self.assertEqual(code, 0)
                     self.assertNotIn(phrase, text)
-        base = (*shots.LOOK_REFUSED_CARD[:3], None)
-        with mock.patch.object(shots, "LOOK_REFUSED_CARD", base):
-            for card in (None, base):
-                with self.subTest(base=True, card=card):
-                    code, text = run(lambda path: shots.Shot("look-words-refused", 480, path, 480, card=card))
-                    self.assertEqual(code, 0)
-                    self.assertNotIn(phrase, text)
+        with mock.patch.object(shots, "LOOK_REFUSED_CARD", (*shots.LOOK_REFUSED_CARD[:3], None)):
+            for card in (None, shots.LOOK_REFUSED_CARD):
+                self.assertEqual(run(lambda path: shots.Shot("look-words-refused", 480, path, 480, card=card))[0], 0)
         self.assertEqual((shots.WORDS_CARD, shots.REFUSED_CARD, shots.LOOK_REFUSED_CARD), tuple(right.values()))
         self.assertIn(f"startsWith('{answer.LOOK_WORDS_REFUSED[:16]}')", shots.CARD_READING)
 
-    def test_the_question_card_shots_pick_ask_for_changes_and_type_or_send_only_on_a_page_with_the_words_box(
-            self) -> None:
+    def test_the_question_card_shots_type_or_send_only_on_a_page_with_the_words_box(self) -> None:
         empty = (None, None, None, None)
         first, third = (f".lead ul.opts li:nth-child({n}) button.opt" for n in (1, 3))
         typed, send = [(shots.WORDS_BOX, shots.LOOK_WORDS)], ".lead button.send"

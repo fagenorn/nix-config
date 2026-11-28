@@ -3648,7 +3648,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"console-screenshots: {shot.path.name} does not show the proposed commit "
               "environment on the Apply card or as a changeable draft line")
     expected = {"question-words": WORDS_CARD, "question-refused": REFUSED_CARD, "look-words-refused": LOOK_REFUSED_CARD}
-    # A head capture always reads its card; only the base capture (no refusal to read) or a words-box-less question page shows none.
     uncarded = [shot for shot in taken if shot.state in expected and shot.card not in (
         (expected[shot.state],) if shot.state == "look-words-refused" and LOOK_REFUSED_CARD[3] else (None, expected[shot.state]))]
     for shot in uncarded:
