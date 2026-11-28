@@ -17,6 +17,7 @@ from tests.test_branch_protection import (
     required_contexts,
     required_jobs,
     step_blocks,
+    trigger_block,
     with_value,
 )
 
@@ -210,6 +211,12 @@ class DotnetSolutionJobTest(unittest.TestCase):
     def test_the_job_runs_on_a_push_and_not_on_a_pull_request(self):
         self.assertEqual("github.event_name == 'push'",
                          job_if_expression(DOTNET_JOB, WORKFLOW))
+
+    def test_the_push_trigger_is_main_only_so_no_tag_push_runs_the_job(self):
+        self.assertEqual(
+            ["    branches:", "      - main"],
+            [line for line in trigger_block("push", WORKFLOW) if line.strip()],
+        )
 
 
 if __name__ == "__main__":
