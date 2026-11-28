@@ -107,6 +107,12 @@ jobs:
         run: nix build --no-link '.#packages.x86_64-linux.agent-tools-dotnet'
       - name: Run the .NET tests
         run: nix build --no-link --print-build-logs '.#checks.x86_64-linux.agent-tools-dotnet-tests'
+      - name: Run the built executable
+        run: |
+          mkdir "$RUNNER_TEMP/dotnet-home"
+          exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$RUNNER_TEMP/commands.txt"
+          grep -qx commands "$RUNNER_TEMP/commands.txt"
       # Each save starts from the entry it restored, so the cache step collects the store down to
       # 4G first; these roots keep the outputs and every input of the builds through that collection.
       - name: Root the build outputs and inputs

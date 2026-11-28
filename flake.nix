@@ -119,7 +119,6 @@
       packages = inputs.nixpkgs.lib.genAttrs [ "aarch64-darwin" "x86_64-linux" ] (system: {
         agent-platform = import ./lib/agent-tools.nix {
           pkgs = platformPkgs system;
-          agentToolsDotnet = (dotnetSolution system).package;
           revision = {
             owner = "fagenorn";
             repo = "nix-config";
@@ -146,6 +145,7 @@
           agent-platform = import ./lib/agent-platform-check.nix {
             inherit pkgs;
             platform = self.packages.${system}.agent-platform;
+            dotnet = self.packages.${system}.agent-tools-dotnet;
             standards = ./home/common/agent-skills/standards;
             manifest = ./home/common/agent-skills/platform-manifest.json;
           };
