@@ -465,6 +465,7 @@ agent-workflow-tests *args:
     tests/test_console_long_permission_card.py \
     tests/test_console_controls.py \
     tests/test_console_goal_box.py \
+    tests/test_console_action_command_lines.py \
     tests/test_console_service.py \
     tests/test_console_publish_hold.py \
     tests/test_console_close.py \
