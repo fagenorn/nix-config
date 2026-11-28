@@ -155,6 +155,10 @@ class EngineProject:
             "standin-parity": entry("parity", str(self.tmp / "parity.log")),
             "standin-keep-alive": entry("answers", str(self.renewals), str(self.answers)),
             "standin-hold": entry("hold", str(self.hold), "0"),
+            "standin-review-seq": entry("answers", str(self.tmp / "review-seq.log"),
+                                        str(self.tmp / "review-seq.json")),
+            "standin-fix-seq": entry("answers", str(self.tmp / "fix-seq.log"),
+                                     str(self.tmp / "fix-seq.json")),
             "standin-branch": entry("emit", "0", '{"verdict":"ok","branch":"issue-7-topic"}'),
         })
         land = ["gh", "pr", "merge", "7", "--repo", "example/engine", "--merge"]

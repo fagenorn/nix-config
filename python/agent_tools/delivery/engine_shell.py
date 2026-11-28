@@ -157,6 +157,10 @@ ended (`engine_stop.end_leftover`) when its pid is alive with the recorded start
 before any visit is graded and before anything is appended, so no session of the interrupted engine runs
 beside the new one. A process that does not match is left alone.
 
+A stop that declares `round` is continued by the engine itself, in the same walk: `engine_rounds` records
+the round and rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers`
+and `rounds` that it derives from the run's ledger (never written to `run.json`, never given to a child).
+
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets
 one `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered
 none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the
@@ -197,15 +201,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping
 
-from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import (
     engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
-    engine_reply, engine_resume, engine_session, engine_slots, engine_stop, host_admission, procedure_terms,
-    rule_reader,
+    engine_reply, engine_resume, engine_rounds, engine_runs, engine_session, engine_slots, engine_stop,
+    host_admission, procedure_terms, rule_reader,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
 from agent_tools.delivery.engine_ledger import creation_lock_path
+from agent_tools.delivery.engine_runs import load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
 
 EXIT_DONE = 0
@@ -260,15 +264,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _load(path: Path) -> dict:
-    document = json.loads(path.read_text(encoding="utf-8"),
-                          object_pairs_hook=reject_duplicate_keys,
-                          parse_constant=reject_nonfinite_literal)
-    if not isinstance(document, dict):
-        raise ValueError(f"{path.name} is not a JSON object")
-    return document
-
-
 def _refuse_unrunnable(procedure: dict, directory: Path, supplied: tuple[str, ...] | frozenset[str],
                        name: str, calling: tuple[str, ...] = (),
                        validated: set[tuple[str, frozenset[str]]] | None = None) -> None:
@@ -309,7 +304,8 @@ def _refuse_unrunnable(procedure: dict, directory: Path, supplied: tuple[str, ..
         if child in (*calling, name):
             raise Refused(f"procedure {child} calls itself through step {item['id']}, "
                           "which the engine does not run")
-        given = frozenset(procedure["inputs"]) | ({"item"} if "each" in item else frozenset())
+        given = (frozenset((*procedure["inputs"], *engine_rounds.LEDGER_INPUTS))
+                 | ({"item"} if "each" in item else frozenset()))
         if (child, given) in validated:
             continue
         try:
@@ -351,7 +347,7 @@ def child_visits(run: str) -> dict[str, int]:
     document = engine_ledger.read_run(child)
     procedure = _load(child / "procedure" / f"{document['procedure']}.json")
     events = core_events(child, engine_ledger.replay(child / "events.jsonl"), engine_core.group_ids(procedure))
-    return engine_core.result_visits(procedure, document["inputs"], events)
+    return engine_core.result_visits(procedure, engine_rounds.run_inputs(child, procedure, document["inputs"]), events)
 
 
 def read_head(root: str) -> str | None:
@@ -424,7 +420,7 @@ def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: s
         procedure = _load(directory / f"{entry}.json")
     except (ValueError, OSError) as error:
         raise Refused(str(error)) from error
-    _refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS, entry)
+    _refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS + engine_rounds.LEDGER_INPUTS, entry)
     return procedure
 
 
@@ -475,28 +471,6 @@ def _running(runs: list[Path], issue: int) -> tuple[int, dict] | None:
                 "process": {"pid": holder["pid"], "started": holder["started"]},
                 "run": existing.name}
     return None
-
-
-def _open_runs(runs: list[Path]) -> list[Path]:
-    open_runs = []
-    for existing in runs:
-        state = engine_ledger.fold(engine_ledger.read_run(existing),
-                                   engine_ledger.replay(existing / "events.jsonl"),
-                                   engine_ledger.process_alive)
-        if not state.done and (state.stop or {}).get("name") != procedure_terms.SUPERSEDED:
-            open_runs.append(existing)
-    return open_runs
-
-
-def _superseded(run_dir: Path) -> bool:
-    """Whether the run's procedure copy is in a format the engine does not read; a copy that does
-    not parse is not (it is refused later, by `_validate`)."""
-    try:
-        name = engine_ledger.read_run(run_dir)["procedure"]
-        document = _load(run_dir / "procedure" / f"{name}.json")
-    except (ValueError, OSError, KeyError, engine_ledger.LedgerError):
-        return False
-    return not procedure_terms.readable_format(document.get("format"))
 
 
 def _supersede(run_dir: Path, clock: Callable[[], datetime]) -> None:
@@ -574,11 +548,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             running = _running(runs, issue)
             if running is not None:
                 return running
-            open_runs = _open_runs(runs)
+            open_runs = engine_runs.open_runs(runs)
             if len(open_runs) > 1:
                 raise Refused(f"runs {', '.join(run.name for run in open_runs)} of issue "
                               f"{issue} are all open; the engine continues one run only")
-            replaced = open_runs[0] if open_runs and _superseded(open_runs[0]) else None
+            replaced = open_runs[0] if open_runs and engine_runs.unreadable_format(open_runs[0]) else None
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
@@ -593,7 +567,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 token = "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4))
                 host = _host()
                 supplied["holder"] = f"{host}/{engine_ledger.make_run_id(issue, now, token)}"
-                inputs = {name: supplied[name] for name in procedure["inputs"]}
+                inputs = {name: supplied[name] for name in procedure["inputs"]
+                          if name not in engine_rounds.LEDGER_INPUTS}
                 for name, value in inputs.items():
                     if value is None:
                         raise Refused(f"input {name} has no value in this project")
@@ -637,6 +612,7 @@ def _continue(run_dir: Path, table: CommandTable, inputs: dict) -> None:
     """Record where the run's next walk re-enters; a stored but ungraded visit is graded first."""
     _end_leftover(run_dir)
     procedure = _load(run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
+    inputs = engine_rounds.run_inputs(run_dir, procedure, inputs)
     steps = {item["id"]: item for item in procedure["steps"]}
     computed = engine_core.group_ids(procedure)
     members = {member["step"] for name in computed for member in steps[name]["members"]}
@@ -774,7 +750,7 @@ def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Cal
 def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
           recheck: bool = False) -> tuple[int, dict]:
     run = engine_ledger.read_run(run_dir)
-    name, inputs = run["procedure"], run["inputs"]
+    name = run["procedure"]
     procedure = _load(run_dir / "procedure" / f"{name}.json")
     stop = scope.stop
     steps = {item["id"]: item for item in procedure["steps"]}
@@ -782,6 +758,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
     ran = 0
     while True:
         ledger = engine_ledger.replay(run_dir / "events.jsonl")
+        inputs = engine_rounds.run_inputs(run_dir, procedure, run["inputs"])
         try:
             walk = engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed))
         except engine_core.CoreError as error:
@@ -800,6 +777,10 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                           f"{'visit' if ran == 1 else 'visits'}.",
                 "end": "done", "need": None, "run": run_dir.name}
         if isinstance(action, engine_core.Stop):
+            if "round" in procedure["stops"][action.name]:
+                engine_rounds.next_round(run_dir, procedure, inputs,
+                                         core_events(run_dir, ledger, computed), action.name)
+                continue
             step = walk.transitions[-1].step
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
@@ -1099,7 +1080,7 @@ def _owed_at_entry(run_dir: Path, run: dict, action: engine_core.RunCall) -> boo
                 and (e["step"], e["visit"]) == (action.step, action.visit)), None)
     if cut is None:
         return False
-    pending = engine_core.replay(procedure, run["inputs"],
+    pending = engine_core.replay(procedure, engine_rounds.run_inputs(run_dir, procedure, run["inputs"]),
                                  core_events(run_dir, ledger[:cut], engine_core.group_ids(procedure))).action
     return isinstance(pending, engine_core.RunCall) and pending.recheck
 
@@ -1126,7 +1107,8 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
         else:
             child = _load(run_dir / "procedure" / f"{action.procedure}.json")
             inputs = {name: item if name == "item" and action.items is not None
-                      else run["inputs"][name] for name in child["inputs"]}
+                      else run["inputs"][name] for name in child["inputs"]
+                      if name not in engine_rounds.LEDGER_INPUTS}
             creation = _lock_creation(run["issue"])
             try:
                 child_dir = engine_ledger.create_run(

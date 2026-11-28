@@ -34,7 +34,8 @@ Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists
 other members it always carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the
 visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries
 `dropped` when its step's grader dropped findings: the `<step>:<place>` of each and the criteria it named.
-`run_continued` names the `step`
+`review_round` records the `findings` (a list of objects) of the round
+stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
 read, but `append_event` writes none without a `step`. A `call` event records that a step started the child run `child` for item `index`
 of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
@@ -110,6 +111,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "call": frozenset(("step", "visit", "child", "index", "items")),
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
+    "review_round": frozenset(("stop", "findings")),
     "run_done": frozenset(),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
@@ -415,6 +417,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "dropped":
         if not isinstance(value, list) or not value or not all(_is_dropped(one) for one in value):
             raise LedgerError("dropped must be a non-empty list of findings and their criteria")
+    elif key == "findings":
+        if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
+            raise LedgerError("findings must be a list of objects")
     elif key == "head":
         if not isinstance(value, str) or not HEAD_RE.fullmatch(value):
             raise LedgerError("head is not a full lowercase hex commit id")

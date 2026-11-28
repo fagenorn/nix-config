@@ -116,6 +116,7 @@
  "home/common/agent-skills/tests/test_resolve_project.py": 5.6,
  "tests/test_engine_caps.py": 5.5,
  "tests/test_program_copies.py": 5.1,
+ "tests/test_engine_rounds.py": 5.1,
  "home/common/agent-skills/tests/test_adopt_hook_install.py": 5.0,
  "home/common/agent-skills/tests/test_adopt_entries.py": 5.0,
  "tests/test_independent_review.py": 4.7,

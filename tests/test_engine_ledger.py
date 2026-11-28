@@ -85,6 +85,8 @@ EXAMPLES = {
     "keep_alive_ran": {"event": "keep_alive_ran", "at": AT, "step": "draft", "visit": 1,
                        "attempt": 1, "verdict": "renewed"},
     "run_continued": {"event": "run_continued", "at": AT},
+    "review_round": {"event": "review_round", "at": AT, "stop": "again",
+                     "findings": [{"severity": "major", "summary": "a gap"}]},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -261,6 +263,14 @@ class EventShapeTest(unittest.TestCase):
                 engine_ledger.validate_event(variant)
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "until": None})
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "wait": "checks"})
+
+    def test_a_review_round_holds_a_list_of_findings(self):
+        round_ = EXAMPLES["review_round"]
+        self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),
+                         {**round_, "findings": []})
+        for findings in ("x", [1], {"a": 1}):
+            with self.subTest(findings=findings), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**round_, "findings": findings})
 
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event
