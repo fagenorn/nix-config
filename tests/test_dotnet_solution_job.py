@@ -1,10 +1,10 @@
-"""The required `.NET Solution` job of `.github/workflows/ci.yaml` and Nix Eval's cache restore.
+"""The `.NET Solution` job of `.github/workflows/ci.yaml` and Nix Eval's cache restore.
 
 Pins the job's steps as written (the package build, the tests check and the planted
 formatter proof that expects exit 1 and the verdict line), its attribute lines (hard
 timeout, runner, the schedule exclusion), that only a push saves the Nix store, that
-Nix Eval restores the same key and prefix and never saves, and that the job is the
-fourth required context.
+Nix Eval restores the same key and prefix and never saves, and that the job runs on
+pull requests without being a required context.
 """
 
 import unittest
@@ -13,6 +13,8 @@ from tests.test_branch_protection import (
     REQUIRED_CONTEXTS,
     WORKFLOW,
     job_blocks,
+    job_if_expression,
+    pull_request_trigger_problems,
     required_contexts,
     required_jobs,
     step_blocks,
@@ -202,9 +204,14 @@ class DotnetSolutionJobTest(unittest.TestCase):
                 self.assertIn(f"'{attribute}'", roots)
                 self.assertIn(f"'{attribute}.inputDerivation'", roots)
 
-    def test_the_job_is_a_required_context(self):
-        self.assertIn(DOTNET_CONTEXT, required_contexts())
-        self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[-1])
+    def test_the_job_is_not_a_required_context(self):
+        self.assertNotIn(DOTNET_CONTEXT, required_contexts())
+        self.assertNotIn(DOTNET_CONTEXT, REQUIRED_CONTEXTS)
+
+    def test_the_job_still_runs_on_pull_requests(self):
+        self.assertEqual([], pull_request_trigger_problems(WORKFLOW))
+        self.assertEqual("github.event_name != 'schedule'",
+                         job_if_expression(DOTNET_JOB, WORKFLOW))
 
 
 if __name__ == "__main__":
