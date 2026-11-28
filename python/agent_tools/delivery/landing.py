@@ -41,8 +41,9 @@ again, which is never `held`), `contended`, `no-pull` or `error`. A lock is free
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
 names), `pending`, `moved` (the rollup was read at another head, `remote`) or `error`. A `CheckRun`
 is green when it is `COMPLETED` with conclusion `SUCCESS`, `SKIPPED` or `NEUTRAL`, a `StatusContext`
-when its state is `SUCCESS`. With required checks declared in the contract each must be named by an
-entry and every entry naming it green; with none declared every entry counts and one is needed. A check is judged
+when its state is `SUCCESS`. With required checks declared (the contract's, else the contexts of
+`.github/branch-protection.json`) each must be named by an entry and every entry naming it green, and no other
+check counts; with none declared every entry counts and one is needed. A check is judged
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
 
@@ -108,7 +109,7 @@ from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import issue_branch, land_tally
-from agent_tools.project_contract import resolve_project
+from agent_tools.project_contract import derived_values, resolve_project
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
 
@@ -526,8 +527,20 @@ def _rollup_reading(rollup: object, declared: list[str]) -> tuple[str, list[str]
     return ("green" if settled else "pending"), []
 
 
+def _declared_checks(repo_root: str) -> list[str]:
+    """The checks the verdict judges: the contract's `required_checks`, else the contexts of the branch
+    protection file (a schema-2 contract omits the member), else none, which judges every reported check."""
+    declared = _resolve(repo_root)["bindings"]["vcs"]["merge"].get("required_checks")
+    if declared:
+        return declared
+    try:
+        return derived_values.required_checks(Path(repo_root))
+    except derived_values.Underivable:
+        return []
+
+
 def checks(args: argparse.Namespace) -> dict:
-    declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    declared = _declared_checks(args.repo_root)
     started = monotonic()
     while True:
         view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])

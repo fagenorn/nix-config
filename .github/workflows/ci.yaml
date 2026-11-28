@@ -81,8 +81,9 @@ jobs:
       - name: Check the global agent corpus is project-agnostic
         run: nix build --no-link '.#checks.x86_64-linux.agnostic-lint'
 
-  # `.NET Solution` is not a required context in `.github/branch-protection.json` until a fresh run
-  # fits its limit (issue 2013), but it keeps running on pull requests and on main. It builds the .NET solution and runs its tests through the
+  # `.NET Solution` is advisory: a fresh run does not yet fit its limit, so it is not a required context in
+  # `.github/branch-protection.json`, but it still runs on pull requests and on main.
+  # It builds the .NET solution and runs its tests through the
   # flake, then proves the dotnet-format lint member fails an unformatted file with the real SDK.
   # A push to main saves its Nix store under a key over the .NET inputs and the files that select
   # their toolchain; every run restores the newest match, and Nix Eval restores the same key.

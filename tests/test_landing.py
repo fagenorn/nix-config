@@ -191,6 +191,20 @@ class NoDeclaredChecks(FixtureProject):
         return draft
 
 
+PROTECTED_CONTEXTS = ("Fixture Checks", "Fixture Lint")
+PROTECTION_FILE = ".github/branch-protection.json"
+
+
+class ProtectionDeclaredChecks(NoDeclaredChecks):
+    """A fixture whose contract omits the member while the branch protection file names two required contexts."""
+
+    def __init__(self, test_case, world, **options) -> None:
+        protection = {"required_status_checks": {
+            "strict": True, "checks": [{"context": name, "app_id": 15368} for name in PROTECTED_CONTEXTS]}}
+        super().__init__(test_case, world, **options,
+                         extra_files={PROTECTION_FILE: json.dumps(protection, indent=2) + "\n"})
+
+
 def check_run(name: str, status: str = "COMPLETED", conclusion: str | None = "SUCCESS") -> dict:
     return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
 
@@ -273,6 +287,29 @@ class ChecksTest(unittest.TestCase):
                 self.assertEqual((status, answer["verdict"]), (0, want), answer)
         self.read(land, [check_run("CI"), status_context("ci/x", "FAILURE")])
         self.assertEqual(self.checks(land)[1]["failing"], ["ci/x"])
+
+    def test_checks_judge_the_protection_files_contexts_when_the_contract_omits_the_member(self):
+        land = self.world(ProtectionDeclaredChecks)
+        with mock.patch.dict(os.environ, land.env):
+            snapshot = resolve_project.resolve(str(land.fixture.root))
+        self.assertNotIn("required_checks", snapshot["bindings"]["vcs"]["merge"])
+        required = [check_run(name) for name in PROTECTED_CONTEXTS]
+        rows = (("advisory check timed out", [*required, check_run(".NET Solution", conclusion="TIMED_OUT")],
+                 "green", None),
+                ("advisory check running", [*required, check_run(".NET Solution", status="IN_PROGRESS",
+                                                                  conclusion=None)], "green", None),
+                ("a required check red", [check_run("Fixture Checks"),
+                                          check_run("Fixture Lint", conclusion="FAILURE"),
+                                          check_run(".NET Solution")], "red", ["Fixture Lint"]),
+                ("a required check unreported", [check_run("Fixture Checks"), check_run(".NET Solution")],
+                 "pending", None))
+        for name, rollup, want, failing in rows:
+            with self.subTest(name):
+                self.read(land, rollup)
+                status, answer = self.checks(land)
+                self.assertEqual((status, answer["verdict"]), (0, want), answer)
+                if failing is not None:
+                    self.assertEqual(answer["failing"], failing)
 
     def test_checks_answers_moved_for_a_rollup_of_another_head(self):
         land = self.world()
