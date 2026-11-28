@@ -13,6 +13,8 @@ The findings to act on are:
 - every critical or important finding of the independent review: {{lite-independent.findings}}
 - every code criterion of {{implement.acceptance}} that the review's grading does not show met with evidence: {{lite-review.acceptance}}
 
+When the rounds list {{run.rounds}} is not empty, the findings listed above were acted on in an earlier round, and the findings to act on are instead the critical or important ones of its last round; the k-th finding of round r is named round-r:k (for declines).
+
 A finding that names only criteria of other kinds than code (evidence, human or note) in its restates or summary is dropped by the engine: leave it alone, neither fixing nor declining it.
 
 Fix each real defect with a regression test and commit it in the worktree. A finding that is wrong is declined, not changed in code: list it in declines with finding, its name (lite-review:2 is the second finding of the review, lite-independent:1 the first of the independent review), and reason, the evidence that it is wrong. A criterion that only lacks evidence: produce the evidence it asks for by running the command it names (or the test that asserts it, written first when none exists) in the worktree, and report in notes, per criterion id, the command, its exit status and its last lines; the focused-tests-only rule does not apply to a command a criterion names. If it fails, fix the cause with a regression test and commit; when nothing has to change, commit nothing and return commit equal to start_head.

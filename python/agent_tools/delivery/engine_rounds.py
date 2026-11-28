@@ -24,6 +24,11 @@ to `run.json` or given to a child run:
 - `answers`: `[]` for now.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
+
+Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
+`transition_taken.named`, and the stop it reaches records them as `stop_reached.named` and ends its detail with
+`named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each
+child run that call visit started (`stop_names`), so the line printed at the root names the finding.
 """
 
 from __future__ import annotations
@@ -56,6 +61,26 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
         values = {"rounds": lambda: _visible_rounds(ledger), "answers": list}
         inputs.update({name: values[name]() for name in declared})
     return inputs
+
+
+def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.Transition) -> list[dict]:
+    """The restated findings the stop reached by `transition` names: its own `named`, or, when it is a call
+    step's, the `named` of the last `stop_reached` of each child run that visit's `call` events name."""
+    if transition.named:
+        return list(transition.named)
+    children = sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
+                      and (e["step"], e["visit"]) == (transition.step, transition.visit))
+    found: list[dict] = []
+    for _, child in children:
+        stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
+                 if e["event"] == "stop_reached"]
+        found += stops[-1].get("named", []) if stops else []
+    return found
+
+
+def named_sentence(named: Sequence[Mapping]) -> str:
+    """The sentence that closes a stop's detail: each restated finding and what it restates, or empty."""
+    return " " + "; ".join(f"{n['finding']} restates {n['restates']}" for n in named) + "." if named else ""
 
 
 def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Sequence[Mapping],

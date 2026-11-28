@@ -272,6 +272,19 @@ class EventShapeTest(unittest.TestCase):
             with self.subTest(findings=findings), self.assertRaises(LedgerError):
                 engine_ledger.validate_event({**round_, "findings": findings})
 
+    def test_a_transition_and_a_stop_may_name_restated_findings(self):
+        one = {"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}
+        for kind in ("transition_taken", "stop_reached"):
+            event = EXAMPLES[kind]
+            with self.subTest(kind=kind):
+                self.assertEqual(engine_ledger.validate_event({**event, "named": [one]}), {**event, "named": [one]})
+                for refused in ([], [{k: v for k, v in one.items() if k != "file"}], [{**one, "finding": "x"}],
+                                [{**one, "restates": "Round-1:1"}], [{**one, "summary": 1}], [{**one, "extra": 1}], "x"):
+                    with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                        engine_ledger.validate_event({**event, "named": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "named": [one]})
+
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event
         stored, continued = EXAMPLES["result_stored"], EXAMPLES["run_continued"]

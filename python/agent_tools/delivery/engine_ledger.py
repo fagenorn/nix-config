@@ -34,7 +34,9 @@ Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists
 other members it always carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the
 visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries
 `dropped` when its step's grader dropped findings: the `<step>:<place>` of each and the criteria it named.
-`review_round` records the `findings` (a list of objects) of the round
+`transition_taken` and `stop_reached` carry `named` when the transition's grader named restated findings (a
+re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`,
+and a stop reached through a call carries those of its child runs' stops. `review_round` records the `findings` (a list of objects) of the round
 stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
 read, but `append_event` writes none without a `step`. A `call` event records that a step started the child run `child` for item `index`
@@ -117,7 +119,8 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
-    "transition_taken": frozenset(("dropped",)),
+    "transition_taken": frozenset(("dropped", "named")),
+    "stop_reached": frozenset(("named",)),
     "run_continued": frozenset(("step", "visit")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
@@ -379,6 +382,14 @@ def _is_dropped(one: object) -> bool:
             and all(isinstance(c, str) and c for c in one["criteria"]))
 
 
+def _is_named(one: object) -> bool:
+    """One entry of a `named`: the re-review finding, the earlier finding it restates, and its file and summary."""
+    return (isinstance(one, dict) and set(one) == {"finding", "restates", "file", "summary"}
+            and all(isinstance(one[k], str) and DROPPED_FINDING_RE.fullmatch(one[k]) is not None
+                    for k in ("finding", "restates"))
+            and isinstance(one["file"], str) and isinstance(one["summary"], str))
+
+
 def _check_member(event: Mapping[str, object], key: str) -> None:
     value = event[key]
     kind = event["event"]
@@ -417,6 +428,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "dropped":
         if not isinstance(value, list) or not value or not all(_is_dropped(one) for one in value):
             raise LedgerError("dropped must be a non-empty list of findings and their criteria")
+    elif key == "named":
+        if not isinstance(value, list) or not value or not all(_is_named(one) for one in value):
+            raise LedgerError("named must be a non-empty list of restated findings")
     elif key == "findings":
         if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
             raise LedgerError("findings must be a list of objects")

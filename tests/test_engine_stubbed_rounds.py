@@ -1,0 +1,116 @@
+"""Review rounds of the direct route in a stubbed run: a new finding is fixed in another round, a restated one stops.
+
+The cases live here to keep tests/test_engine_stubbed_run.py under the size budget (rule B17). They run no
+`deliver` procedure beyond the ones that module judges, so the module's coverage scope is empty and its runs take
+their fixtures from its own `FIXTURES`.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+from tests.engine_fixture import AdoptedFixtures
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_world import StubbedRun
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_stubbed_run import CLEAN_REREVIEW, FINDING, Scenario, committing, lite_findings
+
+TIER = "integration"  # every case builds a repository and runs the engine and the fake forge as child processes
+
+FIXTURES = AdoptedFixtures()
+STEPS = StepCoverage(PROCEDURES, ())
+
+NEW = dict(FINDING, file="fixture/second.py:1", summary="new defect")
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Scenario)
+
+
+class RoundsTest(Scenario):
+    def two_rounds(self, second: dict, **more) -> StubbedRun:
+        """A lite review with one finding, a fix, a re-review holding `NEW`, a second fix and `second`."""
+        return self.stubbed(replies={
+            "lite-review": lite_findings(),
+            "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
+            "lite-fix.2": committing("fixture/third.py", "THIRD = 3\n"),
+            "lite-rereview.1": {"verdict": "findings", "findings": [NEW]},
+            "lite-rereview.2": second, **more})
+
+    def rounds_of(self, run: StubbedRun, child: Path) -> list[dict]:
+        return [e for e in run.events(child) if e["event"] == "review_round"]
+
+    def stops_named(self, run: StubbedRun, stop: str) -> list[dict]:
+        return [e for path in run.run_dirs() for e in run.events(path)
+                if e["event"] == "stop_reached" and e["stop"] == stop]
+
+    def test_a_lite_re_review_holding_a_new_finding_is_fixed_again_and_lands(self):
+        run = self.two_rounds(CLEAN_REREVIEW)
+
+        self.finish(run, "done")
+
+        self.assertEqual(self.keys(run).count("lite-fix"), 2)
+        rounds = self.rounds_of(run, self.child(run, "direct"))
+        self.assertEqual([(e["stop"], e["findings"]) for e in rounds], [("lite-round", [NEW])])
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])
+
+    def test_a_restating_re_review_stops_direct_review_and_the_deliver_line_names_the_finding(self):
+        run = self.two_rounds({"verdict": "findings", "findings": [dict(NEW, restates="round-1:1")]})
+
+        done = run.deliver()
+
+        line = self.stopped(run, done, "direct-review", "owner-decision")
+        self.assertTrue(line["detail"].endswith("lite-rereview:1 restates round-1:1."), line["detail"])
+        named = [{"finding": "lite-rereview:1", "restates": "round-1:1", "file": NEW["file"],
+                  "summary": NEW["summary"]}]
+        root = [e for e in run.events(run.runs()[0]) if e["event"] == "stop_reached"]
+        direct = [e for e in run.events(self.child(run, "direct")) if e["event"] == "stop_reached"]
+        self.assertEqual(root[-1]["named"], named)
+        self.assertEqual(direct[-1]["named"], named)
+
+    def test_a_kill_after_a_round_with_a_forward_reference_still_runs_the_next_fix(self):
+        for name, restates in (("forward reference", {"restates": "round-1:1"}), ("no reference", {})):
+            with self.subTest(name):
+                run = self.stubbed(replies={
+                    "lite-review": lite_findings(),
+                    "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
+                    "lite-fix.2": dict(committing("fixture/third.py", "THIRD = 3\n"), sleep=30),
+                    "lite-rereview.1": {"verdict": "findings", "findings": [dict(NEW, **restates)]},
+                    "lite-rereview.2": CLEAN_REREVIEW})
+
+                run.deliver_until(lambda: self.second_fix_open(run))
+                run.end_started()
+                events = self.child(run, "direct") / "events.jsonl"
+                lines = events.read_text("utf-8").splitlines(keepends=True)
+                cut = next(i for i, line in enumerate(lines) if json.loads(line)["event"] == "review_round")
+                events.write_text("".join(lines[:cut + 1]), encoding="utf-8")
+                for left in (events.parent / "sessions").glob("lite-fix.2.*"):  # the open fix's launch files
+                    left.unlink()
+                run.answer("lite-fix.2", committing("fixture/third.py", "THIRD = 3\n"))
+
+                self.finish(run, "done")
+
+                self.assertEqual(len(self.rounds_of(run, self.child(run, "direct"))), 1)
+                self.assertEqual(self.stops_named(run, "direct-review"), [])
+
+    def second_fix_open(self, run: StubbedRun) -> bool:
+        """Whether the direct child has entered `lite-fix` a second time and the stand-in's second fix is open."""
+        try:
+            return run.asleep("lite-fix.2") and any(
+                e["event"] == "step_entered" and e["step"] == "lite-fix" and e["visit"] > 1
+                for e in run.events(self.child(run, "direct")))
+        except (FileNotFoundError, ValueError, IndexError):
+            return False  # a run directory was being published or an event line was being written
+
+
+if __name__ == "__main__":
+    unittest.main()

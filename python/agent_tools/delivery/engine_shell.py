@@ -119,7 +119,7 @@ step, its detail carrying the verdict and what the call printed on stdout and st
 Before every command it runs, keep-alive included, the shell has the lifecycle guard judge it, and a
 refusal is the outcome `refused` (issue 1515).
 
-An outcome the step's `on` does not map is a `Fault` (a fired bound is graded first). A run ends with `run_done` or `stop_reached`.
+An outcome the step's `on` does not map is a `Fault` (a fired bound is graded first). A run ends with `run_done` or `stop_reached`, which names the restated findings of its transition (`engine_rounds.stop_names`).
 
 Once the run exists and before its first step, `engine_housekeeping.housekeep` prunes the history and
 sweeps expired run directories; a run that ends in done or a stop, or whose walk raises a `Fault`
@@ -782,9 +782,11 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                                          core_events(run_dir, ledger, computed), action.name)
                 continue
             step = walk.transitions[-1].step
+            named = engine_rounds.stop_names(run_dir, ledger, walk.transitions[-1])
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
-                         f"{action.name}, which needs {action.need}.", stop)
+                         f"{action.name}, which needs {action.need}."
+                         + engine_rounds.named_sentence(named), stop, named)
         _refuse_when_ending(run_dir, action.step)
         action = _forced(action, steps, recheck)
         if isinstance(action, engine_core.StartSession):
@@ -860,11 +862,12 @@ def _record_core_transitions(run_dir: Path, ledger: list[dict], walk: engine_cor
             engine_ledger.append_event(run_dir, {
                 "event": "transition_taken", "at": _now(), "step": transition.step,
                 "visit": transition.visit, "outcome": transition.outcome, "to": transition.target,
-                **({"dropped": list(transition.dropped)} if transition.dropped else {})})
+                **({"dropped": list(transition.dropped)} if transition.dropped else {}),
+                **({"named": list(transition.named)} if transition.named else {})})
 
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
-                requested: bool) -> tuple[int, dict]:
+                requested: bool, named: list[dict] | None = None) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
@@ -874,18 +877,19 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
         detail = (f"The {ENTRY} procedure stopped at step {step} on request, "
                   "which needs a retry.")
     engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
-                                         "stop": name, "need": need})
+                                         "stop": name, "need": need,
+                                         **({"named": named} if named and not requested else {})})
     if requested:
         engine_stop.clear(run_dir)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name}
 
 
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
-          stop: Callable[[], bool]) -> tuple[int, dict]:
+          stop: Callable[[], bool], named: list[dict] | None = None) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop())
+        return _record_stop(run_dir, step, name, need, detail, stop(), named)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:

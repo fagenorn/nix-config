@@ -392,6 +392,7 @@ class LedgerContractTest(unittest.TestCase):
             "call": {**step, "child": rid("c"), "index": 0, "items": 1},
             "keep_alive_ran": {**step, "attempt": 1, "verdict": "v"},
             "run_continued": {"step": "s", "visit": 1},
+            "review_round": {"stop": "x", "findings": []},
             "run_done": {},
         }
         self.assertEqual(set(valid), set(engine_ledger.EVENT_MEMBERS))
