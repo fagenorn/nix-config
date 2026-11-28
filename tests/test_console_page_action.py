@@ -60,20 +60,24 @@ class PageActionTest(unittest.TestCase):
 
     def test_the_command_is_one_unbreakable_span_per_word_with_plain_gaps(self) -> None:
         command = "journalctl --unit upload-worker.service  --since today"
-        asked = {**question(0, "May the manager run this one Apply?", ["Run it once", "Do not run it"],
-                            "Run it once"),
-                 "owner_only": True, "consequential": True,
-                 "action": {"command": command, "approve_index": 0, "line": ACTION_LINE}}
-        (snap,) = render([START, {"frame": frame([asked])}, {"snapshot": True}])
+        def asked(index: int) -> dict:
+            return {**question(index, f"May the manager run Apply {index}?", ["Run it once", "Do not run it"],
+                               "Run it once"),
+                    "owner_only": True, "consequential": True,
+                    "action": {"command": command, "approve_index": 0, "line": ACTION_LINE}}
+        (snap,) = render([START, {"frame": frame([asked(0), asked(1)])}, {"snapshot": True}])
         (lead,) = [n for n in nodes(snap["inbox"]) if has_class(n, "lead")]
-        (pre,) = [n for n in nodes(lead) if has_class(n, "action-command")]
-        kids = pre["children"]
-        self.assertEqual([c["tag"] for c in kids], ["span"] * 9)
-        self.assertEqual([full(c) for c in kids], ["journalctl", " ", "--unit", " ", "upload-worker.service",
-                                                  "  ", "--since", " ", "today"])
-        self.assertEqual([c["cls"] for c in kids], ["action-word", "", "action-word", "", "action-word", "",
-                                                    "action-word", "", "action-word"])
-        self.assertEqual(full(pre), command)
+        (row,) = [n for n in nodes(snap["inbox"]) if n["tag"] == "li" and has_class(n, "row")]
+        for surface, card in (("lead", lead), ("row", row)):
+            with self.subTest(surface=surface):
+                (pre,) = [n for n in nodes(card) if has_class(n, "action-command")]
+                kids = pre["children"]
+                self.assertEqual([c["tag"] for c in kids], ["span"] * 9)
+                self.assertEqual([full(c) for c in kids], ["journalctl", " ", "--unit", " ", "upload-worker.service",
+                                                          "  ", "--since", " ", "today"])
+                self.assertEqual([c["cls"] for c in kids], ["action-word", "", "action-word", "", "action-word", "",
+                                                            "action-word", "", "action-word"])
+                self.assertEqual(full(pre), command)
 
     def test_the_command_rule_wraps_only_at_spaces_and_hangs_its_continued_lines(self) -> None:
         css = PAGE.read_text(encoding="utf-8")
@@ -82,7 +86,11 @@ class PageActionTest(unittest.TestCase):
             return {key.strip(): value.strip()
                     for key, value in (part.split(":", 1) for part in rule.split(";") if part.strip())}
         (command_rule,) = re.findall(r"^\.action-command \{([^}]*)\}", css, re.M)
-        (word_rule,) = re.findall(r"\.action-word \{([^}]*)\}", css)
+        # The word rule must hang off no ancestor (`.card .action-word` would leave an inbox row's words free
+        # to break at hyphens), so its selector list is exactly the bare class.
+        rules = re.findall(r"([^{}]*action-word[^{}]*)\{([^}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S))
+        self.assertEqual([selector.strip() for selector, _ in rules], [".action-word"])
+        ((_, word_rule),) = rules
         command, word = declarations(command_rule), declarations(word_rule)
         self.assertEqual({key: command[key] for key in ("padding-left", "text-indent", "overflow-x", "white-space",
                                                         "overflow-wrap", "direction", "unicode-bidi")},

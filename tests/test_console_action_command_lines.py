@@ -22,6 +22,7 @@ COMMAND_WRAPS = ("sudo systemctl restart upload-worker.service && journalctl --u
                  "--since '2026-11-28 09:00' --no-pager --output short-precise")
 COMMAND_LONG_WORD = "journalctl --unit " + "-".join(["upload-worker"] * 10) + ".service --no-pager"
 COMMAND_RTL = "echo hi אב# ;>א rm -rf ~"
+COMMAND_SPACED = "journalctl --unit  upload-worker.service   --since today"  # runs of two and three spaces
 SURFACES = {"lead": ".card.lead .action-command", "row": "li.row .action-command"}
 
 LINES = """(selector) => {
@@ -143,7 +144,7 @@ class ActionCommandLinesTest(unittest.TestCase):
 
     def test_the_selected_command_equals_the_command_at_1440_and_480(self) -> None:
         for width in (1440, 480):
-            for command in (COMMAND_WRAPS, COMMAND_LONG_WORD, COMMAND_RTL):
+            for command in (COMMAND_WRAPS, COMMAND_LONG_WORD, COMMAND_RTL, COMMAND_SPACED):
                 for name, reading in self.read(width, command, SELECTED).items():
                     with self.subTest(width=width, command=command[:24], surface=name):
                         self.assertEqual(reading["selected"], command)
