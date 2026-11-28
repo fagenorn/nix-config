@@ -26,6 +26,8 @@ Rules, each with the program line it ports:
 - `locked_shas(run_dir)`: the `lock.lock_sha` of every result graded in `HOLDS`: the shas this landing held.
 - `held_shas(holder)`: the union of `locked_shas` over every attempt run of the delivery: a continue after a stop
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
+- `selection_rules(holder)`: the `rules` of the touched-tests selection the latest stored result across the
+  delivery's runs carries in one of its `results` entries (the verification's check results), or None.
 - Per-delivery counts (`entered` over `attempts`): one red-check fix and one sync-review fix a delivery.
 """
 
@@ -241,3 +243,33 @@ def latest_result(run_dir: Path, steps: Sequence[str]) -> dict | None:
     """The stored result of the latest graded visit among `steps`; None when none was graded."""
     graded = [(step, visit) for step, visit, _ in _graded(run_dir) if step in steps]
     return stored(run_dir, *graded[-1]) if graded else None
+
+
+def _rules_of(result: object) -> Mapping | None:
+    """The `rules` of the last `results` entry of the stored result that carries a selection with rules."""
+    entries = result.get("results") if isinstance(result, dict) else None
+    found = None
+    for entry in entries if isinstance(entries, list) else ():
+        picked = entry.get("selection") if isinstance(entry, dict) else None
+        rules = picked.get("rules") if isinstance(picked, dict) else None
+        if isinstance(rules, dict) and rules:
+            found = rules
+    return found
+
+
+def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
+    """The `rules` of the latest stored result across the delivery's runs whose `results` carry a selection with rules."""
+    found = None
+    for run in delivery_runs(holder, root):
+        for event in _events(run):
+            if event["event"] != "result_stored":
+                continue
+            path = Path(run) / event["result"]
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as error:
+                raise TallyError("ledger_unreadable", f"cannot read {path.name}: {error}") from None
+            found = _rules_of(loaded) or found
+    return found

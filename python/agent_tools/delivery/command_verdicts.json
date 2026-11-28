@@ -175,6 +175,7 @@
       "sync-fixes": ["fix", "spent", "error"],
       "head": ["clean", "dirty", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
+      "fresh": ["clean", "disjoint", "behind", "forced", "conflicted", "error"],
       "merge-of": ["clean", "review", "none", "error"],
       "fixed": ["committed", "untested", "unchanged", "silent", "not-done"],
       "merge-state": ["behind", "blocked", "other", "error"],
