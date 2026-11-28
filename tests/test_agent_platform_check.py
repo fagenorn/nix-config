@@ -96,9 +96,9 @@ def nix(*args):
 
 
 def evaluation_command(attribute):
-    # --no-eval-cache: Nix's evaluation cache cannot read back a string value that carries
-    # derivation string context (this check's buildCommand): a cache hit fails with "Bad String
-    # Context element", so the second run of this test failed. Without the cache it passes every time.
+    # --no-eval-cache: with a warm evaluation cache, Nix can fail to decode the derivation string
+    # context of a cached string value (this check's buildCommand) and raises "Bad String Context
+    # element". The flag skips the cache read, so the evaluation does not depend on cache state.
     return [*NIX, "eval", "--no-eval-cache", "--raw", f"{ROOT}#{attribute}"]
 
 
@@ -110,7 +110,15 @@ class FlakeWiringTest(unittest.TestCase):
     """The real flake outputs, evaluated and never built."""
 
     def test_every_evaluation_skips_the_evaluation_cache(self):
-        self.assertIn("--no-eval-cache", evaluation_command("packages.x.y"))
+        received = []
+        original = globals()["nix"]
+        globals()["nix"] = lambda *args: received.append(list(args)) or ""
+        try:
+            evaluate("packages.x.y")
+        finally:
+            globals()["nix"] = original
+        self.assertEqual(1, len(received))
+        self.assertIn("--no-eval-cache", received[0])
 
     def test_the_check_names_the_flakes_dotnet_package_and_the_closures_exclude_it(self):
         for system in SYSTEMS:
