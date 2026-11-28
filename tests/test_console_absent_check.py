@@ -10,7 +10,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from agent_tools.console import absent_check, service
+from agent_tools.console import service
+from agent_tools.verification import console_absent_check as absent_check
 from tests.test_verify_checks import committed_mode
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
@@ -193,7 +194,7 @@ class WrapperTest(unittest.TestCase):
     def test_the_wrapper_is_committed_executable_and_runs_the_module(self):
         self.assertEqual(committed_mode(WRAPPER), "100755")
         lines = (ROOT / WRAPPER).read_text().splitlines()
-        self.assertIn('PYTHONPATH=python exec python3 -m agent_tools.console.absent_check "$@"', lines)
+        self.assertIn('PYTHONPATH=python exec python3 -m agent_tools.verification.console_absent_check "$@"', lines)
 
 
 if __name__ == "__main__":

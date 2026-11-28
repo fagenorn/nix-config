@@ -1,6 +1,6 @@
-"""`absent_check`: the held check that a Mac runs no console of its own.
+"""`console_absent_check`: the held check that a Mac runs no console of its own.
 
-`python -m agent_tools.console.absent_check [--port N] [--launchctl PATH] [--lsof PATH]` reads
+`python -m agent_tools.verification.console_absent_check [--port N] [--launchctl PATH] [--lsof PATH]` reads
 these, in this order, each child run with a 10 second timeout:
 
 1. `launchctl print gui/<uid>/org.nixos.agent-console`, the owner's login domain;
@@ -61,7 +61,7 @@ WILDCARDS = ("*", "0.0.0.0", "[::]")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="absent_check", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="console_absent_check", description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=service.DEFAULT_PORT,
                         help="the console port")
     parser.add_argument("--launchctl", default="/bin/launchctl", help="the launchctl program")
