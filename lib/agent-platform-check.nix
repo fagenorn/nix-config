@@ -46,10 +46,20 @@ pkgs.runCommand "agent-platform-check"
     # neither linked in nor a requisite, and nothing puts it on PATH.
     test ! -e ${platform}/libexec/agent-platform/agent-tools || { echo "libexec/agent-platform/agent-tools exists: the .NET executable is not part of the platform package" >&2; exit 1; }
     test ! -e ${platform}/bin/agent-tools || { echo "bin/agent-tools exists: the .NET executable must stay off PATH" >&2; exit 1; }
-    if grep -qF ${builtins.unsafeDiscardStringContext "${dotnet}"} "$TMPDIR/platform-requisites"; then
-      echo "agent-tools-dotnet is a requisite of agent-platform" >&2
-      exit 1
-    fi
+    # requisites-begin
+    # The graph must hold the platform path itself, so a missing or unreadable graph file fails
+    # here; only then does grep's status 1 (no line) show the .NET path is absent, and any other
+    # status is a grep failure.
+    requisites="$TMPDIR/platform-requisites"
+    grep -qxF ${platform} "$requisites" || { echo "$requisites does not list the platform package" >&2; exit 1; }
+    status=0
+    grep -qxF ${builtins.unsafeDiscardStringContext "${dotnet}"} "$requisites" || status=$?
+    case "$status" in
+      0) echo "agent-tools-dotnet is a requisite of agent-platform" >&2; exit 1 ;;
+      1) ;;
+      *) echo "grep failed with status $status reading $requisites" >&2; exit 1 ;;
+    esac
+    # requisites-end
 
     python3 - "$root/platform-revision.json" <<'PY'
     import json, re, sys
