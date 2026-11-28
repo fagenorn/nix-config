@@ -247,7 +247,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "moves": None})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
-                             "pending", "movement", "owner_notices", "engine_runs",
+                             "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
                              "prompted_sprints"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
@@ -270,7 +270,7 @@ OWNER_ONLY_TEXT = "Only the console's owner can do that."
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."
 NOT_YOUR_SPRINT_TEXT = "You can steer only the sprints you started."
-OWNER_LOOK_TEXT = "Only the console's owner answers a look before merge."
+OWNER_LOOK_TEXT = "Only the console's owner approves how a change looks before it merges."
 REVOKED_TEXT = "Your access changed while you were sending that. Reload the page and try again."
 CONSENT_TEXT = "Tick that you agree before you sign in."
 NO_OWN_SIGNIN_TEXT = "No sign-in of yours is running."
@@ -643,6 +643,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str]) -> dict:
     keep("health", lambda key, _: key in projects)
     keep("movement", lambda key, _: key in projects)
     keep("owner_notices", lambda key, _: key in projects)
+    keep("issue_titles", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
     keep("deliveries", lambda _, value: value.session_id in session_ids)

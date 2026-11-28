@@ -187,9 +187,11 @@ class PageTest(unittest.TestCase):
         # stay focusable while sending (about 150 bytes compressed, over the 2 the cap had left).
         # Raised from 71 KB by #1432: a sprint's declared live fault line, its Withdraw and the same line on an
         # ended sprint's finished line (about 0.5 KB compressed) did not fit the 279 bytes the cap had left.
-        # Raised from 72 KB by the merge of #1274 with #1432 and #1424: each side fit under its cap, and merged the
-        # page is 74199 bytes. Raised from 73 KB: a long command's permission card summary and fold did not fit.
-        self.assertLess(len(gzip.compress(self.data, 9)), 75264)
+        # Raised from 72 KB by the merge of #1274, #1432 and #1424 (merged, 74199 bytes), from 73 KB: a long command's
+        # permission card summary and fold did not fit, and from 73.5 KB: the done-for-now line and wrap-up did not fit.
+        # The phone tap sizes and the End the sprint fold are measured against the merged page.
+        # Raised from 75264: the work line and the grid legend left no byte under it.
+        self.assertLess(len(gzip.compress(self.data, 9)), 75776)
 
     def test_the_top_bar_carries_one_spend_link(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
@@ -749,7 +751,7 @@ class ActivationPageTest(unittest.TestCase):
 
     def test_a_running_line_has_no_activate(self) -> None:
         running = dict(ACTIVATION, state="running", activate=False,
-                       text="Activating this host at 0123456789ab. The console may restart before it reports.")
+                       text="Switching this computer to the new version (0123456789ab). The console may restart before it reports.")
         frame = dict(view([project(0, [], quiet=True)]), activation=running)
         (snap,) = render([{"frame": frame}, {"snapshot": True}])
         self.assertFalse([n for n in nodes(snap["projects"]) if has_class(n, "activate")])
@@ -962,7 +964,7 @@ def times(tree: dict) -> dict:
 
 CLAIM_W = {
     "id": 3, "sprint_id": "a" * 16, "poster": "Fix the settings page", "kind": "claim",
-    "kind_text": "Claim", "text": "the page fold",
+    "kind_text": "Files in use", "text": "the page fold",
     "what": "python/agent_tools/console/page.html", "until_text": "until the board fold lands",
     "to_text": None, "at": utc(12 * 60000),
 }
@@ -1061,7 +1063,7 @@ class PageNoticeTest(unittest.TestCase):
             "Heads-up, from Keep the importer fast",
             "Hand-off for Fix the settings page, from Keep the importer fast",
             "Hand-off for you, from Fix the settings page",
-            "Claim, from Fix the settings page"])
+            "Files in use, from Fix the settings page"])
         self.assertEqual([head["children"][1]["text"] for head in heads],
                          ["1 min ago", "2 min ago", "3 min ago", "12 min ago"])
         self.assertEqual([full(b["children"][1]) for b in blocks], [
@@ -3763,7 +3765,7 @@ class PageCheckAnswerTest(unittest.TestCase):
     def test_each_kind_renders_its_answers(self) -> None:
         cases = {
             "manual-check": {"ans-passed": "Passed", "ans-failed": "Failed", "ans-note": "Send note"},
-            "verdict": {"ans-passed": "Accept as passed", "ans-failed": "Close as not verified"},
+            "verdict": {"ans-passed": "Accept as passed", "ans-failed": "Close without proof it works"},
             "approval": {"ans-approve": "Approve"},
             "paid-approval": {"ans-approve": "Approve"},
             "stale-check": {"ans-keep": "Keep waiting", "ans-drop": "Accept without the host"},
@@ -4380,7 +4382,7 @@ SPRINT = {
 REPORTED = {
     **SPRINT, "state": "on_track", "state_text": "on track", "manager_text": None,
     "progress": {"landed": 3, "in_delivery": 2, "queued": 2, "held": 0, "total": 7},
-    "progress_text": "3 of 7 landed, 2 in delivery, 2 queued",
+    "progress_text": "3 done, 2 in work, 2 waiting to start",
     "status": "two slices are building", "status_at": utc(4 * 60000),
     "next": "start the resume slice", "milestone": "Importer resumes",
     "tracker_url": "https://github.com/owner/p00/milestone/3",
@@ -5076,7 +5078,7 @@ class PageSprintControlsTest(unittest.TestCase):
         bare, telling, more = render([
             START, {"frame": with_sprints([SPRINT])}, {"snapshot": True},
             {"click": "tell-open"}, {"snapshot": True},
-            {"open": MORE_KEY}, {"snapshot": True},
+            {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"snapshot": True},
         ])
         (line,) = sprint_lines(bare)
         self.assertEqual([n for n in visible(line) if n["tag"] == "textarea"], [])
@@ -5106,7 +5108,7 @@ class PageSprintControlsTest(unittest.TestCase):
             stated_at=utc(3 * 60 * 1000))
         (snap,) = render([
             {"start": {"focused": False, "clock": NOW_MS}}, {"frame": frame},
-            {"open": MORE_KEY}, {"click": "stop"}, {"snapshot": True},
+            {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"click": "stop"}, {"snapshot": True},
         ])
         shown = " ".join(visible_text(snap["projects"]).split())
         self.assertIn("goal set 3 min ago", shown)
@@ -5184,7 +5186,7 @@ class PageSprintControlsTest(unittest.TestCase):
     def test_more_keeps_withdraw_and_its_failure_shows_closed(self) -> None:
         refusal = {"status": 409, "text": "this sprint is not open\n"}
         sending, streamed, failed = render([
-            START, {"frame": with_sprints([SPRINT])}, {"open": MORE_KEY}, {"hold": True},
+            START, {"frame": with_sprints([SPRINT])}, {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"hold": True},
             {"click": "withdraw"}, {"snapshot": True},
             {"frame": with_sprints([SPRINT])}, {"snapshot": True},
             {"release": refusal}, {"snapshot": True},
@@ -5197,7 +5199,7 @@ class PageSprintControlsTest(unittest.TestCase):
             (withdraw,) = in_line(line, "button", "withdraw")
             self.assertEqual(withdraw["disabled"], disabled)
         closed, failed = render([
-            START, {"frame": with_sprints([SPRINT])}, {"open": MORE_KEY}, {"hold": True},
+            START, {"frame": with_sprints([SPRINT])}, {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"hold": True},
             {"click": "withdraw"}, {"close": MORE_KEY},
             {"frame": with_sprints([SPRINT])}, {"snapshot": True},
             {"release": refusal}, {"snapshot": True},
@@ -5246,7 +5248,7 @@ class PageSprintControlsTest(unittest.TestCase):
         (line,) = sprint_lines(single)
         self.assertIn(TELL_TEXT, visible_text(line))
         (fold,) = [n for n in nodes(line) if n["key"] == DETAIL_KEY]
-        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full"])
+        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full", "sprint-more"])
 
 
 STALL = {
@@ -5347,8 +5349,8 @@ class PageFailedStartTest(unittest.TestCase):
         self.assertIs(drop["disabled"], False)
 
 
-MOVED_LINE = ("Nothing was recorded: the pull request is now at bbbbbbb, not at aaaaaaa, "
-              "the head these pictures show. The manager will send the new pictures.")
+MOVED_LINE = ("Nothing was recorded: the proposed change is now at bbbbbbb, not at aaaaaaa, "
+              "the version these pictures show. The manager will send the new pictures.")
 FAILED_LINE = "GitHub had a problem and did not take the answer. Try again in a moment."
 
 
@@ -5850,11 +5852,10 @@ class PageSprintReportTest(unittest.TestCase):
             fold = detail(opened)
             self.assertTrue(fold["open"])
             for expected in ("#12", "building task 2 of 4", "#13", "landed",
-                             "Next: start the resume slice", "Milestone: Importer resumes"):
+                             "Next: start the resume slice", "Task list: Importer resumes"):
                 self.assertIn(expected, full(fold))
-            last = fold["children"][-1]
-            self.assertEqual((last["tag"], last["cls"], full(last)),
-                             ("a", "tracker", "Open on the tracker"))
+            last = fold["children"][-2]
+            self.assertEqual((last["tag"], last["cls"], full(last)), ("a", "tracker", "Open on the tracker"))
             self.assertEqual(full(fold["children"][0]), "Show the report")
 
     def test_a_reported_sprint_line_reads_state_progress_status_and_age(self) -> None:
@@ -5866,10 +5867,10 @@ class PageSprintReportTest(unittest.TestCase):
             {"frame": with_sprints([quiet])}, {"snapshot": True},
         ])
         (line,) = sprint_lines(snap)
-        for expected in ("manager working", "3 of 7", "two slices are building", "4 min ago"):
+        for expected in ("manager working", "two slices are building", "4 min ago"):
             self.assertIn(expected, top_text(line))
         self.assertNotIn("on track", top_text(line))
-        self.assertIn("3 of 7 landed, 2 in delivery, 2 queued", full(detail(line)))
+        self.assertNotIn(REPORTED["progress_text"], full(detail(line)))
         (line,) = sprint_lines(stuck)
         self.assertIn("nothing running, may be stuck", top_text(line))
         self.assertNotIn("quiet for 16 min", top_text(line))
@@ -5897,7 +5898,7 @@ class PageSprintReportTest(unittest.TestCase):
         (snap,) = render([START, {"frame": with_sprints([SPRINT])}, {"snapshot": True}])
         (line,) = sprint_lines(snap)
         (fold,) = detail_nodes(line)
-        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full"])
+        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full", "sprint-more"])
         self.assertEqual(full(fold["children"][0]), "Show the goal")
         for cls in ("progress", "status", "report-status"):
             self.assertEqual([n for n in nodes(line) if has_class(n, cls)], [])
@@ -5911,7 +5912,7 @@ class PageSprintReportTest(unittest.TestCase):
             {"frame": with_sprints([closing])}, {"snapshot": True}])
         (fold,) = detail_nodes(sprint_lines(open_sprint)[0])
         self.assertEqual([c["cls"] for c in fold["children"]],
-                         ["", "sprint-goal-full", "permission"])
+                         ["", "sprint-goal-full", "permission", "sprint-more"])
         self.assertEqual(full(fold["children"][2]),
                          "Permission mode bypass: production rules in place")
         (closed_fold,) = detail_nodes(sprint_lines(closed_sprint)[0])
@@ -6049,7 +6050,7 @@ class PageSprintBlockTest(unittest.TestCase):
         a = running_sprint("a")
         b = running_sprint("b", retry=True)
         (snap,) = render([
-            START, {"frame": two_projects([a], [b])}, {"open": "more:" + "a" * 16},
+            START, {"frame": two_projects([a], [b])}, {"open": "sprint:" + "a" * 16}, {"open": "more:" + "a" * 16},
             {"snapshot": True},
         ])
         projects = snap["projects"]
@@ -6112,7 +6113,7 @@ class PageSprintBlockTest(unittest.TestCase):
         self.assertFalse(of_class(closed["projects"], "details", "finished-list")[0]["open"])
         rows = of_class(opened["projects"], "li", "finished-line")
         self.assertEqual(len(rows), 4)
-        expected = [("Sprint c", "2 landed"), ("Sprint e", "done"),
+        expected = [("Sprint c", "2 landed, 0 dropped"), ("Sprint e", "done"),
                     ("Sprint d", "stopped by you"), ("Sprint f", "done")]
         for row, (title, outcome) in zip(rows, expected):
             (summary,) = [n for n in nodes(row) if n["tag"] == "summary"]
@@ -6190,30 +6191,25 @@ class PageSprintBlockTest(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright is not installed")
 
-        def with_milestone(state, text):
-            return dataclasses.replace(state, report=dataclasses.replace(state.report, milestone=text))
-
-        def sentence(state):
-            return view_entry(view_line(state, T0_MS + MIN))["now_text"]
+        def sentence(state, titles=None):
+            return view_entry(view_line(state, T0_MS + MIN, issue_titles={state.project_id: titles or {}}))["now_text"]
 
         five = ((1, "building"), (2, "building"), (3, "queued"), (4, "queued"), (5, "queued"))
-        fit_stage = sentence(with_milestone(
-            reported(started(A), T0_MS, issues=five), "the upload form"))
-        self.assertEqual(fit_stage, "building 2 of 5: the upload form")
+        fit_stage = sentence(reported(started(A), T0_MS, issues=five), {1: "Resume uploads", 2: "Show retry"})
+        self.assertEqual(fit_stage, "Working on: \u201cResume uploads\u201d and \u201cShow retry\u201d")
         asked = dataclasses.replace(reported(started(A), T0_MS), questions=(Question(
             1, 0, iso(T0_MS), False, "Which store should the checkpoint use?",
             "the first slice", ("the database", "a file"), "the database"),))
         fit_question = sentence(asked)
         self.assertEqual(fit_question,
                          "waiting for your answer: Which store should the checkpoint use?")
-        fit_long = sentence(with_milestone(
-            reported(started(A), T0_MS, issues=five),
-            "the importer that resumes a broken transfer from its last good part"))
-        self.assertEqual(fit_long, "building 2 of 5: the importer that resumes a broken "
-                                   "transfer from its last good part")
+        fit_long = sentence(reported(started(A), T0_MS, issues=five), {
+            1: "Resume a broken transfer", 2: "Show the retry button", 3: "Count parts"})
+        self.assertEqual(fit_long, "Working on: \u201cResume a broken transfer\u201d and \u201cShow the retry button\u201d\n"
+                                   "Next: \u201cCount parts\u201d")
         clamped_words = " ".join(["word"] * 80)
-        clamped = sentence(with_milestone(reported(started(A), T0_MS), clamped_words))
-        self.assertEqual(clamped, "building 1 of 7: " + clamped_words)
+        clamped = sentence(reported(started(A), T0_MS), {4: clamped_words})
+        self.assertEqual(clamped, f"Working on: \u201c{clamped_words}\u201d and 1 more")
         texts = (fit_stage, fit_question, fit_long, clamped)
         frame = with_sprints([
             {**LIFE_SPRINT, "sprint_id": c * 16, "now_text": text, "messages": [],
@@ -6480,7 +6476,7 @@ class PageSprintEndTest(unittest.TestCase):
         self.assertEqual(
             [(full(n), n["cls"]) for n in of_class(row, "p", "closing-landed")
              + of_class(row, "p", "closing-held") + of_class(row, "p", "closing-dropped")],
-            [("Landed: #12, #14", "closing-landed"), ("Held: #15", "closing-held"),
+            [("Went in: #12, #14", "closing-landed"), ("Merged, not yet proven: #15", "closing-held"),
              ("Dropped: #13", "closing-dropped")])
         (link,) = of_class(row, "a", "tracker")
         self.assertEqual(link["href"], "https://github.com/o/p/milestone/3")
@@ -6547,7 +6543,7 @@ class PageSprintEndTest(unittest.TestCase):
         (fold,) = of_class(line, "details", "sprint-detail")
         shown = visible_text(fold)
         for expected in (CLOSING["summary"], "Next time: cut smaller slices",
-                         "1 landed, 1 dropped", "Landed: #12, #14", "Held: #15"):
+                         "1 landed, 1 dropped", "Went in: #12, #14", "Merged, not yet proven: #15"):
             self.assertIn(expected, shown)
         self.assertEqual(len(of_class(fold, "a", "tracker")), 1)
         (label,) = [c for c in fold["children"] if c["tag"] == "summary"]
@@ -6608,16 +6604,16 @@ class PageSprintGlanceTest(unittest.TestCase):
     def test_a_reported_sprint_shows_one_pip_per_issue_by_stage_group(self) -> None:
         staged = {**REPORTED,
                   "progress": {"landed": 1, "in_delivery": 2, "queued": 1, "held": 1, "total": 5},
-                  "progress_text": "1 of 5 landed, 2 in delivery, 1 queued, 1 held",
+                  "progress_text": "1 done, 2 in work, 1 waiting to start, 1 waiting for a check",
                   "issues": [
                       {"issue": 11, "stage": "landed", "stage_text": "landed"},
                       {"issue": 12, "stage": "building", "stage_text": "building task 2 of 4"},
-                      {"issue": 13, "stage": "held", "stage_text": "held"},
+                      {"issue": 13, "stage": "held", "stage_text": "merged, not yet proven"},
                       {"issue": 14, "stage": "queued", "stage_text": "queued"},
                       {"issue": 15, "stage": "closed out", "stage_text": "closed out"}]}
         empty = {**REPORTED,
                  "progress": {"landed": 0, "in_delivery": 0, "queued": 0, "held": 0, "total": 0},
-                 "progress_text": "0 of 0 landed", "issues": []}
+                 "progress_text": "0 done", "issues": []}
         first, second, third = render([
             START, {"frame": with_sprints([staged])}, {"snapshot": True},
             {"frame": with_sprints([SPRINT])}, {"snapshot": True},
@@ -6628,14 +6624,14 @@ class PageSprintGlanceTest(unittest.TestCase):
         self.assertEqual([c["cls"] for c in pips["children"]],
                          ["pip pip-landed", "pip pip-delivery", "pip pip-held", "pip pip-queued",
                           "pip pip-delivery"])
-        self.assertEqual(pips["title"], staged["progress_text"])
-        self.assertEqual([full(n) for n in top(line) if has_class(n, "pip-count")], ["1 of 5"])
+        self.assertNotEqual(pips.get("title"), staged["progress_text"])
+        self.assertEqual([n for n in nodes(line) if has_class(n, "pip-count")], [])
         (mark,) = [n for n in top(line) if has_class(n, "sic")]
         self.assertEqual([c["tag"] for c in mark["children"]], ["svg"])
-        self.assertIn("1 of 5 landed, 2 in delivery, 1 queued, 1 held", full(detail(line)))
+        self.assertNotIn(staged["progress_text"], full(detail(line)))
         for snap in (second, third):
             (line,) = sprint_lines(snap)
-            for cls in ("pips", "pip", "pip-count"):
+            for cls in ("pips", "pip", "pip-legend"):
                 self.assertEqual([n for n in nodes(line) if has_class(n, cls)], [])
             self.assertEqual(len([n for n in nodes(line) if has_class(n, "sic")]), 1)
 
@@ -6699,7 +6695,7 @@ class PageSprintGlanceTest(unittest.TestCase):
             **REPORTED,
             "progress": {"landed": 0, "in_delivery": 0, "queued": MAX_REPORT_ISSUES, "held": 0,
                          "total": MAX_REPORT_ISSUES},
-            "progress_text": f"0 of {MAX_REPORT_ISSUES} landed, {MAX_REPORT_ISSUES} queued",
+            "progress_text": f"{MAX_REPORT_ISSUES} waiting to start",
             "issues": [{"issue": n, "stage": "queued", "stage_text": "queued"}
                        for n in range(1, MAX_REPORT_ISSUES + 1)]}
         (snap,) = render([START, {"frame": with_sprints([full_report])}, {"snapshot": True}])
@@ -6707,8 +6703,7 @@ class PageSprintGlanceTest(unittest.TestCase):
         (pips,) = [n for n in top(line) if has_class(n, "pips")]
         self.assertEqual(len([c for c in pips["children"] if has_class(c, "pip")]),
                          MAX_REPORT_ISSUES)
-        self.assertEqual([full(n) for n in top(line) if has_class(n, "pip-count")],
-                         [f"0 of {MAX_REPORT_ISSUES}"])
+        self.assertEqual([n for n in nodes(line) if has_class(n, "pip-count")], [])
 
     def test_an_unknown_sprint_ball_fails_loud(self) -> None:
         for ball in ("bogus", "constructor", None):
@@ -7008,7 +7003,7 @@ KEY_B = "brief:" + "b" * 16
 APPROVING_TEXT = "Approving in five seconds."
 APPROVED_TEXT = "Approved, the sprint is starting"
 REPLIED_TEXT = "Reply sent, waiting for a new brief"
-LABELS = ("What done looks like", "Excluded", "Slices", "Risks", "What I expect to ask")
+LABELS = ("What done looks like", "Excluded", "Steps", "Risks", "What I expect to ask")
 
 
 def approvals(snap: dict) -> list:
@@ -7086,7 +7081,7 @@ class PageBriefTest(unittest.TestCase):
                 following = after(label)
                 self.assertEqual(following["tag"], "p")
                 self.assertEqual(full(following), "None")
-        slices = after("Slices")
+        slices = after("Steps")
         self.assertEqual(slices["tag"], "ul")
         self.assertEqual([full(li) for li in slices["children"]], ["checkpoint", "resume"])
         self.assertEqual([n for n in nodes(card) if n["tag"] == "ul" and n["children"] == []], [])
@@ -8614,7 +8609,7 @@ class SigninPageTest(unittest.TestCase):
         (headline,) = of_class(card, "p", "q")
         self.assertEqual(full(headline), ADOPTION_ITEM["headline"])
         (link,) = of_class(card, "a", "pr-link")
-        self.assertEqual(full(link), "Open the pull request")
+        self.assertEqual(full(link), "Open the proposed change on GitHub")
         self.assertEqual(link["href"], ADOPTION_ITEM["url"])
 
     def test_a_ready_adoption_card_offers_merge_and_posts_its_card(self) -> None:
@@ -10016,7 +10011,7 @@ CONFIRM_ITEM = {
     "values": ["register", "not_now"], "items": [], "answers": [], "answered": False,
     "waiting_since": "2026-11-15T08:00:00+00:00"}
 
-BEHIND_HEADLINE = "r is 1 commit behind its remote, which already has a project contract."
+BEHIND_HEADLINE = "r is 1 change behind its remote, which already has a project contract."
 BEHIND_WHY = "Choose Update it to bring the checkout up to its remote; the console then plans from it."
 BEHIND_ITEM = {
     **CONFIRM_ITEM, "reason": "register_behind",
@@ -10183,8 +10178,8 @@ class RegisterControlTest(unittest.TestCase):
         self.assertNotIn("adopt-project apply", shown)
 
     def test_an_open_or_ready_adoption_is_one_sentence_with_no_lines_link_or_close(self) -> None:
-        for sentence in ("The pull request of r is not ready to merge yet.",
-                         "The pull request of r is ready to merge."):
+        for sentence in ("The proposed change of r is not ready to merge yet.",
+                         "The proposed change of r is ready to merge."):
             with self.subTest(sentence=sentence):
                 (snap,) = render([
                     START, {"frame": {**frame([]), "registration": {
@@ -10199,7 +10194,7 @@ class RegisterControlTest(unittest.TestCase):
                 self.assertTrue(has_class(drawn[0], "register-line"))
 
     def test_an_adoption_with_a_drafted_contract_draws_no_draft_rows(self) -> None:
-        sentence = "The pull request of r is not ready to merge yet."
+        sentence = "The proposed change of r is not ready to merge yet."
         (snap,) = render([
             START, {"frame": {**frame([]), "registration": {
                 **READY_SHOWN, "approve": None, "lines": [], "draft": None, "draft_more": None,
@@ -11271,18 +11266,9 @@ class RegisterApplyPageTest(unittest.TestCase):
         self.assertEqual(post["url"], "/api/plan-defer")
         self.assertEqual(posted(post), {"plan_id": PLAN_A})
 
-    def test_turn_signed_commits_off_posts_the_draft_change(self) -> None:
-        item = {**APPLY_ITEM, "questions": [{**APPLY_ITEM["questions"][0], "options": [
-            "Apply it again", "Turn signed commits off", "Not now"]}],
-            "values": ["apply", "signing_off", "not_now"]}
-        (snap,) = render([START, {"frame": cards([item], READY_SHOWN)},
-                          {"respond": {"status": 204, "text": ""}}, {"key": "2"},
-                          {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}])
-        (post,) = snap["posts"]
-        self.assertEqual(post["url"], "/api/plan-answer")
-        self.assertEqual(posted(post), {"plan_id": item["plan_id"], "id": "contract-draft",
-                                        "subject": "commit-signed", "value": "no"})
-        self.assertIn("Answered, turning signed commits off", full(snap["inbox"]))
+    def test_the_apply_card_has_no_turn_signing_off_path(self) -> None:
+        self.assertNotIn("signing_off", PAGE_TEXT)
+        self.assertNotIn("turning signing off", PAGE_TEXT)
 
     def test_a_failed_step_card_offers_try_again(self) -> None:
         (snap,) = render([START, {"frame": cards([TRY_ITEM], FAILED_SHOWN)}, {"snapshot": True}])
@@ -11564,16 +11550,16 @@ class PageSpendFigureTest(unittest.TestCase):
         found = figures(snap["projects"])
         self.assertEqual(len(found), 3)
         (sprint,) = figures(of_class(snap["projects"], "li", "sprint")[0])
-        self.assertEqual(full(sprint), "1.2M tokens, about $3.40")
+        self.assertEqual(full(sprint), "about $3.40")
         self.assertEqual(sprint["href"], "/spend#sprint=" + "a" * 16)
         self.assertEqual(sprint["title"], "Estimated at API list prices")
         (parent,) = [n for n, above in with_ancestors(snap["projects"]) if sprint in n["children"]]
         self.assertEqual((parent["tag"], parent["cls"]), ("p", "sp-spend"))
         (run,) = figures(of_class(snap["projects"], "li", "run")[0])
-        self.assertEqual(full(run), "12.3k tokens, about $0.07")
+        self.assertEqual(full(run), "about $0.07")
         self.assertEqual(run["href"], "/spend#run=wf_a")
         (ended,) = figures(of_class(snap["projects"], "li", "finished-line")[0])
-        self.assertEqual(full(ended), "2.5M tokens, about $1,234.50")
+        self.assertEqual(full(ended), "about $1,234.50")
         self.assertEqual(ended["href"], "/spend#sprint=" + "d" * 16)
 
     def test_an_approximate_figure_says_so_in_its_title(self) -> None:
@@ -11667,7 +11653,7 @@ class PageSpendFigureTest(unittest.TestCase):
         self.assertEqual(role(snap["active"]), "tell")
         self.assertEqual(snap["field"]["value"], "keep the schema")
         (sprint,) = figures(of_class(snap["projects"], "li", "sprint")[0])
-        self.assertEqual(full(sprint), "1.3M tokens, about $5.15")
+        self.assertEqual(full(sprint), "about $5.15")
 
 
 SPEND_FRAME_WITHOUT = {k: v for k, v in SPEND_FRAME.items() if k != "spend"}
@@ -11726,7 +11712,7 @@ class WaitingLinePageTest(unittest.TestCase):
 
 
 class PageOverlapTest(unittest.TestCase):
-    TEXT = ("Fix a and Fix b both fix a live fault in python/agent_tools/console/page.html; "
+    TEXT = ("Fix a and Fix b both fix a fault users meet now in production in python/agent_tools/console/page.html; "
             "the rule could not decide which lands first")
 
     def ov(self, x: str, y: str) -> dict:
@@ -11912,7 +11898,7 @@ FAULT_ENTRY = {
     "id": 41, "issue": 12, "observed": "saving the settings form drops the billing address",
     "when": "12:10 UTC today", "proven": "a saved form read back from the production database",
     "at": "2026-11-12T10:00:00+00:00",
-    "text": "Live fault in production on #12: saving the settings form drops the billing address, "
+    "text": "Fault users meet now in production on #12: saving the settings form drops the billing address, "
             "seen 12:10 UTC today, proven by a saved form read back from the production database",
 }
 
@@ -11948,7 +11934,7 @@ class PageLiveFaultTest(unittest.TestCase):
     def test_withdraw_posts_the_fault_and_a_refusal_says_why(self) -> None:
         (snap,) = render([
             START, {"frame": fault_frame([FAULT_ENTRY])},
-            {"respond": {"status": 409, "text": "this live fault is already withdrawn\n"}},
+            {"respond": {"status": 409, "text": "this fault was already withdrawn\n"}},
             {"click": "live-fault-withdraw"}, {"snapshot": True},
         ])
         (post,) = snap["posts"]
@@ -11958,7 +11944,7 @@ class PageLiveFaultTest(unittest.TestCase):
         self.assertIn("X-Console-Token", post["headers"])
         (line,) = of_class(snap["projects"], "li", "live-fault")
         (fail,) = of_class(line, "span", "fail")
-        self.assertEqual(full(fail), "Could not withdraw: this live fault is already withdrawn")
+        self.assertEqual(full(fail), "Could not withdraw: this fault was already withdrawn")
 
     def test_a_refused_withdraw_of_a_finished_sprint_shows_its_reason_on_the_row_a_frame_replaced(self) -> None:
         ended = {**ended_sprint("b", 60_000), "live_faults": [FAULT_ENTRY]}
@@ -11966,13 +11952,13 @@ class PageLiveFaultTest(unittest.TestCase):
             START, {"frame": with_sprints([ended])}, {"hold": True},
             {"click": "live-fault-withdraw"},
             {"frame": with_sprints([{**ended, "title": "Sprint b again"}])},
-            {"release": {"status": 409, "text": "this live fault is already withdrawn\n"}},
+            {"release": {"status": 409, "text": "this fault was already withdrawn\n"}},
             {"snapshot": True},
         ])
         (row,) = of_class(snap["projects"], "li", "finished-line")
         (fault,) = of_class(row, "li", "live-fault")
         (fail,) = of_class(fault, "span", "fail")
-        self.assertEqual(full(fail), "Could not withdraw: this live fault is already withdrawn")
+        self.assertEqual(full(fail), "Could not withdraw: this fault was already withdrawn")
         (button,) = [n for n in nodes(fault) if n["tag"] == "button"]
         self.assertIs(button["disabled"], False)
 

@@ -17,7 +17,11 @@ origin and merges `origin/main` into the worktree (a conflict is resolved with t
 committed, or aborted when `resolve` is absent); `"same_head": {"worktree"}` answers
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
 `"leave": {"worktree", "path", "text"}` writes that file in the worktree after every other effect
-and neither adds nor commits it (one untracked file, no head moved). It appends `{"argv", "key", "prompt"}` as one JSON line to `<log>`, `key` being the
+and neither adds nor commits it (one untracked file, no head moved);
+`"switch": {"worktree", "branch"}` checks out a new branch of that name in the worktree after the
+others, and `"miss": true` gives no structured answer after every effect. An entry of the `{"reply": ...}` form
+may carry `"sleep": <seconds>`: the first launch of that entry that is not a `--resume` waits that long before any
+effect, so a test can kill the engine while the session is open; no later launch waits. It appends `{"argv", "cwd", "key", "prompt"}` (`cwd` being its working directory) as one JSON line to `<log>`, `key` being the
 step id (never the visit), writes `{"account": "stub"}` to the file named by
 `CLAUDE_ACCOUNT_ANSWER` when that is set, and prints
 `tests/fixtures/engine-session/result-normal.json` with `structured_output` replaced by the
@@ -33,6 +37,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import time
 from pathlib import Path
 
 NORMAL = Path(__file__).resolve().parents[1] / "engine-session" / "result-normal.json"
@@ -125,6 +130,11 @@ def leave_effect(effect: dict) -> None:
     target.write_text(effect["text"], encoding="utf-8")
 
 
+def switch_effect(effect: dict) -> None:
+    """Create and check out the effect's branch in the worktree, as a session that moved its branch."""
+    git_in(effect["worktree"], "checkout", "-q", "-b", effect["branch"])
+
+
 def run_entry(result: dict, scenario: dict, name: str | None) -> None:
     """Run the scenario entry's effects and set the result's answer."""
     if name is None:
@@ -145,6 +155,11 @@ def run_entry(result: dict, scenario: dict, name: str | None) -> None:
                 reply["start_head"] = reply["commit"] = same_head_effect(entry["same_head"])
             if "leave" in entry:
                 leave_effect(entry["leave"])
+            if "switch" in entry:
+                switch_effect(entry["switch"])
+            if entry.get("miss") is True:  # every effect ran, and the session gave no structured answer
+                result.pop("structured_output", None)
+                return
             entry = reply
         result["structured_output"] = entry
 
@@ -156,7 +171,8 @@ def main(argv: list[str]) -> int:
     step, visit = step_and_visit(words)
     name = next((n for n in (f"{step}.{visit}", step) if n in scenario), None)
     with open(log, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"argv": words, "key": step, "prompt": prompt}, sort_keys=True) + "\n")
+        handle.write(json.dumps({"argv": words, "cwd": os.getcwd(), "key": step, "prompt": prompt},
+                                sort_keys=True) + "\n")
     answer = os.environ.get("CLAUDE_ACCOUNT_ANSWER")
     if answer:
         Path(answer).write_text(json.dumps({"account": "stub"}), encoding="utf-8")
@@ -170,6 +186,11 @@ def main(argv: list[str]) -> int:
     else:
         if record is not None:
             record.unlink(missing_ok=True)
+        slept = Path(log + ".slept") / str(name)
+        if "--resume" not in words and name is not None and not slept.exists():
+            slept.parent.mkdir(parents=True, exist_ok=True)
+            slept.touch()
+            time.sleep(scenario[name].get("sleep", 0))
         run_entry(result, scenario, name)
         if record is not None and "structured_output" in result:
             record.parent.mkdir(parents=True, exist_ok=True)

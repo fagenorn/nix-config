@@ -768,6 +768,7 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests.test_runner_home": ("runner-home",),
         "tests.test_system_packages": ("system-packages",),
         "tests.test_owner_services_units": ("owner-services", "owner-activation"),
+        "tests.test_proof_run_units": ("proof-run",),
         "tests.test_github_runners": ("runners", "runner-triples"),
         "tests.test_platform_package_hosts": ("agent-platform",),
         "tests.test_omlx_declaration": ("omlx",),
@@ -853,9 +854,11 @@ class RunReadsEachHostOnce(unittest.TestCase):
             self.assertEqual(refusals, "", "a reader ran a host evaluation of its own")
 
         paths = set(self.members()) | {f"tests/{path.name}" for path in (ROOT / "tests").glob("test_*.py")}
+        # The suite runner's test lists this file among the slow members; it reads no host.
+        named_only = {"tests/test_host_readings.py", "tests/test_suite_runner.py"}
         readers = {
             path for path in paths
-            if path != "tests/test_host_readings.py" and "host_readings" in (ROOT / path).read_text(encoding="utf-8")
+            if path not in named_only and "host_readings" in (ROOT / path).read_text(encoding="utf-8")
         }
         self.assertEqual(readers, {name.replace(".", "/") + ".py" for name in self.READERS})
 

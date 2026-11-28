@@ -36,6 +36,10 @@ def tearDownModule() -> None:
     STEPS.finish(sys.modules[__name__], Scenario)
 
 
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Scenario)
+
+
 PASS = {"verdict": "pass", "findings": []}
 FINDINGS = {"verdict": "findings", "findings": [FINDING]}
 STOPS = ["land", "claim-lost", "claim", "head-moved", "checks", "checks-fix", "checks-fix-review",
@@ -65,7 +69,8 @@ def steps_of(name: str) -> dict[str, dict]:
 
 class Landing(Scenario):
     def land_run(self, run: StubbedRun) -> Path:
-        return self.child(run, "land")
+        """The latest land run: a continue re-enters the verification, which calls the landing again."""
+        return self.child(run, "land", last=True)
 
     def attempt(self, run: StubbedRun) -> Path:
         """The last child of the land run that runs `land-attempt`."""
@@ -557,8 +562,11 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(landing_step["on"], {"done": "closing", "exhausted": "hold", **{name: name for name in STOPS}})
         for name in STOPS:
             stop = deliver["stops"][name]
-            reenter = "start" if name in ("claim", "claim-lost") else "looking" if name == "awaiting-look" else "landing"
-            self.assertEqual(stop["reenter"], reenter, name)
+            # a stop after a merge-less change is verified again; a pinned one follows an effect nothing may redo
+            wanted = ("start" if name in ("claim", "claim-lost") else
+                      "looking" if name == "awaiting-look" else
+                      "landing" if stop.get("pinned") else "verification")
+            self.assertEqual(stop["reenter"], wanted, name)
             self.assertEqual(stop["need"], need_of(name), name)
         for name in ("merge", "unreleased-lock", "awaiting-look"):
             self.assertTrue(deliver["stops"][name]["pinned"], name)

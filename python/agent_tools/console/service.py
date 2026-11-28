@@ -470,7 +470,7 @@ closing report to give, or a withdrawn sprint's stop is pending (`_pending`: its
 manager would keep running on the account the change leaves, and deleting the profile would delete the session
 registry that stop reads. A started manager on it with no stopper refuses the same way. One conclusive
 listing (`sessions.read_session_registry(..., strict=True)`: a directory or a session file it cannot read,
-or a liveness it cannot judge, is a failure, never a manager gone) is read off the lock before the sign-out
+or a liveness it cannot judge or a pid-domain or proc read that fails, is a failure, never a manager gone) is read off the lock before the sign-out
 for a colleague's profile, also when the record names no manager on it, and only the sessions on
 that profile count: a manager's session it does not show on the profile whose `_settled` (the console's own
 start when a restart lost it) is under `sprints.STOP_SETTLE_MS` old refuses the same way, as does one it
@@ -690,7 +690,7 @@ keeps that root, so a granted retry clears the card it answers. Any other except
 trust_check_failed <Type>` and 500 `checking failed`.
 
 Folder trust at start (#1183, ADR-console-034): when the service is given `trust_at_start`,
-`start()` starts `TRUST_START_THREAD`, which reads the registry once with `read_fleet` and runs
+`start()` starts `TRUST_START_THREAD`, which reads the registry once with `register.read_fleet` and runs
 `_grant_trust` with cause `console-start` for every registered project in every target
 (`~/.claude.json` when given a `trust_home`, and every profile), one row per project, in registry
 order, off the ingest lock. A pair already trusted reads `already` and is not written; a `failed`
@@ -1100,12 +1100,12 @@ own `permit.judged` rows (`permit.rerun_record`, folded) each head's allowed rer
 ADR-console-106), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
 sprint, its checks and the grant afresh and judges once more over the memo's frozen replay: any refusal, any difference
 or any read the memo did not hold is `permit.MOVED`. Each decided verdict appends one `permit.judged` row under that
-lock `{"sprint_id", "session_id", "tool_use_id", "repo", "verb", "decision", "reason", "target"}`; an allowed merge is
-also remembered in memory as `(sprint_id, session_id, tool_use_id, repo, pr, head)` with the service's clock.
-`permit_landed(sprint_id, secret, session_id, tool_use_id, command)` is True, and appends one `permit.landed` row
-`{"sprint_id", "session_id", "tool_use_id", "repo", "verb": "merge", "target": {"pr", "head"}}`, only when the command
-is exactly such a merge (`permit.merge_target`) and the allow of that same tool call was judged at most
-`PERMIT_LANDED_SECONDS` (30 minutes) ago; otherwise it is False and appends nothing.
+lock `{"sprint_id", "session_id", "tool_use_id", "repo", "verb", "decision", "reason", "target"}` (an allowed rerun adds
+`"rule"`, `permit.rule_member`); an allowed merge or rerun is also remembered by `permit.landing_key` with the service's
+clock. `permit_landed(sprint_id, secret, session_id, tool_use_id, command)` is True, and appends one `permit.landed` row
+of the same members less `"decision"` and `"reason"` (`target` `{"pr", "head"}` for a merge, `{"run"}` for a rerun),
+only when the command is exactly that merge or the granted rerun and its call's allow was judged at most
+`PERMIT_LANDED_SECONDS` (30 minutes) ago and has not landed; otherwise it is False and appends nothing.
 
 An approved action (`action_permit`): a body with a `nonce` is a signed body that carries no secret and no
 command text, which `action_permit.reply` answers through `permit_action` and `permit_action_landed`; only
@@ -1349,10 +1349,10 @@ line, appending nothing, in this order: `nothing to activate` (no `activator`, n
 reading with nothing pending whose commit is not that of a run that failed less than a day ago,
 `view.offers_activate`);
 `an activation is already running`;
-`that commit is no longer the tip of origin's integration branch` (the body's commit is not the
+`that version is no longer the latest main version on origin` (the body's commit is not the
 shown reading's); then a fresh
-`activator.tip(root)`, read outside the ingest lock, that cannot be read (`the tip of origin's
-integration branch could not be read`) or is not the commit (the same text as before). The claim on
+`activator.tip(root)`, read outside the ingest lock, that cannot be read (`the latest main version on
+origin could not be read`) or is not the commit (the same text as before). The claim on
 the activation is one flag taken under the ingest lock together with the first three checks, so two
 concurrent requests cannot both pass; the last check releases it when it refuses. An admitted request
 calls `activator.start(root, commit, record)` on the request thread, `record` being what writes the
@@ -1417,7 +1417,7 @@ with its traceback, or the whole returned report with its failed `checks`); one 
 ends the run. The console never writes the registry: the child does.
 
 Movement (#1110, the reading `movement.py` makes and ADR-console-042 uses):
-when the service is given a `pull_reader`, a thread, `MOVEMENT_THREAD`, started by `start()`, calls
+when the service is given a `pull_reader` (or a `title_reader`, which then only reads titles), a thread, `MOVEMENT_THREAD`, started by `start()`, calls
 `poll_movement()` at once and then every `movement_seconds` (`MOVEMENT_SECONDS`, two minutes). One
 poll reads, one project after another and never inside the ingest lock, each registered project
 with at least one sprint that has not ended (`sprints.ended_at` is None); first, under the lock, it
@@ -1443,6 +1443,8 @@ it reads as no movement), `console: movement_release_invalid <project_id> <trans
 release store holds a transaction that is not readable; one line until a good read, and it moves
 nothing) and `console: movement_poll_failed <Type>: <message>` (an exception escaped a round; the
 loop goes on). The cost is two forge calls per project with a running sprint per `MOVEMENT_SECONDS`.
+Issue titles: with a `title_reader` (`movement.read_titles`) the thread then calls `poll_titles()`: at most one
+forge call per project per `MOVEMENT_SECONDS`, none once its titles are known, `console: titles_read_failed <project_id> <Type>: <message>` on a failure (`movement.py`).
 The sessions half (#1185): under the same lock the poll computes, per running project,
 `view.sprint_sessions_of` (the live sessions that carry a running sprint's manager name, are its
 `manager_session` or run a delivery of one of its issues); only for a project with at least one
@@ -1896,7 +1898,7 @@ unreadable, again only after it read successfully in between) and `console: jour
 <session_id> <reason>` (a session's journal listing turned unreadable, likewise).
 Engine runs: right after `poll_deliveries()` the same thread calls `poll_engine_runs()`, which reads the runs
 root with `engine_runs.EngineRuns` outside the ingest lock (none without `engine_runs_root`), holds the states in memory,
-never logs and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
+logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
 and `console: engine_poll_failed <Type>: <message>`.
 
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
@@ -2109,8 +2111,8 @@ OWNER_NOTICE_WITHDRAW_PATH = "/api/owner-notice-withdraw"
 ACTIVATE_PATH = "/api/activate"
 ACTIVATE_NOTHING = "nothing to activate"
 ACTIVATE_RUNNING = "an activation is already running"
-ACTIVATE_MOVED = "that commit is no longer the tip of origin's integration branch"
-ACTIVATE_UNREADABLE = "the tip of origin's integration branch could not be read"
+ACTIVATE_MOVED = "that version is no longer the latest main version on origin"
+ACTIVATE_UNREADABLE = "the latest main version on origin could not be read"
 ROUND_ANSWER_PATH = "/api/round-answer"
 LOOK_RETRY_PATH = "/api/look-retry"
 CHECK_PATH = "/api/check-answer"
@@ -2306,35 +2308,6 @@ def default_choice_file() -> Path:
     """The file the console keeps its profile choice in: `chosen-profile` in the accounts directory."""
     accounts = os.environ.get("CLAUDE_ACCOUNTS_DIR") or str(Path.home() / ".claude-accounts")
     return Path(accounts) / manager.CHOICE_FILE
-
-
-def signature(path: Path) -> tuple[int, int, int] | None:
-    """What the registry file looks like now; None when it cannot be statted."""
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size, stat.st_ino
-
-
-def read_fleet(path: Path) -> list[dict] | None:
-    """The registered entries, or None when the registry is not a reading."""
-    try:
-        document = json.loads(Path(path).read_bytes().decode("utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as error:
-        return _unreadable(f"{type(error).__name__}: {error}")
-    violations = agent_platform.validate_registry(document)
-    if violations:
-        first = violations[0]
-        return _unreadable(f"{first['pointer']}: {first['message']}")
-    return list(document["projects"])
-
-
-def _unreadable(reason: str) -> None:
-    print(f"console: registry_unreadable {reason}", file=sys.stderr)
-    return None
 
 
 class ConsoleHandler(http.server.BaseHTTPRequestHandler):
@@ -4572,6 +4545,7 @@ class ConsoleService(ActionPermit):
                  tracker_seconds: float = TRACKER_SECONDS,
                  adoption_seconds: float = ADOPTION_SECONDS,
                  pull_reader: Callable[..., tuple[movement.PullRequest, ...]] | None = None,
+                 title_reader: Callable[..., Mapping[int, str]] | None = None,
                  local_reader: Callable[[str, str | None], movement.LocalReading] = movement.read_local,
                  session_reader: Callable[[Sequence[Path], Sequence[movement.SessionTarget]],
                                           tuple[movement.SessionReading, ...]] = movement.read_sessions,
@@ -4795,6 +4769,9 @@ class ConsoleService(ActionPermit):
         self._reader = deliveries.JournalReader()
         self._runs: dict[Path, deliveries.RunFold] = {}
         self._run_moves: dict[tuple[str, str], int] = {}
+        self._finished: set[Path] = set()  # journals whose final record a poll handled (`deliveries.ended_unseen`)
+        self._delivery_floor_ms = int(clock() * 1000)
+        self._engine_ended: frozenset[str] = frozenset()
         self._unreadable: set[str] = set()
         self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
         self._engine_states: tuple = ()
@@ -4804,6 +4781,9 @@ class ConsoleService(ActionPermit):
         self._adoption_seconds = adoption_seconds
         self._adoption_thread: threading.Thread | None = None
         self._pull_reader = pull_reader
+        self._title_reader = title_reader
+        self._titles: dict[str, dict[int, str]] = {}
+        self._titles_asked: dict[str, frozenset[int]] = {}
         self._local_reader = local_reader
         self._session_reader = session_reader
         self._movement_seconds = movement_seconds
@@ -4824,7 +4804,7 @@ class ConsoleService(ActionPermit):
         self._branch_pattern_of = branch_pattern_of
         self._permit_forge = permit_forge
         self._merge_binding_of = merge_binding_of
-        self._permit_allows: dict[tuple[str, str, str, object, int, object], float] = {}
+        self._permit_allows: dict[tuple, float] = {}
         self._rerun_record: dict[tuple[str | None, str], tuple[permit.Rerun, ...]] = {}
         self._patterns: dict[str, str] = {}
         self._activity = activity
@@ -4935,6 +4915,7 @@ class ConsoleService(ActionPermit):
             self._pin_launches = pin.pin_launches(events)
             self._derive_digest(events)
             self._deliveries = deliveries.delivery_states(events)
+            self._engine_ended = engine_runs.ended_runs(events)
             self._moved = idle.last_moved(events)
             self._sprints = sprints.sprint_states(events)
             self._withdrawn = sprints.withdrawn_ids(events)
@@ -4946,7 +4927,7 @@ class ConsoleService(ActionPermit):
             self._access = guest.access_list(events)
             self._settle_stops()
             self._publish()
-            self._signature = signature(self.registry)
+            self._signature = register.signature(self.registry)
             self.refresh()
             self.poll_sessions()
             self.poll_deliveries()
@@ -5205,7 +5186,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, engine_runs=self._engine_states,
-            moves=self._move_notes)
+            moves=self._move_notes, issue_titles=self._titles)
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -5328,7 +5309,7 @@ class ConsoleService(ActionPermit):
     def refresh(self) -> list[Event]:
         """Append the difference between the registry and the log, and publish."""
         with self._ingest:
-            entries = read_fleet(self.registry)
+            entries = register.read_fleet(self.registry)
             if entries is None:
                 return []
             appended = self.log.append(registry_changes(self._states, entries))
@@ -6334,7 +6315,7 @@ class ConsoleService(ActionPermit):
         Runs after the adder returned, so the add deadline bounds creation only, and before the
         sign-in starts. Nothing here fails the add: an unreadable registry grants nothing.
         """
-        entries = read_fleet(self.registry)
+        entries = register.read_fleet(self.registry)
         if entries is None:
             if os.path.lexists(self.registry):
                 print(f"console: trust_account_registry_unreadable{' ' + name if named else ''}",
@@ -6358,7 +6339,7 @@ class ConsoleService(ActionPermit):
         only around its bookkeeping, and every write goes through the folder-trust writer lock.
         Stops between projects once `close` began; one failing project does not stop the rest.
         """
-        entries = read_fleet(self.registry)
+        entries = register.read_fleet(self.registry)
         if entries is None:
             if os.path.lexists(self.registry):
                 print("console: trust_start_registry_unreadable", file=sys.stderr)
@@ -6379,7 +6360,7 @@ class ConsoleService(ActionPermit):
         """
         if self._adopter is None:
             raise sprints.Refused(register.UNAVAILABLE)
-        entries = read_fleet(self.registry)
+        entries = register.read_fleet(self.registry)
         if entries is None:
             if os.path.lexists(self.registry):
                 raise sprints.Refused(register.registry_unreadable())
@@ -6413,7 +6394,7 @@ class ConsoleService(ActionPermit):
                 self._fold(self.log.append([register.ended(register.dismissed(latest))]))
                 self._publish()
                 return
-        entries = read_fleet(self.registry)
+        entries = register.read_fleet(self.registry)
         if entries is None:
             if os.path.lexists(self.registry):
                 raise sprints.Refused(register.registry_unreadable())
@@ -9652,7 +9633,7 @@ class ConsoleService(ActionPermit):
         self._apply(self.log.append([(PERMIT_JUDGED, sprint.project_id, {
             "sprint_id": sprint.sprint_id, "session_id": session_id, "tool_use_id": tool_use_id,
             "repo": slug, "verb": verdict.verb, "decision": verdict.decision, "reason": verdict.reason,
-            "target": dict(verdict.target)})]))
+            "target": dict(verdict.target), **permit.rule_member(verdict, slug)})]))
         return verdict
 
     def permit(self, sprint_id: str, secret: str, session_id: str, tool_use_id: str,
@@ -9687,26 +9668,26 @@ class ConsoleService(ActionPermit):
                     verdict = permit.Verdict(permit.DENY, permit.MOVED, verb, {})
             except sprints.Refused:
                 verdict = permit.Verdict(permit.DENY, permit.MOVED, verb, {})
-            if verdict.decision == permit.ALLOW and verdict.verb == permit.MERGE:
-                self._permit_allows[(sprint_id, session_id, tool_use_id, slug, verdict.target["pr"],
-                                     verdict.target["head"])] = self._clock()
-            return self._permit_record(sprint, session_id, tool_use_id, slug, verdict)
+            recorded = self._permit_record(sprint, session_id, tool_use_id, slug, verdict)
+            if (key := permit.landing_key(verdict)) is not None:
+                self._permit_allows[(sprint_id, session_id, tool_use_id, slug, *key)] = self._clock()
+            return recorded
 
     def permit_landed(self, sprint_id: str, secret: str, session_id: str, tool_use_id: str,
                       command: str) -> bool:
-        """Record a merge the console allowed and the manager's session ran; False records nothing."""
+        """Record a merge or rerun the console allowed and the manager's session ran; False records nothing."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
             state = self._states.get(sprint.project_id)
             root = None if state is None else state.root
-        if root is None or permit.verb_of(command) != permit.MERGE:
+        if root is None or permit.verb_of(command) not in (permit.MERGE, permit.RERUN):
             return False
         slug, _, strategy, delete_branch = self._permit_reads(root)
-        target = permit.merge_target(command, permit.Grant(
+        landing = permit.landing_of(command, permit.Grant(
             slug, root, strategy, delete_branch, None, frozenset(), frozenset()))
-        if target is None:
+        if landing is None:
             return False
-        key = (sprint_id, session_id, tool_use_id, slug, target["pr"], target["head"])
+        key = (sprint_id, session_id, tool_use_id, slug, *landing[1])
         with self._ingest:
             self._manager_sprint(sprint_id, secret)
             judged = self._permit_allows.get(key)
@@ -9714,8 +9695,8 @@ class ConsoleService(ActionPermit):
                 return False
             self._apply(self.log.append([(PERMIT_LANDED, sprint.project_id, {
                 "sprint_id": sprint_id, "session_id": session_id, "tool_use_id": tool_use_id,
-                "repo": slug, "verb": permit.MERGE, "target": dict(target)})]))
-            return True
+                "repo": slug, "verb": landing[0], "target": dict(landing[2])})]))
+            return self._permit_allows.pop(key) is not None
 
     def withdraw_notice(self, sprint_id: str, secret: str, notice_id: int) -> int:
         """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id."""
@@ -10232,7 +10213,7 @@ class ConsoleService(ActionPermit):
 
     def poll_deliveries(self) -> list[Event]:
         """Append what the run journals of the live sessions show that the log does not, and publish."""
-        folded = self._deliveries
+        folded, floor_ms = self._deliveries, int(self._clock() * 1000)
         scanned = {sid: s for sid, s in self._sessions.items()
                    if s.state != sessions.ENDED and s.repo is not None}
         projects_dirs = self._projects_dirs()
@@ -10255,11 +10236,12 @@ class ConsoleService(ActionPermit):
                 key = (sid, journal.parent.name)
                 path = str(journal)
                 final = deliveries.has_final_record(journal)
-                # A run that ended between two polls, or while the console was down (the log still
-                # holds it), is read once more, so its close-out reaches the log as the run's last
-                # observation before the run leaves.
-                ended = final is True and (journal in self._runs or key in folded)
+                # A run that ended between two polls (it may have started in between too), or while the console
+                # was down (the log still holds it), is read once more, so its close-out reaches the log.
+                ended = final is True and (journal in self._runs or key in folded
+                                           or deliveries.ended_unseen(journal, self._finished, self._delivery_floor_ms))
                 if final is True and not ended:
+                    self._finished.add(journal)
                     self._reader.forget(journal)
                     self._unreadable.discard(path)
                     continue
@@ -10270,12 +10252,9 @@ class ConsoleService(ActionPermit):
                 if ended:
                     self._reader.forget(journal)
                 if isinstance(chunk, deliveries.Unreadable):
-                    if key in folded:
-                        readings[key] = folded[key]
-                    if journal in self._runs:
-                        runs[journal] = self._runs[journal]
-                    if key in self._run_moves:
-                        run_moves[key] = self._run_moves[key]
+                    for t, s, k in ((readings, folded, key), (runs, self._runs, journal), (run_moves, self._run_moves, key)):
+                        if k in s:
+                            t[k] = s[k]
                     self._warn_once(path, f"console: journal_unreadable {path} {chunk.reason}")
                     continue
                 self._unreadable.discard(path)
@@ -10291,7 +10270,7 @@ class ConsoleService(ActionPermit):
                 if issues:
                     readings[key] = deliveries.DeliveryState(sid, key[1], chunk.moved_ms, issues)
                 if ended:
-                    self._unreadable.discard(path)
+                    self._finished.add(journal)
                     if issues:
                         terminal.append(key)
                 else:
@@ -10299,17 +10278,11 @@ class ConsoleService(ActionPermit):
         for journal in self._runs.keys() - runs.keys():
             self._reader.forget(journal)
         self._runs = runs
+        self._finished, self._delivery_floor_ms = {j for j in self._finished if j.parents[3].name in scanned}, floor_ms
         with self._ingest:
             self._run_moves = run_moves
-
-            def project_of(sid: str) -> str | None:
-                repo = scanned[sid].repo
-                return project_for(repo, self._states)
-
-            changes = deliveries.delivery_changes(self._deliveries, readings, scanned, project_of)
-            changes += [(deliveries.DELIVERY_GONE, project_of(sid), {"session_id": sid, "run_id": run})
-                        for sid, run in terminal]
-            appended = self.log.append(changes)
+            appended = self.log.append(deliveries.delivery_changes(
+                self._deliveries, readings, scanned, lambda sid: project_for(scanned[sid].repo, self._states), terminal))
             if appended:
                 self._fold(appended)
             self._publish()
@@ -10326,6 +10299,9 @@ class ConsoleService(ActionPermit):
         self._unreadable.difference_update(f"engine {s.run}" for s in poll.states if s.run not in failed)
         with self._ingest:
             self._engine_states = poll.states
+            appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
+            if appended:
+                self._fold(appended)
             self._publish()
 
     def _poll_loop(self) -> None:
@@ -10340,7 +10316,7 @@ class ConsoleService(ActionPermit):
                     print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
 
     def _fold(self, appended: list[Event]) -> None:
-        new = digest.moments(appended, self._sessions, self._inbox, self._sprints)
+        new = digest.moments(appended, self._sessions, self._inbox, self._sprints, self._deliveries)
         self._looked = digest.last_looked(appended, self._looked)
         self._states = project_states(appended, self._states)
         self._rerun_record = permit.rerun_record(appended, self._rerun_record)
@@ -10367,6 +10343,7 @@ class ConsoleService(ActionPermit):
         self._deferred = approve.deferrals(appended, self._deferred)
         self._pin_launches = pin.pin_launches(appended, self._pin_launches)
         self._deliveries = deliveries.delivery_states(appended, self._deliveries)
+        self._engine_ended = engine_runs.ended_runs(appended, self._engine_ended)
         self._moved = idle.last_moved(appended, self._moved)
         self._sprints = sprints.sprint_states(appended, self._sprints)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
@@ -11105,37 +11082,21 @@ class ConsoleService(ActionPermit):
             belong = belonging[project_id]
             if belong or absent[project_id]:
                 try:
-                    targets = ()
-                    if belong:
-                        if registry is None:
-                            registry = sessions.read_session_registry(self._session_dirs())
-                        targets = tuple(
-                            movement.SessionTarget(
-                                sid, registry[sid].pid if sid in registry else None, belong[sid],
-                                nudged[project_id].get(sid, ()))
-                            for sid in sorted(belong))
-                    targets += tuple(
-                        movement.SessionTarget(sid, None, absent[project_id][sid], (), True)
-                        for sid in sorted(absent[project_id]))
+                    if belong and registry is None:
+                        registry = sessions.read_session_registry(self._session_dirs())
+                    targets = movement.session_targets(
+                        belong, absent[project_id], nudged[project_id], registry or {})
                     at = int(self._clock() * 1000)
                     readings = self._session_reader(self._projects_dirs(), targets)
                     local = dataclasses.replace(local, sessions=tuple(readings), sessions_ms=at)
                 except Exception as error:
                     print(f"console: movement_sessions_failed {project_id} "
                           f"{type(error).__name__}: {error}", file=sys.stderr)
-            pulls = None
             slug = self._slug_of(root) if self._pull_reader is not None else None
-            if slug is not None:
-                try:
-                    pulls = answer.with_retries(
-                        lambda: self._pull_reader(slug, pattern, cancelled=self._stop.is_set),
-                        clock=self._monotonic, sleep=self._write_sleep)
-                except Exception as error:
-                    if (isinstance(error, ForgeError) and error.code == "cancelled") or self._stop.is_set():
-                        return
-                    print(f"console: movement_read_failed {project_id} "
-                          f"{type(error).__name__}: {error}", file=sys.stderr)
-            if self._stop.is_set():
+            ended, pulls = (False, None) if slug is None else self._forge_read(
+                project_id, "movement_read_failed",
+                lambda: self._pull_reader(slug, pattern, cancelled=self._stop.is_set))
+            if ended or self._stop.is_set():
                 return
             key = f"release {project_id}"
             if local.invalid:
@@ -11152,6 +11113,44 @@ class ConsoleService(ActionPermit):
                     locking=locking, live=live)
                 self._publish()
 
+    def _forge_read(self, project_id: str, line: str, read: Callable[[], object]) -> tuple[bool, object]:
+        """`read()` with retries: (True, None) when the poll ended, (False, None) on a failure, else (False, answer)."""
+        try:
+            return False, answer.with_retries(read, clock=self._monotonic, sleep=self._write_sleep)
+        except Exception as error:
+            if (isinstance(error, ForgeError) and error.code == "cancelled") or self._stop.is_set():
+                return True, None
+            print(f"console: {line} {project_id} {type(error).__name__}: {error}", file=sys.stderr)
+            return False, None
+
+    def poll_titles(self) -> None:
+        """One read of the issue titles of every project with a running sprint; see the module docstring."""
+        if self._title_reader is None:
+            return
+        with self._ingest:
+            plan = movement.titles_plan(self._sprints.values(), self._states, self._titles, self._titles_asked)
+            for table in (self._titles, self._titles_asked):
+                for project_id in table.keys() - plan.keys():
+                    del table[project_id]
+            roots = {project_id: self._states[project_id].root for project_id in plan}
+        for project_id, (batch, asked) in sorted(plan.items()):
+            if self._stop.is_set():
+                return
+            slug = self._slug_of(roots[project_id]) if batch else None
+            if slug is None:
+                continue
+            ended, found = self._forge_read(
+                project_id, "titles_read_failed",
+                lambda: self._title_reader(slug, batch, cancelled=self._stop.is_set))
+            if ended:
+                return
+            with self._ingest:
+                if project_id in self._states and not self._closed:
+                    if found:
+                        self._titles.setdefault(project_id, {}).update(found)
+                    self._titles_asked[project_id] = asked
+                    self._publish()
+
     def _live_issues(self, project_id: str) -> tuple[frozenset[int], frozenset[int]]:
         """Under the ingest lock: the issues of the runs in sessions not ended, and those of them sitting in a lock step."""
         sids = {sid for sid, session in self._sessions.items()
@@ -11165,10 +11164,11 @@ class ConsoleService(ActionPermit):
     def _move(self) -> None:
         while True:
             try:
-                self.poll_movement()
+                if self._pull_reader is not None:
+                    self.poll_movement()
+                self.poll_titles()
             except Exception as error:
-                print(f"console: movement_poll_failed {type(error).__name__}: {error}",
-                      file=sys.stderr)
+                print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
                 return
 
@@ -11199,7 +11199,7 @@ class ConsoleService(ActionPermit):
 
     def _watch(self) -> None:
         while not self._stop.wait(self._poll_seconds):
-            current = signature(self.registry)
+            current = register.signature(self.registry)
             if current == self._signature:
                 continue
             try:
@@ -11241,7 +11241,7 @@ class ConsoleService(ActionPermit):
             self._adoption_thread = threading.Thread(
                 target=self._adopt, name=ADOPTION_THREAD, daemon=True)
             self._adoption_thread.start()
-        if self._pull_reader is not None:
+        if self._pull_reader is not None or self._title_reader is not None:
             self._movement_thread = threading.Thread(
                 target=self._move, name=MOVEMENT_THREAD, daemon=True)
             self._movement_thread.start()

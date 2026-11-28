@@ -194,6 +194,7 @@ PARTS: dict[str, Part] = {
         }""", DARWIN_HOSTS, needs="darwin-machine"),
     "console": Part("""c: u: {
       command = u.agentConsole.command;
+      lockBump = u.agentConsole.lockBump;
       launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
       home = u.home.homeDirectory;
       path = u.agentConsole.path;
@@ -207,6 +208,7 @@ PARTS: dict[str, Part] = {
     }""", ("anis-desktop",), needs="x86_64-linux-builder"),
     "console-darwin": Part("""c: u: {
       command = u.agentConsole.command;
+      lockBump = u.agentConsole.lockBump;
       launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
       path = u.agentConsole.path;
       home = u.home.homeDirectory;
@@ -248,6 +250,10 @@ PARTS: dict[str, Part] = {
       pre = c.system.activationScripts.preActivation.text;
       launchdText = c.system.activationScripts.launchd.text;
     }""", DARWIN_HOSTS),
+    "proof-run": Part("""c: u: {
+      command = c.launchd.daemons.proof-run.command;
+      plist = c.environment.launchDaemons."org.nixos.proof-run.plist".text;
+    }""", ("eleven-m5",)),
     "owner-activation": Part("""c: u: {
           pre = c.system.activationScripts.preActivation.text;
           activate = c.system.activationScripts.script.text;
@@ -289,6 +295,9 @@ PARTS: dict[str, Part] = {
   serve = o.serve;
   reload = o.reload;
   restart = o.restart;
+  killReactive = o.killReactive;
+  kill = o.kill;
+  serverUser = c.launchd.daemons.omlx.serviceConfig.UserName;
   launchd = c.system.activationScripts.launchd.text;
   hold = o.hold;
   unhold = o.unhold;

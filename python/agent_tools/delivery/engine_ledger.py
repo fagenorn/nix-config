@@ -15,7 +15,7 @@ Layout, under `~/.agents/state/engine/runs/<run id>/` (mode 0700):
     stop-request   a pending stop request for the lock holder it names (engine_stop)
     results/<step>.<visit>.json
                         a step visit's stored result
-    sessions/<step>.<visit>.{system.md,prompt.md,json,resume.json,resume.prompt.md}
+    sessions/<step>.<visit>.{system.md,prompt.md,json,resume.json,resume.prompt.md,denied.json,denied.prompt.md}
     sessions/<step>.<visit>.continue-<n>.{json,prompt.md}
                         an agent step visit's launch files and raw result (the `continue-<n>` ones
                         are a continued run's launch under attempt `n`, 2 or more),
@@ -30,7 +30,9 @@ directory is either complete or absent.
 
 Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the
 other members it always carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the
-visit's graded `outcome` and, for a step that reports one, the worktree `head`. `run_continued` names the `step`
+visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries
+`dropped` when its step's grader dropped findings: the `<step>:<place>` of each and the criteria it named.
+`run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
 read, but `append_event` writes none without a `step`. A `call` event records that a step started the child run `child` for item `index`
 of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
@@ -73,6 +75,7 @@ from agent_tools.canonical import (
 )
 from agent_tools.delivery.procedure_terms import (
     INPUT_RE, NAME_RE, NEEDS, ROLES, STAGES, WAITS, _inside)
+from agent_tools.project_contract import agent_platform
 
 RUN_ID_RE = re.compile(r"^([1-9][0-9]*)-([0-9]{8}T[0-9]{6}Z)-([a-z0-9]{4})$")
 TOKEN_RE = re.compile(r"^[a-z0-9]{4}$")
@@ -105,7 +108,8 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
-    "result_stored": frozenset(("head", "outcome")),
+    "result_stored": frozenset(("head", "outcome", "startup_seconds")),
+    "transition_taken": frozenset(("dropped",)),
     "run_continued": frozenset(("step", "visit")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
@@ -114,6 +118,7 @@ APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
 
 class LedgerError(Exception):
@@ -121,7 +126,7 @@ class LedgerError(Exception):
 
 
 def runs_root() -> Path:
-    return Path(os.environ["HOME"]) / ".agents" / "state" / "engine" / "runs"
+    return agent_platform.engine_runs_root()
 
 
 def _compact(value: object) -> str:
@@ -358,6 +363,14 @@ def _instant(value: object, label: str) -> None:
         raise LedgerError(f"{label} is not an RFC3339 instant") from error
 
 
+def _is_dropped(one: object) -> bool:
+    """One entry of a `transition_taken`'s `dropped`: a `<step>:<place>` finding and the criteria it named."""
+    return (isinstance(one, dict) and set(one) == {"finding", "criteria"}
+            and isinstance(one["finding"], str) and DROPPED_FINDING_RE.fullmatch(one["finding"]) is not None
+            and isinstance(one["criteria"], list) and bool(one["criteria"])
+            and all(isinstance(c, str) and c for c in one["criteria"]))
+
+
 def _check_member(event: Mapping[str, object], key: str) -> None:
     value = event[key]
     kind = event["event"]
@@ -386,13 +399,16 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "turns":
         if not _is_int(value) or value < 0:  # type: ignore[operator]
             raise LedgerError("turns must be a non-negative integer")
-    elif key in ("wall_seconds", "spend_usd"):
+    elif key in ("wall_seconds", "spend_usd", "startup_seconds"):
         if not _is_number(value) or value < 0:  # type: ignore[operator]
             raise LedgerError(f"{key} must be a finite non-negative number")
     elif key == "tokens":
         if not isinstance(value, dict) or set(value) != TOKEN_COUNTS \
                 or not all(_is_int(count) and count >= 0 for count in value.values()):
             raise LedgerError("tokens must hold exactly the four non-negative counts")
+    elif key == "dropped":
+        if not isinstance(value, list) or not value or not all(_is_dropped(one) for one in value):
+            raise LedgerError("dropped must be a non-empty list of findings and their criteria")
     elif key == "head":
         if not isinstance(value, str) or not HEAD_RE.fullmatch(value):
             raise LedgerError("head is not a full lowercase hex commit id")
@@ -506,28 +522,32 @@ def _write_result(path: Path, document: object) -> None:
 def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: str,
                  wall_seconds: float, turns: int, tokens: Mapping[str, int],
                  spend_usd: float, head: str | None = None,
-                 outcome: str | None = None) -> Path:
+                 outcome: str | None = None, startup_seconds: float | None = None,
+                 adopt: bool = False) -> Path:
     """Write the step visit's result file, then append its `result_stored` event.
 
-    `head` and `outcome` are in the event only when given."""
+    `head`, `outcome` and `startup_seconds` are in the event only when given. With `adopt` a result file already
+    published for the visit (a killed engine's, never recorded) is kept as it is and only the event is appended."""
     run_dir = Path(run_dir)
     relative = f"results/{step}.{visit}.json"
-    optional = {key: value for key, value in (("head", head), ("outcome", outcome))
+    optional = {key: value for key, value in (("head", head), ("outcome", outcome),
+                                              ("startup_seconds", startup_seconds))
                 if value is not None}
     event = validate_event({"event": "result_stored", "at": at, "step": step, "visit": visit,
                             "result": relative, "wall_seconds": wall_seconds, "turns": turns,
                             "tokens": dict(tokens), "spend_usd": spend_usd, **optional})
     path = run_dir / relative
-    if os.path.lexists(path):
-        raise LedgerError(f"{relative} is already stored")
-    _write_result(path, result)
+    if not adopt:
+        if os.path.lexists(path):
+            raise LedgerError(f"{relative} is already stored")
+        _write_result(path, result)
     append_event(run_dir, event)
     return path
 
 
 SESSION_FILE_RE = re.compile(
     r"[a-z][a-z0-9-]*\.[1-9][0-9]*\."
-    r"(json|system\.md|prompt\.md|resume\.json|resume\.prompt\.md"
+    r"(json|system\.md|prompt\.md|resume\.json|resume\.prompt\.md|denied\.json|denied\.prompt\.md"
     r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md)")
 
 
@@ -668,7 +688,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
         if kind in ("step_entered", "transition_taken") and visit not in entries:
             entries[visit] = {"step": visit[0], "visit": visit[1], "outcome": None,
                               "wall_seconds": None, "waits": [], "tokens": None,
-                              "spend_usd": None, "account": None}
+                              "spend_usd": None, "account": None, "role": None, "turns": None,
+                              "startup_seconds": None, "procedure": run.get("procedure")}
             current = visit
         if kind in ("session_starting", "session_resuming", "session_answered") and event["session"] not in sessions:
             sessions.append(event["session"])
@@ -679,6 +700,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             fanout = {"task": event["index"] + 1, "tasks": event["items"]}
         elif kind in ("session_starting", "session_answered") and visit in entries:
             entries[visit]["account"] = event["account"]  # the last launch's answer wins
+            if kind == "session_starting":
+                entries[visit]["role"] = event["role"]
         elif kind == "outcome_graded" and visit in entries:
             entries[visit]["outcome"] = event["outcome"]
             graded.add(visit)
@@ -710,7 +733,9 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             open_processes.pop((event["step"], event["visit"]), None)
             if visit in entries:
                 entries[visit].update(wall_seconds=event["wall_seconds"],
-                                      tokens=dict(event["tokens"]), spend_usd=event["spend_usd"])
+                                      tokens=dict(event["tokens"]), spend_usd=event["spend_usd"],
+                                      turns=event["turns"],
+                                      startup_seconds=event.get("startup_seconds"))
     process = list(open_processes.values())[-1] if open_processes else None
     running = alive(process["pid"], process["started"]) if process is not None else False
     engine = ({"pid": holder["pid"], "started": holder["started"]}

@@ -27,11 +27,12 @@ from agent_tools.console import account_add, approve, event_log, pictures, regis
 from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
+from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
                            else list(fixture.projects))]
     return paths
@@ -40,6 +41,11 @@ def fixture_paths(fixture):
 def entries_of(view):
     for entry in view["entries"]:
         yield from (entry["projects"] if entry["type"] == "quiet_group" else [entry])
+
+
+class FixedPage:
+    clock = SimpleNamespace(set_fixed_time=lambda time: None)
+    mouse = SimpleNamespace(move=lambda x, y: None)
 
 
 def all_sprints(view):
@@ -51,7 +57,7 @@ def all_sprints(view):
 
 
 def fake_browser(present):
-    class Page:
+    class Page(FixedPage):
         def __init__(self):
             self.clicks = []
             self.waits = []
@@ -160,11 +166,11 @@ def fake_browser(present):
                 return 0.0
             if expression == "document.documentElement.scrollWidth":
                 return 480
-            if expression == shots.SHORT_CONTROLS:
+            if expression in (shots.SHORT_CONTROLS, shots.SMALL_TARGETS):
                 return []
             return 0
 
-        def screenshot(self, path, full_page):
+        def screenshot(self, path, full_page, **options):
             self.order.append("screenshot")
 
         def close(self):
@@ -173,7 +179,7 @@ def fake_browser(present):
     page = Page()
 
     class Browser:
-        def new_page(self, viewport):
+        def new_page(self, viewport, **options):
             return page
 
     return Browser(), page
@@ -1020,8 +1026,8 @@ def uncovered(moved, rows) -> list[str]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_fifty_nine_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 59)
+    def test_the_set_is_sixty_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 60)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1139,7 +1145,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         present = {door, "#pool"} | ({".pool-add"} if has else set())
                         browser, page = fake_browser(present)
                         order = []
-                        page.screenshot = lambda path, full_page: order.append("shot")
+                        page.screenshot = lambda path, full_page, **options: order.append("shot")
                         wait = page.wait_for_selector
                         page.wait_for_selector = lambda s: (wait(s), order.append(s))
                         shots._shoot(browser, "http://console.test/", state, width, Path(tmp))
@@ -1159,7 +1165,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 with self.subTest(width=width, has=has), tempfile.TemporaryDirectory() as tmp:
                     browser, page = fake_browser({"#console-door"} | ({".cap-owner"} if has else set()))
                     order = []
-                    page.screenshot = lambda path, full_page: order.append("shot")
+                    page.screenshot = lambda path, full_page, **options: order.append("shot")
                     wait = page.wait_for_selector
                     page.wait_for_selector = lambda s: (wait(s), order.append(s))
                     shots._shoot(browser, "http://console.test/", "owner-actors", width, Path(tmp))
@@ -1179,7 +1185,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         mock.patch.object(shots, "declares_live_faults", return_value=declared):
                     browser, page = fake_browser(set())
                     order = []
-                    page.screenshot = lambda path, full_page: order.append("shot")
+                    page.screenshot = lambda path, full_page, **options: order.append("shot")
                     wait = page.wait_for_selector
                     page.wait_for_selector = lambda s: (wait(s), order.append(s))
                     shots._shoot(browser, "http://console.test/", "live-fault", width, Path(tmp))
@@ -1202,7 +1208,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         mock.patch.object(shots, "offers_account_changes", return_value=offered):
                     browser, page = fake_browser({"#console-door", ".acct-owner"})
                     order = []
-                    page.screenshot = lambda path, full_page: order.append("shot")
+                    page.screenshot = lambda path, full_page, **options: order.append("shot")
                     wait = page.wait_for_selector
                     page.wait_for_selector = lambda s: (wait(s), order.append(s))
                     shots._shoot(browser, "http://console.test/", "owner-accounts", width, Path(tmp))
@@ -1222,7 +1228,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     mock.patch.object(shots, "offers_account_changes", return_value=offered):
                 browser, page = fake_browser({"#console-door", "#pool", ".pool-add"})
                 order = []
-                page.screenshot = lambda path, full_page: order.append("shot")
+                page.screenshot = lambda path, full_page, **options: order.append("shot")
                 wait = page.wait_for_selector
                 page.wait_for_selector = lambda s: (wait(s), order.append(s))
                 shots._shoot(browser, "http://console.test/", "guest-page", 480, Path(tmp))
@@ -1269,7 +1275,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"),
                                               "playwright.sync_api": api}), \
                 mock.patch.object(shots, "_shoot", side_effect=fake):
-            shots.capture(Path(tmp), states=("guest-steer",), widths=(shots.WIDTHS[0],))
+            shots.capture(Path(tmp), states=("guest-steer",), widths=(shots.WIDTHS[0],), home=Path(tmp) / "home")
         self.assertEqual(len(seen), 1)
         state, url, status, view = seen[0]
         self.assertEqual((state, status), ("guest-steer", 200))
@@ -1318,7 +1324,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                                               "playwright.sync_api": api}), \
                 mock.patch.object(shots, "_shoot", side_effect=fake), \
                 mock.patch.object(shots, "start_service", wraps=shots.start_service) as started:
-            shots.capture(Path(tmp), states=("adoption-failed",))
+            shots.capture(Path(tmp), states=("adoption-failed",), home=Path(tmp) / "home")
         self.assertEqual(started.call_count, len(shots.WIDTHS))
         self.assertEqual(cards, [(width, ["adoption"]) for width in shots.WIDTHS])
 
@@ -1464,7 +1470,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 code = shots.main(["--out", tmp])
             return code, out.getvalue()
 
-        line = "commits run in its development shell: devenv shell (found in its files)"
+        line = "changes are saved in its development shell: devenv shell (found in its files)"
         self.assertEqual(shots.REGISTER_SHOWN, {"register-draft": (None, shots.FACT_LINE, False),
                                                 "register-reconcile-apply": (line, None, False),
                                                 "register-reconcile-draft": (None, line, True)})
@@ -1790,9 +1796,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
         row = ((offered, offered_spend),)
         for deeper in ((False, (), False, ""), (True, row, False, shots.DEEPER_ESTIMATE),
                        (True, row, True, intro),
-                       (True, row, True, intro + "Earlier deeper answers here spent about  tokens,  each."),
+                       (True, row, True, intro + "Earlier deeper answers here spent about  each."),
                        (True, row, True, intro + "Earlier deeper answers here spent about "
-                        "544,000 tokens, $0.38 each."),
+                        "$0.38 each."),
                        (True, row, True, intro + "No earlier deeper answer here to estimate its "
                         "spend from."),
                        (True, ((offered, light_spend),), True, shots.DEEPER_ESTIMATE),
@@ -1911,7 +1917,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
 
     def test_the_deeper_seed_holds_a_deeper_answer_with_its_spend_and_an_offer_with_its_estimate(
             self) -> None:
-        spent = re.compile(r"Spent ([\d,]+) tokens, about \$(\d+\.\d\d)")
+        spent = re.compile(r"Spent about \$(\d+\.\d\d)")
         for state in ("deeper-offer", "deeper-answer"):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
                 now_s = time.time()
@@ -1943,21 +1949,19 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 deep_spent = spent.fullmatch(deep["spend_text"])
                 self.assertIsNotNone(light_spent)
                 self.assertIsNotNone(deep_spent)
-                (light_t, light_d), (deep_t, deep_d) = light_spent.groups(), deep_spent.groups()
-                self.assertEqual((light_t, deep_t), ("544,000", "2,184,000"))
+                (light_d,), (deep_d,) = light_spent.groups(), deep_spent.groups()
                 # From the published per-million rates: sonnet 3/0.30/15, opus 5/0.50/25.
                 self.assertEqual((light_d, deep_d), ("0.38", "2.76"))
-                self.assertGreater(float(deep_d) / int(deep_t.replace(",", "")),
-                                   float(light_d) / int(light_t.replace(",", "")))
+                self.assertGreater(float(deep_d), float(light_d))
                 (offer,) = threads[shots.DEEPER_OFFER_THREAD]["questions"]
                 self.assertEqual((offer["state"], offer["deep"], offer["deep_offer"]),
                                  ("answered", False, True))
                 self.assertIs(threads[shots.DEEPER_OFFER_THREAD]["follow_up"], True)
-                self.assertEqual(spent.fullmatch(offer["spend_text"]).group(1), "362,000")
+                self.assertEqual(spent.fullmatch(offer["spend_text"]).group(1), "0.25")
                 self.assertEqual(
                     offer["deep_text"],
                     "Dig deeper asks again on a stronger model for up to 20 minutes. "
-                    "Earlier deeper answers here spent about 2,184,000 tokens, $" + deep_d
+                    "Earlier deeper answers here spent about $" + deep_d
                     + " each.")
                 self.assertEqual(all_sprints(view), [])
                 self.assertEqual(view["statement"]["inbox_items"], 0)
@@ -2112,7 +2116,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
     @mock.patch.object(shots, "STYLE_CHECKS", ())
     def test_a_shot_scrolls_back_to_the_top_before_its_capture(self) -> None:
         def fake(reset_to):
-            class Page:
+            class Page(FixedPage):
                 y = 0.0
 
                 def __init__(self):
@@ -2135,11 +2139,11 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         return self.y
                     if expression == "document.documentElement.scrollWidth":
                         return 480
-                    if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW):
+                    if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
                         return []
                     return 0
 
-                def screenshot(self, path, full_page):
+                def screenshot(self, path, full_page, **options):
                     self.captured.append((self.y, full_page))
 
                 def close(self):
@@ -2148,7 +2152,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             page = Page()
 
             class Browser:
-                def new_page(self, viewport):
+                def new_page(self, viewport, **options):
                     return page
 
             return Browser(), page
@@ -2166,7 +2170,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_goal_states_type_into_the_box_before_the_capture(self) -> None:
         calls: list[tuple[str, tuple]] = []
 
-        class Page:
+        class Page(FixedPage):
             def goto(self, url):
                 calls.append(("goto", (url,)))
 
@@ -2187,18 +2191,18 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     return 0.0
                 if expression == "document.documentElement.scrollWidth":
                     return 480
-                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW):
+                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
                     return []
                 return 0
 
-            def screenshot(self, path, full_page):
+            def screenshot(self, path, full_page, **options):
                 calls.append(("screenshot", (path, full_page)))
 
             def close(self):
                 pass
 
         class Browser:
-            def new_page(self, viewport):
+            def new_page(self, viewport, **options):
                 return Page()
 
         self.assertEqual(shots.GOAL_NEAR_CHARS, 1900)
@@ -2354,7 +2358,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
     def check_sharing_shot(self, state: str, present: set, opens: bool) -> None:
         calls: list[tuple[str, tuple]] = []
 
-        class Page:
+        class Page(FixedPage):
             def goto(self, url):
                 calls.append(("goto", (url,)))
 
@@ -2372,18 +2376,18 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     return 0.0
                 if expression == "document.documentElement.scrollWidth":
                     return 480
-                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW):
+                if expression in (shots.SHORT_CONTROLS, shots.ACTS_ROW, shots.SMALL_TARGETS):
                     return []
                 return 0
 
-            def screenshot(self, path, full_page):
+            def screenshot(self, path, full_page, **options):
                 pass
 
             def close(self):
                 pass
 
         class Browser:
-            def new_page(self, viewport):
+            def new_page(self, viewport, **options):
                 return Page()
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -2669,7 +2673,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         continue
                     self.assertEqual(sprint["manager_state"], "started", sprint["title"])
                     self.assertIsNone(sprint["manager_text"], sprint["title"])
-                    self.assertFalse(sprint["now_text"].startswith("Working on"), sprint["title"])
+                    self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["status"])
                     self.assertEqual(
@@ -2690,7 +2694,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 elif state == "stuck":
                     self.assertEqual([s["ball"] for s in running], ["nobody"])
                     self.assertEqual(running[0]["now_text"],
-                                     "last seen building 1 of 2: the upload form")
+                                     "last seen working on 1 issue.")
                 elif state == "manager-cannot-hear":
                     self.assertEqual([s["ball"] for s in running], ["owner"])
                     self.assertEqual(
@@ -2708,7 +2712,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     self.assertEqual((running[0]["ball"], running[0]["ball_text"]),
                                      ("paused", "paused"))
                     self.assertIsNone(running[0]["now_until"])
-                elif state == "tell-box-open":
+                elif state in ("tell-box-open", "sprint-fold-open"):
                     self.assertEqual(len(running), 1)
                     self.assertEqual(running[0]["messages"], [])
                     self.assertIsInstance(running[0]["tell_text"], str)
@@ -2729,7 +2733,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     self.assertTrue(any(s["closing"] for s in ended))
                 elif state == "owner-check":
                     self.assertEqual([s["ball"] for s in running], ["manager"])
-                    self.assertEqual(running[0]["now_text"], "building 1 of 3: the upload form")
+                    self.assertEqual(running[0]["now_text"], "Working on 1 issue.")
                     self.assertEqual(
                         [c["text"] for c in running[0]["checks"]],
                         ["Your check: Do the before and after pictures read well?"])
@@ -2786,8 +2790,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         self.assertEqual(card["reason"], "register_apply")
                         self.assertEqual(card["questions"][0]["options"], ["Apply it", "Not now"])
                         self.assertEqual(card["lines"][-2:], shots.REGISTER_PLAN_LINES)
-                        self.assertEqual(card["lines"][:-2], [shots.PROPOSAL_LINE] if proposes and reconcile
-                                         else [] if reconcile else [register.HOOKS_LINE])
+                        self.assertEqual(card["lines"][:-2], [shots.PROPOSAL_LINE] if proposes and reconcile else [] if reconcile
+                                         else [shots.contract_draft.DRAFTED_ENVIRONMENT_LINE, register.HOOKS_LINE])
                         self.assertIsNone(registration["draft"])
                     elif reconcile:
                         self.assertEqual(view["inbox"]["open"], [])
@@ -2834,7 +2838,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                           False)])
                     self.assertEqual(
                         [o["text"] for o in web["overlaps"]],
-                        ["Add resumable uploads and Fix the settings page both fix a live fault "
+                        ["Add resumable uploads and Fix the settings page both fix a fault users meet now in production "
                          "in python/agent_tools/console/page.html; the rule could not decide "
                          "which lands first"])
                     self.assertFalse(shots.overlap_card())
@@ -2850,7 +2854,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         "id": faults[0]["id"], "issue": 12,
                         "observed": shots.LIVE_FAULT_OBSERVED, "when": shots.LIVE_FAULT_WHEN,
                         "proven": shots.LIVE_FAULT_PROVEN, "at": faults[0]["at"],
-                        "text": "Live fault in production on #12: saving the settings form "
+                        "text": "Fault users meet now in production on #12: saving the settings form "
                                 "drops the billing address, seen 12:10 UTC today, proven by a "
                                 "saved form read back from the production database"}])
                     self.assertEqual(view["statement"]["inbox_items"], 0)
@@ -3637,17 +3641,9 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual(misses[1], "d: .t contrast is 5.79")
 
     def sandboxed_capture(self, **kw):
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
-        with sync_playwright() as pw:
-            try:
-                pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"]).close()
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+        chromium_or_skip(self)
         with tempfile.TemporaryDirectory() as tmp:
-            return shots.capture(Path(tmp) / "out", **kw)
+            return shots.capture(Path(tmp) / "out", home=Path(tmp) / "home", **kw)
 
     def test_every_style_check_passes_and_fails_when_broken(self) -> None:
         taken = self.sandboxed_capture(mutate=True)
@@ -3685,7 +3681,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
                 self.skipTest(f"no Chromium to launch: {err}")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
-            taken = shots.capture(out)
+            taken = shots.capture(out, home=Path(tmp) / "home")
             self.assertEqual([s for s in taken if s.width == 480 and s.scroll_width > 480], [])
             self.assertEqual([s for s in taken if s.squeezed], [])
             self.assertEqual([s for s in taken if s.jargon], [])
@@ -3727,8 +3723,8 @@ class ScreenshotCaptureTest(unittest.TestCase):
 
 
 class ScreenshotReadingTest(unittest.TestCase):
-    def read_pages(self, htmls, expression):
-        """Load each markup alone in one 1440x900 Chromium page and return what `expression` reads."""
+    def read_pages(self, htmls, expression, width=1440):
+        """Load each markup alone in one `width`x900 Chromium page and return what `expression` reads."""
         try:
             from playwright.sync_api import Error, sync_playwright
         except ImportError:
@@ -3739,7 +3735,7 @@ class ScreenshotReadingTest(unittest.TestCase):
             except Error as err:
                 self.skipTest(f"no Chromium to launch: {err}")
             try:
-                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page = browser.new_page(viewport={"width": width, "height": 900})
                 found = []
                 for html in htmls:
                     page.set_content(html)
@@ -3760,23 +3756,23 @@ class ScreenshotReadingTest(unittest.TestCase):
 
         def offer(text):
             confirm = f'<div class="ask-deep-confirm"><p class="ask-deep-estimate">{text}</p></div>'
-            return panel(row("a", "Spent 1 tokens, about $0.01") + confirm)
+            return panel(row("a", "Spent about $0.01") + confirm)
 
-        one = row("a", "Spent 1 tokens, about $0.01", goal=False)
-        two = row("c", "Spent 2 tokens, about $0.02")
+        one = row("a", "Spent about $0.01", goal=False)
+        two = row("c", "Spent about $0.02")
         hidden = panel(one + two).replace("<li", '<li style="display:none"', 1)
-        estimate = "Earlier deeper answers here spent about 2,184,000 tokens, $2.76 each."
+        estimate = "Earlier deeper answers here spent about $2.76 each."
         self.assertEqual(
             self.read_pages([panel(one + two), hidden, "<p>none</p>"], shots.DEEPER_READING),
-            [[True, [["a b", "Spent 1 tokens, about $0.01"], ["c b", "Spent 2 tokens, about $0.02"]],
+            [[True, [["a b", "Spent about $0.01"], ["c b", "Spent about $0.02"]],
               True],
-             [True, [["c b", "Spent 2 tokens, about $0.02"]], True],
+             [True, [["c b", "Spent about $0.02"]], True],
              [False, [], False]])
         self.assertEqual(
             self.read_pages([offer(estimate), offer("No estimate."), "<p>none</p>"],
                             shots.OFFER_READING),
-            [[True, [["a b", "Spent 1 tokens, about $0.01"]], True, estimate],
-             [True, [["a b", "Spent 1 tokens, about $0.01"]], True, "No estimate."],
+            [[True, [["a b", "Spent about $0.01"]], True, estimate],
+             [True, [["a b", "Spent about $0.01"]], True, "No estimate."],
              [False, [], False, ""]])
 
     def test_the_jargon_count_counts_each_visible_review_phrase(self) -> None:
