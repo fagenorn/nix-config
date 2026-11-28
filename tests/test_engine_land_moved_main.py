@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
@@ -80,6 +81,33 @@ class MovedMainTest(Scenario):
         self.assertIn(("fresh", "behind"), walk)
         self.assertIn(("lock-sync", "done"), walk)
         self.assertEqual(len(self.rollup_heads(run)), 2)
+
+    def stamped(self, run: StubbedRun, attempt: Path, step: str, outcome: str) -> list[str]:
+        """The `at` of every `result_stored` event of `step` in the run whose graded outcome is `outcome`."""
+        events = run.events(attempt)
+        graded = {(e["step"], e["visit"]): e["outcome"] for e in events if e["event"] == "outcome_graded"}
+        return [e["at"] for e in events if e["event"] == "result_stored" and e["step"] == step
+                and graded.get((step, e["visit"])) == outcome]
+
+    def test_with_strict_on_an_unrelated_move_syncs_waits_and_records_the_forced_wait_with_its_minutes(self):
+        run = self.stubbed(before_pull_request=True, advance_main=1, main_change=UNRELATED, rollups=[GREEN],
+                           replies={"implement": implementing("fixture/greet.py", GREET), "lock-sync": SYNCED})
+
+        self.finish(run, "done")
+
+        attempt = self.attempt(run)
+        walk = run.transitions(attempt)
+        self.assertIn(("fresh", "forced"), walk)
+        self.assertLess(walk.index(("fresh", "forced")), walk.index(("lock-sync", "done")))
+        self.assertEqual(len(self.rollup_heads(run)), 2)
+        since = self.stamped(run, attempt, "fresh", "forced")[0]
+        until = [at for at in self.stamped(run, attempt, "gate", "green") if at > since][0]
+        minutes = round((datetime.fromisoformat(until) - datetime.fromisoformat(since)).total_seconds() / 60, 1)
+        waited = self.stored(self.child(run, "land"), "waited")
+        self.assertEqual(waited["verdict"], "forced")
+        self.assertEqual(waited["waits"], [{"rule": "required_status_checks.strict", "minutes": minutes,
+                                            "since": since, "until": until}])
+        self.assertIn("required_status_checks.strict", waited["report"])
 
 
 if __name__ == "__main__":

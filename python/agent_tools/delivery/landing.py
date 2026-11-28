@@ -84,6 +84,12 @@ protection makes the branch sync), `CLEAN`, `UNSTABLE` or `HAS_HOOKS` is `disjoi
 stand for the merge), any other state is `behind`. Each carries `files`, `overlap` and `moved` (the paths
 `origin/<i>` changed); a side that cannot be read is `error` `compare_failed`.
 
+`forced-wait --holder <h>` reads the delivery's attempt ledgers (`land_tally.forced_waits`): each `fresh` result
+graded `forced` is paired with the first `CHECK_STEPS` result graded `green` stored after it. `forced` carries
+`waits` (`rule`, `minutes` to one decimal, `since` and `until`, the two stored times) and a `report` sentence that
+names branch protection's up-to-date rule, the minutes waited and a merge queue as the proposed replacement, a
+decision for the project lead and owner; `none` has no `waits`. A ledger that cannot be read is `error`.
+
 `fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
@@ -134,7 +140,7 @@ STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{
 LOCK_HELD = ("already_held", "moved")
 # `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
 DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
-FORCED_RULE = "required_status_checks.strict"
+FORCED_RULE = land_tally.FORCED_RULE
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
@@ -607,6 +613,18 @@ def fresh(args: argparse.Namespace) -> dict:
     return {"verdict": "disjoint" if state in DISJOINT_STATES else "behind", **shown}
 
 
+def forced_wait(args: argparse.Namespace) -> dict:
+    waits = _tally(land_tally.forced_waits, args.holder)
+    if not waits:
+        return {"verdict": "none", "waits": []}
+    total = round(sum(wait["minutes"] for wait in waits), 1)
+    rules = ", ".join(sorted({wait["rule"] for wait in waits}))
+    return {"verdict": "forced", "waits": waits,
+            "report": f"Branch protection's up-to-date rule ({rules}) made this landing wait {total} minutes for "
+                      f"a second green check after main moved files the change does not touch; a merge queue "
+                      f"would replace that wait, a decision for the project lead and owner."}
+
+
 def merge_of(args: argparse.Namespace) -> dict:
     path = args.worktree_path
     sha = _git(path, "rev-parse", "HEAD").strip()
@@ -709,6 +727,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--holder", required=True)
+    sub = commands.add_parser("forced-wait")
+    sub.add_argument("--holder", required=True)
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
         sub.add_argument(f"--{name}", required=True)
@@ -730,7 +750,8 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "merged": merged, "lock": lock,
             "checks": checks, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
-            "head": head, "probe": probe, "fresh": fresh, "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
+            "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
+            "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head}
 
 

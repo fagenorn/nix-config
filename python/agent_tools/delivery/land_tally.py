@@ -28,6 +28,9 @@ Rules, each with the program line it ports:
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
 - `selection_rules(holder)`: the `rules` of the touched-tests selection the latest stored result across the
   delivery's runs carries in one of its `results` entries (the verification's check results), or None.
+- `forced_waits(holder)`: for each `fresh` result graded `forced` across the delivery's attempt runs, the first
+  `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
+  two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired.
 - Per-delivery counts (`entered` over `attempts`): one red-check fix and one sync-review fix a delivery.
 """
 
@@ -37,6 +40,7 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import engine_ledger
 
 ATTEMPT = "land-attempt"
@@ -273,3 +277,35 @@ def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
                 raise TallyError("ledger_unreadable", f"cannot read {path.name}: {error}") from None
             found = _rules_of(loaded) or found
     return found
+
+
+FRESH = "fresh"
+FORCED_RULE = "required_status_checks.strict"
+
+
+def _stored_results(run_dir: Path) -> list[tuple[str, int, str, str]]:
+    """`(step, visit, outcome, at)` of every graded stored result of the run, in ledger order."""
+    graded = {(step, visit): outcome for step, visit, outcome in _graded(run_dir)}
+    return [(event["step"], event["visit"], graded[(event["step"], event["visit"])], event["at"])
+            for event in _events(run_dir)
+            if event["event"] == "result_stored" and (event["step"], event["visit"]) in graded]
+
+
+def forced_waits(holder: str, root: Path | None = None) -> list[dict]:
+    """The waits branch protection's up-to-date rule forced: each `forced` fresh result with the next green check."""
+    waits: list[dict] = []
+    since: tuple[str, str] | None = None  # (rule, at) of the forced result still waiting for its green check
+    for run in attempts(holder, root):
+        for step, visit, outcome, at in _stored_results(run):
+            if step == FRESH and outcome == "forced" and since is None:
+                rule = stored(run, step, visit).get("rule")
+                since = (rule if isinstance(rule, str) else FORCED_RULE, at)
+            elif step in CHECK_STEPS and outcome == "green" and since is not None:
+                try:
+                    seconds = (parse_rfc3339_utc(at) - parse_rfc3339_utc(since[1])).total_seconds()
+                except ValueError as error:
+                    raise TallyError("ledger_unreadable", f"a result time is not a timestamp: {error}") from None
+                waits.append({"rule": since[0], "minutes": round(max(seconds, 0) / 60, 1),
+                              "since": since[1], "until": at})
+                since = None
+    return waits
