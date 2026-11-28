@@ -530,6 +530,9 @@ class LookShapeTest(unittest.TestCase):
             self.assertEqual(look["stops"][name]["need"], "retry")
         self.assertEqual(procedure("deliver")["stops"]["awaiting-look"],
                          {"need": "owner-look", "reenter": "looking", "pinned": True})
+        self.assertEqual(steps_of("deliver")["looking"]["holds"], "run")
+        for name in ("look", "look-approve", "look-fix", "look-fix-review"):
+            self.assertEqual(procedure("deliver")["stops"][name], {"need": "owner-decision", "reenter": "verification"})
 
     def test_the_look_bounds_and_answer_routes_are_the_programs(self):
         steps = steps_of("look")
