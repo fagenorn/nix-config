@@ -11,6 +11,7 @@ import unittest
 
 from tests.test_branch_protection import (
     REQUIRED_CONTEXTS,
+    CONFORMANCE_WORKFLOW,
     WORKFLOW,
     job_blocks,
     job_if_expression,
@@ -126,10 +127,11 @@ def owned(step):
     return lines
 
 
-def cache_problems(nix_restore, dotnet_cache):
-    """Why Nix Eval would not restore the .NET job's store, or the job would not save it, or []."""
+def cache_problems(nix_restore, dotnet_cache, consumer="nix-eval"):
+    """Why `consumer` (Nix Eval, or Conformance) would not restore the .NET job's store, or the
+    job would not save it, or []."""
     problems = []
-    for label, step in (("nix-eval", nix_restore), ("dotnet", dotnet_cache)):
+    for label, step in ((consumer, nix_restore), ("dotnet", dotnet_cache)):
         if with_value(step, "primary-key") != DOTNET_CACHE_KEY:
             problems.append(f"{label}: the primary key differs")
         if "        uses: nix-community/cache-nix-action@v7" not in step:
@@ -140,7 +142,7 @@ def cache_problems(nix_restore, dotnet_cache):
         if any(line.strip().startswith("restore:") for line in step):
             problems.append(f"{label}: the step sets restore")
     if with_value(nix_restore, "save") != "false":
-        problems.append("nix-eval saves")
+        problems.append(f"{consumer} saves")
     if with_value(dotnet_cache, "save") != "${{ github.event_name == 'push' }}":
         problems.append("the dotnet job does not save only on a push")
     return problems
@@ -176,6 +178,13 @@ class DotnetSolutionJobTest(unittest.TestCase):
         self.assertEqual([], cache_problems(nix_restore, dotnet_cache))
         nix_eval = job_blocks(WORKFLOW)["nix-eval"]
         self.assertLess(nix_eval.index(NIX_RESTORE), nix_eval.index(NIX_EVALUATE))
+
+    def test_conformance_restores_the_dotnet_jobs_store_cache(self):
+        restore = step_blocks("conformance", CONFORMANCE_WORKFLOW)["Restore the .NET job's Nix store"]
+        dotnet_cache = step_blocks(DOTNET_JOB, WORKFLOW)["Restore and save the Nix store"]
+        self.assertEqual([], cache_problems(restore, dotnet_cache, "conformance"))
+        renamed = [line.replace("nix-dotnet-", "nix-dotnet2-") for line in dotnet_cache]
+        self.assertTrue(cache_problems(restore, renamed, "conformance"))
 
     def test_a_nix_eval_restore_that_does_not_restore_is_a_problem(self):
         nix_restore = step_blocks("nix-eval", WORKFLOW)["Restore the .NET job's Nix store"]

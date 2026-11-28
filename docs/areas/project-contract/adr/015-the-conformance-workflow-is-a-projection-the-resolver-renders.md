@@ -1,7 +1,7 @@
 # ADR-project-contract-015 — The conformance workflow is a projection the resolver renders
 
 - **Status:** accepted
-- **Decided in:** #1452 (per #1413, #1417); amended by #2001 (D8)
+- **Decided in:** #1452 (per #1413, #1417)
 
 ## Context
 
@@ -23,15 +23,11 @@ A pull request to nix-config had no check that ran the conformance engine from t
 
 **D7. Map selection follows the skills.** The context-map check selects the map as `grill-with-docs` and `doc-grounded-questions` do: the authored `paths.context` entries whose basename is exactly `CONTEXT-MAP.md`. None means no lint, so an area `CONTEXT.md` listed beside the map is never linted as a map; several is a `failed` `context_map_ambiguous` finding; one is linted.
 
-**D8. The own-tree form restores the `.NET Solution` job's Nix store, read-only.** The workflow of the platform's own tree installs Nix with `nixbuild/nix-quick-install-action@v36`, which the cache action needs, and restores the store that the `.NET Solution` job saves on main, with `nix-community/cache-nix-action@v7`: the same primary key, the restore prefix `nix-dotnet-<runner os>-` and `save: false`, as Nix Eval does in `ci.yaml`. Without it every run builds `agent-platform` on a fresh runner, and a build that carries the .NET executable took 1,203 s against an 83 s median (#2001), which a pull request would pay on every change. The job never saves, so only a main run writes the cache and a pull request cannot poison it. The locked form (D3, ADR-project-contract-018) keeps its installer and restores nothing: the key names this repository's .NET inputs, which another project does not have. The renderer and this record change together; the stack-wide check is Foundation's (#1830).
-
 ## Consequences
 
 - An installed resolver older than this change refuses a contract that declares the kind until its host switches; that is why #1602 waits.
 - `doctor` on another project now also reports the two lints, and a project declaring `context-map-lint` sees a delegated warning, never a run of its command.
 - `Conformance` is a new status context but not yet a required one; making it required is #1457.
 - The standards lint's cited-id check reaches CI when #1442 lands inside `standards_lint.lint`.
-- A cache miss (no `.NET Solution` save yet, or inputs changed past the prefix match) leaves Conformance as slow as before, never wrong: the restore only seeds the store.
-- Rejected: saving from Conformance, because a pull request's save would compete with main's entry.
 - Rejected: declaring the entry in this change, because an installed older resolver would refuse the contract.
 - Rejected: running a repository-authored `context-map-lint` command from the engine, because a check run must not execute code the tree supplies.
