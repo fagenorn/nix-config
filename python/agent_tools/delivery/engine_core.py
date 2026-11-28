@@ -50,7 +50,7 @@ Visits
     `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step grades
     `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]`
     and follows the returned outcome; the transition carries the findings the grader's `drops` lists
-    (`Transition.dropped`); no event is involved.
+    (`Transition.dropped`) and its `names` lists (`Transition.named`); no event is involved.
 
 Groups
     Entering a group counts a visit of the group and of every member (each member visit number is
@@ -208,6 +208,7 @@ class Transition:
     target: str
     visit: int = field(default=0, compare=False)  # the step's visit number the transition left
     dropped: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader dropped
+    named: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader names
 
 
 @dataclass(frozen=True)
@@ -247,8 +248,6 @@ def _run_step(step: Mapping, visit: int, args: tuple[tuple[str, object], ...],
     if step["kind"] == "command":
         return RunCommand(step["id"], visit, step["command"], step.get("subcommand"), args, recheck)
     return StartSession(step["id"], visit, step["role"], step["prompt"], step["reply"], args)
-
-
 
 
 @dataclass(frozen=True)
@@ -315,22 +314,23 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             return None
         return value(path)
 
-    def follow(step: Mapping, outcome: str, visit: int, dropped: tuple[dict, ...] = ()) -> str:
+    def follow(step: Mapping, outcome: str, visit: int, dropped: tuple[dict, ...] = (),
+               named: tuple[dict, ...] = ()) -> str:
         target = step["on"].get(outcome) if isinstance(outcome, str) else None
         if target is None:
             raise CoreError(f"step {step['id']!r} does not map outcome {outcome!r}")
-        transitions.append(Transition(step["id"], outcome, target, visit, dropped))
+        transitions.append(Transition(step["id"], outcome, target, visit, dropped, named))
         return target
 
     def args_of(step: Mapping) -> tuple[tuple[str, object], ...]:
         return tuple((path, value(path)) for path in step.get("in", []))
 
-    def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...]]:
+    def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...], tuple[dict, ...]]:
         grader = engine_graders.GRADERS[step["grader"]]
         given = {path: absent_ok(path) for path in step.get("in", [])}
         outcome = grader.grade(given)
         results[step["id"]] = {"verdict": outcome}
-        return outcome, grader.drops(given)
+        return outcome, grader.drops(given), grader.names(given)
 
     def grade_group(pending: _Pending) -> str:
         step = pending.step
@@ -385,8 +385,8 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             snapshot = (dict(visits), dict(results), dict(produced), len(transitions))
             if step["kind"] == "decide":
                 arrivals.append(_Arrival(where, total[where], snapshot))
-                outcome, drops = grade_decide(step)
-                where = follow(step, outcome, total[where], drops)
+                outcome, drops, named = grade_decide(step)
+                where = follow(step, outcome, total[where], drops, named)
                 continue
             args = args_of(step)
             arrivals.append(_Arrival(where, total[where], snapshot, args))
