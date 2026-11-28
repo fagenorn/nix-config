@@ -648,6 +648,14 @@ DOTNET_GC_ROOTS = "\n".join([
     "nix build --out-link \"$RUNNER_TEMP/gcroots/tests-inputs\" "
     "'.#checks.x86_64-linux.agent-tools-dotnet-tests.inputDerivation'",
 ])
+DOTNET_EXECUTABLE_RUN = "\n".join([
+    'mkdir "$RUNNER_TEMP/dotnet-home"',
+    "exe=\"$(nix build --no-link --print-out-paths "
+    "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+    'HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
+    '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
+    'grep -qx commands "$RUNNER_TEMP/commands.txt"',
+])
 SETUP = ("not-lint", "runner setup")
 
 CI_STEP_CLASSES = {
@@ -665,6 +673,8 @@ CI_STEP_CLASSES = {
     ("ci.yaml", "dotnet-solution",
      "nix build --no-link --print-build-logs '.#checks.x86_64-linux.agent-tools-dotnet-tests'"):
         ("not-lint", "runs the .NET tests"),
+    ("ci.yaml", "dotnet-solution", DOTNET_EXECUTABLE_RUN):
+        ("not-lint", "runs the built .NET executable's commands verb"),
     ("ci.yaml", "dotnet-solution", DOTNET_GC_ROOTS):
         ("not-lint", "roots the .NET builds' outputs and inputs through the Nix store collection"),
     ("ci.yaml", "dotnet-solution", DOTNET_FORMAT_PROOF):
