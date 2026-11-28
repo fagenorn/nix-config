@@ -110,5 +110,21 @@ class MovedMainTest(Scenario):
         self.assertIn("required_status_checks.strict", waited["report"])
 
 
+    def test_the_run_report_names_the_forced_wait_and_the_merge_queue(self):
+        forced = self.stubbed(before_pull_request=True, advance_main=1, main_change=UNRELATED, rollups=[GREEN],
+                              replies={"implement": implementing("fixture/greet.py", GREET), "lock-sync": SYNCED})
+        free = self.moved(UNRELATED)
+
+        line = self.finish(forced, "done")
+        report = self.stored(self.child(forced, "land"), "waited")["report"]
+        plain = self.finish(free, "done")
+
+        self.assertIn(report, line["detail"])
+        for part in ("required_status_checks.strict", "minutes", "merge queue"):
+            self.assertIn(part, line["detail"])
+        self.assertNotIn("merge queue", plain["detail"])
+        self.assertEqual(plain["detail"], "The deliver procedure reached done after 1 step visit.")
+
+
 if __name__ == "__main__":
     unittest.main()

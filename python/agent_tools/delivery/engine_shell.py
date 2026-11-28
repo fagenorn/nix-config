@@ -119,6 +119,9 @@ step, its detail carrying the verdict and what the call printed on stdout and st
 Before every command it runs, keep-alive included, the shell has the lifecycle guard judge it, and a
 refusal is the outcome `refused` (issue 1515).
 
+The done line's `detail` ends with the `report` string of each stored result in the run and in the runs its `call`
+events name, in ledger order (any step may report; with none the detail is the plain sentence).
+
 An outcome the step's `on` does not map is a `Fault` (a fired bound is graded first). A run ends with `run_done` or `stop_reached`.
 
 Once the run exists and before its first step, `engine_housekeeping.housekeep` prunes the history and
@@ -771,6 +774,24 @@ def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Cal
     return code, line
 
 
+def _reports(run_dir: Path, seen: set[str] | None = None) -> list[str]:
+    """The `report` string of each stored result of the run and of the runs its `call` events name, in ledger order."""
+    seen = set() if seen is None else seen
+    seen.add(run_dir.name)
+    found: list[str] = []
+    for event in engine_ledger.replay(run_dir / "events.jsonl"):
+        if event["event"] == "call" and event["child"] not in seen:
+            found += _reports(engine_ledger.runs_root() / event["child"], seen)
+        elif event["event"] == "result_stored":
+            try:
+                report = _load(run_dir / event["result"]).get("report")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(report, str) and report.strip():
+                found.append(report.strip())
+    return found
+
+
 def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
           recheck: bool = False) -> tuple[int, dict]:
     run = engine_ledger.read_run(run_dir)
@@ -796,8 +817,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                     return _record_stop(run_dir, walk.transitions[-1].step, "", "", "", True)
                 engine_ledger.append_event(run_dir, {"event": "run_done", "at": _now()})
             return EXIT_DONE, {
-                "detail": f"The {name} procedure reached done after {ran} step "
-                          f"{'visit' if ran == 1 else 'visits'}.",
+                "detail": " ".join([f"The {name} procedure reached done after {ran} step "
+                                    f"{'visit' if ran == 1 else 'visits'}.", *_reports(run_dir)]),
                 "end": "done", "need": None, "run": run_dir.name}
         if isinstance(action, engine_core.Stop):
             step = walk.transitions[-1].step
