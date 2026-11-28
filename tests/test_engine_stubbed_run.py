@@ -809,7 +809,10 @@ class VerifyTest(Scenario):
                          [("lint", "pass"), ("test-touched", "pass")])
         self.assertEqual(checks["results"][1]["selection"],
                          {"base": "origin/main", "changed": ["fixture/greet.py"], "full": False,
-                          "full_because": [], "selected": ["checks/check_greet.py"]})
+                          "full_because": [], "selected": ["checks/check_greet.py"],
+                          "rules": {"build_when": [], "covers": {"fixture/greet.py": ["checks/check_greet.py"]},
+                                    "dotnet_tests": False, "pairs": {}, "source_roots": [],
+                                    "suite_file": "suite.just"}})
         for result in checks["results"]:
             for member in ("waited_seconds", "held_seconds"):
                 self.assertNotIsInstance(result[member], bool)

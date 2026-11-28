@@ -26,7 +26,7 @@ from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     SELECTION_ENV, build_trigger, default_capture, default_execute, main, parse_assignments,
-    select, selection)
+    compare, select, selection)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
@@ -251,7 +251,24 @@ class MainTest(unittest.TestCase):
             self.run_main("--base", "HEAD~1", "--source-root", "python")
         self.assertEqual(json.loads(out.read_text()),
                          {"base": "HEAD~1", "changed": ["hosts/m.nix", "python/pkg/alpha.py"],
-                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"]})
+                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
+                          "rules": {"build_when": [], "covers": {}, "dotnet_tests": False,
+                                    "pairs": {}, "source_roots": ["python"],
+                                    "suite_file": "justfile"}})
+
+    def test_the_selection_file_carries_the_rules_exactly_as_the_flags_gave_them(self):
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", "--source-root", "lib",
+                          "--pair", "a.py=tests/test_a.py", "--pair", "a.py=tests/test_b.py",
+                          "--cover", "src/*=tests/test_*.py", "--build-when", "*.nix",
+                          "--build-command", "just build", "--suite-file", "justfile",
+                          "--dotnet-tests")
+        self.assertEqual(json.loads(out.read_text())["rules"],
+                         {"build_when": ["*.nix"], "covers": {"src/*": ["tests/test_*.py"]},
+                          "dotnet_tests": True,
+                          "pairs": {"a.py": ["tests/test_a.py", "tests/test_b.py"]},
+                          "source_roots": ["python", "lib"], "suite_file": "justfile"})
 
     def test_the_suite_file_flag_reads_the_members_from_that_file(self):
         self.write("suite.just", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
@@ -645,9 +662,13 @@ class DotnetMainTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {SELECTION_ENV: str(target)}):
                 self.run_main(*flags)
             self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
-            documents.append(target.read_bytes())
+            documents.append(json.loads(target.read_text()))
+        self.assertEqual(documents[0]["rules"]["dotnet_tests"], False)
+        self.assertEqual(documents[1]["rules"]["dotnet_tests"], True)
+        for document in documents:
+            del document["rules"]
         self.assertEqual(documents[0], documents[1])
-        self.assertNotIn("dotnet", json.loads(documents[1]))
+        self.assertNotIn("dotnet", documents[1])
         self.assertEqual(self.tools_asked, [])
 
     def test_a_non_ascii_python_path_selects_what_the_base_selected(self):
@@ -731,6 +752,69 @@ class DotnetMainTest(unittest.TestCase):
         self.assertEqual(self.tools_asked, [])
         self.assertIn("test-touched: no suite member is touched by HEAD~1...HEAD", out)
         self.assertEqual(code, 0)
+
+
+class CompareTest(unittest.TestCase):
+    RULES = {"build_when": [], "covers": {}, "dotnet_tests": False, "pairs": {},
+             "source_roots": ["python"], "suite_file": "justfile"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        patcher = mock.patch.dict(os.environ, hermetic_env(os.environ), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.git("init", "-q", "-b", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_beta.py\n")
+        self.write("tests/test_alpha.py", "from pkg import alpha\n")
+        self.write("tests/test_beta.py", "import json\n")
+        self.write("python/pkg/alpha.py", "VALUE = 1\n")
+        self.write("notes.txt", "one\n")
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "branch")
+        self.write("python/pkg/alpha.py", "VALUE = 2\n")
+        self.commit("branch change")
+        self.git("checkout", "-q", "main")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                       capture_output=True, text=True)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+
+    def main_moves(self, name, text):
+        self.write(name, text)
+        self.commit(f"main moves {name}")
+        self.git("checkout", "-q", "branch")
+
+    def test_main_moving_only_an_unrelated_file_has_no_overlap_and_moving_a_selected_test_overlaps(self):
+        self.main_moves("notes.txt", "two\n")
+        unrelated = compare(self.root, "main", self.RULES)
+        self.assertEqual(unrelated["overlap"], [])
+        self.assertFalse(unrelated["full"])
+        self.assertEqual(unrelated["branch"]["selected"], ["tests/test_alpha.py"])
+        self.assertEqual(unrelated["moved"]["changed"], ["notes.txt"])
+        self.git("checkout", "-q", "main")
+        self.main_moves("tests/test_alpha.py", "from pkg import alpha\nimport json\n")
+        selected = compare(self.root, "main", self.RULES)
+        self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
+        self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
+
+    def test_a_full_side_counts_as_overlap(self):
+        self.main_moves("flake.nix", "{ }\n")
+        rules = {**self.RULES, "build_when": ["*.nix"]}
+        result = compare(self.root, "main", rules)
+        self.assertTrue(result["full"])
+        self.assertEqual(result["overlap"], ["tests/test_alpha.py", "flake.nix"])
 
 
 class RecipeTest(unittest.TestCase):

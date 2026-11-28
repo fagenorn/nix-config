@@ -54,8 +54,9 @@ the same MEMBER twice.
 
 Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECTION_ENV`)
 names a path, the selection is written there before anything runs, as one line of JSON with
-sorted keys: `base`, `changed`, `full`, `full_because` and `selected`, even when nothing is
-selected. A file that cannot be written prints `test-touched: cannot write the selection to
+sorted keys: `base`, `changed`, `full`, `full_because`, `rules` and `selected`, even when nothing
+is selected. `rules` is the flags as given: `build_when`, `covers` and `pairs` (each source to its
+list), `dotnet_tests`, `source_roots` and `suite_file`, so a later reading can select again. A file that cannot be written prints `test-touched: cannot write the selection to
 <path>: <error>` on stderr and changes no exit code. The build and the suite runner start
 without the variable.
 
@@ -83,6 +84,13 @@ in order through the tools directory, with exactly `child_env(tools)` and none o
 prints `test-touched: .NET tools unavailable (<reason>)` and counts as exit 2), and the result
 is the first non-zero of all runs. Nothing is "touched" only when no suite member and no
 target is selected.
+
+Comparison: `compare(root, base, rules)` selects `base...HEAD` (the branch) and `HEAD...base`
+(what `base` moved) with the same recorded `rules`, the members read from the root's suite file,
+and returns `branch`, `moved`, `overlap` and `full`. `overlap` lists the paths both sides changed,
+the members and .NET targets both select, the paths one side changed that the other selects, and
+the paths that made either side full; either side being full is an overlap, and an empty
+`overlap` means the two sides share nothing the rules see.
 
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
 <base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr,
@@ -174,19 +182,23 @@ class GitError(RuntimeError):
     pass
 
 
-def changed_paths(root: Path, base: str) -> list[str]:
+def _range(base: str, moved: bool) -> str:
+    return f"HEAD...{base}" if moved else f"{base}...HEAD"
+
+
+def changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", f"{base}...HEAD"],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", _range(base, moved)],
         capture_output=True, text=True)
     if result.returncode != 0:
         raise GitError(result.stderr.rstrip("\n"))
     return result.stdout.splitlines()
 
 
-def exact_changed_paths(root: Path, base: str) -> list[str]:
+def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
     """The changed paths, NUL-delimited, so a non-ASCII name arrives unquoted."""
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", _range(base, moved)],
         capture_output=True)
     if result.returncode != 0:
         raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
@@ -273,6 +285,66 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                           pairs=pairs, covers=covers)
     return {"changed": list(changed), "full": bool(full_because),
             "full_because": full_because, "selected": selected}
+
+
+def dotnet_target_list(root: Path, exact: Sequence[str]) -> list[str]:
+    """The .NET test targets the exact changed paths select; `OSError` or `Refusal` when they cannot be read."""
+    if not any(dotnet_relevant(p) for p in exact):
+        return []
+    projects = [p.relative_to(root).as_posix() for p in sources(root)
+                if p.name.endswith(".csproj")]
+    picked = dotnet_selection(exact, projects)
+    if picked.whole_because and projects:
+        whole = solution(root)
+        tests = sorted(p for p in projects if _project_stem(p).endswith(".Tests"))
+        listed = listed_projects(whole)
+        if all(Path(os.path.normpath(root / p)) in listed for p in tests):
+            return [whole.relative_to(root).as_posix()]
+        return tests
+    return list(picked.test_projects) if projects else []
+
+
+def compare(root: Path, base: str, rules: Mapping) -> dict:
+    """What the branch changed against what `base` moved, both selected with the same `rules`.
+
+    `rules` is the `rules` member of a selection document. The branch side is the selection of
+    `base...HEAD`, the moved side that of `HEAD...base`, each with its `dotnet` targets when the
+    rules ask for them, and the members are those of the root's suite file. `overlap` lists, in
+    this order and without duplicates, the paths both sides changed, the members and .NET
+    targets both select, the paths one side changed that the other selects, and the paths that
+    made either side full. `full` is true when either side is. Raises `GitError`, `OSError` or
+    `Refusal` when a side cannot be read."""
+
+    def read(path: str) -> str:
+        try:
+            return (root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    members = suite_members(read(rules["suite_file"]))
+    sides = {}
+    for name, moved in (("branch", False), ("moved", True)):
+        changed = changed_paths(root, base, moved=moved)
+        chosen = selection(changed, members, read, source_roots=rules["source_roots"],
+                           pairs=rules["pairs"], covers=rules["covers"],
+                           build_globs=rules["build_when"])
+        if rules["dotnet_tests"]:
+            targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved))
+            if targets:
+                chosen = {**chosen, "dotnet": targets}
+        sides[name] = chosen
+    branch, moved = sides["branch"], sides["moved"]
+    picked = {side: [*s["selected"], *s.get("dotnet", [])] for side, s in sides.items()}
+    overlap: list[str] = []
+    for path in (*(p for p in branch["changed"] if p in moved["changed"]),
+                 *(m for m in picked["branch"] if m in picked["moved"]),
+                 *(p for p in branch["changed"] if p in picked["moved"]),
+                 *(p for p in moved["changed"] if p in picked["branch"]),
+                 *branch["full_because"], *moved["full_because"]):
+        if path not in overlap:
+            overlap.append(path)
+    return {"branch": branch, "moved": moved, "overlap": overlap,
+            "full": bool(branch["full"] or moved["full"])}
 
 
 def _parse_mapping(parser: argparse.ArgumentParser, flag: str, shape: str,
@@ -391,33 +463,23 @@ def main(argv: Sequence[str] | None = None, *,
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, build_globs=args.build_when)
     dotnet_targets: list[str] = []
-    if args.dotnet_tests and any(dotnet_relevant(p) for p in exact):
+    if args.dotnet_tests:
         try:
-            projects = [p.relative_to(root).as_posix() for p in sources(root)
-                        if p.name.endswith(".csproj")]
+            dotnet_targets = dotnet_target_list(root, exact)
         except OSError as error:
             _say(sys.stderr, f"test-touched: cannot list the .NET projects: {error}")
             return 2
-        picked = dotnet_selection(exact, projects)
-        if picked.whole_because and projects:
-            try:
-                whole = solution(root)
-            except Refusal as refusal:
-                _say(sys.stderr, f"test-touched: {refusal.reason}")
-                return 1
-            tests = sorted(p for p in projects if _project_stem(p).endswith(".Tests"))
-            listed = listed_projects(whole)
-            if all(Path(os.path.normpath(root / p)) in listed for p in tests):
-                dotnet_targets = [whole.relative_to(root).as_posix()]
-            else:
-                dotnet_targets = tests
-        elif projects:
-            dotnet_targets = list(picked.test_projects)
+        except Refusal as refusal:
+            _say(sys.stderr, f"test-touched: {refusal.reason}")
+            return 1
         if dotnet_targets:
             chosen = {**chosen, "dotnet": dotnet_targets}
     target = os.environ.get(SELECTION_ENV)
     if target:
-        document = json.dumps({"base": args.base, **chosen}, sort_keys=True,
+        rules = {"build_when": args.build_when, "covers": covers,
+                 "dotnet_tests": args.dotnet_tests, "pairs": pairs,
+                 "source_roots": args.source_root, "suite_file": args.suite_file}
+        document = json.dumps({"base": args.base, **chosen, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"
         try:
             Path(target).write_text(document, encoding="utf-8")
