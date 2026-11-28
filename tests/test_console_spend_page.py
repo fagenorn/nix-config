@@ -91,7 +91,7 @@ for (const step of JSON.parse(process.argv[2])) {
     for (const fn of buttons[0].listeners.click || []) fn({});
   } else if (step.snapshot) {
     const out = {};
-    for (const id of ["spans", "note", "item", "summary", "trend", "breakdowns"]) {
+    for (const id of ["spans", "note", "item", "summary", "trend", "breakdowns", "top-who"]) {
       out[id] = tree(document.getElementById(id));
     }
     snapshots.push(out);
@@ -259,6 +259,14 @@ class SpendRenderTest(unittest.TestCase):
         self.assertEqual(
             [n["text"] for n in find(figures[1], "span", "approx")], ["approximate"])
         self.assertTrue(snap["note"]["text"].endswith("priced like its family."))
+
+    def test_the_top_bar_names_the_serving_host(self) -> None:
+        fx = spend_view_fixture()
+        named, bare = render_spend([
+            {"frame": {**fx, "host": "eleven-m5"}}, {"snapshot": True},
+            {"frame": fx}, {"snapshot": True}])["snapshots"]
+        self.assertEqual(named["top-who"]["text"], "eleven-m5")
+        self.assertEqual(bare["top-who"]["text"], "")
 
     def test_each_span_draws_one_trend_point_per_day(self) -> None:
         fx = spend_view_fixture()

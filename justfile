@@ -393,6 +393,7 @@ agent-workflow-tests *args:
     tests/test_console_prompt_card.py \
     tests/test_console_prompt_card_service.py \
     tests/test_console_view.py \
+    tests/test_console_host.py \
     tests/test_console_view_action.py \
     tests/test_console_view_lock_place.py \
     tests/test_console_work_sentence.py \
