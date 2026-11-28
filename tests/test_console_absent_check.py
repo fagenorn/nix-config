@@ -41,7 +41,7 @@ def fake_run(answers, seen):
 
 
 def run_check(gui, system, lsof, argv=None, in_use=False):
-    """Run `main` on the three readings and a bind that finds the port `in_use`; (exit code, printed JSON, argv read)."""
+    """Run `main` on three readings and a bind finding the port `in_use`: (exit code, JSON, argv read)."""
     seen: list = []
     answers = {"printgui": gui, "printsystem": system, "-nP": lsof}
     out = io.StringIO()

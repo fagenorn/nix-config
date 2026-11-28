@@ -49,7 +49,7 @@ import socket
 import subprocess
 import sys
 
-from . import service
+from agent_tools.console import service
 
 LABEL = "org.nixos.agent-console"
 NO_SERVICE_EXITS = (112, 113, 125)
