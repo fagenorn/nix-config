@@ -155,6 +155,15 @@ class OutlineRecordTest(unittest.TestCase):
             "## Owner questions\n- none\n")
         self.assertEqual(outline_record.render(7, outline), expected)
 
+    def test_render_omits_the_carries_line_of_a_slice_saved_before_the_member_existed(self):
+        legacy = {key: value for key, value in A["slices"][0].items() if key != "carries"}
+        outline = {**A, "slices": [legacy], "questions": [], "criteria": []}
+
+        text = outline_record.render(7, outline)
+
+        self.assertIn("### Slice 1: first\n- Files: a.py\n- Proving test: t1: a1\n\n## Acceptance criteria", text)
+        self.assertNotIn("Carries", text)
+
     def test_root_run_refuses_an_unknown_holder_or_issue(self):
         for holder, issue in (("h/nope", 7), ("nohost", 7), (f"h/{self.root.name}", 8)):
             with self.subTest(holder=holder, issue=issue):

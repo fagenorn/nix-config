@@ -155,8 +155,9 @@ def render(issue: int, outline: Mapping) -> str:
              "## Rejected alternative", outline["rejected"], "", "## Slices"]
     for item in outline["slices"]:
         lines += [f"### Slice {item['n']}: {item['change']}", f"- Files: {', '.join(item['files'])}",
-                  f"- Proving test: {item['test']}: {item['assertion']}",
-                  f"- Carries: {item['carries'] or '(empty)'}"]
+                  f"- Proving test: {item['test']}: {item['assertion']}"]
+        if "carries" in item:  # a slice saved before the member existed keeps its reviewed digest
+            lines.append(f"- Carries: {item['carries'] or '(empty)'}")
     lines += ["", "## Acceptance criteria"]
     lines += [f"- {c['id']} ({c['kind']}, slice {c['slice']}): {c['text']}" for c in outline["criteria"]]
     lines += ["", "## Risks"] + [f"- {risk}" for risk in outline["risks"] or ["none"]]

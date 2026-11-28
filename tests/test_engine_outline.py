@@ -434,9 +434,15 @@ class OutlineCarriesTest(OutlineScenario):
 
         self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
         self.assertIn("empty string when it carries nothing", outline)
-        self.assertIn("Judge only this rubric, and report a finding only for one of these five", review)
-        self.assertIn("a slice whose change persists state between runs or rounds but whose `carries` is empty, "
-                      "or whose `carries` names no invalidation", review)
+        rereview = " ".join((PROCEDURES / "design-rereview.md").read_text("utf-8").split())
+        rule = ("a slice whose change persists state between runs or rounds but whose `carries` is empty, "
+                "or whose `carries` names no invalidation")
+
+        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
+        self.assertIn("and how it is invalidated", outline)
+        self.assertIn("empty string when it carries nothing", outline)
+        self.assertIn(rule, review)
+        self.assertIn(rule, rereview)
 
     def test_a_design_review_flagging_a_slice_that_persists_state_with_empty_carries_sends_the_outline_to_its_revise(self):
         run = self.outlined({"outline": UNSTATED, "design-review": CARRIES_FINDINGS, "outline-revise": STATED,
