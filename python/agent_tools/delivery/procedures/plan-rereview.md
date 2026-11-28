@@ -8,3 +8,5 @@ The issue, with its comments:
 
 The plan:
 {{plan-reread.text}}
+
+Read the diff, the named tests and the evidence the implementer gave; do not run test suites or the project's checks, which verify runs; run one named test only when a finding depends on it.

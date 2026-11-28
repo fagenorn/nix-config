@@ -14,3 +14,5 @@ Judge only this rubric, and report a finding only for one of these four:
 - scope beyond the issue.
 Anything about how the code will look is not a finding: no style notes, naming, structure or implementation advice. Read the code only to check a claim a finding relies on. Do not edit anything.
 Return verdict pass when you have none of the four, else verdict findings with each defect as a finding naming the slice or criterion it concerns. Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
+
+Read the diff, the named tests and the evidence the implementer gave; do not run test suites or the project's checks, which verify runs; run one named test only when a finding depends on it.

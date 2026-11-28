@@ -5,3 +5,5 @@ Report a test or check the fix weakened, skipped or deleted to make a check pass
 Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
 
 A reply with a finding that names neither a file nor a failing input is discarded and this step runs once more.
+
+Read the diff, the named tests and the evidence the implementer gave; do not run test suites or the project's checks, which verify runs; run one named test only when a finding depends on it.

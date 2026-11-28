@@ -304,5 +304,33 @@ class VerifyProcedureTest(unittest.TestCase):
                          (engine_core.RunCommand, "checks", "verified-tree"))
 
 
+REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the implementer gave; do not run test "
+                           "suites or the project's checks, which verify runs; run one named test only when a "
+                           "finding depends on it.")
+REVIEW_PROMPTS = ("plan-review", "plan-rereview", "design-review", "design-rereview", "direct-review-lite",
+                  "direct-review", "direct-rereview-lite", "direct-rereview-escalated", "direct-rereview-full",
+                  "land-sync-review", "land-sync-rereview", "land-ci-review", "verify-fix-review")
+
+
+class ReviewPromptTest(unittest.TestCase):
+    def test_every_review_prompt_is_one_a_reviewer_step_runs(self):
+        used = {s["prompt"] for path in PROCEDURES.glob("*.json") for s in json.loads(path.read_text("utf-8")).get("steps", [])
+                if s.get("kind") == "agent" and str(s.get("role", "")).startswith("reviewer")}
+        self.assertLessEqual({f"{name}.md" for name in REVIEW_PROMPTS}, used)
+
+    def test_every_review_prompt_leaves_the_suites_to_verify(self):
+        for name in REVIEW_PROMPTS:
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / f"{name}.md").read_text(encoding="utf-8").split())
+                self.assertIn(REVIEWERS_RUN_NO_SUITES, text)
+
+    def test_the_sentence_names_the_one_test_exception(self):
+        self.assertIn("run one named test only when a finding depends on it", REVIEWERS_RUN_NO_SUITES)
+        for name in REVIEW_PROMPTS:
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / f"{name}.md").read_text(encoding="utf-8").split())
+                self.assertIn("run one named test only when a finding depends on it", text)
+
+
 if __name__ == "__main__":
     unittest.main()
