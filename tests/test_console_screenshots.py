@@ -1629,7 +1629,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                                       ("Ask for changes", shots.LOOK_WORDS, True, "Say what to change."),
                                       (None, None, None, None)),
                  "look-words-refused": ((shots.LOOK_APPROVE, shots.LOOK_WORDS, True, None), (None, None, None, None),
-                                        (shots.LOOK_APPROVE, "", True, answer.LOOK_WORDS_REFUSED))}
+                                        (shots.LOOK_APPROVE, "", True, answer.LOOK_WORDS_REFUSED), None)}
         right = {"question-words": ("Ask for changes", shots.LOOK_WORDS, True, None),
                  "question-refused": ("Ask for changes", "", True, "Say what to change."),
                  "look-words-refused": (shots.LOOK_APPROVE, shots.LOOK_WORDS, True, answer.LOOK_WORDS_REFUSED)}
@@ -1639,9 +1639,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
                     self.assertEqual(code, 1)
                     self.assertIn(phrase, text)
-            for card in (right[state], None):
+            for card in ((right[state],) if state == "look-words-refused" else (right[state], None)):
                 with self.subTest(state=state, card=card):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
+                    self.assertEqual(code, 0)
+                    self.assertNotIn(phrase, text)
+        base = (*shots.LOOK_REFUSED_CARD[:3], None)
+        with mock.patch.object(shots, "LOOK_REFUSED_CARD", base):
+            for card in (None, base):
+                with self.subTest(base=True, card=card):
+                    code, text = run(lambda path: shots.Shot("look-words-refused", 480, path, 480, card=card))
                     self.assertEqual(code, 0)
                     self.assertNotIn(phrase, text)
         self.assertEqual((shots.WORDS_CARD, shots.REFUSED_CARD, shots.LOOK_REFUSED_CARD), tuple(right.values()))
@@ -1661,7 +1668,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                  ("inbox-card", {shots.WORDS_BOX}, [], [], None),
                  ("look-words-refused", {shots.WORDS_BOX}, [first, send], typed, shots.LOOK_REFUSED_CARD),
                  ("look-words-refused", {shots.WORDS_BOX}, [first, send], typed, None, True),
-                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], None),
+                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], None, True),
+                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], empty),
                  ("look-words-refused", set(), [], [], empty))
         for state, present, clicks, fills, card, *base in cases:
             refusal = (*shots.LOOK_REFUSED_CARD[:3], None) if base else shots.LOOK_REFUSED_CARD

@@ -4710,7 +4710,8 @@ function statusLine(act, state, item) {
       const look = lookOf(item);
       if (look === null || look.state !== "moved" || look.line !== state.reason) act.appendChild(el("span", "fail", "Could not send: " + state.reason));
       if (state.again === true && trackerAnswer(state)) {
-        act.appendChild(actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
+        state.againButton = actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); });
+        act.appendChild(state.againButton);
       }
     }
     if (state.notice) act.appendChild(el("span", "", state.notice));
@@ -4802,6 +4803,11 @@ function noteBox(item, state, box) {
 function wordsBox(item, state, box, card) {
   const area = typedArea("words-text field-area", "Answer in your own words", "Answer in your own words");
   box.appendChild(draftField(area, wordsKey(item), () => {
+    // A retry resends the words the failed answer carried, so a changed draft withdraws it: the owner sends the new words with Send.
+    if (state.phase === "failed" && state.again === true) {
+      state.again = false;
+      if (state.againButton) state.againButton.remove();
+    }
     if (card.send !== null) card.send.disabled = questionSendOff(item, state);
   }));
   area.disabled = !choosable(state);

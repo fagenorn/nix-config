@@ -3423,7 +3423,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                 if state != "question-words":
                     page.click(CARD_SEND)
                 card = tuple(page.evaluate(CARD_READING)) if state != "look-words-refused" or LOOK_REFUSED_CARD[3] else None
-            elif not page.query_selector(LOOK_OPTION):
+            elif state == "look-words-refused" and LOOK_REFUSED_CARD[3] or not page.query_selector(LOOK_OPTION):
                 card = (None, None, None, None)
         reading = None
         if state == "question-read":
@@ -3648,8 +3648,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"console-screenshots: {shot.path.name} does not show the proposed commit "
               "environment on the Apply card or as a changeable draft line")
     expected = {"question-words": WORDS_CARD, "question-refused": REFUSED_CARD, "look-words-refused": LOOK_REFUSED_CARD}
-    uncarded = [shot for shot in taken
-                if shot.state in expected and shot.card not in (None, expected[shot.state])]
+    # A head capture always reads its card; only the base capture (no refusal to read) or a words-box-less question page shows none.
+    uncarded = [shot for shot in taken if shot.state in expected and shot.card not in (
+        (expected[shot.state],) if shot.state == "look-words-refused" and LOOK_REFUSED_CARD[3] else (None, expected[shot.state]))]
     for shot in uncarded:
         print(f"console-screenshots: {shot.path.name} does not show the question card "
               f"{'with its words typed' if shot.state == 'question-words' else 'refused without words' if shot.state == 'question-refused' else 'refusing words beside its approve option'}")

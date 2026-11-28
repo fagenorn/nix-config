@@ -323,7 +323,7 @@ exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry 
 
 Approving a look card (#1260, ADR-console-074). An answer that chooses the `look.approve` option of a question
 that carries a `look` and no `text` is recorded by the console on the issue itself, in this order (with `text` it is
-`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended, #2016). The project's repository
+`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). The project's repository
 is `slug_of(root)`; none is `sprints.Refused(LOOK_NO_REPOSITORY)` with nothing read or appended. The slot
 `(sprint, round, index)` is reserved (a second approval or retry meanwhile is `LOOK_SENDING`), and the pull
 request is read through `look_reader` with `answer.with_retries`, outside the ingest lock and before anything
