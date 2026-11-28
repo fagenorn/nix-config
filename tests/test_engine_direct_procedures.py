@@ -304,5 +304,57 @@ class VerifyProcedureTest(unittest.TestCase):
                          (engine_core.RunCommand, "checks", "verified-tree"))
 
 
+REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the implementer gave; do not run test "
+                           "suites or the project's checks, which verify runs; run one named test only when a "
+                           "finding depends on it.")
+# Reviewer steps that grade a hold, a regrade, a setup check or a toy fixture, not a change: out of this rule's scope.
+OTHER_REVIEWS = ("hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
+
+
+def review_prompts() -> list[str]:
+    used = {s["prompt"] for path in PROCEDURES.glob("*.json") for s in json.loads(path.read_text("utf-8")).get("steps", [])
+            if s.get("kind") == "agent" and str(s.get("role", "")).startswith("reviewer")}
+    return sorted(used - set(OTHER_REVIEWS))
+
+
+class ReviewPromptTest(unittest.TestCase):
+    def test_the_review_prompts_are_the_ones_the_engine_review_steps_run(self):
+        self.assertEqual(len(review_prompts()), 13)
+        self.assertIn("design-review.md", review_prompts())
+
+    def test_every_review_prompt_leaves_the_suites_to_verify(self):
+        for name in review_prompts():
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / name).read_text(encoding="utf-8").split())
+                self.assertIn(REVIEWERS_RUN_NO_SUITES, text)
+
+    def test_the_sentence_names_the_one_test_exception(self):
+        self.assertIn("run one named test only when a finding depends on it", REVIEWERS_RUN_NO_SUITES)
+
+    def test_a_review_before_the_build_reads_proposed_tests_as_proposals(self):
+        for name in ("plan-review", "plan-rereview", "design-review", "design-rereview"):
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / f"{name}.md").read_text(encoding="utf-8").split())
+                self.assertIn("Before the build there is no diff, no implementer evidence and no test run: "
+                              "read a test the plan or outline proposes as a proposal", text)
+                self.assertLess(text.index("Before the build"), text.index(REVIEWERS_RUN_NO_SUITES))
+
+    def test_the_ci_fix_reviewer_may_run_its_one_named_test_in_the_worktree(self):
+        text = " ".join((PROCEDURES / "land-ci-review.md").read_text(encoding="utf-8").split())
+        self.assertIn("the one named test the last paragraph allows runs in that worktree", text)
+
+    def test_a_change_reviewer_is_given_the_tests_the_implementer_named(self):
+        for path in ("direct.json", "outline-build.json"):
+            steps = {s["id"]: s for s in load(PROCEDURES, path[:-5])["steps"]}
+            for name in ("lite-review", "full-review", "escalated"):
+                with self.subTest(f"{path} {name}"):
+                    step = steps[name]
+                    self.assertIn("implement.tests", step["in"])
+                    text = engine_session.render_prompt(
+                        (PROCEDURES / step["prompt"]).read_text(encoding="utf-8"),
+                        tuple((p, "NAMED-TESTS" if p == "implement.tests" else f"<{p}>") for p in step["in"]))
+                    self.assertIn("NAMED-TESTS", text)
+
+
 if __name__ == "__main__":
     unittest.main()

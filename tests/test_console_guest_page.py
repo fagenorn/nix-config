@@ -472,6 +472,19 @@ class GuestPageTest(unittest.TestCase):
         self.assertTrue(owner_snap["top_who"]["hidden"])
         self.assertEqual(owner_snap["top_who"]["text"], "")
 
+    def test_the_owner_top_bar_names_the_serving_host(self) -> None:
+        named = {**OWNER_FRAME, "host": "eleven-m5"}
+        unnamed = {**OWNER_FRAME, "host": None}
+        guest_named = {**SCOPED, "host": "eleven-m5"}
+        owner = page_of(PAGE.read_bytes(), [START, {"frame": named}])["top_who"]
+        bare = page_of(PAGE.read_bytes(), [START, {"frame": unnamed}])["top_who"]
+        guest_top = page_of(GUEST, [START, {"frame": guest_named}])["top_who"]
+        self.assertFalse(owner["hidden"])
+        self.assertEqual(owner["text"], "eleven-m5")
+        self.assertTrue(bare["hidden"])
+        self.assertEqual(bare["text"], "")
+        self.assertEqual(guest_top["text"], "The owner's console, shared with you")
+
     def test_any_door_but_the_owner_s_is_read_only(self) -> None:
         elsewhere = PAGE.read_bytes().replace(
             b'id="console-door" content="owner"', b'id="console-door" content="elsewhere"')

@@ -394,6 +394,7 @@ agent-workflow-tests *args:
     tests/test_console_prompt_card.py \
     tests/test_console_prompt_card_service.py \
     tests/test_console_view.py \
+    tests/test_console_host.py \
     tests/test_console_view_action.py \
     tests/test_console_view_lock_place.py \
     tests/test_console_work_sentence.py \
@@ -455,6 +456,7 @@ agent-workflow-tests *args:
     tests/test_console_lock_bump_service.py \
     tests/test_console_lock_bump_observed.py \
     tests/test_console_serve_probe_check.py \
+    tests/test_console_absent_check.py \
     tests/test_console_run_line_check.py \
     tests/test_verify_engine_past_implement.py \
     tests/test_verify_engine_past_setup.py \

@@ -83,11 +83,10 @@ class ReloadStep(unittest.TestCase):
             with self.subTest(host=host):
                 yield self.got[host], self.agents[host]
 
-    def test_a_login_host_installs_the_console_and_verify_pending_agents(self):
+    def test_a_login_host_installs_only_the_verify_pending_agent(self):
         for host in units.DarwinHosts.LOGIN_HOSTS:
             with self.subTest(host=host):
-                self.assertEqual(self.agents[host],
-                                 ["org.nixos.agent-console.plist", "org.nixos.verify-pending.plist"])
+                self.assertEqual(self.agents[host], ["org.nixos.verify-pending.plist"])
 
     def test_a_boot_host_installs_no_user_agent(self):
         for host in units.DarwinHosts.BOOT_HOSTS:
