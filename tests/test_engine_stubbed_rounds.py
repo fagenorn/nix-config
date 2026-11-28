@@ -13,11 +13,15 @@ import unittest
 from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
+from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
+from tests.engine_stubbed_world import (APPLIES, DEFAULT_BODY, EVIDENCE_CHECK, IMPLEMENTED, StubbedRun,
+                                        drafted)
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import CLEAN_REREVIEW, FINDING, Scenario, committing, lite_findings
+from tests.test_engine_stubbed_run import (CLEAN_REREVIEW, FINDING, HUMAN_CHECK, SPLIT_BODY, Scenario, committing,
+                                           lite_findings)
+from tests import test_engine_stubbed_run as lane_cases
 
 TIER = "integration"  # every case builds a repository and runs the engine and the fake forge as child processes
 
@@ -140,6 +144,94 @@ class AnswerRouteTest(Scenario):
         fix = next(launch for launch in run.launches()[before:] if launch["key"] == "lite-fix")
         for word in (text, "round-1:1", NEW["summary"]):
             self.assertIn(word, fix["prompt"])
+
+
+GONE = {"verdict": "no-longer-applies", "details": "d", "evidence": "greet() already returns the greeting."}
+OVER_THE_RULE = lane_cases.LaneTest.OVER_THE_RULE
+
+
+class IssueMovedTest(Scenario):
+    def stopped_at_setup(self) -> StubbedRun:
+        """A run of the direct-lane body that setup stopped before any claim, its issue then answering `APPLIES`."""
+        run = self.stubbed(replies={**REFUSED_REPLIES, "applies": GONE})
+        self.stopped(run, run.deliver(), "setup", "owner-decision")
+        run.answer("applies", APPLIES)
+        return run
+
+    def superseded_once(self, run: StubbedRun) -> None:
+        old = run.events(run.runs()[0])
+        self.assertEqual([e for e in old if e["event"] == "stop_reached"][-1]["stop"], "superseded")
+        self.assertEqual([e for e in old if e["event"] == "stop_reached"][-1]["need"], "nothing")
+
+    def test_an_edited_issue_body_supersedes_the_open_run_and_the_new_run_reads_the_lane_again(self):
+        run = self.stopped_at_setup()
+        run.edit_issue(body=OVER_THE_RULE)
+
+        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
+
+        self.assertEqual(len(run.runs()), 2)
+        self.superseded_once(run)
+        self.assertIn(("lane", "standard"), run.transitions(run.runs()[1]))
+        first, second = (run.events(path)[0] for path in run.runs())
+        self.assertEqual([(e["event"], e["state"]) for e in (first, second)], [("issue_read", "open")] * 2)
+        self.assertNotEqual(first["digest"], second["digest"])
+
+    def test_a_closed_issue_supersedes_the_open_run(self):
+        run = self.stopped_at_setup()
+        run.edit_issue(state="closed")
+
+        self.stopped(run, run.deliver(), "setup", "owner-decision")
+
+        self.assertEqual(len(run.runs()), 2)
+        self.superseded_once(run)
+        self.assertEqual(run.events(run.runs()[1])[0]["state"], "closed")
+
+    def test_an_issue_edited_after_its_claim_hands_the_claim_to_the_new_run(self):
+        run = self.stubbed(body=OVER_THE_RULE, replies=REFUSED_REPLIES)
+        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
+        self.assertEqual(len(run.claims()), 1)
+        run.edit_issue(body=DEFAULT_BODY)
+
+        run.deliver()
+
+        old, new = run.runs()
+        self.assertEqual(len(run.runs()), 2)
+        holders = [json.loads((path / "run.json").read_text("utf-8"))["inputs"]["holder"] for path in (old, new)]
+        self.assertEqual(holders[0], holders[1])
+        children = [c for c in run.children(new) if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "setup"]
+        self.assertIn(("acquire", "already_held"), run.transitions(children[0]))
+        self.assertIn(("lane", "direct"), run.transitions(new))
+        self.assertEqual(len(run.claims()), 1)
+
+    def test_a_held_run_of_a_closed_issue_continues_its_closing(self):
+        run = self.stubbed(body=SPLIT_BODY, blocks=(50,), fail_once=("add_label:needs-verification",),
+                           replies={"hold-draft": drafted(EVIDENCE_CHECK, HUMAN_CHECK)})
+        self.finish(run, "hold", "owner-decision")
+        run.edit_issue(state="closed", body=SPLIT_BODY.replace("- [ ]", "- [x]", 1))
+
+        self.finish(run, "done")
+
+        (root,) = run.runs()
+        events = run.events(root)
+        self.assertEqual([e["step"] for e in events if e["event"] == "run_continued"], ["closing"])
+        self.assertEqual([e for e in events if e["event"] == "stop_reached" and e["stop"] == "superseded"], [])
+
+    def test_an_answer_is_refused_for_a_run_its_issue_moved_from(self):
+        run = self.stubbed(replies={
+            "lite-review": lite_findings(),
+            "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
+            "lite-rereview": {"verdict": "findings", "findings": [dict(FINDING, restates="lite-review:1")]}})
+        self.finish(run, "direct-review", "owner-decision")
+        before = run.events(run.runs()[0])
+        run.edit_issue(body=DEFAULT_BODY + "\nA later note.\n")
+        answer = run.tmp / "answer.txt"
+        answer.write_text("Decline lite-review:1.", encoding="utf-8")
+
+        done = run.deliver(answer=answer)
+
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(run.events(run.runs()[0]), before)
+        self.assertEqual(len(run.runs()), 1)
 
 
 if __name__ == "__main__":

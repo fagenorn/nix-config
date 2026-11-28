@@ -3,16 +3,20 @@
 `Refused` is the shell's refusal (it re-exports it). `load` is the strict JSON object loader for every file the engine reads back (a duplicate key or a
 non-finite literal is refused, as is a document that is not an object). `open_runs` keeps the runs
 that are neither done nor superseded, and `unreadable_format` tells whether a run's procedure copy is
-in a format the engine does not read. This module does not import the shell.
+in a format the engine does not read. `moved` tells whether a run's issue has been closed or edited since the
+run read it (`landed` and `replacement_holder` are its parts): the run's first event is the `issue_read` its
+creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
+of its own copy re-enters is never moved. This module does not import the shell.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import engine_ledger, procedure_terms
+from agent_tools.delivery import engine_housekeeping, engine_ledger, procedure_terms
 
 
 class Refused(Exception):
@@ -48,3 +52,62 @@ def unreadable_format(run_dir: Path) -> bool:
     except (ValueError, OSError, KeyError, engine_ledger.LedgerError):
         return False
     return not procedure_terms.readable_format(document.get("format"))
+
+
+def landed(run_dir: Path) -> bool:
+    """Whether the run has entered a step that a `pinned` stop of its own procedure copy re-enters, which is
+    its landing or its closing; a copy or ledger that cannot be read counts as landed."""
+    try:
+        name = engine_ledger.read_run(run_dir)["procedure"]
+        stops = load(run_dir / "procedure" / f"{name}.json").get("stops", {})
+        pinned = {stop["reenter"] for stop in stops.values() if stop.get("pinned")}
+        ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    except (ValueError, OSError, KeyError, AttributeError, engine_ledger.LedgerError):
+        return True
+    return any(e["event"] == "step_entered" and e["step"] in pinned for e in ledger)
+
+
+def moved(run_dir: Path, reading: engine_housekeeping.IssueReading | None) -> bool:
+    """Whether the run's issue has been closed or edited since the run read it: `reading` is the issue now,
+    the run's first event is the `issue_read` it recorded, and the two differ. A run that has entered its
+    landing is never moved (its own merge closes the issue and its close step closes it), and a run
+    with no such event, or an issue that could not be read, is not moved."""
+    if reading is None:
+        return False
+    try:
+        ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    except (OSError, engine_ledger.LedgerError):
+        return False
+    if not ledger or ledger[0]["event"] != "issue_read" or landed(run_dir):
+        return False
+    return (reading.state, reading.digest) != (ledger[0]["state"], ledger[0]["digest"])
+
+
+def read_issue(make: Callable[[], Callable[[int], engine_housekeeping.IssueReading]],
+               issue: int) -> engine_housekeeping.IssueReading | None:
+    """The issue as `make()`'s reader reads it, `None` when the reader cannot be made or the read fails."""
+    try:
+        return make()(issue)
+    except (engine_housekeeping.TrackerError, engine_housekeeping.IssueUnreadable, OSError, KeyError):
+        return None
+
+
+def replacement(open_runs: list[Path], reading: engine_housekeeping.IssueReading | None) -> tuple[Path | None, bool]:
+    """The open run a call replaces, with whether its issue moved: the run when its copy is in a format the
+    engine does not read or when `moved`, else `None`."""
+    if not open_runs:
+        return None, False
+    gone = moved(open_runs[0], reading)
+    return (open_runs[0] if gone or unreadable_format(open_runs[0]) else None), gone
+
+
+def replacement_holder(replaced: Path, moved: bool) -> str | None:
+    """The holder of the run that a moved issue replaces, which the new run takes over so that the claim the
+    replaced run took is its own; `None` for any other replacement, which gets a holder of its own."""
+    if not moved:
+        return None
+    try:
+        holder = engine_ledger.read_run(replaced)["inputs"].get("holder")
+    except (OSError, KeyError, AttributeError, engine_ledger.LedgerError):
+        return None
+    return holder if isinstance(holder, str) and holder else None

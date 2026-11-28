@@ -44,11 +44,12 @@ EVENT_MEMBERS = {
     "keep_alive_ran": ("step", "visit", "attempt", "verdict"),
     "run_continued": (),
     "review_round": ("stop", "findings"),
+    "issue_read": ("state", "digest"),
     "run_done": (),
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "stop_reached": ("named",),
-                  "run_continued": ("step", "visit")}
+                  "run_continued": ("step", "visit", "answer")}
 
 
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
@@ -117,7 +118,8 @@ MEMBER_CHECKS = {
     "need": lambda v: v in NEEDS, "wait": lambda v: v in WAITS, "result": _name,
     "dropped": lambda v: isinstance(v, list) and bool(v) and all(_is_dropped(one) for one in v),
     "named": lambda v: isinstance(v, list) and bool(v) and all(_is_named(one) for one in v),
-    "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v)}
+    "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
+    "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 
 def _strict(text: str) -> object:

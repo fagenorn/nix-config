@@ -13,11 +13,16 @@ import subprocess
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_ledger, engine_rounds
-from tests.test_engine_deliver import EngineProject, run_continued
+from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_rounds, engine_runs, engine_shell
+from agent_tools.system import forge_api
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_deliver import EngineProject, run_continued, step
 
 TIER = "integration"  # every case runs `engine deliver` against the stand-in command
+
+setUpModule = install_platform_manifest_in_environ
 
 F1 = {"severity": "major", "summary": "the first gap"}
 F2 = {"severity": "major", "summary": "the second gap"}
@@ -337,6 +342,101 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.fix_answers(project),
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+
+TRACKER = {"number": 101, "repository_url": "https://api.github.com/repos/example/engine", "state": "open",
+           "title": "t", "body": None}
+ZEROS = "0" * 16
+
+
+class IssueReaderTest(unittest.TestCase):
+    def read(self, payload: object) -> engine_housekeeping.IssueReading:
+        with mock.patch("agent_tools.system.forge_api.api_get", return_value=payload):
+            return engine_housekeeping.forge_issue_reader("example/engine")(101)
+
+    def test_the_reader_answers_the_state_and_the_digest_of_the_title_and_body(self):
+        digest = engine_housekeeping.issue_digest
+        self.assertEqual(self.read(TRACKER), engine_housekeeping.IssueReading("open", digest("t", None)))
+        self.assertEqual(self.read({**TRACKER, "state": "closed", "body": "b"}),
+                         engine_housekeeping.IssueReading("closed", digest("t", "b")))
+        self.assertEqual(digest("t", None), digest("t", ""))
+        self.assertNotEqual(digest("t", "a"), digest("t", "b"))
+        self.assertRegex(digest("t", "a"), r"^[0-9a-f]{16}$")
+
+    def test_the_reader_makes_the_trackers_identity_checks_and_reads_only_open_or_closed(self):
+        unreadable = {"another repository": {**TRACKER, "repository_url": ".../repos/other/repo"},
+                      "another number": {**TRACKER, "number": 102}, "a pull request": {**TRACKER, "pull_request": {}},
+                      "a weird state": {**TRACKER, "state": "weird"}, "no title": {**TRACKER, "title": None},
+                      "a list body": {**TRACKER, "body": []}, "no payload": None}
+        for name, payload in unreadable.items():
+            with self.subTest(name), self.assertRaises(engine_housekeeping.IssueUnreadable):
+                self.read(payload)
+        with mock.patch("agent_tools.system.forge_api.api_get", side_effect=forge_api.ForgeError("gh_failed", "x")), \
+                self.assertRaises(engine_housekeeping.TrackerError):
+            engine_housekeeping.forge_issue_reader("example/engine")(101)
+        with self.assertRaises(engine_housekeeping.TrackerError):
+            engine_housekeeping.default_issue_reader({"kind": "gitlab", "repo_slug": "example/engine"})(101)
+
+
+class MovedRuleTest(unittest.TestCase):
+    def deliver(self, project: EngineProject, procedures: Path, reading: engine_housekeeping.IssueReading | None):
+        with project.inside():
+            return engine_shell.deliver(1512, procedures, reader=lambda number: reading, tracker=lambda number: None)
+
+    def test_the_issue_reading_is_written_before_the_run_is_published(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-json", "done")])
+        reading = engine_housekeeping.IssueReading("open", ZEROS)
+
+        with mock.patch.object(engine_ledger, "append_event", wraps=engine_ledger.append_event) as appended:
+            code, _ = self.deliver(project, procedures, reading)
+
+        self.assertEqual(code, 0)
+        staged, event = appended.call_args_list[0].args[:2]
+        self.assertTrue(Path(staged).name.startswith(".") and Path(staged).name.endswith(".tmp"), staged)
+        self.assertEqual((event["event"], event["state"], event["digest"]), ("issue_read", "open", ZEROS))
+        (run,) = project.runs()
+        self.assertEqual(project.events(run)[0]["event"], "issue_read")
+        self.assertEqual(project.events(run)[0]["digest"], ZEROS)
+
+    def test_a_failed_issue_reading_append_publishes_no_run(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-json", "done")])
+
+        with mock.patch.object(engine_ledger, "append_event", side_effect=OSError("disk")), \
+                self.assertRaises(engine_shell.Refused):
+            self.deliver(project, procedures, engine_housekeeping.IssueReading("open", ZEROS))
+
+        self.assertEqual(project.runs(), [])
+
+    def test_a_run_that_entered_a_pinned_stops_step_is_never_moved(self):
+        now = engine_housekeeping.IssueReading("closed", "1" * 16)
+        stops = {"stuck": {"need": "owner-decision", "reenter": "early"},
+                 "held": {"need": "owner-decision", "reenter": "late", "pinned": True}}
+        cases = {"early": ("standin-says-failed", True), "late": ("count-a", False)}
+        for name, (command, expected) in cases.items():
+            with self.subTest(name):
+                project = EngineProject(self)
+                procedures = project.procedures([
+                    step("early", command, "late", failed="stuck"),
+                    step("late", "standin-says-failed", "done", failed="held")], stops=stops)
+
+                code, _ = self.deliver(project, procedures, engine_housekeeping.IssueReading("open", ZEROS))
+
+                self.assertEqual(code, 3)
+                (run,) = project.runs()
+                self.assertEqual(engine_runs.landed(run), not expected)
+                self.assertEqual(engine_runs.moved(run, now), expected)
+                self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("open", ZEROS)))
+                self.assertFalse(engine_runs.moved(run, None))
+
+    def test_a_run_with_no_issue_reading_is_never_moved(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-says-failed", "done")])
+        self.deliver(project, procedures, None)
+        (run,) = project.runs()
+        self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("closed", "1" * 16)))
+        self.assertIsNone(engine_runs.replacement_holder(run, False))
 
 
 if __name__ == "__main__":

@@ -173,7 +173,9 @@ one `stop_reached` named `superseded` (need `nothing`) at its last entered step 
 none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the
 line printed is the new run's. A superseded run is never open, so it is never continued. A copy that differs
 only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does not parse as a JSON
-object is refused as before, with nothing written.
+object is refused as before, with nothing written. The issue is read once per call, before the creation lock
+(a failed read is no reading), and a new root run's first event is the `issue_read` of it, written to its staged
+directory. An open run whose issue `engine_runs.moved` is superseded the same way, unless it entered its landing.
 
 A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder
 (`pid` and `started`). While a step's process runs (a command, an agent session or the keep-alive),
@@ -477,7 +479,7 @@ def _running(runs: list[Path], issue: int) -> tuple[int, dict] | None:
 
 
 def _supersede(run_dir: Path, clock: Callable[[], datetime]) -> None:
-    """End a run whose copy is unreadable: one stop at its last entered step, one history line."""
+    """End a run whose copy is unreadable or whose issue moved: one stop at its last entered step, one history line."""
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     step = next((e["step"] for e in reversed(ledger) if e["event"] == "step_entered"), ENTRY)
     with engine_stop.publication(run_dir):
@@ -488,7 +490,8 @@ def _supersede(run_dir: Path, clock: Callable[[], datetime]) -> None:
 def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             clock: Callable[[], datetime] | None = None,
             tracker: engine_housekeeping.Tracker | None = None,
-            answer: str | None = None) -> tuple[int, dict]:
+            answer: str | None = None, reader: Callable[[int], engine_housekeeping.IssueReading] | None = None,
+            ) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
     snapshot, table = _resolve()
     project = snapshot["project"]["id"]
@@ -511,6 +514,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                       f"{guard.reason}")
     supplied = {"issue": issue, "repo": snapshot["bindings"]["tracker"].get("repo_slug"),
                 "repo_root": snapshot["project"]["root"]}
+    reading = engine_runs.read_issue(lambda: reader or engine_housekeeping.default_issue_reader(
+        snapshot["bindings"]["tracker"], snapshot["project"]["root"]), issue)
     slots = _admitted()
     holder = {"pid": os.getpid(), "started": _now()}
     held: list[int] = []
@@ -521,6 +526,9 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         # The copy that runs is the copy checked; the lock is held before the run is visible.
         if _validate(staged / "procedure", table, caps=True, entry=entry)["inputs"] != procedure["inputs"]:
             raise Refused(f"the {entry} procedure changed while its run was created")
+        if reading is not None:  # the baseline a later call compares the issue with (`engine_runs.moved`)
+            engine_ledger.append_event(staged, {"event": "issue_read", "at": _now(),
+                                                "state": reading.state, "digest": reading.digest})
         held.append(_take_run_lock(staged, holder["started"]))
         if replaced is not None:
             # The replacement is judged on the bytes it publishes, before the
@@ -556,7 +564,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if len(open_runs) > 1:
                 raise Refused(f"runs {', '.join(run.name for run in open_runs)} of issue "
                               f"{issue} are all open; the engine continues one run only")
-            replaced = open_runs[0] if open_runs and engine_runs.unreadable_format(open_runs[0]) else None
+            replaced, edited = engine_runs.replacement(open_runs, reading)
             if answer is not None:
                 engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:
@@ -572,7 +580,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 now = datetime.now(timezone.utc)
                 token = "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4))
                 host = _host()
-                supplied["holder"] = f"{host}/{engine_ledger.make_run_id(issue, now, token)}"
+                taken = engine_runs.replacement_holder(replaced, edited) if replaced else None
+                supplied["holder"] = taken or f"{host}/{engine_ledger.make_run_id(issue, now, token)}"
                 inputs = {name: supplied[name] for name in procedure["inputs"]
                           if name not in engine_rounds.LEDGER_INPUTS}
                 for name, value in inputs.items():

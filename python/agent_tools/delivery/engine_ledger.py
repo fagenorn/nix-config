@@ -40,7 +40,10 @@ and a stop reached through a call carries those of its child runs' stops. `revie
 stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
 read, but `append_event` writes none without a `step`. It carries `answer`, a non-empty string, when the owner's
-`engine deliver --answer` made the continue (`engine_rounds`). A `call` event records that a step started the child run `child` for item `index`
+`engine deliver --answer` made the continue (`engine_rounds`). `issue_read` records the `state` (open or closed) and the
+`digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that
+created a root run read them; it is that run's first event, appended to the staged directory before the run is published,
+and a root run created while the issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for item `index`
 of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
 answer, is launched again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or
 more) and `session_answered` the account the launcher answered for a launch whose process started. A
@@ -115,6 +118,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
     "review_round": frozenset(("stop", "findings")),
+    "issue_read": frozenset(("state", "digest")),
     "run_done": frozenset(),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
@@ -130,6 +134,7 @@ APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
 DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
 
@@ -438,6 +443,12 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "findings":
         if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
             raise LedgerError("findings must be a list of objects")
+    elif key == "state":
+        if value not in ("open", "closed"):
+            raise LedgerError("state must be open or closed")
+    elif key == "digest":
+        if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
+            raise LedgerError("digest must be 16 lowercase hex characters")
     elif key == "head":
         if not isinstance(value, str) or not HEAD_RE.fullmatch(value):
             raise LedgerError("head is not a full lowercase hex commit id")

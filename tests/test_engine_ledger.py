@@ -87,6 +87,7 @@ EXAMPLES = {
     "run_continued": {"event": "run_continued", "at": AT},
     "review_round": {"event": "review_round", "at": AT, "stop": "again",
                      "findings": [{"severity": "major", "summary": "a gap"}]},
+    "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -278,6 +279,14 @@ class EventShapeTest(unittest.TestCase):
         for findings in ("x", [1], {"a": 1}):
             with self.subTest(findings=findings), self.assertRaises(LedgerError):
                 engine_ledger.validate_event({**round_, "findings": findings})
+
+    def test_an_issue_read_holds_an_open_or_closed_state_and_a_sixteen_hex_digest(self):
+        read = EXAMPLES["issue_read"]
+        self.assertEqual(engine_ledger.validate_event({**read, "state": "closed"}), {**read, "state": "closed"})
+        for variant in ({**read, "state": "merged"}, {**read, "digest": "XYZ"}, {**read, "digest": "0123456789ABCDEF"},
+                        {**read, "digest": "0" * 17}, {**read, "state": None}):
+            with self.subTest(variant=variant), self.assertRaises(LedgerError):
+                engine_ledger.validate_event(variant)
 
     def test_a_transition_and_a_stop_may_name_restated_findings(self):
         one = {"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}
