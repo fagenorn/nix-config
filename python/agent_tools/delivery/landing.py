@@ -29,15 +29,16 @@ answers `closed` (`pr`) instead of `absent`, so no second pull request replaces 
 integer `pr` (an `error`, `absent` or `refused` one) is passed over for the latest one that has it.
 
 `looked --repo-root <path> --issue <n> --repo <owner/name> --holder <h>` is the look's re-entry read of the delivery's
-ledger. It needs a look read (`land_tally.LOOK_READS` verdict `approved` or `needed`, or `look` from an attempt's
-`held` recheck, with an integer `pr` and a 40-hex `head`) and a recorded published pull request (`land_tally.OPENED`), else it answers `first` (`worktree_path`,
-`branch`, `integration_branch`). Then it reads the published pull request: `closed` (`pr`, `state`) when it is not
-`OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming the first of: the remote
-head, the worktree head, uncommitted edits) when the remote head or the worktree's `HEAD` is not the published head
-or the worktree is dirty; else `open` (`pr`, `head`, and the placement) when the look read names that pull request
-and head, and `first` when the head was published after the last look read, so its checks are read again. A look
-read of verdict `look` (a land attempt's hand-back of a head it moved, never verified or read for its required checks)
-is also `first`: the look run verifies the head and reads its checks before the owner is asked about it.
+ledger. It needs a recorded published pull request (`land_tally.OPENED`, an integer `pr` and a 40-hex `head`), else it
+answers `first` (`worktree_path`, `branch`, `integration_branch`). Then it reads the published pull request: `closed`
+(`pr`, `state`) when it is not `OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming
+the first of: the remote head, the worktree head, uncommitted edits) when the remote head or the worktree's `HEAD` is
+not the published head or the worktree is dirty, so a commit made after the head was published (a fix whose review
+stopped the run) is never verified and pushed by a continue; else `open` (`pr`, `head`, and the placement) when the
+look read (`land_tally.LOOK_READS` verdict `approved` or `needed`) names that pull request and head, and `first`
+otherwise: no look read of that head, or one of verdict `look` (a land attempt's hand-back of a head it moved, never
+verified or read for its required checks). The look run then verifies the head and reads its checks before the owner
+is asked about it, and `land` hands such a head to that run, not to an owner stop.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).
@@ -76,7 +77,8 @@ so a required check that has not reported yet is waited for and not counted agai
 
 `pending --holder <h>` reads the current look or attempt run of the delivery's ledger (`land_tally`): `wait` or
 `spent` (in an attempt, the last check read that was pending used up `PENDING_WAITS`: reads before the lock reset on
-any other answer, reads under it never; in a look run, its clean stalls used up `PENDING_WAITS`, with no reset).
+any other answer, reads under it never; in a look run, its pending check reads, counted whether the branch was
+behind or not, used up `PENDING_WAITS`, with no reset).
 `red --holder <h> --worktree-path <w> --integration-branch <i>` answers what a red check read does next: `stale`
 (the first poll after a rerun of the failed jobs), else `sync` (the worktree is behind `origin/<i>`, after a fetch,
 and the lock is held) or `presync` (behind, no lock), else `checks` (a red-check fix was already entered in any look or
@@ -340,8 +342,7 @@ def looked(args: argparse.Namespace) -> dict:
     read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
     published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
                        lambda result: _int_pr(result) is not None and _head_of(result) is not None)
-    if (read is None or read.get("verdict") not in ("approved", "needed", "look") or _int_pr(read) is None
-            or _head_of(read) is None or _int_pr(published) is None or _head_of(published) is None):
+    if _int_pr(published) is None or _head_of(published) is None:
         return {"verdict": "first", **where}
     pr, head = published["pr"], published["head"]
     view = _forge(["pr", "view", str(pr), "--repo", args.repo, "--json", "state,headRefOid"])
@@ -358,7 +359,9 @@ def looked(args: argparse.Namespace) -> dict:
     if detail:
         return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
                 "dirty": dirty, "detail": detail}
-    if read["pr"] == pr and read["head"] == head and read["verdict"] != "look":
+    asked = (read is not None and read.get("verdict") in ("approved", "needed") and read.get("pr") == pr
+             and read.get("head") == head)
+    if asked:
         return {"verdict": "open", "pr": pr, "head": head, **where}
     return {"verdict": "first", **where}
 

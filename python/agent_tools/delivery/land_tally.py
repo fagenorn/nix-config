@@ -16,12 +16,13 @@ Rules, each with the program line it ports:
   wait while the lock is held (never reset) and as a read before it otherwise (reset by any other outcome of a
   `CHECK_STEPS` step before the lock). Spent when the counter the last such pending incremented is
   `PENDING_WAITS` or more; none at all is not spent.
-- `look_pending_spent(trans)`: a look run counts its `(STALLED, "clean")` transitions, which are the pending reads
-  that found the branch up to date, and never resets: a red read, a fix or a sync between them resets nothing, and a
-  `behind` or `conflicted` stall is not counted. Spent at `PENDING_WAITS` or more.
+- `look_pending_spent(trans)`: a look run counts every pending read of a `CHECK_STEPS` step, whether the branch
+  was up to date or behind (a read that found it behind is counted before it syncs), and never resets: a red read,
+  a fix or a sync between them resets nothing. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
-  `CHECK_STEPS` outcome after it but the last is pending and the last is red.
+  `CHECK_STEPS` poll after it but the last is pending and the last is red. A green `GATE` read that the
+  `REQUIRED` read follows is the first half of that one poll, so it is not a poll of its own.
 - `lock_answers(run_dir)`: each graded visit of a `LOCK_WAIT_STEPS` step in order; a `contended` one adds its
   stored `lock` answer to the open run of waits, a `held` one closes the run.
 - `lock_budget(runs)` (`deliver-standard.js:3048-3059`): the waited seconds of every answer of every run (at
@@ -47,8 +48,9 @@ from agent_tools.delivery import engine_ledger
 ATTEMPT = "land-attempt"
 LOOK = "look"
 COUNTING = (ATTEMPT, LOOK)
-STALLED = "stalled"
-CHECK_STEPS = ("gate", "retake", "policy", "required")
+GATE = "gate"
+REQUIRED = "required"
+CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
@@ -171,8 +173,8 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
 
 
 def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
-    """Whether a look run stalled clean on a pending read `PENDING_WAITS` times; no outcome resets the count."""
-    return sum(1 for step_outcome in trans if step_outcome == (STALLED, "clean")) >= PENDING_WAITS
+    """Whether a look run read its checks pending `PENDING_WAITS` times; no outcome resets the count."""
+    return sum(1 for step, outcome in trans if step in CHECK_STEPS and outcome == "pending") >= PENDING_WAITS
 
 
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
@@ -184,7 +186,9 @@ def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
     after = trans[reruns[-1] + 1:]
     if any(step == STALE for step, _ in after):
         return False
-    polls = [outcome for step, outcome in after if step in CHECK_STEPS]
+    reads = [(step, outcome) for step, outcome in after if step in CHECK_STEPS]
+    polls = [outcome for at, (step, outcome) in enumerate(reads)
+             if not (step == GATE and outcome == "green" and at + 1 < len(reads) and reads[at + 1][0] == REQUIRED)]
     return bool(polls) and polls[-1] == "red" and all(outcome == "pending" for outcome in polls[:-1])
 
 

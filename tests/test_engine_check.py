@@ -1264,8 +1264,6 @@ UNREACHABLE_EXHAUSTED = {
     "verify": tuple((name, "exhausted") for name in (
         "checks", "round", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again", "narrowing-again",
         "rerun")),
-    # `looking` and `landing` are on a cycle through the pinned `awaiting-look` stop; neither declares a bound.
-    "deliver": (("looking", "exhausted"), ("landing", "exhausted")),
 }
 
 
@@ -1412,14 +1410,12 @@ class ShippedProcedureTest(unittest.TestCase):
                 self.assertEqual(mapped[name], name)
         self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
         self.assertEqual(step(deliver, "verification")["on"]["done"], "look-gate")
-        self.assertEqual(step(deliver, "look-gate")["on"], {"marked": "looking", "unmarked": "landing"})
         for name in ("ineligible", "task", "direct-review", "direct-fix", "codex-unavailable", "verify"):
             self.assertIn(name, deliver["stops"])
         self.assertNotIn("needs-design", deliver["stops"])
         for name in ("no-lane", "ineligible"):
             self.assertEqual(deliver["stops"][name]["reenter"], "issue", name)
         self.assertNotIn("standard-not-on-engine", deliver["stops"])
-        self.assertNotIn("look-not-on-engine", deliver["stops"])
 
     def test_a_plan_review_is_graded_on_its_findings_and_the_plan_is_posted_by_reference(self):
         deliver = load(PROCEDURES, "deliver")

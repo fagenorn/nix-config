@@ -80,10 +80,16 @@ class LookPendingTest(unittest.TestCase):
         self.assertIs(land_tally.look_pending_spent(trans), True)
         self.assertIs(land_tally.pending_spent(trans), False)
 
-    def test_a_behind_stall_is_not_a_counted_pending_wait(self):
-        trans = [("gate", "pending"), ("stalled", "behind"), ("gate", "pending"), ("stalled", "clean"),
-                 ("gate", "pending"), ("stalled", "clean")]
-        self.assertIs(land_tally.look_pending_spent(trans), False)
+    def test_a_pending_read_that_found_the_branch_behind_is_a_counted_pending_wait(self):
+        trans = [("gate", "pending"), ("stalled", "behind"), ("presync", "done"), ("gate", "pending"),
+                 ("stalled", "clean"), ("gate", "pending")]
+        self.assertIs(land_tally.look_pending_spent(trans), True)
+        self.assertIs(land_tally.look_pending_spent(trans[:-1]), False)
+
+    def test_a_required_read_that_is_pending_counts_like_a_gate_read(self):
+        trans = [("gate", "green"), ("required", "pending"), ("gate", "green"), ("required", "pending"),
+                 ("gate", "green"), ("required", "pending")]
+        self.assertIs(land_tally.look_pending_spent(trans), True)
 
 
 class StaleTest(unittest.TestCase):
@@ -94,6 +100,15 @@ class StaleTest(unittest.TestCase):
         self.assertIs(land_tally.stale_eligible([("gate", "red")]), False)
         answered = [("ci-fixed", "silent"), ("gate", "pending"), ("stale", "real"), ("gate", "red")]
         self.assertIs(land_tally.stale_eligible(answered), False)
+
+    def test_a_forge_required_red_after_a_green_gate_read_is_the_first_poll_after_a_rerun(self):
+        look = [("ci-fixed", "unchanged"), ("gate", "green"), ("required", "red")]
+        self.assertIs(land_tally.stale_eligible(look), True)
+        pending = [("ci-fixed", "silent"), ("gate", "pending"), ("gate", "green"), ("required", "pending"),
+                   ("gate", "green"), ("required", "red")]
+        self.assertIs(land_tally.stale_eligible(pending), True)
+        self.assertIs(land_tally.stale_eligible(look + [("gate", "green"), ("required", "red")]), False)
+        self.assertIs(land_tally.stale_eligible([("ci-fixed", "unchanged"), ("gate", "green")]), False)
 
 
 class LedgerMaker:

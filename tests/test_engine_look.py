@@ -385,17 +385,31 @@ class LookRecoveryTest(LookRun):
         self.assertNotIn("lock", {step for _, step in run.visited_steps()})
         self.assertEqual(run.lock_refs(), {})
 
-    def test_a_behind_branch_with_pending_checks_syncs_before_counting_a_wait(self):
+    def test_a_pending_read_on_a_behind_branch_spends_a_wait_before_the_sync(self):
         run, procedures = self.asked_run(rollup=[], advance_main=1, replies={"presync": SYNCED})
 
         self.stopped(run, run.deliver(procedures), "checks-pending", "retry")
 
         look = self.newest(run)
         walk = self.walk(run)
-        self.in_order(walk, ("gate", "pending"), ("stalled", "behind"), ("presync", "done"), ("pending", "wait"))
-        self.assertEqual((walk.count(("stalled", "clean")), walk.count(("gate", "pending"))), (3, 4))
-        self.assertEqual(len([e for e in run.events(look) if e["event"] == "wait_started"]), 4)
+        self.in_order(walk, ("gate", "pending"), ("stalled", "behind"), ("unsettled", "wait"), ("presync", "done"),
+                      ("pending", "wait"))
+        self.assertEqual((walk.count(("stalled", "clean")), walk.count(("gate", "pending"))), (2, 3))
+        self.assertEqual(len([e for e in run.events(look) if e["event"] == "wait_started"]), 3)
         self.assertEqual(self.count(run, "presync"), 1)
+
+    def test_a_third_pending_read_on_a_behind_branch_stops_checks_pending_before_a_sync_or_a_fourth_wait(self):
+        run, procedures = self.asked_run(rollup=[], advance_main=3, replies={"presync": SYNCED})
+
+        self.stopped(run, run.deliver(procedures), "checks-pending", "retry")
+
+        walk = self.walk(run)
+        self.in_order(walk, ("gate", "pending"), ("stalled", "behind"), ("unsettled", "wait"), ("presync", "done"),
+                      ("gate", "pending"), ("stalled", "behind"), ("unsettled", "wait"), ("presync", "done"),
+                      ("gate", "pending"), ("stalled", "behind"), ("unsettled", "spent"))
+        self.assertEqual(walk.count(("gate", "pending")), 3)
+        self.assertEqual(len([e for e in run.events(self.newest(run)) if e["event"] == "wait_started"]), 3)
+        self.assertEqual(self.count(run, "presync"), 2)
 
     def test_a_third_sync_in_the_look_stops_sync_contention(self):
         run, procedures = self.asked_run(advance_main=3, replies={"presync": SYNCED})
@@ -491,11 +505,9 @@ class LookLandTest(LookRun):
         self.assertEqual(run.pulls()[0]["state"], "OPEN")  # the fake forge's head of a pull is its branch's tip, h2
         self.assertFalse(self.merged(run, h2))
         self.assertEqual(run.lock_refs(), {})
-        launched = len(run.launches())
-
-        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
-
-        self.assertEqual(len(run.launches()), launched)
+        # the stop is the look run's, after it verified h2 and read its checks: land asked no one about h2
+        root = run.transitions(run.runs()[0])
+        self.assertEqual(root[-2:], [("landing", "awaiting-look"), ("looking", "awaiting-look")])
         newest = self.newest(run)
         walk = run.transitions(newest)
         at = 0
@@ -504,6 +516,31 @@ class LookLandTest(LookRun):
             self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
             at = walk.index(edge, at) + 1
         self.assertEqual(self.stored(newest, "answer")["head"], h2)
+        launched = len(run.launches())
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.assertEqual(len(run.launches()), launched)
+        self.assertEqual(run.transitions(self.newest(run)), ASKED)
+
+    def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
+        run = self.stubbed(body=LOOK_BODY, replies={"lock-sync": SYNCED, **FIXING})
+        procedures, pr, _, h2 = self.moved_in_land(run)
+        self.changes(run, pr, h2)
+        launched = len(run.launches())
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        after = [launch["key"] for launch in run.launches()[launched:]]
+        self.assertEqual((after.count("owner-fix"), after.count("owner-review")), (1, 1))
+        h3 = run.origin_tip(run.branch)
+        self.assertNotEqual(h3, h2)
+        newest = self.newest(run)
+        self.assertEqual(run.transitions(newest)[:3], [("renew", "renewed"), ("looked", "open"), ("reread", "needed")])
+        self.assertIn(("reasked", "changes"), run.transitions(newest))
+        self.assertEqual(self.stored(newest, "answer")["head"], h3)
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")
+        self.assertFalse(self.merged(run, h3))
 
 
 class LookShapeTest(unittest.TestCase):
@@ -518,7 +555,16 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps_of("land")["release"]["on"]["awaiting-look"], "awaiting-look")
         self.assertEqual(steps_of("land")["attempt"]["on"]["awaiting-look"], "release")
         self.assertEqual(land["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "attempt"})
-        self.assertEqual(steps_of("deliver")["landing"]["on"]["awaiting-look"], "awaiting-look")
+        deliver = steps_of("deliver")
+        # a head land hands back is looked at again by the look run, which verifies it and reads its required checks
+        # before it stops at awaiting-look, so the owner is never asked about it from land
+        self.assertEqual(deliver["landing"]["on"]["awaiting-look"], "looking")
+        self.assertEqual((deliver["looking"]["max_visits"], deliver["landing"]["max_visits"]), (3, 3))
+        self.assertEqual((deliver["looking"]["on"]["exhausted"], deliver["landing"]["on"]["exhausted"]),
+                         ("hold", "hold"))
+        self.assertEqual(deliver["looking"]["on"]["awaiting-look"], "awaiting-look")
+        self.assertEqual(deliver["look-gate"]["on"], {"marked": "looking", "unmarked": "landing"})
+        self.assertNotIn("look-not-on-engine", procedure("deliver")["stops"])
 
     def test_the_look_stops_and_stages_are_the_programs(self):
         look = procedure("look")
@@ -555,7 +601,11 @@ class LookShapeTest(unittest.TestCase):
             self.assertEqual(steps[name]["holds"], "run")
         self.assertEqual((steps["presync"]["max_visits"], steps["ci-fix"]["max_visits"]), (2, 1))
         self.assertEqual((steps["gate"]["on"]["red"], steps["required"]["on"]["red"]), ("red", "red"))
-        self.assertEqual((steps["stalled"]["on"]["behind"], steps["probe"]["on"]["behind"]), ("presync", "presync"))
+        self.assertEqual((steps["stalled"]["on"]["behind"], steps["stalled"]["on"]["conflicted"],
+                          steps["probe"]["on"]["behind"]), ("unsettled", "unsettled", "presync"))
+        # a pending read that found the branch behind counts as a wait before it syncs
+        self.assertEqual((steps["unsettled"]["subcommand"], steps["unsettled"]["on"]["wait"],
+                          steps["unsettled"]["on"]["spent"]), ("pending", "presync", "checks-pending"))
 
     def test_every_look_stop_maps_to_the_deliver_stop_of_the_same_name(self):
         looking = steps_of("deliver")["looking"]

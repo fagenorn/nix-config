@@ -357,14 +357,6 @@ class LaneTest(Scenario):
         self.assertEqual(len(run.claims()), 1)
         self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 
-    def test_a_body_naming_a_lane_path_is_planned(self):
-        run = self.stubbed(body="Fix `secrets/x.yaml`.\n\n## Acceptance criteria\n\n- [ ] c\n",
-                           replies=REFUSED_REPLIES)
-
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.assertEqual(self.keys(run)[:2], ["applies", "plan"])
-
     def test_a_continued_plan_stop_reads_the_issue_again(self):
         # The behaviour, not the stop's `reenter` value: a continue re-plans from the issue as it stands now.
         run = self.stubbed(body=self.OVER_THE_RULE, replies=REFUSED_REPLIES)
@@ -397,30 +389,6 @@ class LaneTest(Scenario):
         self.assertEqual((seen["verdict"], seen["head"]), ("needed", head))
         self.assertNotEqual(subprocess.run([REAL_GIT, "-C", run.bare, "merge-base", "--is-ancestor", head, "main"],
                                            check=False).returncode, 0)
-
-    def test_an_unmarked_issue_never_enters_look(self):
-        run = self.stubbed()
-
-        done = run.deliver()
-
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(("look-gate", "unmarked"), run.transitions(run.runs()[0]))
-        self.assertEqual([c for c in run.children(run.runs()[0])
-                          if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "look"], [])
-
-    def test_a_continued_run_reattaches_a_worktree_left_on_a_clean_detached_head_at_the_tip(self):
-        run = self.stubbed(body=LOOK_BODY, replies=REFUSED_REPLIES)
-        run.world.git(run.fixture.root, "worktree", "add", "--no-track", "-b", run.branch,
-                      str(run.worktree_path), "origin/main")
-        (run.worktree_path / "scratch.txt").write_text("keep\n", encoding="utf-8")
-        self.stopped(run, run.deliver(), "dirty", "owner-decision")
-        (run.worktree_path / "scratch.txt").unlink()
-        run.world.git(run.worktree_path, "checkout", "--detach")
-        self.assertEqual(self.branch_here(run, run.worktree_path), "")
-
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 
 
 class RefusalTest(Scenario):

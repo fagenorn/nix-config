@@ -834,13 +834,30 @@ class LookedTest(LedgerMaker, unittest.TestCase):
                          {"worktree_path": str(worktree), "integration_branch": "main"})
         self.assertIn("branch", answer)
 
-    def test_looked_is_first_with_no_look_read(self):
+    def test_looked_is_first_with_no_look_read_of_the_published_head(self):
         land, _, head = self.world()
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
         opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
         status, answer = self.looked(land, self.delivery(opened, []))
         self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
         self.assertIn("worktree_path", answer)
+
+    def test_looked_is_first_with_no_published_pull_request(self):
+        land, _, _ = self.world()
+        status, answer = self.looked(land, self.delivery([]))
+        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
         self.assertEqual([argv for argv in land.forge.argvs("gh") if argv == PULL_STATE], [])
+
+    def test_looked_is_moved_for_a_commit_made_after_publishing_before_any_look_read(self):
+        """A CI fix whose review stopped the first look leaves a local commit and no look read: a continue must not
+        verify and push it."""
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "fix.txt")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        opened = [("opened", "open", {"verdict": "open", "pr": 12, "head": head})]
+        status, answer = self.looked(land, self.delivery(opened, []))
+        self.assertEqual((status, answer["verdict"], answer["worktree"], answer["remote"]),
+                         (0, "moved", local, head), answer)
 
     def test_looked_ignores_an_error_read(self):
         land, _, head = self.world()
@@ -941,7 +958,7 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         args = ("pull", "--repo", SLUG, "--branch", "issue-41-x", "--integration-branch", "main")
         self.assertEqual(land.call(*args, "--holder", holder), (0, {"verdict": "closed", "pr": 12}))
         status, answer = self.looked(land, holder)
-        self.assertEqual((status, answer["verdict"]), (0, "first"), answer)
+        self.assertEqual((status, answer), (0, {"verdict": "closed", "pr": 12, "state": "CLOSED"}))
         reads = [("answer", "needed", {"verdict": "needed", "pr": 12, "head": head})]
         status, answer = self.looked(land, self.delivery(
             [("opened", "open", {"verdict": "open", "pr": 12, "head": head}), *reads],
