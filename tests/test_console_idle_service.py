@@ -956,6 +956,25 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
         self.assertIs(self.launches.calls[-1].takeover, True)
 
+    def test_a_gone_manager_whose_stated_wait_is_ahead_still_moves_to_an_account_with_room(self):
+        svc, sid = self.start_out(listed=False)
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": at(RESET), "wait_reason": "the work account's usage resets"})
+        self.gone(svc)
+        real = svc._quota_target
+        targets = []
+
+        def spy(sprint, now):
+            targets.append(real(sprint, now))
+            return targets[-1]
+
+        with mock.patch.object(svc, "_quota_target", spy):
+            self.poll(svc, 600)
+        self.assertEqual(self.revives(), [])
+        self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
+        self.assertIs(self.launches.calls[-1].takeover, True)
+        self.assertEqual(targets[-1:], ["home"])
+
     def test_a_manager_whose_record_lost_its_name_to_a_gone_row_and_a_resume_hook_is_moved(self):
         """A gone row drops the folded session and the next hook rebuilds it with no name.
 

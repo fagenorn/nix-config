@@ -1732,7 +1732,7 @@ construction, so a restarted console waits two minutes first), `now`, whether th
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
 decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room (#1270). `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The
@@ -8827,10 +8827,10 @@ class ConsoleService(ActionPermit):
     def _quota_target(self, sprint: sprints.SprintState, now: int) -> str | None:
         """Under the ingest lock: the profile a takeover moves to because the manager's account is out, else None."""
         if (self._quota_wait(sprint) is not None
-                and revive.next_step(sprint, self._waiting(sprint),
-                                     self._last_listed.get(sprint.sprint_id,
-                                                           self._revive_since_ms),
-                                     now, self._nudger is not None) == sprints.WAKE):
+                and revive.would_wake(sprint, self._waiting(sprint),
+                                      self._last_listed.get(sprint.sprint_id,
+                                                            self._revive_since_ms),
+                                      now, self._nudger is not None)):
             return self._move_target(sprint)
         return None
 
