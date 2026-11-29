@@ -61,9 +61,8 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
     """Every round whose continue is recorded, as `{"round", "findings", "from", "until"}` (see the module docstring).
 
     `from` is the ordinal, among the run's `run_continued` events, of the first one after the round; `until` is the
-    ordinal of the first later one that rewinds to a step entered before the round's own re-entry (the arrival its
-    continue rewound to), `None` while none has. `round` numbers a round among those still standing when it was
-    recorded, so a walk that restarts before the loop numbers its rounds from 1 again."""
+    ordinal of the first later one that rewinds to a step entered before the round's own re-entry, else `None`.
+    `round` numbers a round among those standing when it was recorded, so a restart before the loop renumbers."""
     entered: dict[tuple, int] = {}
     for at, event in enumerate(ledger):
         if event["event"] == "step_entered":
