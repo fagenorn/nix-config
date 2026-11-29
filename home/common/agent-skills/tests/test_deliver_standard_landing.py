@@ -750,6 +750,90 @@ class PicturesCarryTest(unittest.TestCase):
         self.assertEqual(result["stage"], "awaiting-look")
         self.assertTrue(result["reason"].startswith("the approval of " + SHA + " does not carry to " + D + ": not-merges"), result["reason"])
 
+    SHOTS = [{"kind": "before", "path": "/r/shots/after-sync/host-alerts-before.png"}, {"kind": "after", "path": "/r/shots/after-sync/host-alerts-after.png"}]
+    EXTRA = {"kind": "picture", "path": "/r/shots/after-sync/host-alerts-detail.png"}
+    CARRIED = {"verdict": "carried", "from": SHA, "reason": None, "rule": "pictures", "comment_id": 503}
+    LANDS = {"look-carry": CARRIED, "look-read": {"verdict": "approved", "kept_from": SHA}}
+    ERROR = ("look pictures needs a cont that stopped at look-pictures and {answer: pictures, head: <its head>, pictures: [{kind, path}]} with one before, one after "
+             "and up to six unpaired pictures (kind picture), each an absolute path")
+
+    def resume(self, stop, pictures, replies=None, patch=None, cont=None, **args):
+        return run_out(args=dict(ARGS, **args, cont=stop["cont"] if cont is None else cont, look={"answer": "pictures", "head": D, "pictures": pictures}),
+                       patch=dict({"setup": {"look": MARKED, "head": D}, "look-head": {"head": D}, "pr": {"head": D, "green": green_read(D)}}, **(patch or {})), replies=replies)
+
+    def assert_lands(self, **args):
+        stop, _ = self.picture_stop(**args)
+        out = self.resume(stop, self.SHOTS, self.LANDS, **args)
+        calls, got = out["calls"], labels(out["calls"])
+        self.assertEqual(stop["stage"], "look-pictures")
+        self.assertEqual(out["result"]["stage"], "done")
+        self.assertIn("look-approval carry --repo owner/repo --issue 9 --pr 42 --from " + SHA + " --head " + D
+                      + " --before /r/shots/after-sync/host-alerts-before.png --after /r/shots/after-sync/host-alerts-after.png", prompt(calls, "look-carry"))
+        self.assertIn("look-carry: the approval of " + SHA + " carried to " + D + " by the pictures rule (comment 503)", out["logs"])
+        self.assertTrue(got.index("look-head") < got.index("look-carry") < got.index("look-read") < got.index("merge"), got)
+        self.assertIn("--match-head-commit " + D, prompt(calls, "merge"))
+        for call in calls:
+            self.assertNotIn("look-approval post", call["prompt"])
+        self.assertNotIn("look-carry-verify", got[got.index("look-head"):])
+
+    def assert_stops(self, pictures, **args):
+        stop, _ = self.picture_stop(**args)
+        replies = {"look-carry": {"verdict": "needed", "from": SHA, "reason": "pictures-differ", "rule": "pictures", "comment_id": None},
+                   "look-checks-1": {"state": "passed", "head": D, "behind": False, "required": ["ci"], "passed": ["ci"]}}
+        out = self.resume(stop, pictures, replies, **args)
+        result, carry = out["result"], prompt(out["calls"], "look-carry")
+        self.assertEqual((result["stage"], result["head"], result["pictures"]), ("awaiting-look", D, pictures))
+        self.assertEqual(result["reason"], "the approval of " + SHA + " does not carry to " + D + ": pictures-differ; " + AWAIT_REASON)
+        self.assertEqual(result["cont"]["look"], {"pr": 42, "head": D})
+        self.assertNotIn("merge", labels(out["calls"]))
+        self.assertEqual(sum(carry.count(f" --{k} ") for k in ("before", "after", "picture")), len(pictures))
+        return carry
+
+    def test_identical_pictures_at_the_new_head_land_without_a_card(self):
+        self.assert_lands()
+
+    def test_pictures_that_differ_stop_for_the_owners_look_with_them(self):
+        with self.subTest("two"):
+            self.assert_stops(self.SHOTS)
+        with self.subTest("three"):
+            self.assertIn(" --picture /r/shots/after-sync/host-alerts-detail.png", self.assert_stops(self.SHOTS + [self.EXTRA]))
+
+    def test_a_carried_reply_with_no_recorded_approval_merges_nothing(self):
+        stop, _ = self.picture_stop()
+        out = self.resume(stop, self.SHOTS, {"look-carry": self.CARRIED, "look-read": {"verdict": "needed", "kept_from": None}})
+        self.assertEqual(out["result"]["stage"], "look-approve")
+        self.assertNotIn("merge", labels(out["calls"]))
+
+    def test_a_pictures_answer_is_refused_without_its_stop(self):
+        stop, _ = self.picture_stop()
+        plain, _ = run(patch={"setup": {"look": MARKED}})
+        no_pr = {**stop["cont"], "look": {k: v for k, v in stop["cont"]["look"].items() if k != "pr"}}
+        approved = {**stop["cont"], "look": dict(stop["cont"]["look"], approved=D)}
+        s, e = self.SHOTS, self.EXTRA
+        cases = {"plain stop": (plain["cont"], s), "no pr": (no_pr, s), "approved": (approved, s), "relative": (stop["cont"], [s[0], dict(s[1], path="shots/a.png")]),
+                 "one after": (stop["cont"], s[1:]), "two afters": (stop["cont"], [s[1], s[1]]), "nine": (stop["cont"], s + [e] * 7),
+                 "side": (stop["cont"], [s[0], dict(s[1], kind="side")]), "none": (stop["cont"], [])}
+        for name, (cont, pictures) in cases.items():
+            with self.subTest(name):
+                out = self.resume(stop, pictures, cont=cont)
+                self.assertEqual(out["result"], {"stage": "args", "error": self.ERROR})
+                self.assertEqual(out["calls"], [])
+        with self.subTest("other head"):
+            out = run_out(args=dict(ARGS, cont=stop["cont"], look={"answer": "pictures", "head": F, "pictures": s}))
+            self.assertEqual((out["result"], out["calls"]), ({"stage": "args", "error": self.ERROR}, []))
+
+    def test_the_direct_lane_carries_and_stops_as_the_standard_lane(self):
+        self.assert_lands(lane="direct")
+        self.assert_stops(self.SHOTS, lane="direct")
+
+    def test_a_later_resync_carries_from_the_approved_head(self):
+        E = "e" * 40
+        stop, _ = self.picture_stop()
+        replies = dict(self.LANDS, **{"land-take": [{"behind": True}, {}], "look-status": [{"verdict": "needed", "kept_from": None}]})
+        patch = {"sync-1": {"merge_commit": E, "head": E}, **{f"checks-{n}": {"head": E} for n in range(1, 4)}}
+        out = self.resume(stop, self.SHOTS, replies, patch=patch)
+        self.assertIn(" --from " + SHA + " --head " + E, prompt(out["calls"], "look-carry-own"))
+
 
 class LandQueueDemoTest(unittest.TestCase):
     """The demo (D20): two green approved pull requests queue; the second lands after one sync and one rerun."""

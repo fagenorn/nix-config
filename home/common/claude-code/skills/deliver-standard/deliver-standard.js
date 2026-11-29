@@ -108,11 +108,14 @@ if (LOOK_ANSWER !== null) {
   const held = CONT.look
   const heldLook = !!held && typeof held === 'object' && Number.isInteger(held.pr) && held.pr > 0 && /^[0-9a-f]{40}$/.test(held.head)
   if (LOOK_ANSWER && LOOK_ANSWER.answer === 'approve' && !heldLook) return { stage: 'args', error: 'look approve needs a cont that stopped at awaiting-look' }
+  const shots = LOOK_ANSWER && LOOK_ANSWER.answer === 'pictures' && Array.isArray(LOOK_ANSWER.pictures) ? LOOK_ANSWER.pictures : []
+  const shotsOk = heldLook && /^[0-9a-f]{40}$/.test(held.from) && held.approved === undefined && LOOK_ANSWER.head === held.head && shots.length >= 2 && shots.length <= 8 && ['before', 'after'].every(k => shots.filter(p => !!p && p.kind === k).length === 1) && shots.every(p => !!p && typeof p === 'object' && !Array.isArray(p) && ['before', 'after', 'picture'].includes(p.kind) && typeof p.path === 'string' && /^\/[^\0\r\n]+$/.test(p.path))
+  if (LOOK_ANSWER && LOOK_ANSWER.answer === 'pictures' && !shotsOk) return { stage: 'args', error: 'look pictures needs a cont that stopped at look-pictures and {answer: pictures, head: <its head>, pictures: [{kind, path}]} with one before, one after and up to six unpaired pictures (kind picture), each an absolute path' }
   const wordsOk = typeof (LOOK_ANSWER && LOOK_ANSWER.words) === 'string' && LOOK_ANSWER.words.trim() !== '' && LOOK_ANSWER.words.length <= 2000
   const headOk = typeof (LOOK_ANSWER && LOOK_ANSWER.head) === 'string' && /^[0-9a-f]{40}$/.test(LOOK_ANSWER.head) && (LOOK_ANSWER.message === undefined || (typeof LOOK_ANSWER.message === 'string' && /^[A-Za-z0-9._:\/@+-]+$/.test(LOOK_ANSWER.message)) || (Number.isInteger(LOOK_ANSWER.message) && LOOK_ANSWER.message >= 1))
   const sound = !!LOOK_ANSWER && typeof LOOK_ANSWER === 'object' && !Array.isArray(LOOK_ANSWER) && (LOOK_ANSWER.answer === 'approve' ? headOk
     : LOOK_ANSWER.answer === 'fix' ? headOk && wordsOk
-    : LOOK_ANSWER.answer === 'changes' && wordsOk)
+    : LOOK_ANSWER.answer === 'pictures' ? shotsOk : LOOK_ANSWER.answer === 'changes' && wordsOk)
   if (!sound) return { stage: 'args', error: 'look must be {answer: approve, head, message?}, {answer: fix, head, words, message?} or {answer: changes, words}' }
   if (LOOK_ANSWER.answer === 'fix' && !heldLook) return { stage: 'args', error: 'look fix needs a cont that stopped at awaiting-look' }
 }
@@ -2710,8 +2713,8 @@ const VERIFY = {
   properties: { head: FULL_SHA, clean: { type: 'boolean' }, results: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'skipped'] }, summary: { type: 'string' }, outside_diff: { type: 'boolean' }, no_slot: { type: 'boolean' } }, required: ['id', 'status', 'summary'] } }, pictures: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['before', 'after'] }, path: { type: 'string' } }, required: ['kind', 'path'] } } },
   required: ['head', 'clean', 'results'],
 }
-// The before and after pictures a verification command wrote, kept when well formed.
-const picturesOf = v => (v && Array.isArray(v.pictures) ? v.pictures.filter(p => isEntry(p) && (p.kind === 'before' || p.kind === 'after') && typeof p.path === 'string' && p.path.trim()).map(p => ({ kind: p.kind, path: p.path })) : [])
+// The pictures a verification command wrote (before and after) or an owner's resume gave (also unpaired ones), kept when well formed.
+const picturesOf = v => (v && Array.isArray(v.pictures) ? v.pictures.filter(p => isEntry(p) && ['before', 'after', 'picture'].includes(p.kind) && typeof p.path === 'string' && p.path.trim()).map(p => ({ kind: p.kind, path: p.path })) : [])
 const SLOT_WAIT_SECONDS = 600
 const SLOT_ATTEMPTS = 12
 const slotted = e => ({ ...e, argv: ['verify-slot', 'run', '--wait-limit', String(SLOT_WAIT_SECONDS), ...(LANE === 'live' ? ['--live'] : []), '--', ...e.argv] })
@@ -3184,9 +3187,7 @@ The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only g
   // A worktree that could not be brought to H (a force-push replaced the head with one the worktree does not contain)
   // answers with its own head, merge_only false and no results: H was never verified, so the owner is asked for a look
   // at it.
-  if (complete(lv, LOOK_CARRY_VERIFY) && SHA_RE.test(lv.head) && !sameSha(lv.head, H) && lv.merge_only === false && lv.results.length === 0) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: the worktree head ${lv.head} cannot be brought to it`; return lookWaitStop(pr, H)
-  }
+  if (complete(lv, LOOK_CARRY_VERIFY) && SHA_RE.test(lv.head) && !sameSha(lv.head, H) && lv.merge_only === false && lv.results.length === 0) { lookWhy = `the approval of ${S} does not carry to ${H}: the worktree head ${lv.head} cannot be brought to it`; return lookWaitStop(pr, H) }
   if (!complete(lv, LOOK_CARRY_VERIFY) || !SHA_RE.test(lv.head) || !sameSha(lv.head, H)) return stop('look-carry', { pr: pr, head: H, details: `the verification of ${H} returned no usable reply for it`, result: lv })
   const skipped = !fresh && skipsVerify(lv, from)
   if (skipped) {
@@ -3195,13 +3196,13 @@ The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only g
     if (verifyProblems(lv).length) return stop('look-carry', { pr: pr, head: H, problems: verifyProblems(lv) })
     if (!outside || lv.merge_only === true) verify = { head: fuller(H, lv.head), clean: true, results: lv.results, ...(picturesOf(lv).length ? { pictures: picturesOf(lv) } : {}) }
   }
-  if (lv.merge_only !== true) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: it adds commits that are not clean merges of ${INT}`; return lookWaitStop(pr, H)
-  }
+  if (lv.merge_only !== true) { lookWhy = `the approval of ${S} does not carry to ${H}: it adds commits that are not clean merges of ${INT}`; return lookWaitStop(pr, H) }
   const pics = skipped ? picturesOf(verify) : picturesOf(lv)
-  if (pics.some(x => !USABLE_PICTURE.test(x.path))) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`; return lookWaitStop(pr, H)
-  }
+  if (pics.some(x => !USABLE_PICTURE.test(x.path))) { lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`; return lookWaitStop(pr, H) }
+  return askCarry(pr, H, S, pics)
+}
+// The look-carry call and its verdicts, for the pictures given (the delivery's own, or the owner's from a pictures resume).
+const askCarry = async (pr, H, S, pics) => {
   const reply = await call(`${CTX}
 Record whether the owner's look approval of issue #${ISSUE} of ${SLUG} carries from ${S} to the head ${H} of PR #${pr}. Run alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H}${pics.map(x => ` --${x.kind} ${shq(x.path)}`).join('')}
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
@@ -3214,9 +3215,7 @@ ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLER
   if (isEntry(reply) && reply.verdict === 'needed' && pics.length === 0 && reply.rule === 'own-files' && PICTURE_CURES.includes(String(reply.reason).split(': ')[0])) {
     lookWhy = `the approval of ${S} may carry to ${H} when the pictures of ${H} are identical to the ones the owner approved, which this delivery did not take (${reply.reason})`; return lookStop(pr, H, S)
   }
-  if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`; return lookWaitStop(pr, H)
-  }
+  if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) { lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`; return lookWaitStop(pr, H) }
   return stop('look-carry', { pr: pr, head: H, result: reply })
 }
 // Under the lease, with only clean syncs since the approved head: the owner's approval of ownerHead carries to H when
@@ -3243,12 +3242,13 @@ ${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: 
 // nothing but clean merges of the integration branch and its verification passes. A head that moved outside the
 // delivery is verified and carried under the landing's carry rules. Anything else merges nothing and stops naming the
 // approved head and the head found.
-if (MARKED && LOOK_ANSWER && LOOK_ANSWER.answer === 'approve') {
+if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.answer === 'pictures')) {
   const A = LOOK_ANSWER.head
   const V0 = verify.head
   const P = lookAt.pr
   const NOT_RECORDED = `the approval of ${A} was not recorded`
   approvedHead = null
+  const S = LOOK_ANSWER.answer === 'pictures' ? lookAt.from : null
   lookAt = { pr: P, head: lookAt.head }
   const hd = await recall(() => call(`${CTX}
 ${RENEW_FIRST}
@@ -3267,31 +3267,31 @@ Read the owner's look approval of issue #${ISSUE} of ${SLUG}; it was recorded wh
 It prints one JSON line. Return its verdict, kept_from and any detail. Run nothing else.
 ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_STATUS_SCHEMA })
   const answeredOf = read => `look-approval status answered ${read ? (read.verdict || 'no verdict') : 'nothing'}${read && present(read.detail) ? `: ${read.detail}` : ''}`
+  // A pictures answer at the head it names: the owner's pictures are compared with the ones the owner approved, and the
+  // approval lands only once look-approval status reads it back (a carry line is recorded, never an approval).
+  if (S && sameSha(hd.head, A)) {
+    verify = { ...verify, pictures: LOOK_ANSWER.pictures.map(p => ({ kind: p.kind, path: p.path })) }
+    ownerHead = S
+    const row = await askCarry(P, A, S, picturesOf(verify))
+    if (row) return row
+  }
   if (!sameSha(hd.head, A)) {
     // Only a stop for a new look says the approval was not recorded: a read that failed, a carry and every later stop
     // speak for themselves.
     const MOVED = `${NOT_RECORDED}: PR #${P}'s head is now ${hd.head}`
     // The live lane lands only the commit its one reviewer read: a moved head is never read or carried there.
-    if (LANE === 'live') {
-      lookWhy = MOVED
-      return lookWaitStop(P, hd.head)
-    }
+    if (LANE === 'live') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }
     // The approval is read for A; a head moved outside the delivery (a merge made by hand) is verified, then carried
     // under the landing's rules.
     const read = await lookRead()
     const answered = answeredOf(read)
     if (!read || typeof read.verdict !== 'string' || read.verdict === 'error') return stop('look-approve', { details: `the approval of ${A} could not be checked: PR #${P}'s head is now ${hd.head} and ${answered}`, result: read })
-    if (read.verdict === 'needed') {
-      lookWhy = MOVED
-      return lookWaitStop(P, hd.head)
-    }
+    if (read.verdict === 'needed') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }
     if (read.verdict !== 'approved') return stop('look-approve', { details: `${MOVED} and ${answered}`, result: read })
     ownerHead = typeof read.kept_from === 'string' && SHA_RE.test(read.kept_from) ? read.kept_from : A
     const row = await carryLook(P, hd.head, V0, 'a merge made outside this delivery', true)
     if (row) return row
-    expected = verify.head
-    head = expected
-    approvedHead = expected
+    expected = verify.head; head = expected; approvedHead = expected
     lookAt = approvedLook(P, expected)
   } else {
     // The live lane lands only the commit its one reviewer read: an approved head that moved (an integration merge, a
@@ -3316,9 +3316,7 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
         return stop('look-approve', { details: `${NOT_RECORDED}: its verification failed, so the verified head stays ${V0}`, problems: verifyProblems(lv) })
       } else {
         verify = skipsVerify(lv, V0) ? carriedTo(fuller(A, lv.head)) : { head: fuller(A, lv.head), clean: true, results: lv.results, ...(picturesOf(lv).length ? { pictures: picturesOf(lv) } : {}) }
-        expected = verify.head
-        head = expected
-        recordable = true
+        expected = verify.head; head = expected; recordable = true
       }
     }
     if (recordable) {
@@ -3329,7 +3327,7 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
       if (!read || typeof read.verdict !== 'string' || read.verdict === 'error') return stop('look-approve', { details: `the approval of ${A} could not be checked: the verified head was ${V0} and ${answered}`, result: read })
       if (read.verdict !== 'approved') return stop('look-approve', { details: `${NOT_RECORDED}: the verified head was ${V0} and ${answered}`, result: read })
       approvedHead = A
-      ownerHead = A
+      ownerHead = S && SHA_RE.test(read.kept_from) ? read.kept_from : A
       lookAt = approvedLook(P, approvedHead)
     }
   }
