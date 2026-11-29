@@ -2,7 +2,8 @@
 
 Measures the median against the budget, the one marked issue, the trusted filer, the exact
 issue text, the run and job listings of `file`, the merge-run boundary and the skipped red
-runs of `observed`, the argument refusals and the committed wrapper run end to end against a
+runs of `observed`, the cache lines, the saved-since-the-merge reading and the skipped red
+runs of `reused`, the argument refusals and the committed wrappers run end to end against a
 fake `gh`, over a stub tracker and a stub forge.
 """
 
@@ -43,9 +44,12 @@ TIER = "integration"  # this module reads the git index and runs a wrapper
 REPO_ROOT = Path(__file__).resolve().parents[1]
 JOB_TIME_WORKFLOW = WORKFLOWS / "job-time.yaml"
 WRAPPER = "home/common/verify-pending/checks/dotnet-job-wall"
+REUSE_WRAPPER = "home/common/verify-pending/checks/dotnet-store-reuse-wall"
+LOGS = "repos/o/r/actions/jobs/{}/logs"
 MERGE = "a" * 40
 LISTING = "repos/o/r/actions/workflows/ci.yaml/runs?branch=main&event=push"
 JOBS = "repos/o/r/actions/runs/{}/jobs?filter=latest&per_page=100"
+ALL_JOBS = "repos/o/r/actions/runs/{}/jobs?filter=all&per_page=100"
 START = datetime(2026, 11, 27, 10, 0, 0, tzinfo=timezone.utc)
 NET = ".NET Solution"
 
@@ -148,9 +152,28 @@ def make_run(run_id, conclusion="success", status="completed"):
             "status": status, "conclusion": conclusion}
 
 
-def make_job(wall, name=NET, status="completed", conclusion="success", run_id=100):
+LOG_BASE = datetime(2026, 11, 28, 15, 16, 0, tzinfo=timezone.utc)
+CACHE_STEP_NAME = "Restore and save the Nix store"
+
+
+def make_step(name, begin, end):
+    """A completed step that ran from `begin` to `end` seconds after `LOG_BASE`."""
+    return {"name": name, "status": "completed", "conclusion": "success",
+            "started_at": stamp(LOG_BASE + timedelta(seconds=begin)),
+            "completed_at": stamp(LOG_BASE + timedelta(seconds=end))}
+
+
+def make_steps():
+    """The steps of the job: the cache step restores in seconds 10-20, its post step saves in 100-110."""
+    return [make_step("Checkout", 0, 5), make_step(CACHE_STEP_NAME, 10, 20),
+            make_step("Run the .NET tests", 30, 90), make_step(f"Post {CACHE_STEP_NAME}", 100, 110),
+            make_step("Post Checkout", 111, 115)]
+
+
+def make_job(wall, name=NET, status="completed", conclusion="success", run_id=100, attempt=1):
     begun = START + timedelta(minutes=run_id - 100)
-    return {"name": name, "status": status, "conclusion": conclusion,
+    return {"id": run_id * 10 + attempt - 1, "run_attempt": attempt, "name": name,
+            "status": status, "conclusion": conclusion, "steps": make_steps(),
             "started_at": stamp(begun), "completed_at": stamp(begun + timedelta(seconds=wall))}
 
 
@@ -217,23 +240,39 @@ class World:
         return {f"{LISTING}&created=>={stamp(START)}&per_page=100": [{"workflow_runs": runs}]}
 
 
-def call(argv, gets=None, pages=None):
-    """(exit code, parsed stdout or None, stderr, paths read) of `job_time.main(argv)` over a stub forge."""
-    read = []
+class Called(tuple):
+    """(exit code, parsed stdout or None, stderr, api paths read), with `got` the api paths
+    answered and `read` the job-log paths answered."""
+
+    def __new__(cls, code, line, err, got, read):
+        found = super().__new__(cls, (code, line, err, got))
+        found.got, found.read = got, read
+        return found
+
+
+def call(argv, gets=None, pages=None, logs=None):
+    """A `Called` of `job_time.main(argv)` over a stub forge."""
+    got, read = [], []
 
     def api_get(path):
-        read.append(path)
+        got.append(path)
         return gets[path]
 
     def api_pages(path):
-        read.append(path)
+        got.append(path)
         return pages[path]
+
+    def run_gh(gh_argv):
+        read.append(gh_argv[-1])
+        return 0, logs[gh_argv[-1]]
     out, err = io.StringIO(), io.StringIO()
     with mock.patch.object(job_time.forge_api, "api_get", side_effect=api_get), \
             mock.patch.object(job_time.forge_api, "api_pages", side_effect=api_pages), \
+            mock.patch.object(job_time.forge_api, "run_gh", side_effect=run_gh), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = job_time.main(argv)
-    return code, (json.loads(out.getvalue()) if out.getvalue() else None), err.getvalue(), read
+    return Called(code, (json.loads(out.getvalue()) if out.getvalue() else None), err.getvalue(),
+                  got, read)
 
 
 def observed(world, runs="10"):
@@ -274,6 +313,314 @@ class ObservedTest(unittest.TestCase):
 
         code, line, _, _ = observed(world([240, 240, 240, 240]), "4")
         self.assertEqual((code, line["state"]), (1, "not_met"))
+
+
+def logged(*lines, at=12):
+    """The lines stamped `at` seconds after `LOG_BASE`, as the runner stamps a log."""
+    moment = (LOG_BASE + timedelta(seconds=at)).strftime("%Y-%m-%dT%H:%M:%S")
+    return "".join(f"{moment}.4672868Z {line}\n" for line in lines)
+
+
+def saved_log(key):
+    """The save, as a real post step logs it: no group header, only a bare `Post job cleanup.`."""
+    return logged("##[group]Run nix build --no-link .#checks", at=95) + logged(
+        "Post job cleanup.", f'Searching for a cache with the key "{key}".',
+        f'Saving a new cache with the key "{key}".', "Saved the new cache.", at=105)
+
+
+def restored_log(key):
+    return logged("##[group]Run nix-community/cache-nix-action@v7",
+                  f'Restoring a cache with the key "{key}".', "Finished restoring the cache.")
+
+
+def miss_log():
+    return logged("##[group]Run nix-community/cache-nix-action@v7",
+                  'Could not find a cache with the given "primary-key" and "paths".',
+                  'Searching for a cache using the "restore-prefixes-first-match":',
+                  "Could not find a cache.")
+
+
+def other_step_log(key):
+    """A step that is not the cache action printing the cache action's lines."""
+    return logged("##[group]Run echo test", f'Restoring a cache with the key "{key}".',
+                  "Finished restoring the cache.", f'Saving a new cache with the key "{key}".',
+                  "Saved the new cache.", at=50)
+
+
+class ReuseWorld:
+    """A forge for `reused`: `runs` maps a run id (100 is the merge run) to its run conclusion,
+    job conclusion, wall seconds and job log; the run conclusion `in_progress` is a running run.
+    `reruns` maps a run id to its later attempts, each a `(conclusion, wall, log)`; a rerun's job
+    id is the run id times 10 plus its attempt number minus 1."""
+
+    def __init__(self, runs, merge=True, jobs=None, reruns=None):
+        self.table = runs
+        self.merge = merge
+        self.jobs = jobs or {}
+        self.reruns = reruns or {}
+
+    def runs(self):
+        return [make_run(run_id, None, "in_progress") if conclusion == "in_progress"
+                else make_run(run_id, conclusion)
+                for run_id, (conclusion, _, _, _) in sorted(self.table.items())]
+
+    def gets(self):
+        gets = {f"{LISTING}&head_sha={MERGE}&per_page=100":
+                {"workflow_runs": [make_run(100)] if self.merge else []}}
+        return gets
+
+    def attempts(self, run_id):
+        _, conclusion, wall, _ = self.table[run_id]
+        return [make_job(1, name="Nix Eval", run_id=run_id),
+                self.jobs.get(run_id) or make_job(wall, conclusion=conclusion, run_id=run_id)] + [
+            make_job(wall, conclusion=conclusion, run_id=run_id, attempt=number)
+            for number, (conclusion, wall, _) in enumerate(self.reruns.get(run_id, []), 2)]
+
+    def pages(self):
+        pages = {f"{LISTING}&created=>={stamp(START)}&per_page=100":
+                 [{"workflow_runs": list(reversed(self.runs()))}]}
+        for run_id in self.table:
+            pages[ALL_JOBS.format(run_id)] = [{"jobs": self.attempts(run_id)}]
+        return pages
+
+    def logs(self):
+        logs = {LOGS.format(run_id * 10): text for run_id, (_, _, _, text) in self.table.items()}
+        for run_id, later in self.reruns.items():
+            for number, (_, _, text) in enumerate(later, 2):
+                logs[LOGS.format(run_id * 10 + number - 1)] = text
+        return logs
+
+
+def reused(world):
+    argv = ["reused", "--repo", "o/r", "--branch", "main", "--merge", MERGE]
+    return call(argv, world.gets(), world.pages(), world.logs())
+
+
+def green(wall, log):
+    return ("success", "success", wall, log)
+
+
+class ReusedTest(unittest.TestCase):
+    def test_the_first_green_run_restoring_a_store_saved_since_the_merge_is_the_reading(self):
+        world = ReuseWorld({100: green(100, saved_log("K1")), 101: green(200, restored_log("K1"))})
+
+        code, line, _, _ = reused(world)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(line, {
+            "state": "met", "job": NET, "saving_run": 100, "reading_run": 101, "reading_job": 1010,
+            "key": "K1", "wall_seconds": 200.0, "budget_seconds": 240.0})
+
+    def test_a_cold_or_pre_merge_store_is_not_the_reading(self):
+        world = ReuseWorld({
+            100: green(100, restored_log("K0")),
+            101: green(150, miss_log() + saved_log("K1")),
+            102: green(230, restored_log("K1"))})
+
+        code, line, _, _ = reused(world)
+
+        self.assertEqual(code, 0)
+        self.assertEqual((line["saving_run"], line["reading_run"], line["wall_seconds"]),
+                         (101, 102, 230.0))
+
+    def test_a_reading_at_the_budget_is_not_met(self):
+        world = ReuseWorld({100: green(100, saved_log("K1")), 101: green(240, restored_log("K1"))})
+
+        code, line, _, _ = reused(world)
+
+        self.assertEqual((code, line["state"]), (1, "not_met"))
+
+    def test_nothing_read_is_not_yet(self):
+        nothing = {"state": "not_yet", "job": NET, "saving_run": None, "reading_run": None,
+                   "reading_job": None, "key": None, "wall_seconds": None, "budget_seconds": 240.0}
+        with self.subTest("no merge run"):
+            code, line, _, _ = reused(ReuseWorld({101: green(200, restored_log("K1"))}, merge=False))
+            self.assertEqual((code, line), (75, nothing))
+        with self.subTest("only a saving run"):
+            code, line, _, _ = reused(ReuseWorld({100: green(100, saved_log("K1"))}))
+            self.assertEqual((code, line), (75, dict(nothing, saving_run=100, key="K1")))
+        with self.subTest("a running run ends the walk"):
+            world = ReuseWorld({
+                100: green(100, saved_log("K1")),
+                101: ("in_progress", "success", 100, ""),
+                102: green(200, restored_log("K1"))})
+            result = reused(world)
+            self.assertEqual((result[0], result[1]["state"]), (75, "not_yet"))
+            self.assertNotIn(LOGS.format(1020), result.read)
+
+    def test_a_red_job_neither_saves_nor_reads(self):
+        with self.subTest("a red saving job"):
+            world = ReuseWorld({
+                100: ("success", "failure", 100, saved_log("K1")),
+                101: green(200, restored_log("K1"))})
+            result = reused(world)
+            self.assertEqual(result[0], 75)
+            self.assertNotIn(LOGS.format(1000), result.read)
+        with self.subTest("a red reading job"):
+            world = ReuseWorld({
+                100: green(100, saved_log("K1")),
+                101: ("success", "failure", 100, restored_log("K1")),
+                102: green(210, restored_log("K1"))})
+            code, line, _, _ = reused(world)
+            self.assertEqual((code, line["reading_run"]), (0, 102))
+
+    def test_a_job_without_an_id_is_exit_2(self):
+        bare = {key: value for key, value in make_job(100).items() if key != "id"}
+        world = ReuseWorld({100: green(100, saved_log("K1")), 101: green(200, restored_log("K1"))},
+                           jobs={100: bare})
+
+        code, line, err, _ = reused(world)
+
+        self.assertEqual((code, line), (2, None))
+        self.assertTrue(err.startswith("job-time: "), err)
+
+    def test_a_red_run_with_a_green_job_neither_saves_nor_reads(self):
+        with self.subTest("a red saving run"):
+            world = ReuseWorld({
+                100: ("failure", "success", 100, saved_log("K1")),
+                101: green(200, restored_log("K1"))})
+            result = reused(world)
+            self.assertEqual(result[0], 75)
+            self.assertIsNone(result[1]["saving_run"])
+            self.assertFalse([path for path in result.got if "runs/100/jobs" in path])
+            self.assertNotIn(LOGS.format(1000), result.read)
+        with self.subTest("a red reading run"):
+            world = ReuseWorld({
+                100: green(100, saved_log("K1")),
+                101: ("failure", "success", 100, restored_log("K1")),
+                102: green(210, restored_log("K1"))})
+            result = reused(world)
+            code, line = result[0], result[1]
+            self.assertEqual(code, 0)
+            self.assertEqual((line["reading_run"], line["reading_job"], line["wall_seconds"]),
+                             (102, 1020, 210.0))
+            self.assertNotIn(LOGS.format(1010), result.read)
+
+    def test_a_rerun_does_not_erase_the_save_of_an_earlier_attempt(self):
+        world = ReuseWorld(
+            {100: green(150, saved_log("K")),
+             101: green(180, restored_log("K")),
+             102: green(200, miss_log())},
+            reruns={100: [("success", 90, restored_log("K"))]})
+
+        code, line, _, _ = reused(world)
+
+        self.assertEqual(code, 0)
+        self.assertEqual((line["saving_run"], line["reading_run"], line["reading_job"], line["wall_seconds"]),
+                         (100, 101, 1010, 180.0))
+
+    def test_every_green_attempt_is_read_but_a_red_one_is_not(self):
+        world = ReuseWorld(
+            {100: green(100, saved_log("K")), 101: green(200, miss_log())},
+            reruns={100: [("failure", 90, saved_log("X")), ("success", 95, miss_log())],
+                    101: [("success", 120, restored_log("K"))]})
+
+        result = reused(world)
+
+        self.assertEqual((result[0], result[1]["reading_run"], result[1]["reading_job"]), (0, 101, 1011))
+        self.assertNotIn(LOGS.format(1001), result.read)
+
+    def test_a_run_whose_latest_attempt_is_red_is_skipped(self):
+        world = ReuseWorld(
+            {100: green(100, saved_log("K")), 101: green(200, restored_log("K"))},
+            reruns={101: [("failure", 90, restored_log("K"))]})
+
+        result = reused(world)
+
+        self.assertEqual(result[0], 75)
+        self.assertNotIn(LOGS.format(1010), result.read)
+
+    def test_cache_lines_of_another_step_are_not_evidence(self):
+        with self.subTest("a cold job whose test prints restore lines"):
+            world = ReuseWorld({100: green(100, saved_log("K")),
+                                101: green(120, miss_log() + other_step_log("K"))})
+            self.assertEqual(reused(world)[0], 75)
+        with self.subTest("a save printed by another step"):
+            world = ReuseWorld({100: green(100, other_step_log("K")), 101: green(120, restored_log("K"))})
+            code, line, _, _ = reused(world)
+            self.assertEqual((code, line["saving_run"]), (75, None))
+
+    def test_only_a_key_saved_since_the_merge_is_a_reuse(self):
+        with self.subTest("a store from before the merge"):
+            world = ReuseWorld({100: green(100, saved_log("K1")), 101: green(120, restored_log("K0"))})
+            code, line, _, _ = reused(world)
+            self.assertEqual((code, line["saving_run"], line["key"]), (75, 100, "K1"))
+            self.assertEqual((line["reading_run"], line["reading_job"]), (None, None))
+        with self.subTest("a later run restoring the saved key"):
+            world = ReuseWorld({
+                100: green(100, saved_log("K1")),
+                101: green(120, restored_log("K0")),
+                102: green(220, restored_log("K1"))})
+            code, line, _, _ = reused(world)
+            self.assertEqual(code, 0)
+            self.assertEqual((line["saving_run"], line["reading_run"], line["reading_job"],
+                              line["key"], line["wall_seconds"]), (100, 102, 1020, "K1", 220.0))
+
+
+class CacheKeysTest(unittest.TestCase):
+    def keys(self, log):
+        return job_time.cache_keys(log, job_time.windows(make_job(100)))
+
+    def test_only_confirmed_restores_and_saves_count(self):
+        keys = self.keys
+        self.assertEqual(keys(restored_log("K") + saved_log("S")), ("K", "S"))
+        self.assertEqual(keys(miss_log()), (None, None))
+        self.assertEqual(keys(logged('Restoring a cache with the key "K".',
+                                     "Failed to restore the cache.")), (None, None))
+        self.assertEqual(keys(logged('Saving a new cache with the key "S".',
+                                     "Could not save the new cache.", at=105)), (None, None))
+        self.assertEqual(keys(logged('Restoring a cache with the key "K".',
+                                     "Failed to restore the cache.",
+                                     "Finished restoring the cache.")), (None, None))
+        self.assertEqual(keys(logged('Saving a new cache with the key "S".',
+                                     "Could not save the new cache.",
+                                     "Saved the new cache.", at=105)), (None, None))
+        self.assertEqual(keys(logged('Restoring a cache with the key "K" and scoped to "refs/heads/main".',
+                                     "Finished restoring the cache.")), ("K", None))
+        self.assertEqual(keys(logged('Cache hit occurred on the "primary-key".')), (None, None))
+
+    def test_a_save_in_a_post_step_without_a_group_header_counts(self):
+        # The runner prints no `##[group]` header for a post step: the log goes from the last
+        # main step's header straight to the bare `Post job cleanup.` line.
+        log = logged("##[group]Run nix build --no-link .#checks", "built", at=95) + logged(
+            "Post job cleanup.", 'Saving a new cache with the key "S".', "Saved the new cache.", at=105)
+        self.assertEqual(self.keys(log), (None, "S"))
+
+    def test_only_the_cache_steps_time_windows_count(self):
+        keys = self.keys
+        self.assertEqual(keys(other_step_log("K")), (None, None))
+        self.assertEqual(keys(miss_log() + other_step_log("K")), (None, None))
+        self.assertEqual(keys(other_step_log("X") + restored_log("K") + other_step_log("Y")
+                              + saved_log("S") + logged("##[group]Complete job", "Saved the new cache.",
+                                                        at=120)),
+                         ("K", "S"))
+        self.assertEqual(keys(logged("##[group]Run some/other-action@v1", 'Saving a new cache with the key "S".',
+                                     "Saved the new cache.", at=60)), (None, None))
+        with self.subTest("the end second of a step is inside, the next second is not"):
+            self.assertEqual(keys(logged('Saving a new cache with the key "S".', "Saved the new cache.",
+                                         at=110)), (None, "S"))
+            self.assertEqual(keys(logged('Saving a new cache with the key "S".', "Saved the new cache.",
+                                         at=111)), (None, None))
+        with self.subTest("a line without a stamp takes the one before it"):
+            self.assertEqual(keys(logged('Saving a new cache with the key "S".', at=105)
+                                  + "Saved the new cache.\n"), (None, "S"))
+
+    def test_a_job_without_cache_steps_has_no_evidence_and_one_without_steps_is_a_payload_error(self):
+        job = dict(make_job(100), steps=[make_step("Checkout", 0, 5)])
+        self.assertEqual(job_time.cache_keys(restored_log("K") + saved_log("S"), job_time.windows(job)),
+                         (None, None))
+        bare = {key: value for key, value in make_job(100).items() if key != "steps"}
+        with self.assertRaises(job_time.forge_api.ForgeError):
+            job_time.windows(bare)
+        reversed_step = dict(make_job(100), steps=[make_step(CACHE_STEP_NAME, 20, 10)])
+        with self.assertRaises(job_time.forge_api.ForgeError):
+            job_time.windows(reversed_step)
+
+    def test_the_cache_step_is_the_one_ci_names_and_runs_the_cache_action(self):
+        steps = step_blocks("dotnet-solution")
+        self.assertIn(job_time.CACHE_STEP, steps)
+        self.assertTrue(any("uses: nix-community/cache-nix-action@" in line
+                            for line in steps[job_time.CACHE_STEP]))
 
 
 class UnreadableInputTest(unittest.TestCase):
@@ -346,6 +693,16 @@ class ArgumentTest(unittest.TestCase):
         self.assertEqual((code, out), (2, None))
         self.assertTrue(err.startswith("job-time: "), err)
 
+    def test_reused_refuses_bad_arguments(self):
+        base = ["reused", "--repo", "o/r", "--branch", "main", "--merge", MERGE]
+        for flag, value in (("--repo", "bad"), ("--merge", "xyz")):
+            argv = list(base)
+            argv[argv.index(flag) + 1] = value
+            with self.subTest(flag=flag):
+                code, out, err, _ = call(argv)
+                self.assertEqual((code, out), (2, None))
+                self.assertTrue(err.startswith("job-time: "), err)
+
 
 FAKE_GH = """#!{python}
 import json, os, sys
@@ -354,7 +711,11 @@ answers = json.load(open(os.environ["JOB_TIME_FAKE_GH"]))
 path = sys.argv[-1]
 if path not in answers:
     sys.exit(1)
-print(json.dumps(answers[path]))
+answer = answers[path]
+if isinstance(answer, str):
+    sys.stdout.write(answer)
+else:
+    print(json.dumps(answer))
 """
 
 
@@ -391,6 +752,32 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual((line["state"], line["job"], line["budget_seconds"]),
                          ("not_yet", NET, 240.0))
         self.assertEqual([row["run"] for row in line["runs"]], [101, 102, 103])
+
+
+    def test_the_reuse_check_is_committed_executable_and_runs_reused(self):
+        staged = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "-s", REUSE_WRAPPER],
+            capture_output=True, text=True, check=True).stdout
+        self.assertTrue(staged.startswith("100755"), staged)
+
+        world = ReuseWorld({100: green(100, saved_log("K1")), 101: green(200, restored_log("K1"))})
+        answers = {**world.gets(), **world.pages(), **world.logs()}
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            gh = tmp / "gh"
+            gh.write_text(FAKE_GH.format(python=sys.executable))
+            gh.chmod(0o755)
+            known = tmp / "answers.json"
+            known.write_text(json.dumps(answers))
+
+            done = subprocess.run(
+                [str(REPO_ROOT / REUSE_WRAPPER), "--repo", "o/r", "--branch", "main", "--merge", MERGE],
+                cwd=REPO_ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
+                env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}",
+                     "JOB_TIME_FAKE_GH": str(known)})
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["reading_run"], 101)
 
 
 class JobTimeWorkflowTest(unittest.TestCase):

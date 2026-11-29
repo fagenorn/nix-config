@@ -150,6 +150,12 @@
             manifest = ./home/common/agent-skills/platform-manifest.json;
           };
           agent-tools-dotnet-tests = (dotnetSolution system).tests;
+          agent-tools-dotnet-prebuilt-sdk = import ./lib/agent-tools-dotnet-sdk-check.nix {
+            inherit pkgs;
+            package = self.packages.${system}.agent-tools-dotnet;
+            tests = (dotnetSolution system).tests;
+            dotnetTools = self.packages.${system}.agent-platform.dotnet-tools;
+          };
           # Required through the `Nix Eval` job: the global agent corpus stays project-agnostic.
           agnostic-lint = pkgs.runCommand "agnostic-lint" { nativeBuildInputs = [ pkgs.python3 ]; } ''
             PYTHONPATH=${self}/python python3 -m agent_tools.delivery.agnostic_lint --root ${self}
