@@ -26,6 +26,7 @@ from unittest import mock
 from agent_tools.delivery import engine, engine_reply, procedure_check, procedure_terms
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
+from tests.engine_round_fixtures import ROUND_INPUTS, ROUND_REPLIES
 from tests.engine_walks import reply_schemas, step_outcomes, walk_edges
 from tests.engine_stubbed_world import VALIDATOR_UNIMPORTABLE_ENGINE
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -1221,10 +1222,9 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(len(err.getvalue().splitlines()), 1)
 
 
-SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
+SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", **ROUND_INPUTS}
 
-
-CLEAN = {"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
+CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}
 SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
@@ -1244,7 +1244,7 @@ SHIPPED_MEMBERS = {
     "escalated": ({}, CLEAN, UNNAMED),
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
-    **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED) for route in ("lite", "escalated", "full")},
+    **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
     "round": ({"head": "h", "clean": True, "problems": [], "start_head": "s", "guards": [], "digest": "d",
                "results": [{"id": "lint", "status": "pass"},
                            {"id": "test", "status": "fail", "named": ["a.json"]}]},),
@@ -1406,7 +1406,7 @@ class ShippedProcedureTest(unittest.TestCase):
         for called, procedure in (("direct-lane", "direct"), ("verification", "verify")):
             mapped = step(deliver, called)["on"]
             self.assertEqual(step(deliver, called)["procedure"], procedure)
-            for name in load(PROCEDURES, procedure)["stops"]:
+            for name in [n for n, s in load(PROCEDURES, procedure)["stops"].items() if "round" not in s]:
                 self.assertEqual(mapped[name], name)
         self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
         self.assertEqual(step(deliver, "verification")["on"]["done"], "landing")

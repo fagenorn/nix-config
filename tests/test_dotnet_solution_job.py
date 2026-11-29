@@ -2,9 +2,9 @@
 
 Pins the job's steps as written (the package build, the tests check and the planted
 formatter proof that expects exit 1 and the verdict line), its attribute lines (hard
-timeout, runner, the push-only condition), that only a push saves the Nix store, that
-Nix Eval restores the same key and prefix and never saves, and that the job runs on a
-push only and is not a required context.
+timeout, runner, the condition that runs it on every event but the schedule), that
+only a push saves the Nix store, that Nix Eval restores the same key and prefix and
+never saves, and that the job is the fourth required context.
 """
 
 import unittest
@@ -164,7 +164,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
         self.assertEqual(
             [
                 "    name: .NET Solution",
-                "    if: github.event_name == 'push'",
+                "    if: github.event_name != 'schedule'",
                 "    runs-on: ubuntu-24.04",
                 "    timeout-minutes: 20",
                 "    steps:",
@@ -213,12 +213,12 @@ class DotnetSolutionJobTest(unittest.TestCase):
                 self.assertIn(f"'{attribute}'", roots)
                 self.assertIn(f"'{attribute}.inputDerivation'", roots)
 
-    def test_the_job_is_not_a_required_context(self):
-        self.assertNotIn(DOTNET_CONTEXT, required_contexts())
-        self.assertNotIn(DOTNET_CONTEXT, REQUIRED_CONTEXTS)
+    def test_the_job_is_a_required_context(self):
+        self.assertIn(DOTNET_CONTEXT, required_contexts())
+        self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[-1])
 
-    def test_the_job_runs_on_a_push_and_not_on_a_pull_request(self):
-        self.assertEqual("github.event_name == 'push'",
+    def test_the_job_runs_on_pull_requests_and_pushes_but_not_the_schedule(self):
+        self.assertEqual("github.event_name != 'schedule'",
                          job_if_expression(DOTNET_JOB, WORKFLOW))
 
     def test_the_push_trigger_is_main_only_so_no_tag_push_runs_the_job(self):

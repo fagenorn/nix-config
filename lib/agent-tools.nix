@@ -59,9 +59,10 @@ let
 
   # The .NET SDK the dotnet-format lint member runs. It is in no launcher's closure (the launchers export
   # only `tools`), so the platform package stays free of the SDK; the lint builds it by this passthru.
+  # It is the same prebuilt SDK the .NET package builds with.
   dotnetTools = pkgs.buildEnv {
     name = "agent-platform-dotnet-tools";
-    paths = [ pkgs.dotnet-sdk_10 ];
+    paths = [ pkgs.dotnetCorePackages.sdk_10_0-bin ];
     pathsToLink = [ "/bin" ];
   };
 

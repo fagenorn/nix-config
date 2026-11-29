@@ -180,6 +180,22 @@ class ReviveServiceTest(ReviveCase):
         self.assertEqual(len(self.revives()), 1)
         self.assertEqual(len(self.rows("manager.woken")), 1)
 
+    def test_a_gone_manager_whose_report_states_a_wait_is_not_brought_back_until_its_time(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        wait = datetime.fromtimestamp(T0 + 7200, timezone.utc).isoformat()
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": wait, "wait_reason": "the daily verification workflow"})
+        self.tick(svc, 0)
+        self.gone(svc)
+        for seconds in (120, 3600, 7199.999):
+            self.tick(svc, seconds)
+            self.assertEqual(self.revives(), [])
+            self.assertEqual(self.rows("manager.woken"), [])
+        self.tick(svc, 7200)
+        self.assertEqual(self.revives(), [nudge.Nudge(
+            sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+
     def full_wake(self, outcome, *, listed_at_wake=False):
         """A sprint gone two minutes whose wake job has run with `outcome` as the full listing."""
         self.full_calls = []

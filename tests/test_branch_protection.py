@@ -143,7 +143,7 @@ BASE_PLATFORM_STEP = [
     "          jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ]
 CONFORMANCE_CHECKOUT_REF = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}"
-REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance")
+REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution")
 EXPECTED_PROTECTION_PAYLOAD = {
     "required_status_checks": {
         "strict": True,

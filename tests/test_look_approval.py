@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers
+from agent_tools.console import sprints
 from agent_tools.delivery import look_approval, look_marker as lm
 from .forge_world import ForgeWorld
 
@@ -640,6 +641,50 @@ class CarryVerbTest(unittest.TestCase):
         code, out = run(*self.carry_args())
         self.assertEqual((code, out["verdict"], out["comment_id"]), (0, "carried", 100))
         self.assertEqual(self.posted(), [])
+
+    DIG3 = lm.picture_digest([("before", lm.picture_id(b"before")), ("after", lm.picture_id(b"after")), (None, lm.picture_id(b"detail"))])
+
+    def shots3(self):
+        """Three files, names and times differing from any approved ones: a before, an after and an unpaired detail."""
+        paths = [self.tmp / "shots3" / d / n for d, n in (("before", "host-alerts-panel-1440.png"), ("after", "host-alerts-panel-1440.png"), ("after", "host-alerts-detail-1440.png"))]
+        paths[0].parent.mkdir(parents=True), paths[1].parent.mkdir(parents=True)
+        for path, data, stamp in zip(paths, (b"before", b"after", b"detail"), (1, 2_000_000_000, 3)):
+            path.write_bytes(data)
+            os.utime(path, (stamp, stamp))
+        return [str(p) for p in paths]
+
+    def test_a_pictures_carry_compares_content_not_names_or_times(self):
+        self.seed([self.pics(5, pictures=self.DIG3)])
+        before, after, detail = self.shots3()
+        code, out = run("carry", *POST, "--from", A, "--before", before, "--after", after, "--picture", detail)
+        self.assertEqual((code, out["verdict"], out["rule"], out["pictures"]), (0, "carried", "pictures", self.DIG3))
+        lines = self.world.stored()[1]["body"].splitlines()
+        self.assertEqual(lines[0], lm.carry_body(7, 12, A, HEAD, self.DIG3).splitlines()[0])
+        self.assertIn(f"head {A[:7]}", lines[1])
+
+    def test_added_or_missing_pictures_carry_nothing(self):
+        before, after, detail = self.shots3()
+        (self.tmp / "extra.png").write_bytes(b"extra")
+        for name, extra in {"added": ["--picture", detail, "--picture", str(self.tmp / "extra.png")], "missing": []}.items():
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed([self.pics(5, pictures=self.DIG3)])
+                code, out = run("carry", *POST, "--from", A, "--before", before, "--after", after, *extra)
+                self.assertEqual((code, out["verdict"], out["reason"]), (0, "needed", "pictures-differ"))
+                self.assertEqual(self.posted(), [])
+
+    def test_a_resumed_picture_set_makes_a_valid_look_card(self):
+        def card(*pairs):
+            members = [{"picture": lm.picture_id(w.encode()), "line": w, **({"pair": p} if p else {})} for w, p in pairs]
+            return {"questions": [{"question": "Does it look right?", "blocks": "the slice", "options": ["Approve this head", "Ask for changes"],
+                                   "recommended": "Approve this head", "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": "Approve this head"}, "pictures": members}]}
+        kept = sprints.checked_round(card(("before", "before"), ("after", "after"), ("detail", None)))["questions"][0]["pictures"]
+        self.assertEqual([m.get("pair") for m in kept], ["before", "after", None])
+        for name, pairs, refusal in (("one after", [("after", "after"), ("detail", None)], sprints.LOOK_PAIR.format(n=1)),
+                                     ("two afters", [("before", "before"), ("after", "after"), ("again", "after")], sprints.PAIR_TWICE.format(n=1, pair="after"))):
+            with self.subTest(name), self.assertRaises(sprints.Refused) as caught:
+                sprints.checked_round(card(*pairs))
+            self.assertEqual(str(caught.exception), refusal)
 
     def test_a_non_merge_commit_carries_nothing(self):
         self.seed([self.pics(5)], self.merges([(A, [FORK]), (HEAD, [A])]))

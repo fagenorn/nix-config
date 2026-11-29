@@ -15,7 +15,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import (
-    CLEAN_FULL, FINDING, Scenario, committing, held_label, hold_comments)
+    CLEAN_FULL, CLEAN_REREVIEW, FINDING, Scenario, committing, held_label, hold_comments)
 from tests.engine_stubbed_world import EVIDENCE_BODY, EVIDENCE_CHECK, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -51,11 +51,12 @@ class NonCodeFindingTest(Scenario):
             "full-fix": committing("fixture/second.py", "SECOND = 2\n"),
             "full-rereview": {"verdict": "findings", "findings": [rereview_finding]}})
 
-    def settled_event(self, run) -> dict:
+    def settled_event(self, run, count: int = 1) -> dict:
+        """The first `full-settled` transition of the direct child, of which it holds `count`."""
         direct = self.child(run, "direct")
         taken = [event for event in run.events(direct)
                  if event["event"] == "transition_taken" and event["step"] == "full-settled"]
-        self.assertEqual(len(taken), 1)
+        self.assertEqual(len(taken), count)
         return taken[0]
 
     def test_a_re_review_finding_on_an_evidence_criterion_is_dropped_and_the_run_holds_that_criterion(self):
@@ -85,23 +86,25 @@ class NonCodeFindingTest(Scenario):
         self.assertEqual(self.settled_event(run)["dropped"],
                          [{"finding": "full-rereview:1", "criteria": ["AC2"]}])
 
-    def test_a_new_defect_of_the_re_review_that_mentions_an_evidence_criterion_still_stops_direct_review(self):
+    def test_a_new_defect_of_the_re_review_that_mentions_an_evidence_criterion_is_fixed_in_another_round(self):
         defect = {"severity": "critical", "kind": "security", "file": "fixture/farewell.py:2",
                   "failing_input": "farewell('$(rm -rf ~)')",
                   "summary": "new defect: farewell passes its argument to a shell; AC2's evidence run does not exercise it"}
 
         run = self.run_with(defect)
+        run.answer("full-fix.2", committing("fixture/third.py", "THIRD = 3\n"))
+        run.answer("full-rereview.2", CLEAN_REREVIEW)
 
-        self.finish(run, "direct-review", "owner-decision")
-        self.assertEqual(run.transitions(self.child(run, "direct"))[-1], ("full-settled", "findings"))
-        self.assertNotIn("dropped", self.settled_event(run))
+        self.finish(run, "done")
+        self.assertIn(("full-settled", "findings"), run.transitions(self.child(run, "direct")))
+        self.assertNotIn("dropped", self.settled_event(run, 2))
 
     def test_a_re_review_finding_on_a_code_criterion_still_stops_direct_review(self):
-        run = self.run_with(dict(EVIDENCE_FINDING, summary="AC1 has no evidence", restates="AC1"))
+        run = self.run_with(dict(EVIDENCE_FINDING, summary="AC1 has no evidence", restates="full-review:1 AC1"))
 
         self.finish(run, "direct-review", "owner-decision")
 
-        self.assertEqual(run.transitions(self.child(run, "direct"))[-1], ("full-settled", "findings"))
+        self.assertEqual(run.transitions(self.child(run, "direct"))[-1], ("full-settled", "restated"))
         self.assertNotIn("dropped", self.settled_event(run))
         self.assertEqual(run.pulls(), [])
 

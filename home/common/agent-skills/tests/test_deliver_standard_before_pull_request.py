@@ -229,14 +229,27 @@ class UntouchedSyncTest(unittest.TestCase):
         self.assertEqual(result["pictures"], pics)
         self.assertEqual(result["cont"]["verified"]["pictures"], pics)
 
-    def test_an_untouched_landing_sync_carries_the_approval_by_the_pictures_rule(self):
+    def test_a_landing_sync_after_pictures_is_verified_afresh_and_carries_by_the_pictures_taken_at_its_head(self):
+        pics = landing.LookCarryLandingTest.PICS
+        fresh = [{"kind": "before", "path": "/r/fresh/before.png"}, {"kind": "after", "path": "/r/fresh/after.png"}]
+        first, _ = program.run(patch={"setup": {"look": program.MARKED}, "verify": {"pictures": pics}})
+        reply = {"head": program.D, "clean": True, "merge_only": True, "results": self.CARRY.OK, "pictures": fresh}
+        result, calls = landing.LookCarryLandingTest().approve(
+            cont=first["cont"], replies={"look-carry-verify": reply, "look-carry": self.CARRY.CARRIED})
+        self.assertEqual(result["stage"], "done", program.labels(calls))
+        self.assertNotIn(UNTOUCHED_SENTENCE, program.prompt(calls, "look-carry-verify"))
+        self.assertIn("--match-head-commit " + program.D, program.prompt(calls, "merge"))
+        carry = program.prompt(calls, "look-carry")
+        self.assertIn(" --before /r/fresh/before.png --after /r/fresh/after.png", carry)
+        self.assertNotIn("/r/pics/", carry)
+
+    def test_an_untouched_claim_after_pictures_is_not_honored_at_the_landing(self):
         pics = landing.LookCarryLandingTest.PICS
         first, _ = program.run(patch={"setup": {"look": program.MARKED}, "verify": {"pictures": pics}})
         result, calls = landing.LookCarryLandingTest().approve(
             cont=first["cont"], replies={"look-carry-verify": self.UNTOUCHED, "look-carry": self.CARRY.CARRIED})
-        self.assertEqual(result["stage"], "done", program.labels(calls))
-        self.assertIn("--match-head-commit " + program.D, program.prompt(calls, "merge"))
-        self.assertIn(" --before /r/pics/before.png --after /r/pics/after.png", program.prompt(calls, "look-carry"))
+        self.assertEqual(result["stage"], "look-carry", program.labels(calls))
+        self.assertNotIn("merge", program.labels(calls))
 
 
 TWO = [{"id": "build", "argv": ["make", "build"], "cwd": "."}, {"id": "test", "argv": ["make", "test"], "cwd": "."}]
