@@ -1,0 +1,4052 @@
+{
+ "command": "forge-claim",
+ "cases": [
+  {
+   "name": "acquire/free-issue",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/free-issue-with-branch",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--branch",
+    "issue-7-x"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --branch --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a branch=issue-7-x -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/batch-holder",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/b-1e2d",
+    "--branch",
+    "issue-7-x"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --branch --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/b-1e2d\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d branch=issue-7-x -->\nClaimed by host-a/b-1e2d."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/session-and-sprint-recorded",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {
+    "CLAUDE_CODE_SESSION_ID": "0a1b2c3d-1111-2222-3333-444455556666",
+    "CONSOLE_SPRINT_ID": "0123456789abcdef"
+   },
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a session=0a1b2c3d-1111-2222-3333-444455556666 sprint=0123456789abcdef -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/after-a-release",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done).",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"acquired\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/own-claim-resumes",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"already_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/own-claim-resumes-with-branch",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--branch",
+    "issue-7-x"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --branch --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"already_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=in-progress",
+       "-f",
+       "color=FBCA04"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=in-progress"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/held-by-another",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": \"host-b/session-b\", \"command\": \"acquire\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"held_by\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/stale-claim-is-not-stolen",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--branch",
+    "issue-7-x"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --branch --holder --issue --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": \"host-b/session-b\", \"command\": \"acquire\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"takeover\": null, \"verdict\": \"held_by\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "acquire/forge-error",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"takeover\": null, \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/held",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=1 -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/held-with-branch",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--branch",
+    "issue-7-x"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --branch --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=1 branch=issue-7-x -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/second-renewal",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=1 -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=2 -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/batch-holder",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/b-1e2d",
+    "--branch",
+    "issue-7-x"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d -->\nClaimed by host-a/b-1e2d.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --branch --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/b-1e2d\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d renewed=1 branch=issue-7-x -->\nClaimed by host-a/b-1e2d."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/session-and-sprint-recorded",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {
+    "CLAUDE_CODE_SESSION_ID": "0a1b2c3d-1111-2222-3333-444455556666",
+    "CONSOLE_SPRINT_ID": "0123456789abcdef"
+   },
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=1 session=0a1b2c3d-1111-2222-3333-444455556666 sprint=0123456789abcdef -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/keeps-a-takeover-for-the-same-session",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {
+    "CLAUDE_CODE_SESSION_ID": "0a1b2c3d-1111-2222-3333-444455556666",
+    "CONSOLE_SPRINT_ID": "0123456789abcdef"
+   },
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a session=0a1b2c3d-1111-2222-3333-444455556666 sprint=0123456789abcdef took=9 tookbranch=- -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=1 session=0a1b2c3d-1111-2222-3333-444455556666 sprint=0123456789abcdef took=9 tookbranch=- -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/retires-the-stale-prompt",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=stale-claim claim=5 -->\nThe claim of host-a/session-a has had no renewal, push or pull request activity for 24 hours.\n- [ ] Release this claim",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"renewed\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a renewed=1 -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=6 reason=renewed -->\nEnds marker comment 6 (renewed)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/not-held-by-this-holder",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": \"host-b/session-b\", \"command\": \"renew\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/not-held-on-a-free-issue",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "renew/forge-error",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "renew --holder --issue --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/default-reason",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/done",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "done"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/skipped",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "skipped"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=skipped -->\nEnds marker comment 5 (skipped)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a released=skipped -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/closed",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "closed"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=closed -->\nEnds marker comment 5 (closed)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a released=closed -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/batch-holder",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/b-1e2d",
+    "--reason",
+    "done"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d -->\nClaimed by host-a/b-1e2d.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/b-1e2d\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d released=done -->\nClaimed by host-a/b-1e2d."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/retires-the-stale-prompt",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "done"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=stale-claim claim=5 -->\nThe claim of host-a/session-a has had no renewal, push or pull request activity for 24 hours.\n- [ ] Release this claim",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=6 reason=released -->\nEnds marker comment 6 (released)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/repeat-after-a-release",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done).",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/repeat-finishes-an-interrupted-release",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done).",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"released\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/a-repeat-with-another-reason-is-not-held",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "skipped"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done).",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/not-held-on-a-free-issue",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": true, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/not-held-by-this-holder",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "done"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"label_removed\": false, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "release/forge-error",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "release --holder --issue --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/free",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": null, \"by\": null, \"command\": \"status\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"free\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/free-after-a-release",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a released=done -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:end v1 of=5 reason=done -->\nEnds marker comment 5 (done).",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": null, \"by\": null, \"command\": \"status\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"free\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/held-by-another",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-06T09:00:00Z\", \"by\": \"host-b/session-b\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"held_by\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/held-by-this-holder",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-06T09:00:00Z\", \"by\": \"host-a/session-a\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"held_by\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/stale-posts-the-owner-action-prompt",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-01T00:00:00Z\", \"by\": \"host-b/session-b\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": 40, \"owner_action_posted\": true, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"stale\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=stale-claim claim=5 -->\nThe claim of host-b/session-b has had no renewal, push or pull request activity for 24 hours.\n- [ ] Release this claim"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/stale-prompt-already-posted",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=stale-claim claim=5 -->\nThe claim of host-b/session-b has had no renewal, push or pull request activity for 24 hours.\n- [ ] Release this claim",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-01T00:00:00Z\", \"by\": \"host-b/session-b\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": 6, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"stale\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/stale-keeps-a-verify-prompt",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     },
+     {
+      "id": 31,
+      "body": "<!-- agent:owner-action v1 reason=verify-ask block=10.0123456789abcdef check=0 host=host-a -->\nAC1: the owner's answer is needed.\nIs the dock icon bright?\n\n- [ ] Accept\n- [ ] Reject",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-01T00:00:00Z\", \"by\": \"host-b/session-b\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": 40, \"owner_action_posted\": true, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"stale\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=stale-claim claim=5 -->\nThe claim of host-b/session-b has had no renewal, push or pull request activity for 24 hours.\n- [ ] Release this claim"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/a-push-keeps-the-claim-fresh",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b branch=topic -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/activity?ref=refs/heads/topic&activity_type=push&per_page=1"
+      ],
+      "stdout": "[{\"timestamp\": \"2026-11-06T09:00:00Z\"}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:topic&per_page=100"
+      ],
+      "stdout": "[]"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-06T09:00:00Z\", \"by\": \"host-b/session-b\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"held_by\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/activity?ref=refs/heads/topic&activity_type=push&per_page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:topic&per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/a-pull-request-keeps-the-claim-fresh",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b branch=topic -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/activity?ref=refs/heads/topic&activity_type=push&per_page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:topic&per_page=100"
+      ],
+      "stdout": "[{\"updated_at\": \"2026-11-06T09:00:00Z\"}]"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": \"2026-11-06T09:00:00Z\", \"by\": \"host-b/session-b\", \"command\": \"status\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [], \"repo\": \"octo/widgets\", \"verdict\": \"held_by\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/activity?ref=refs/heads/topic&activity_type=push&per_page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:topic&per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/ticked-box-honoured",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-01T00:00:00Z"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=stale-claim claim=5 -->\nThe claim of host-b/session-b has had no renewal, push or pull request activity for 24 hours.\n- [x] Release this claim",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"activity_at\": null, \"by\": null, \"command\": \"status\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"owner_action_comment_id\": null, \"owner_action_posted\": false, \"released_by_owner\": [5], \"repo\": \"octo/widgets\", \"verdict\": \"free\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=owner-action -->\nEnds marker comment 5 (owner-action)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-b/session-b released=owner-action -->\nClaimed by host-b/session-b."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=6 reason=released -->\nEnds marker comment 6 (released)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/in-progress"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "status/forge-error",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "status --holder --issue --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"by\": null, \"command\": \"status\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "usage/no-arguments",
+   "argv": [],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": null, \"comment_id\": null, \"detail\": \"the following arguments are required: command\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/unknown-verb",
+   "argv": [
+    "steal",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "steal --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": null, \"comment_id\": null, \"detail\": \"argument command: invalid choice: 'steal' (choose from acquire, renew, release, status, owner-action, land)\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/missing-repo",
+   "argv": [
+    "acquire",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"the following arguments are required: --repo\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"takeover\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/missing-issue",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": null, \"detail\": \"the following arguments are required: --issue\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/missing-holder",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"status\", \"comment_id\": null, \"detail\": \"the following arguments are required: --holder\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/repo-outside-its-pattern",
+   "argv": [
+    "acquire",
+    "--repo",
+    "no-slash",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"argument --repo: repo 'no-slash' is outside [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"takeover\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/issue-zero",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "0",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"argument --issue: issue '0' is not an integer of at least 1\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"takeover\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/issue-not-a-number",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "seven",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"argument --issue: issue 'seven' is not an integer of at least 1\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"takeover\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/holder-without-a-slash",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "no-slash"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"argument --holder: holder 'no-slash' is outside [A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._-]*\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"takeover\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/branch-outside-its-pattern",
+   "argv": [
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--branch",
+    "bad branch"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire --branch --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"acquire\", \"comment_id\": null, \"detail\": \"argument --branch: branch 'bad branch' is outside [A-Za-z0-9_][A-Za-z0-9_./-]*\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"takeover\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/reason-outside-its-pattern",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "not ok"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --holder --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": null, \"detail\": \"argument --reason: reason 'not ok' is outside [A-Za-z0-9._:/@+-]+\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/unknown-flag",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--bogus"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status --bogus --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"status\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --bogus\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/release-takes-no-branch",
+   "argv": [
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--branch",
+    "topic"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release --branch --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"release\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --branch topic\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/status-takes-no-reason",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "done"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status --holder --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"status\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --reason done\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/renew-takes-no-reason",
+   "argv": [
+    "renew",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "done"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew --holder --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"renew\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --reason done\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/top-level",
+   "argv": [
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "-h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim [-h] {acquire,renew,release,status,owner-action,land} ...\n\nClaim a forge issue so one session delivers it.\n\npositional arguments:\n  {acquire,renew,release,status,owner-action,land}\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/top-level-long",
+   "argv": [
+    "--help"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "--help",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim [-h] {acquire,renew,release,status,owner-action,land} ...\n\nClaim a forge issue so one session delivers it.\n\npositional arguments:\n  {acquire,renew,release,status,owner-action,land}\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/acquire",
+   "argv": [
+    "acquire",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "acquire -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim acquire [-h] --repo REPO --issue ISSUE --holder HOLDER\n                           [--branch BRANCH]\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n  --branch BRANCH\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/renew",
+   "argv": [
+    "renew",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "renew -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim renew [-h] --repo REPO --issue ISSUE --holder HOLDER\n                         [--branch BRANCH]\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n  --branch BRANCH\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/release",
+   "argv": [
+    "release",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "release -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim release [-h] --repo REPO --issue ISSUE --holder HOLDER\n                           [--reason REASON]\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n  --reason REASON\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/status",
+   "argv": [
+    "status",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim status [-h] --repo REPO --issue ISSUE --holder HOLDER\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n",
+    "gh": []
+   }
+  }
+ ]
+}
