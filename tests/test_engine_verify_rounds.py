@@ -20,7 +20,7 @@ from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import ROLES
 from tests.engine_verify_fixtures import FORMAT, FOUR, PASS_ATTESTED, PASS_PLAIN, TWO, fixing
-from tests.engine_verify_rounds_support import NEW_FILE_FIX, RoundsCase
+from tests.engine_verify_rounds_support import RoundsCase
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every run case builds a repository and runs the engine as a child process
@@ -48,13 +48,6 @@ def part_finished() -> None:
 
 
 CHANGED = fixing("fixture/greeting.json", '{\n  "greeting": "hi"\n}\n', tests=["checks/check_format.py"])
-
-BROKEN = ("import unittest\n\n\nclass BrokenTest(unittest.TestCase):\n    def test_broken(self):\n"
-          "        self.fail('always')\n")
-
-UNRELATED = {"reply": {"status": "blocked", "notes": "n", "tests": [], "outside_diff": [],
-                       "unrelated": {"test": "checks/check_broken.py", "evidence": "fails at origin/main too"}},
-             "same_head": {}}
 
 STOPS = ("verify", "verify-unrelated", "verify-fix", "verify-fix-review")
 
@@ -119,24 +112,6 @@ class RoundsTest(RoundsCase):
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]),
                          (role.model, role.effort))
         self.merged(run)
-
-    def test_a_third_failing_round_stops_verify_after_two_fixes(self):
-        run = self.stubbed(extra_files=FORMAT, replies={"implement": FOUR, **NEW_FILE_FIX, "fix-review": PASS_PLAIN})
-
-        self.finish(run, "verify", "owner-decision")
-
-        self.assertEqual(self.count(run, "fix"), 2)
-        self.assertIn(("round", "spent"), self.walk(run))
-        self.nothing_pushed(run)
-
-    def test_an_unrelated_reply_stops_verify_unrelated_and_nothing_ships(self):
-        run = self.stubbed(extra_files={"checks/check_broken.py": BROKEN}, replies={"fix": UNRELATED})
-
-        self.finish(run, "verify-unrelated", "owner-decision")
-
-        test = next(r for r in self.stored(self.verify(run), "checks")["results"] if r["id"] == "test")
-        self.assertIs(test["reran"], True)
-        self.nothing_pushed(run)
 
     def test_every_agent_step_maps_a_lost_or_over_bound_reply_to_a_stop_or_the_next_stage(self):
         for step in procedure("verify")["steps"]:

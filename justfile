@@ -264,6 +264,7 @@ agent-workflow-tests *args:
     tests/test_engine_land_lock.py \
     tests/test_engine_land_lock_wait.py \
     tests/test_engine_verify_rounds.py \
+    tests/test_engine_verify_rounds_stops.py \
     tests/test_engine_verify_retest.py \
     tests/test_engine_verify_fix_review.py \
     tests/test_plan_amend.py \
