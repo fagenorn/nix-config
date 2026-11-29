@@ -155,6 +155,10 @@ class EngineProject:
             "standin-parity": entry("parity", str(self.tmp / "parity.log")),
             "standin-keep-alive": entry("answers", str(self.renewals), str(self.answers)),
             "standin-hold": entry("hold", str(self.hold), "0"),
+            "standin-review-seq": entry("answers", str(self.tmp / "review-seq.log"),
+                                        str(self.tmp / "review-seq.json")),
+            "standin-fix-seq": entry("answers", str(self.tmp / "fix-seq.log"),
+                                     str(self.tmp / "fix-seq.json")),
             "standin-branch": entry("emit", "0", '{"verdict":"ok","branch":"issue-7-topic"}'),
         })
         land = ["gh", "pr", "merge", "7", "--repo", "example/engine", "--merge"]
@@ -859,8 +863,9 @@ class GuardDeliverTest(unittest.TestCase):
         self.assertEqual(judged, {"cwd": judged["cwd"], "hook_event_name": "PreToolUse",
                                   "tool_input": {"command": "git branch -d issue-7-topic"},
                                   "tool_name": "Bash"})
-        self.assertEqual(payloads(project.tmp / "tools.log"),
-                         [{"argv": ["branch", "-d", "issue-7-topic"]}])
+        self.assertEqual(payloads(project.tmp / "tools.log"),  # the issue read every deliver makes, then the delete
+                         [{"argv": ["api", "repos/example/engine/issues/1512"]},
+                          {"argv": ["branch", "-d", "issue-7-topic"]}])
         self.assertEqual(project.git("rev-parse", "--verify", "--quiet",
                                      "refs/heads/issue-7-topic", check=False).returncode, 1)
 
@@ -1474,7 +1479,7 @@ class ShapeTest(unittest.TestCase):
         action = next(a for a in parser._actions
                       if isinstance(a, argparse._SubParsersAction))
         self.assertEqual({a.dest for a in action.choices["deliver"]._actions},
-                         {"help", "issue", "procedures", "plan"})
+                         {"help", "issue", "procedures", "plan", "answer"})
 
     def test_the_platform_revision_is_the_package_directory_or_source(self):
         self.assertEqual(platform_revision({}), "source")

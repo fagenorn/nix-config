@@ -30,7 +30,9 @@ swept only under the tracker it was created under: `run.json` carries `tracker` 
 and a run with another identity is kept, so re-pointing a project's tracker never lets another
 repository's issue of the same number expire a run; a run with none (made before the member existed) is
 swept only when the project id is the tracker's repository slug. The forge answer must come from the host
-`GH_HOST` names (github.com by default) and the read goes through the binding's `cli`. A run is renamed
+`GH_HOST` names (github.com by default) and the read goes through the binding's `cli`. `forge_issue_reader` makes the
+same read and checks and answers an `IssueReading` (the issue's `state`, open or closed, and `issue_digest` of its title
+and body) for the engine's moved-issue rule (`engine_runs.moved`). A run is renamed
 under an exclusive run lock, so a reader holding the lock keeps it. Before a finished run (done or
 stopped) is renamed, its complete history line (all eight members) is appended if the history holds none
 for it and the run ended within the history's 180 days, and a run whose line cannot be appended is kept. The tracker budget (`SWEEP_SECONDS`) starts after the run directories are listed and read. A run is
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -53,6 +56,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Mapping
@@ -217,31 +221,38 @@ def forge_host() -> str:
     return (os.environ.get("GH_HOST") or "github.com").casefold()
 
 
+def _read_issue(number: int, slug: str, cli: str, host: str) -> dict:
+    """The forge's payload of issue `number` of `slug` on `host`, once it is the issue's own (`IssueUnreadable`
+    otherwise, `TrackerError` for a forge failure)."""
+    try:
+        payload = forge_api.api_get(f"repos/{slug}/issues/{number}", allow=(404, 410), cli=cli)
+    except forge_api.ForgeError as error:
+        raise TrackerError(str(error)) from error
+    if not isinstance(payload, dict):
+        raise IssueUnreadable(f"#{number} has no readable payload")
+    answered = payload.get("number")
+    if isinstance(answered, bool) or not isinstance(answered, int) or answered != number:
+        raise IssueUnreadable(f"#{number} answered as {answered!r}")
+    if "pull_request" in payload:
+        raise IssueUnreadable(f"#{number} is a pull request")
+    url = payload.get("repository_url")
+    try:
+        served = (urlsplit(url).hostname or "").casefold() if isinstance(url, str) else ""
+    except ValueError:
+        served = ""
+    if served not in (host, f"api.{host}"):
+        raise IssueUnreadable(f"#{number} answered from host {served!r}, not {host}")
+    home = url.split("/repos/", 1)[1] if isinstance(url, str) and "/repos/" in url else None
+    if home is None or home.casefold() != slug.casefold():
+        raise IssueUnreadable(f"#{number} answered from repository {home!r}, not {slug}")
+    return payload
+
+
 def forge_tracker(slug: str, cli: str = "gh", host: str = "github.com") -> Tracker:
     """A tracker reading issues of the GitHub repository `slug` on `host` through the CLI `cli`:
     the closed time, or None when open."""
     def closed_at(number: int) -> datetime | None:
-        try:
-            payload = forge_api.api_get(f"repos/{slug}/issues/{number}", allow=(404, 410), cli=cli)
-        except forge_api.ForgeError as error:
-            raise TrackerError(str(error)) from error
-        if not isinstance(payload, dict):
-            raise IssueUnreadable(f"#{number} has no readable payload")
-        answered = payload.get("number")
-        if isinstance(answered, bool) or not isinstance(answered, int) or answered != number:
-            raise IssueUnreadable(f"#{number} answered as {answered!r}")
-        if "pull_request" in payload:
-            raise IssueUnreadable(f"#{number} is a pull request")
-        url = payload.get("repository_url")
-        try:
-            served = (urlsplit(url).hostname or "").casefold() if isinstance(url, str) else ""
-        except ValueError:
-            served = ""
-        if served not in (host, f"api.{host}"):
-            raise IssueUnreadable(f"#{number} answered from host {served!r}, not {host}")
-        home = url.split("/repos/", 1)[1] if isinstance(url, str) and "/repos/" in url else None
-        if home is None or home.casefold() != slug.casefold():
-            raise IssueUnreadable(f"#{number} answered from repository {home!r}, not {slug}")
+        payload = _read_issue(number, slug, cli, host)
         state = payload.get("state")
         if state == "open":
             return None
@@ -254,6 +265,32 @@ def forge_tracker(slug: str, cli: str = "gh", host: str = "github.com") -> Track
     return closed_at
 
 
+@dataclass(frozen=True)
+class IssueReading:
+    """What a run's issue looked like when it was read: its state and the digest of its title and body."""
+    state: str
+    digest: str
+
+
+def issue_digest(title: str, body: str | None) -> str:
+    """The first 16 hex characters of the sha256 of `title`, a newline and `body` (empty when it has none)."""
+    return hashlib.sha256(f"{title}\n{body or ''}".encode("utf-8")).hexdigest()[:16]
+
+
+def forge_issue_reader(slug: str, cli: str = "gh", host: str = "github.com") -> Callable[[int], IssueReading]:
+    """A reader of issues of `slug` on `host` through `cli`, making the same read and identity checks as
+    `forge_tracker`; a state other than open or closed, or a title or body that is no text, is unreadable."""
+    def read(number: int) -> IssueReading:
+        payload = _read_issue(number, slug, cli, host)
+        state, title, body = payload.get("state"), payload.get("title"), payload.get("body")
+        if state not in ("open", "closed"):
+            raise IssueUnreadable(f"#{number} has state {state!r}")
+        if not isinstance(title, str) or not (body is None or isinstance(body, str)):
+            raise IssueUnreadable(f"#{number} has no readable title and body")
+        return IssueReading(state, issue_digest(title, body))
+    return read
+
+
 def tracker_identity(binding: Mapping) -> str:
     """The identity a run records for the tracker its issue lives in: `github:<repo slug>`, with the
     host before the slug when `GH_HOST` names one other than github.com, or the kind."""
@@ -264,20 +301,34 @@ def tracker_identity(binding: Mapping) -> str:
     return f"{kind}:{slug.casefold()}" if host == "github.com" else f"{kind}:{host}/{slug.casefold()}"
 
 
-def default_tracker(binding: Mapping, root: str | Path | None = None) -> Tracker:
-    """The tracker of a project's tracker binding; a kind other than github fails on its first read.
+def _github_cli(binding: Mapping, root: str | Path | None) -> str:
+    """The binding's `cli`; one naming a path (it holds a `/`) is relative to the project `root`, as the
+    contract resolves it, so it is made absolute there: the CLI runs in whatever directory the engine
+    started in."""
+    cli = binding["cli"]
+    if root is not None and isinstance(cli, str) and "/" in cli:
+        cli = str(Path(root) / cli)
+    return cli
 
-    A `cli` naming a path (it holds a `/`) is relative to the project `root`, as the contract resolves
-    it, so it is made absolute there: the CLI runs in whatever directory the engine started in.
-    """
+
+def default_tracker(binding: Mapping, root: str | Path | None = None) -> Tracker:
+    """The tracker of a project's tracker binding; a kind other than github fails on its first read."""
     kind = binding["kind"]
     if kind == "github":
-        cli = binding["cli"]
-        if root is not None and isinstance(cli, str) and "/" in cli:
-            cli = str(Path(root) / cli)
-        return forge_tracker(binding["repo_slug"], cli, forge_host())
+        return forge_tracker(binding["repo_slug"], _github_cli(binding, root), forge_host())
 
     def unsupported(number: int) -> datetime | None:
+        raise TrackerError(f"tracker kind {kind} is not supported")
+    return unsupported
+
+
+def default_issue_reader(binding: Mapping, root: str | Path | None = None) -> Callable[[int], IssueReading]:
+    """The issue reader of a project's tracker binding, as `default_tracker` is its tracker."""
+    kind = binding["kind"]
+    if kind == "github":
+        return forge_issue_reader(binding["repo_slug"], _github_cli(binding, root), forge_host())
+
+    def unsupported(number: int) -> IssueReading:
         raise TrackerError(f"tracker kind {kind} is not supported")
     return unsupported
 

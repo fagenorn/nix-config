@@ -37,6 +37,12 @@ class HeldContractTest(unittest.TestCase):
             with self.subTest(skill=skill):
                 self.assertIn(rule, " ".join(path.read_text(encoding="utf-8").split()))
 
+    def test_the_contract_resumes_a_pictures_stop_before_any_card(self) -> None:
+        text = CONTRACT.read_text(encoding="utf-8")
+        section = text[text.index("## A look before merge") : text.index("## Questions")]
+        self.assertIn("`look-pictures`", section)
+        self.assertLess(section.index("`look-pictures`"), section.index("\n1. "))
+
 
 if __name__ == "__main__":
     unittest.main()
