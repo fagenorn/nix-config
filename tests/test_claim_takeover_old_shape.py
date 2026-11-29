@@ -1,4 +1,5 @@
 """forge-claim's early takeover of a claim with no recorded holder process (the old shape) and of a batch claim, whose holder is a runner process."""
+import json
 import os
 import subprocess
 import unittest
@@ -7,7 +8,9 @@ from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
 
-from .claim_takeover_support import BRANCH, DEAD, SPRINT, TAKER_SESSION, claim_takeover, running
+from agent_tools.claims import forge_claim
+
+from .claim_takeover_support import BRANCH, DEAD, SPRINT, TAKER_SESSION, WT, claim_takeover, running
 from .test_forge_claims_takeover import (ADD, ENSURE, HOST, LIST, OLD, PD, T0, TAKER, TakeoverWorld, claim_body,
                                          comment, common, patch, post, run)
 
@@ -94,6 +97,93 @@ class OldShapeTakeoverTest(OldShapeWorld):
                                  self.mutations())
 
 
+class WorktreeHolderTest(OldShapeWorld):
+    def in_worktree(self, cwd, session="0b0b0b0b-renamed", pid=2166):
+        return {**self.record(session, pid), "cwd": cwd}
+
+    def test_a_session_renamed_by_clear_that_runs_in_the_claimed_worktree_keeps_the_claim(self):
+        for label, cwd in (("the worktree", WT), ("a directory under it", WT + "/python")):
+            with self.subTest(label):
+                self.fresh_world()
+                self.ready(OLD_SHAPE)
+                self.registry_only(self.taker_record(), self.in_worktree(cwd))
+
+                code, out = self.acquire()
+
+                self.assertFalse(self.taken(code, out), out)
+                self.assertEqual(out["verdict"], "held_by")
+                self.assertEqual(self.mutations(), [])
+
+    def test_a_running_session_elsewhere_does_not_hold_the_claimed_worktree(self):
+        self.ready(OLD_SHAPE)
+        self.registry_only(self.taker_record(), self.in_worktree(WT + "-other"))
+
+        code, out = self.acquire()
+
+        self.assertTrue(self.taken(code, out), out)
+
+    def test_a_dead_session_that_ran_in_the_claimed_worktree_does_not_hold_it(self):
+        self.ready(OLD_SHAPE)
+        self.registry_only(self.taker_record(), self.in_worktree(WT, pid=2165))
+
+        code, out = self.acquire()
+
+        self.assertTrue(self.taken(code, out), out)
+
+    def test_the_callers_own_session_in_the_claimed_worktree_does_not_hold_it(self):
+        self.ready(OLD_SHAPE)
+        self.registry_only({**self.taker_record(), "cwd": WT})
+
+        code, out = self.acquire()
+
+        self.assertTrue(self.taken(code, out), out)
+
+    def test_a_registry_that_cannot_be_read_whole_keeps_the_claim(self):
+        self.ready(OLD_SHAPE)
+        self.registry_only(self.taker_record(), junk="{")
+
+        code, out = self.acquire()
+
+        self.assertFalse(self.taken(code, out), out)
+
+
+class RenewalDuringReadTest(OldShapeWorld):
+    """A renewal that lands while the takeover reads branch activity and server time must not be overwritten."""
+
+    def renew_on_second_activity_read(self):
+        real, seen = forge_claim.branch_activity, [0]
+
+        def read(*args, **kwargs):
+            result = real(*args, **kwargs)
+            seen[0] += 1
+            if seen[0] == 2:
+                path = self.world.state / "store.json"
+                store = json.loads(path.read_text("utf-8"))
+                for stored in store["comments"]:
+                    if stored["id"] == 5:
+                        stored["updated_at"] = T0
+                path.write_text(json.dumps(store), encoding="utf-8")
+            return result
+        patcher = mock.patch.object(forge_claim, "branch_activity", read)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_claim_renewed_during_the_activity_read_is_not_taken_over(self):
+        for label, body, holder in (
+            ("another holder", OLD_SHAPE, TAKER),
+            ("the same holder", claim_body(TAKER, branch=BRANCH, session=DEAD, sprint=SPRINT), TAKER),
+        ):
+            with self.subTest(label):
+                self.fresh_world()
+                self.ready(body)
+                self.renew_on_second_activity_read()
+
+                code, out = self.acquire(holder if label == "the same holder" else BATCH_TAKER)
+
+                self.assertFalse(self.taken(code, out), out)
+                self.assertEqual([m for m in self.mutations() if "/comments" in m[3]], [])
+
+
 class BatchClaimTest(OldShapeWorld):
     def test_a_batch_claim_whose_runner_process_is_gone_is_taken_over_at_once(self):
         self.ready(batch_claim(), T0)
@@ -143,6 +233,27 @@ class BatchClaimTest(OldShapeWorld):
         self.assertEqual(self.mutations()[0],
                          patch(5, claim_body(BATCH_TAKER, branch=BRANCH, renewed="1", sprint=SPRINT, **LIVE_RUNNER)))
 
+    def test_the_runner_alone_decides_whatever_the_callers_session_does(self):
+        for label, session_record, runner, taken in (
+            ("runner gone, caller session still running", self.running_record, GONE_RUNNER, True),
+            ("runner lives, caller session gone", self.dead_record, LIVE_RUNNER, False),
+        ):
+            with self.subTest(label):
+                self.fresh_world()
+                self.ready(claim_body(BATCH, branch=BRANCH, session=DEAD, sprint=SPRINT, **runner), T0)
+                self.registry_only(self.taker_record(), session_record())
+
+                code, out = self.acquire(BATCH_TAKER)
+
+                self.assertEqual(self.taken(code, out), taken, out)
+
+    def test_a_caller_with_no_identifiable_runner_records_no_process_of_its_own(self):
+        """A registered caller whose ancestors show no running record must not stand in for the runner."""
+        with mock.patch.object(claim_takeover, "_ancestors", return_value=[]):
+            self.assertEqual(claim_takeover.process_fields(dict(os.environ), BATCH), {})
+            self.assertEqual(claim_takeover.process_fields(dict(os.environ), TAKER),
+                             {"pid": "2164", "pstart": "976"})
+
     def test_a_session_claim_never_records_a_runner_process(self):
         self.runner_world()
         self.store()
@@ -151,6 +262,28 @@ class BatchClaimTest(OldShapeWorld):
 
         self.assertEqual(out["verdict"], "acquired")
         self.assertEqual(self.mutations()[0], post(claim_body(TAKER, branch=BRANCH, sprint=SPRINT)))
+
+
+class ClaimShapeTest(OldShapeWorld):
+    """Which markers may be read gone at all: the sessionless exception is a batch's, the legacy shape has no process field."""
+
+    def test_a_marker_outside_the_two_shapes_is_never_taken_over(self):
+        for label, body in (
+            ("a session holder with no session and a dead process",
+             claim_body(f"{HOST}/session-dead", branch=BRANCH, sprint=SPRINT, **GONE_RUNNER)),
+            ("a start time with no pid", claim_body(f"{HOST}/session-dead", branch=BRANCH, session=DEAD,
+                                                    sprint=SPRINT, pstart="976")),
+            ("a batch with a start time and no pid", claim_body(BATCH, branch=BRANCH, session=DEAD, sprint=SPRINT,
+                                                                pstart="976")),
+        ):
+            with self.subTest(label):
+                self.fresh_world()
+                self.ready(body)
+
+                code, out = self.acquire()
+
+                self.assertFalse(self.taken(code, out), out)
+                self.assertEqual(self.mutations(), [])
 
 
 class RunnerProcessTest(OldShapeWorld):

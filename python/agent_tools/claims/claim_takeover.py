@@ -1,6 +1,6 @@
 """The readings behind forge-claim's early takeover: who the caller is, whether a claim's holding session provably no longer runs on this host, and what the claimed worktree holds.
 
-It only reads: this host's Claude Code session registry (the default config's `sessions` directory and each account profile's, under the accounts root the environment names and under the default root `~/.claude-accounts`), `/proc` through the console's strict process check (`agent_tools.console.sessions.process_matches`), and three read-only git commands. A session reads `gone` only when the registry was read whole without an error (every entry a readable regular file, every record well formed), the caller's own session has a running record (so the registry is the one the caller's sessions register in), and both the process its claim records (`pid`, `pstart`: the holder's own process at acquire or renew) and each record naming the session are conclusively dead: the strict check finds no match and either the process is absent or a canonical start time differs from the recorded one. The recorded process, not the missing record, is the proof, because a running session rewrites its record in place when its id changes (`/clear`, a resume). A claim that records no process (written before 1963) is read from the records alone, so `qualifies` also asks that it be stale and no record of its session run; a batch claim records its runner's process (`runner_fields`, the nearest ancestor a record shows running) and is read the same way. Every other reading is `running` or `unreadable`, and each keeps the day's wait and the owner's tick. Nothing here resets, cleans, stashes or discards a worktree.
+It only reads: this host's Claude Code session registry (the default config's `sessions` directory and each account profile's, under the accounts root the environment names and under the default root `~/.claude-accounts`), `/proc` through the console's strict process check (`agent_tools.console.sessions.process_matches`), and three read-only git commands. A session reads `gone` only when the registry was read whole without an error (every entry a readable regular file, every record well formed), the caller's own session has a running record (so the registry is the one the caller's sessions register in), and both the process its claim records (`pid`, `pstart`: the holder's own process at acquire or renew) and each record naming the session are conclusively dead: the strict check finds no match and either the process is absent or a canonical start time differs from the recorded one. The recorded process, not the missing record, is the proof, because a running session rewrites its record in place when its id changes (`/clear`, a resume). A claim that records no process (written before 1963) is read from the records alone, so `qualifies` also asks that it be stale and that no running session sit in its worktree (`worktree_held`: a session renamed by `/clear` matches no record of the claim's session); a batch claim records its runner's process (`runner_fields`, the nearest ancestor a record shows running) and that process alone decides. Every other reading is `running` or `unreadable`, and each keeps the day's wait and the owner's tick. Nothing here resets, cleans, stashes or discards a worktree.
 """
 import json
 import os
@@ -199,10 +199,11 @@ def _fields_of(record: dict) -> dict[str, str]:
 
 def process_fields(environ: Mapping[str, str], holder: str | None = None) -> dict[str, str]:
     """The claim fields naming the process that holds the claim (`pid`, and `pstart` when it has a canonical
-    start time); empty when it cannot be named exactly. A batch's holder is its runner (`runner_fields`),
-    any other the caller's own running process, read from the registry record of its session."""
-    if is_batch(holder) and (found := runner_fields()):
-        return found
+    start time); empty when it cannot be named exactly. A batch's holder is its runner (`runner_fields`, and
+    only that: the caller's own process is never a stand-in for a runner that cannot be named), any other
+    the caller's own running process, read from the registry record of its session."""
+    if is_batch(holder):
+        return runner_fields()
     session = identity_fields(environ).get("session")
     if session is None:
         return {}
@@ -261,17 +262,42 @@ def runner_fields() -> dict[str, str]:
     return {}
 
 
-def qualifies(claim: Marker, environ: Mapping[str, str], stale: Callable[[], bool] | None = None) -> bool:
+def worktree_held(worktree: str | None, caller: str) -> bool:
+    """Whether a session other than `caller` may run in `worktree` or a directory under it: a record whose
+    working directory is there and that is not provably dead, or any registry that cannot be read whole.
+    A session whose id changed (`/clear`) is found here though no record names its claim's session."""
+    if worktree is None:
+        return False
+    try:
+        records = _records()
+        procfs, own_domain = _procfs()
+        root = os.path.realpath(worktree)
+        for record in records:
+            cwd = os.path.realpath(record["cwd"])
+            if record["sessionId"] != caller and (cwd == root or cwd.startswith(root + os.sep)):
+                if _record_reading(record, procfs, own_domain) != GONE:
+                    return True
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return True
+    return False
+
+
+def qualifies(claim: Marker, environ: Mapping[str, str], idle: Callable[[], bool] | None = None) -> bool:
     """Whether the caller may take `claim` over now: same host and sprint, another session, holder gone.
-    A claim that records no process (the old shape) also needs `stale()` to hold, read last; a claim that
-    records a process (a session's or a batch runner's) may name no session."""
+    A claim that records neither `pid` nor `pstart` and names a session (the old shape) also needs `idle()`
+    to hold, read last. A claim that records a process names a session unless it is a batch's, whose runner
+    alone decides: the session of the caller that wrote it is not read."""
     session, sprint = claim.fields.get("session"), claim.fields.get("sprint")
     if session is not None and SESSION.fullmatch(session) is None:
         return False
     if sprint is None or SPRINT.fullmatch(sprint) is None:
         return False
+    holder = claim.fields.get("holder")
+    batch = is_batch(holder)
     pid, start = claim.fields.get("pid"), claim.fields.get("pstart")
-    if pid is None and session is None:
+    if pid is None and (session is None or start is not None):
+        return False
+    if session is None and not batch:
         return False
     if pid is not None and (PID.fullmatch(pid) is None or (start is not None and START.fullmatch(start) is None)):
         return False
@@ -280,11 +306,12 @@ def qualifies(claim: Marker, environ: Mapping[str, str], stale: Callable[[], boo
         return False
     if identity["sprint"] != sprint or identity["session"] == session:
         return False
-    if (claim.fields.get("holder") or "").split("/", 1)[0] != this_host():
+    if (holder or "").split("/", 1)[0] != this_host():
         return False
-    if session_reading(session, identity["session"], None if pid is None else int(pid), start) != GONE:
+    named = None if batch and pid is not None else session
+    if session_reading(named, identity["session"], None if pid is None else int(pid), start) != GONE:
         return False
-    return pid is not None or (stale is not None and stale())
+    return pid is not None or (idle is not None and idle())
 
 
 def _git(*argv: bytes | str) -> bytes | None:

@@ -17,7 +17,7 @@ verdict and never takes a claim. `acquire` and `renew` also record the caller's 
 secret) as `sprint`, each only when the environment holds a value of its form, so a claim names the
 session that holds it; `renew` removes either field it cannot record, so a renewed claim never names
 an earlier session, and keeps a claim's `took` and `tookbranch` only when it records the same session and
-sprint again. A batch holder (`<host>/<id>` whose id does not begin `session-`) records its runner's process instead: the nearest ancestor of the caller that this host's session registry shows running. They also record the caller's own running process from its session's registry record as
+sprint again. A batch holder (`<host>/<id>` whose id does not begin `session-`) records its runner's process instead: the nearest ancestor of the caller that this host's session registry shows running, and none when no ancestor shows one. They also record the caller's own running process from its session's registry record as
 `pid` and, on a host with `/proc`, `pstart` (its start time), only when exactly one running record
 names the session; `renew` removes both when it cannot.
 
@@ -95,7 +95,7 @@ after the activity read, can still lose the claim; the holder's `renew` then ans
 
 D6 early takeover: a claim whose holder provably no longer runs is taken over at once by a manager of
 the same sprint, with no day's wait and no owner box. `acquire` takes it when all hold: the claim
-records `sprint` and `pid` (and `session`; a batch claim records its runner's process and may name no session), or `session` and `sprint` alone (a claim written before the process was recorded), and then must also have had no renewal, push or pull request activity for 24 hours and be held by no live session; its holder's host (the text before the first `/`) is this host
+records `sprint` and `pid` (and `session`; a batch claim records its runner's process, which alone decides, and may name no session), or `session` and `sprint` alone (a claim written before the process was recorded, with neither `pid` nor `pstart`), and then must also have had no renewal, push or pull request activity for 24 hours, read before the final listing, and no live session running in its worktree; its holder's host (the text before the first `/`) is this host
 (`hostname -s`); the caller's session and sprint are recorded in its environment, the session differs
 from the claim's and the sprint equals it; and `agent_tools.claims.claim_takeover` reads the claim's
 session as gone: this host's Claude Code session registry (the default root's profiles always among
@@ -491,10 +491,11 @@ def _take_over(args: argparse.Namespace, winner: Marker, match: dict[str, str]
     (None unless this caller's `end` is the claim's first) and the newest listing. Nothing reads
     the forge between the fresh listing and the end."""
     report = claim_takeover.worktree_report(args.repo, winner.fields.get("branch"))
+    read = _read_idle(args, winner, report)
     markers = fm.list_markers(args.repo, args.issue)
     held = fm.contest(markers, CLAIM_KIND, match)
     fresh = held[0] if held else None
-    if fresh is None or not _unchanged(fresh, winner) or not _qualifies(args, fresh):
+    if fresh is None or not _unchanged(fresh, winner) or not _qualifies(args, fresh, read):
         return fresh, None, markers
     identity = claim_takeover.identity_fields(os.environ)
     _kept(args, "takeover_reports")[fresh.comment_id] = report
@@ -567,10 +568,11 @@ def _own_takeover(args: argparse.Namespace, markers: list[Marker], winner: Marke
     if not _qualifies(args, winner):
         return winner, None, markers
     report = claim_takeover.worktree_report(args.repo, winner.fields.get("branch"))
+    read = _read_idle(args, winner, report)
     fresh_markers = fm.list_markers(args.repo, args.issue)
     held = fm.contest(fresh_markers, CLAIM_KIND, match)
     fresh = held[0] if held else None
-    if fresh is None or not _unchanged(fresh, winner) or not _qualifies(args, fresh):
+    if fresh is None or not _unchanged(fresh, winner) or not _qualifies(args, fresh, read):
         return fresh, None, fresh_markers
     ids = [m.comment_id for m in fresh_markers if m.kind == OWNER_ACTION_KIND
            and m.fields.get("claim") == str(fresh.comment_id) and fm.is_live(m, fresh_markers)]
@@ -593,10 +595,26 @@ def _own_takeover(args: argparse.Namespace, markers: list[Marker], winner: Marke
     return now, _takeover_report(fresh, report, fresh.fields.get("branch")), again
 
 
-def _qualifies(args: argparse.Namespace, claim: Marker) -> bool:
-    """`claim_takeover.qualifies`, with the 24 hours a claim that records no process must also have gone unrenewed."""
-    return claim_takeover.qualifies(claim, os.environ,
-                                    lambda: is_stale(activity_at(args.repo, claim), forge_api.server_now()))
+def _read_idle(args: argparse.Namespace, claim: Marker, report: tuple[str | None, list[str] | None]
+               ) -> tuple[bool, str | None] | None:
+    """What a claim that records no process needs read from the forge before the caller's final listing:
+    whether it is stale (branch activity and server time, read now) and its worktree; None for any other."""
+    if claim.fields.get("pid") is not None:
+        return None
+    return is_stale(activity_at(args.repo, claim), forge_api.server_now()), report[0]
+
+
+def _qualifies(args: argparse.Namespace, claim: Marker,
+               read: tuple[bool, str | None] | None = None) -> bool:
+    """`claim_takeover.qualifies`, with the proof a claim that records no process also needs: 24 hours
+    unrenewed (`read`, taken before the final listing, else read now) and no live session in its worktree
+    (always read last, locally)."""
+    def idle() -> bool:
+        stale, worktree = read or _read_idle(args, claim, claim_takeover.worktree_report(
+            args.repo, claim.fields.get("branch"))) or (False, None)
+        caller = claim_takeover.identity_fields(os.environ).get("session", "")
+        return stale and not claim_takeover.worktree_held(worktree, caller)
+    return claim_takeover.qualifies(claim, os.environ, idle)
 
 
 def _caller_fields(environ: Mapping[str, str], holder: str) -> dict[str, str]:

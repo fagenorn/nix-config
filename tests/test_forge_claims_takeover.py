@@ -889,16 +889,15 @@ class TakeoverAcquireTest(TakeoverWorld):
         holder = f"{HOST}/batch-1"
         cases = [
             ("the same session and sprint", {}, None,
-             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint=SPRINT, **PT,
+             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint=SPRINT,
                         took="5", tookbranch=BRANCH)),
             ("another session", {"CLAUDE_CODE_SESSION_ID": "0f0f0f0f-next"}, None,
              claim_body(holder, branch=BRANCH, renewed="1", session="0f0f0f0f-next", sprint=SPRINT)),
             ("no session", {}, "CLAUDE_CODE_SESSION_ID",
              claim_body(holder, branch=BRANCH, renewed="1", sprint=SPRINT)),
             ("another sprint", {"CONSOLE_SPRINT_ID": "fedcba9876543210"}, None,
-             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint="fedcba9876543210",
-                        **PT)),
-        ]
+             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint="fedcba9876543210")),
+        ]  # a batch's holder is its runner: none is identifiable here, so no process is recorded
         for label, environment, popped, expected in cases:
             with self.subTest(label), mock.patch.dict(os.environ, environment):
                 if popped:
@@ -953,6 +952,10 @@ class TakeoverAcquireTest(TakeoverWorld):
 class TakeoverRecoveryTest(TakeoverWorld):
     def setUp(self):
         super().setUp()
+        # A batch's holder is the nearest running registered ancestor of the caller: here the caller's own process.
+        ancestors = mock.patch.object(claim_takeover, "_ancestors", return_value=[2164])
+        ancestors.start()
+        self.addCleanup(ancestors.stop)
         self.END = fm.end_body(5, "holder-gone", successor=TAKER_SESSION, sprint=SPRINT)
         self.OTHER_END = fm.end_body(5, "holder-gone", successor="0f0f0f0f-other", sprint=SPRINT)
         self.RELEASED_5 = claim_body(DEAD_HOLDER, branch=BRANCH, session=DEAD, sprint=SPRINT, **PD, released="holder-gone")
@@ -1103,7 +1106,8 @@ class TakeoverRecoveryTest(TakeoverWorld):
         cases = (
             ("same session", claim_body(self.BATCH, branch=BRANCH, session=TAKER_SESSION, sprint=SPRINT),
              None, {}, None),
-            ("old session still runs", self.GONE_5, (lambda: self.registry_only(
+            ("runner still runs", claim_body(self.BATCH, branch=BRANCH, session=DEAD, sprint=SPRINT, pid="2166",
+                                             pstart="976"), (lambda: self.registry_only(
                 self.taker_record(), self.running_record())), {}, None),
             ("caller not in the registry", self.GONE_5, self.registry_only, {}, None),
             ("after the handoff", self.HANDED, None, {}, self.HANDED_REPORT),
