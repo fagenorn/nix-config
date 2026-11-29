@@ -1,0 +1,197 @@
+using global::System.Numerics;
+using global::System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace AgentTools.System.Tests;
+
+public sealed class ForgeTests
+{
+    private static readonly string[] IssueRead = ["api", "repos/o/r/issues/5"];
+
+    private readonly InMemoryGh gh = new();
+    private readonly Forge forge;
+
+    public ForgeTests()
+    {
+        forge = new Forge(gh, NullLogger<Forge>.Instance);
+    }
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private static async Task<ForgeError> Failure(Func<Task> call) => await Assert.ThrowsAsync<ForgeError>(call);
+
+    [Fact]
+    public async Task GetParsesTheJsonOfOneApiRead()
+    {
+        gh.Respond(IssueRead, stdout: "{\"number\": 5}");
+
+        var answer = await forge.GetAsync("repos/o/r/issues/5", Token);
+
+        Assert.Equal(5, answer.GetProperty("number").GetInt64());
+        Assert.Equal(new[] { IssueRead }, gh.Calls);
+    }
+
+    [Fact]
+    public async Task PagesReadsThePaginatedSlurp()
+    {
+        gh.Respond(["api", "--paginate", "--slurp", "repos/o/r/issues"], stdout: "[[1],[2]]");
+
+        var pages = await forge.PagesAsync("repos/o/r/issues", Token);
+
+        Assert.Equal(2, pages.Count);
+    }
+
+    [Fact]
+    public async Task APagesAnswerThatIsNotAnArrayIsPayloadInvalid()
+    {
+        gh.Respond(["api", "--paginate", "--slurp", "p"], stdout: "{\"a\":1}");
+
+        var error = await Failure(() => forge.PagesAsync("p", Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.Equal("paginated listing is not an array of pages", error.Detail);
+    }
+
+    [Fact]
+    public async Task StdoutThatIsNotJsonIsPayloadInvalid()
+    {
+        gh.Respond(IssueRead, stdout: "nope");
+
+        var error = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.Equal("stdout is not JSON", error.Detail);
+    }
+
+    [Fact]
+    public async Task AFailedCallIsGhFailedWithTheTrimmedStderr()
+    {
+        gh.Respond(IssueRead, exit: 1, stderr: "  gh: Not Found (HTTP 404)\n");
+
+        var error = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+
+        Assert.Equal("gh_failed", error.Code);
+        Assert.Equal("gh: Not Found (HTTP 404)", error.Detail);
+    }
+
+    [Fact]
+    public async Task ATimedOutCallIsGhTimeoutNamingTheArgv()
+    {
+        gh.TimeOut(IssueRead);
+
+        var error = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+
+        Assert.Equal("gh_timeout", error.Code);
+        Assert.Equal("api repos/o/r/issues/5", error.Detail);
+    }
+
+    [Fact]
+    public async Task ACancelledCallIsNotAForgeError()
+    {
+        gh.Respond(IssueRead, stdout: "{}");
+        using var source = new CancellationTokenSource();
+        await source.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => forge.GetAsync("repos/o/r/issues/5", source.Token));
+
+        Assert.Empty(gh.Calls);
+    }
+
+    [Fact]
+    public async Task AnUnstartableGhIsGhMissing()
+    {
+        gh.Unstartable = true;
+
+        var error = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+
+        Assert.Equal("gh_missing", error.Code);
+        Assert.Equal("gh: not found", error.Detail);
+    }
+
+    [Fact]
+    public async Task CreateIssuePostsTheTitleBodyAndLabelsAsFields()
+    {
+        gh.Respond(
+            ["api", "-X", "POST", "repos/o/r/issues", "-f", "title=T", "-f", "body=B", "-f", "labels[]=a", "-f", "labels[]=b"],
+            stdout: "{\"number\": 701}");
+
+        var number = await forge.CreateIssueAsync("o/r", "T", "B", ["a", "b"], Token);
+
+        Assert.Equal(new BigInteger(701), number);
+    }
+
+    [Fact]
+    public async Task ACreatedNumberBeyondInt64IsKept()
+    {
+        gh.Respond(
+            ["api", "-X", "POST", "repos/o/r/issues", "-f", "title=T", "-f", "body=B"],
+            stdout: "{\"number\": 9223372036854775808}");
+
+        var number = await forge.CreateIssueAsync("o/r", "T", "B", [], Token);
+
+        Assert.Equal(BigInteger.Parse("9223372036854775808"), number);
+    }
+
+    [Theory]
+    [InlineData("{\"number\":\"701\"}")]
+    [InlineData("{\"number\":true}")]
+    [InlineData("{\"number\":701.0}")]
+    [InlineData("[]")]
+    public async Task ACreatedIssueWithoutAnIntegerNumberIsPayloadInvalid(string stdout)
+    {
+        gh.Respond(["api", "-X", "POST", "repos/o/r/issues", "-f", "title=T", "-f", "body=B"], stdout: stdout);
+
+        var error = await Failure(() => forge.CreateIssueAsync("o/r", "T", "B", [], Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.Equal("created issue has no number", error.Detail);
+    }
+
+    [Fact]
+    public async Task AddBlockedByPostsTheDatabaseIdAsATypedField()
+    {
+        gh.Respond(
+            ["api", "--method", "POST", "repos/o/r/issues/701/dependencies/blocked_by", "-F", "issue_id=6170576511"],
+            stdout: "");
+
+        await forge.AddBlockedByAsync("o/r", new BigInteger(701), new BigInteger(6170576511), Token);
+
+        Assert.Single(gh.Calls);
+    }
+
+    [Fact]
+    public async Task GraphQlPassesTheQueryAndEachVariableAsAField()
+    {
+        gh.Respond(["api", "graphql", "-f", "query=q", "-f", "owner=o", "-f", "name=r"], stdout: "{\"data\":{}}");
+
+        var answer = await forge.GraphQlAsync(
+            "q",
+            [new KeyValuePair<string, string>("owner", "o"), new KeyValuePair<string, string>("name", "r")],
+            Token);
+
+        Assert.Equal(JsonValueKind.Object, answer.GetProperty("data").ValueKind);
+    }
+
+    [Fact]
+    public void ADetailIsCutTo240Characters()
+    {
+        var plain = new ForgeError("c", new string('x', 300));
+        var emoji = new ForgeError("c", string.Concat(Enumerable.Repeat("\U0001F600", 300)));
+
+        Assert.Equal(240, plain.Detail.Length);
+        Assert.Equal(480, emoji.Detail.Length);
+        Assert.Equal(240, emoji.Detail.EnumerateRunes().Count());
+        Assert.Equal("c", new ForgeError("c").Message);
+        Assert.Equal("c: d", new ForgeError("c", "d").Message);
+    }
+
+    [Fact]
+    public async Task AnUnregisteredCallFailsLoudly()
+    {
+        var error = await Failure(() => forge.GetAsync("x", Token));
+
+        Assert.Equal("gh_failed", error.Code);
+        Assert.StartsWith("unregistered gh call: api", error.Detail);
+    }
+}
