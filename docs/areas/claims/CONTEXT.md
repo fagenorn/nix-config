@@ -21,7 +21,7 @@ _Avoid_: lock, reservation
 An owner-action marker that carries questions a batch needs the owner to answer, each with tick boxes. A fully ticked prompt waits for a run to read it.
 
 **Early takeover**:
-Taking a live claim over at once, without the day's wait or the owner's tick, because its holder is a session of this host that provably no longer runs (this host's session registry, read whole, holds no running record of it) and the taker is a manager of the same sprint. Anything that cannot be proved keeps the wait. The takeover reports the claimed worktree's uncommitted edits and never discards them.
+Taking a live claim over at once, without the day's wait or the owner's tick, because its holder is a session of this host that provably no longer runs (this host's session registry, read whole, holds no running record of it) and the taker is a manager of the same sprint. A batch claim records its runner's process and is read the same way, and a stale claim that records no process is read gone when no running session of this host holds it. Anything that cannot be proved keeps the wait. The takeover reports the claimed worktree's uncommitted edits and never discards them.
 _Avoid_: steal, forced release
 
 **Land lock**:

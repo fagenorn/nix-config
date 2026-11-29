@@ -1,6 +1,6 @@
 """The readings behind forge-claim's early takeover: who the caller is, whether a claim's holding session provably no longer runs on this host, and what the claimed worktree holds.
 
-It only reads: this host's Claude Code session registry (the default config's `sessions` directory and each account profile's, under the accounts root the environment names and under the default root `~/.claude-accounts`), `/proc` through the console's strict process check (`agent_tools.console.sessions.process_matches`), and three read-only git commands. A session reads `gone` only when the registry was read whole without an error (every entry a readable regular file, every record well formed), the caller's own session has a running record (so the registry is the one the caller's sessions register in), and both the process its claim records (`pid`, `pstart`: the holder's own process at acquire or renew) and each record naming the session are conclusively dead: the strict check finds no match and either the process is absent or a canonical start time differs from the recorded one. The recorded process, not the missing record, is the proof, because a running session rewrites its record in place when its id changes (`/clear`, a resume). Every other reading is `running` or `unreadable`, and each keeps the day's wait and the owner's tick. Nothing here resets, cleans, stashes or discards a worktree.
+It only reads: this host's Claude Code session registry (the default config's `sessions` directory and each account profile's, under the accounts root the environment names and under the default root `~/.claude-accounts`), `/proc` through the console's strict process check (`agent_tools.console.sessions.process_matches`), and three read-only git commands. A session reads `gone` only when the registry was read whole without an error (every entry a readable regular file, every record well formed), the caller's own session has a running record (so the registry is the one the caller's sessions register in), and both the process its claim records (`pid`, `pstart`: the holder's own process at acquire or renew) and each record naming the session are conclusively dead: the strict check finds no match and either the process is absent or a canonical start time differs from the recorded one. The recorded process, not the missing record, is the proof, because a running session rewrites its record in place when its id changes (`/clear`, a resume). A claim that records no process (written before 1963) is read from the records alone, so `qualifies` also asks that it be stale and no record of its session run; a batch claim records its runner's process (`runner_fields`, the nearest ancestor a record shows running) and is read the same way. Every other reading is `running` or `unreadable`, and each keeps the day's wait and the owner's tick. Nothing here resets, cleans, stashes or discards a worktree.
 """
 import json
 import os
@@ -8,7 +8,7 @@ import re
 import socket
 import stat
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
@@ -28,6 +28,7 @@ GONE, RUNNING, UNREADABLE = "gone", "running", "unreadable"
 PROC = Path("/proc")
 MACHINE_ID = Path("/etc/machine-id")
 GIT_TIMEOUT = 30
+ANCESTOR_LIMIT = 64
 # The variables that select another repository than the one git is pointed at (a copy of issue_setup's list).
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
                   "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
@@ -143,9 +144,9 @@ def _read_record(path: Path) -> object | None:
                           parse_constant=reject_nonfinite_literal)
 
 
-def _scan(session_id: str, caller: str) -> tuple[list[dict], list[dict]]:
-    """The well formed records naming `session_id` and `caller`; raises when any record cannot be read whole."""
-    held, own = [], []
+def _records() -> list[dict]:
+    """Every well formed record of the registry; raises when any record cannot be read whole."""
+    found = []
     for directory in registry_dirs():
         for path in _json_files(directory):
             document = _read_record(path)
@@ -153,11 +154,14 @@ def _scan(session_id: str, caller: str) -> tuple[list[dict], list[dict]]:
                 continue
             if not _well_formed(document):
                 raise ValueError(f"malformed record: {path}")
-            if document["sessionId"] == session_id:
-                held.append(document)
-            if document["sessionId"] == caller:
-                own.append(document)
-    return held, own
+            found.append(document)
+    return found
+
+
+def _scan(session_id: str | None, caller: str) -> tuple[list[dict], list[dict]]:
+    """The well formed records naming `session_id` and `caller`; raises when any record cannot be read whole."""
+    records = _records()
+    return ([r for r in records if r["sessionId"] == session_id], [r for r in records if r["sessionId"] == caller])
 
 
 def _procfs() -> tuple[bool, str | None]:
@@ -165,17 +169,18 @@ def _procfs() -> tuple[bool, str | None]:
     return procfs, (sessions.own_pid_domain(PROC, MACHINE_ID, strict=True) if procfs else None)
 
 
-def session_reading(session_id: str, caller: str, pid: int, start: str | None) -> str:
+def session_reading(session_id: str | None, caller: str, pid: int | None, start: str | None) -> str:
     """`GONE`, `RUNNING` or `UNREADABLE` for `session_id`, read by `caller`; never raises. The holder is the
     process `pid` (start time `start`) its claim records plus every record naming `session_id`, because a
-    running session rewrites its record when its id changes and a missing record proves nothing."""
+    running session rewrites its record when its id changes and a missing record proves nothing. A claim
+    that records no process (`pid` None) is read from the records alone."""
     try:
         held, own = _scan(session_id, caller)
         procfs, own_domain = _procfs()
         if RUNNING not in [_record_reading(record, procfs, own_domain) for record in own]:
             return UNREADABLE
-        recorded = {"pid": pid, "procStart": start, "pidDomain": own_domain}
-        readings = [_record_reading(record, procfs, own_domain) for record in [*held, recorded]]
+        recorded = [] if pid is None else [{"pid": pid, "procStart": start, "pidDomain": own_domain}]
+        readings = [_record_reading(record, procfs, own_domain) for record in [*held, *recorded]]
         if RUNNING in readings:
             return RUNNING
         return UNREADABLE if UNREADABLE in readings else GONE
@@ -183,9 +188,21 @@ def session_reading(session_id: str, caller: str, pid: int, start: str | None) -
         return UNREADABLE
 
 
-def process_fields(environ: Mapping[str, str]) -> dict[str, str]:
-    """The claim fields naming the caller's own running process (`pid`, and `pstart` when it has a canonical
-    start time), read from the registry record of its session; empty when it cannot be named exactly."""
+def _fields_of(record: dict) -> dict[str, str]:
+    start = record.get("procStart")
+    start = str(start) if isinstance(start, int) and not isinstance(start, bool) else start
+    fields = {"pid": str(record["pid"])}
+    if isinstance(start, str) and START.fullmatch(start):
+        fields["pstart"] = start
+    return fields
+
+
+def process_fields(environ: Mapping[str, str], holder: str | None = None) -> dict[str, str]:
+    """The claim fields naming the process that holds the claim (`pid`, and `pstart` when it has a canonical
+    start time); empty when it cannot be named exactly. A batch's holder is its runner (`runner_fields`),
+    any other the caller's own running process, read from the registry record of its session."""
+    if is_batch(holder) and (found := runner_fields()):
+        return found
     session = identity_fields(environ).get("session")
     if session is None:
         return {}
@@ -195,25 +212,68 @@ def process_fields(environ: Mapping[str, str]) -> dict[str, str]:
         running = [record for record in own if _record_reading(record, procfs, own_domain) == RUNNING]
     except (OSError, ValueError, OverflowError, RecursionError):
         return {}
-    if len(running) != 1:
-        return {}
-    start = running[0].get("procStart")
-    start = str(start) if isinstance(start, int) and not isinstance(start, bool) else start
-    fields = {"pid": str(running[0]["pid"])}
-    if isinstance(start, str) and START.fullmatch(start):
-        fields["pstart"] = start
-    return fields
+    return _fields_of(running[0]) if len(running) == 1 else {}
 
 
-def qualifies(claim: Marker, environ: Mapping[str, str]) -> bool:
-    """Whether the caller may take `claim` over now: same host and sprint, another session, holder gone."""
+def is_batch(holder: str | None) -> bool:
+    """Whether `holder` (`<host>/<id>`) names a batch rather than a session (`session-<id>`)."""
+    _, separator, name = (holder or "").partition("/")
+    return bool(separator and name) and not name.startswith("session-")
+
+
+def _parent(pid: int) -> int | None:
+    if (PROC / "self" / "stat").exists():
+        try:
+            line = (PROC / str(pid) / "stat").read_bytes()
+            return int(line.rsplit(b")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            return None
+    try:
+        done = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT)
+        return int(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _ancestors() -> list[int]:
+    """The caller's parent process, its parent and so on, up to but not including init."""
+    chain: list[int] = []
+    pid: int | None = os.getppid()
+    while pid is not None and pid > 1 and pid not in chain and len(chain) < ANCESTOR_LIMIT:
+        chain.append(pid)
+        pid = _parent(pid)
+    return chain
+
+
+def runner_fields() -> dict[str, str]:
+    """The claim fields naming the batch runner: the nearest ancestor of this process that a registry
+    record shows running; empty when none does or the registry cannot be read whole."""
+    try:
+        records = _records()
+        procfs, own_domain = _procfs()
+        for pid in _ancestors():
+            for record in records:
+                if record["pid"] == pid and _record_reading(record, procfs, own_domain) == RUNNING:
+                    return _fields_of(record)
+    except (OSError, ValueError, OverflowError, RecursionError):
+        pass
+    return {}
+
+
+def qualifies(claim: Marker, environ: Mapping[str, str], stale: Callable[[], bool] | None = None) -> bool:
+    """Whether the caller may take `claim` over now: same host and sprint, another session, holder gone.
+    A claim that records no process (the old shape) also needs `stale()` to hold, read last; a claim that
+    records a process (a session's or a batch runner's) may name no session."""
     session, sprint = claim.fields.get("session"), claim.fields.get("sprint")
-    if session is None or SESSION.fullmatch(session) is None:
+    if session is not None and SESSION.fullmatch(session) is None:
         return False
     if sprint is None or SPRINT.fullmatch(sprint) is None:
         return False
     pid, start = claim.fields.get("pid"), claim.fields.get("pstart")
-    if pid is None or PID.fullmatch(pid) is None or (start is not None and START.fullmatch(start) is None):
+    if pid is None and session is None:
+        return False
+    if pid is not None and (PID.fullmatch(pid) is None or (start is not None and START.fullmatch(start) is None)):
         return False
     identity = identity_fields(environ)
     if not all(key in identity for key in IDENTITY_KEYS):
@@ -222,7 +282,9 @@ def qualifies(claim: Marker, environ: Mapping[str, str]) -> bool:
         return False
     if (claim.fields.get("holder") or "").split("/", 1)[0] != this_host():
         return False
-    return session_reading(session, identity["session"], int(pid), start) == GONE
+    if session_reading(session, identity["session"], None if pid is None else int(pid), start) != GONE:
+        return False
+    return pid is not None or (stale is not None and stale())
 
 
 def _git(*argv: bytes | str) -> bytes | None:
