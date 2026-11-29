@@ -193,7 +193,7 @@ Three kinds are kept in part (#1129): `INBOX_SEEN` (`inbox.seen`), `INBOX_CHANGE
 and `INBOX_GONE` (`inbox.gone`) are not in `KEPT_KINDS`, but the retention pass leaves, whatever its
 age, the newest row of each inbox item (the project and the payload's `key`) when that row is a
 `seen` or `changed` row whose payload carries a `wait` object (an owner check that is not due) or a
-non-empty `blocked_by` list (a card not ready, #1805) and no
+non-empty `blocked_by` list (a card not ready) and no
 `project.unregistered` row of its project is newer. An idle project is polled only while it holds
 such a wait or card, and an unchanged one appends no row, so removing the row would end the polling and the
 waiting line or Coming up line with it, and the item would never become a card once its time came or its blocker closed. A gone row, a
