@@ -4047,6 +4047,3983 @@
     "stdout": "usage: forge-claim status [-h] --repo REPO --issue ISSUE --holder HOLDER\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n",
     "gh": []
    }
+  },
+  {
+   "name": "owner-action/post/conflict-items-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Merge conflict in a.txt\n- Merge conflict in b.txt"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/needs-label-items-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "needs-label",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"needs-label\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=needs-label holder=host-a/session-a -->\nA required check needs a label that only the owner applies.\n- Merge conflict in a.txt\n- Merge conflict in b.txt"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/batch-holder",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/b-1e2d",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/b-1e2d\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/b-1e2d -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Merge conflict in a.txt\n- Merge conflict in b.txt"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/items-collapse-whitespace",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"  a   spaced\\titem  \", \"second\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- a spaced item\n- second"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/re-adopts-a-live-marker",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"already_posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/another-reason-posts-its-own",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "needs-label",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"needs-label\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=needs-label holder=host-a/session-a -->\nA required check needs a label that only the owner applies.\n- Merge conflict in a.txt\n- Merge conflict in b.txt"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/after-an-ended-marker",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved).",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Merge conflict in a.txt\n- Merge conflict in b.txt"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-questions-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-with-clears",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json",
+    "--clears",
+    "needs-triage"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --clears --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c clears=needs-triage -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-with-recommendation",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"], \"recommended\": \"Run it on host two.\"}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c rec=2.0 -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-recommendation-matching-no-option",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"], \"recommended\": \"Run it nowhere.\"}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-re-adopts-an-open-prompt",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"already_posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-supersedes-a-prompt-of-other-questions",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=b2bedaec13063e1e -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which flag wins?\n- [ ] The short one.\n- [ ] The long one.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 41, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=superseded -->\nEnds marker comment 5 (superseded)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=2 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-supersedes-a-prompt-without-a-digest",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 41, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=superseded -->\nEnds marker comment 5 (superseded)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=2 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-new-round-after-an-answered-prompt",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [x] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [x] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=2 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/decision-ignores-an-untrusted-prompt",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "NONE"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": 40, \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"posted\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/labels",
+       "-f",
+       "labels[]=owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/post/forge-error",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/conflict-none",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"issue\": 7, \"items\": [], \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/conflict-open",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"issue\": 7, \"items\": [\"Which flag?\"], \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"open\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/needs-label-open",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "needs-label"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=needs-label holder=host-a/session-a -->\nA required check needs a label that only the owner applies.\n- Add label a\n- Add label b",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"issue\": 7, \"items\": [\"Add label a\", \"Add label b\"], \"reason\": \"needs-label\", \"repo\": \"octo/widgets\", \"verdict\": \"open\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/conflict-ignores-another-reason",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=needs-label holder=host-a/session-a -->\nA required check needs a label that only the owner applies.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"issue\": 7, \"items\": [], \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-none",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"decisions\": \"\", \"issue\": 7, \"questions\": [], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-open-without-an-answer",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"decisions\": \"\", \"issue\": 7, \"questions\": [{\"chosen\": null, \"comment_id\": 5, \"options\": [\"Run it on host one.\", \"Run it on host two.\"], \"question\": \"Which host runs the paid smoke test?\"}, {\"chosen\": null, \"comment_id\": 5, \"options\": [\"Approve: push the scratch branch.\"], \"question\": \"May the delivery push the scratch branch?\"}], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"open\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-half-answered-is-open",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [x] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"decisions\": \"\", \"issue\": 7, \"questions\": [{\"chosen\": \"Run it on host one.\", \"comment_id\": 5, \"options\": [\"Run it on host one.\", \"Run it on host two.\"], \"question\": \"Which host runs the paid smoke test?\"}, {\"chosen\": null, \"comment_id\": 5, \"options\": [\"Approve: push the scratch branch.\"], \"question\": \"May the delivery push the scratch branch?\"}], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"open\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-answered",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [x] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [x] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"decisions\": \"Which host runs the paid smoke test? Chosen: Run it on host two.\\nMay the delivery push the scratch branch? Chosen: Approve: push the scratch branch.\", \"issue\": 7, \"questions\": [{\"chosen\": \"Run it on host two.\", \"comment_id\": 5, \"options\": [\"Run it on host one.\", \"Run it on host two.\"], \"question\": \"Which host runs the paid smoke test?\"}, {\"chosen\": \"Approve: push the scratch branch.\", \"comment_id\": 5, \"options\": [\"Approve: push the scratch branch.\"], \"question\": \"May the delivery push the scratch branch?\"}], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"answered\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-answered-with-a-recommendation",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c rec=1.1 clears=needs-triage -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [x] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [x] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"decisions\": \"Which host runs the paid smoke test? Chosen: Run it on host one.\\nMay the delivery push the scratch branch? Chosen: Approve: push the scratch branch.\", \"issue\": 7, \"questions\": [{\"chosen\": \"Run it on host one.\", \"comment_id\": 5, \"options\": [\"Run it on host one.\", \"Run it on host two.\"], \"question\": \"Which host runs the paid smoke test?\"}, {\"chosen\": \"Approve: push the scratch branch.\", \"comment_id\": 5, \"options\": [\"Approve: push the scratch branch.\"], \"question\": \"May the delivery push the scratch branch?\"}], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"answered\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-without-a-digest-is-open",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [x] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [x] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": 5, \"decisions\": \"\", \"issue\": 7, \"questions\": [], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"open\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/decision-ignores-an-untrusted-prompt",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [x] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [x] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "NONE"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"decisions\": \"\", \"issue\": 7, \"questions\": [], \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/status/forge-error",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/conflict",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": 5, \"ended\": [5], \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"ended\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/conflict-none",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"ended\": [], \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/needs-label",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "needs-label"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=needs-label holder=host-a/session-a -->\nA required check needs a label that only the owner applies.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": 5, \"ended\": [5], \"issue\": 7, \"reason\": \"needs-label\", \"repo\": \"octo/widgets\", \"verdict\": \"ended\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/needs-label-none",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "needs-label"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"ended\": [], \"issue\": 7, \"reason\": \"needs-label\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/conflict-keeps-the-label-while-another-lives",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     },
+     {
+      "id": 6,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=needs-label holder=host-a/session-a -->\nA required check needs a label that only the owner applies.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": 5, \"ended\": [5], \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"ended\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved)."
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/decision",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": 5, \"ended\": [5], \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"ended\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/decision-answered",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [x] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [x] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": 5, \"ended\": [5], \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"ended\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/decision-none",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"ended\": [], \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"none\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/decision-keeps-the-label-while-another-lives",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=decision holder=host-a/session-a round=1 opts=0bd41af25d8cd47c -->\nDelivery waits for the owner's choice: tick exactly one box under each question.\n\n**Q1.** Which host runs the paid smoke test?\n- [ ] Run it on host one.\n- [ ] Run it on host two.\n\n**Q2.** May the delivery push the scratch branch?\n- [ ] Approve: push the scratch branch.",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     },
+     {
+      "id": 5,
+      "body": "<!-- agent:owner-action v1 issue=7 reason=conflict holder=host-a/session-a -->\nLanding stopped on a second merge conflict with the integration branch; resolve it on the branch, then relaunch the batch.\n- Which flag?",
+      "updated_at": "2026-11-06T09:00:00Z",
+      "author_association": "OWNER"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": 5, \"ended\": [5], \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"ended\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/issues/7/comments",
+       "-f",
+       "body=<!-- agent:end v1 of=5 reason=resolved -->\nEnds marker comment 5 (resolved)."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "DELETE",
+       "repos/octo/widgets/issues/7/labels/owner-action"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/end/forge-error",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "owner-action/usage/no-action",
+   "argv": [
+    "owner-action"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": null, \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the following arguments are required: action\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/unknown-action",
+   "argv": [
+    "owner-action",
+    "steal",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action steal --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": null, \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"argument action: invalid choice: 'steal' (choose from post, end, status)\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/post-missing-reason",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the following arguments are required: --reason\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/end-missing-reason",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the following arguments are required: --reason\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/status-missing-reason",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the following arguments are required: --reason\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/post-missing-holder",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the following arguments are required: --holder\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/post-missing-repo",
+   "argv": [
+    "owner-action",
+    "post",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action post --holder --issue --reason",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the following arguments are required: --repo\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/reason-outside-the-choices",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "stale-claim"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"argument --reason: invalid choice: 'stale-claim' (choose from decision, conflict, needs-label)\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/status-reason-outside-the-choices",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "bogus"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"argument --reason: invalid choice: 'bogus' (choose from decision, conflict, needs-label)\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/post-reason-outside-the-choices",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "done",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"argument --reason: invalid choice: 'done' (choose from decision, conflict, needs-label)\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/end-takes-no-holder",
+   "argv": [
+    "owner-action",
+    "end",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end --holder --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"end\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --holder host-a/session-a\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/status-takes-no-items-file",
+   "argv": [
+    "owner-action",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action status --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"status\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --items-file <ROOT>/files/items.json\", \"error\": \"usage\", \"issue\": null, \"reason\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/missing-items-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/absent.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"items file '<ROOT>/files/absent.json' is unreadable: [Errno 2] No such file or directory: '<ROOT>/files/absent.json'\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/missing-questions-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/absent.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"questions file '<ROOT>/files/absent.json' is unreadable: [Errno 2] No such file or directory: '<ROOT>/files/absent.json'\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/items-file-is-not-json",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "{not json"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"items file '<ROOT>/files/items.json' is not JSON\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/items-file-holds-no-item",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"items must hold 1 to 20 entries, not 0\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/items-file-holds-an-empty-item",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"  \"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"an item is empty\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/items-file-holds-too-many-items",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"item 0\", \"item 1\", \"item 2\", \"item 3\", \"item 4\", \"item 5\", \"item 6\", \"item 7\", \"item 8\", \"item 9\", \"item 10\", \"item 11\", \"item 12\", \"item 13\", \"item 14\", \"item 15\", \"item 16\", \"item 17\", \"item 18\", \"item 19\", \"item 20\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"items must hold 1 to 20 entries, not 21\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/items-file-is-not-an-array-of-strings",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[1, 2]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"items must be a JSON array of strings\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/questions-file-needs-a-question-and-options",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Only a question?\"}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"a question needs exactly a string `question` and an array of string `options`\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/questions-file-repeats-an-option",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which?\", \"options\": [\"Same.\", \"Same.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"the options of a question must be distinct\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/questions-file-recommends-a-non-string",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which?\", \"options\": [\"One.\"], \"recommended\": 1}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"a recommended option must be a string\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/conflict-needs-an-items-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action post --holder --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"--reason conflict takes --items-file and no --questions-file\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/conflict-refuses-a-questions-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--questions-file",
+    "<ROOT>/files/questions.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"--reason conflict takes --items-file and no --questions-file\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/conflict-refuses-clears",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "conflict",
+    "--items-file",
+    "<ROOT>/files/items.json",
+    "--clears",
+    "needs-triage"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --clears --holder --issue --items-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"--clears belongs to --reason decision\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"conflict\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/decision-refuses-an-items-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json",
+    "--items-file",
+    "<ROOT>/files/items.json"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]",
+     "items.json": "[\"Merge conflict in a.txt\", \"Merge conflict in b.txt\"]"
+    }
+   },
+   "form": "owner-action post --holder --issue --items-file --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"--reason decision takes --questions-file and no --items-file\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/decision-needs-a-questions-file",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action post --holder --issue --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"--reason decision takes --questions-file and no --items-file\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/usage/clears-outside-the-label-grammar",
+   "argv": [
+    "owner-action",
+    "post",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--reason",
+    "decision",
+    "--questions-file",
+    "<ROOT>/files/questions.json",
+    "--clears",
+    "has space"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [],
+    "files": {
+     "questions.json": "[{\"question\": \"Which host runs the paid smoke test?\", \"options\": [\"Run it on host one.\", \"Run it on host two.\"]}, {\"question\": \"May the delivery push the scratch branch?\", \"options\": [\"Approve: push the scratch branch.\"]}]"
+    }
+   },
+   "form": "owner-action post --clears --holder --issue --questions-file --reason --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"post\", \"command\": \"owner-action\", \"comment_id\": null, \"detail\": \"--clears 'has space' is not a label value\", \"error\": \"usage\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"reason\": \"decision\", \"repo\": \"octo/widgets\", \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/help/owner-action",
+   "argv": [
+    "owner-action",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim owner-action [-h] {post,end,status} ...\n\npositional arguments:\n  {post,end,status}\n\noptions:\n  -h, --help         show this help message and exit\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/help/post",
+   "argv": [
+    "owner-action",
+    "post",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action post -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim owner-action post [-h] --repo REPO --issue ISSUE\n                                     --holder HOLDER\n                                     --reason {decision,conflict,needs-label}\n                                     [--items-file ITEMS_FILE]\n                                     [--questions-file QUESTIONS_FILE]\n                                     [--clears CLEARS]\n\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n  --reason {decision,conflict,needs-label}\n  --items-file ITEMS_FILE\n  --questions-file QUESTIONS_FILE\n  --clears CLEARS\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/help/end",
+   "argv": [
+    "owner-action",
+    "end",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action end -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim owner-action end [-h] --repo REPO --issue ISSUE\n                                    --reason {decision,conflict,needs-label}\n\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --reason {decision,conflict,needs-label}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-action/help/status",
+   "argv": [
+    "owner-action",
+    "status",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "owner-action status -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim owner-action status [-h] --repo REPO --issue ISSUE\n                                       --reason {decision,conflict,needs-label}\n\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --reason {decision,conflict,needs-label}\n",
+    "gh": []
+   }
   }
  ]
 }

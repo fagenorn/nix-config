@@ -23,6 +23,7 @@ A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s), so t
 non-transient errors only; the retry path stays with the unit tests.
 """
 import argparse
+import hashlib
 import json
 import shlex
 import subprocess
@@ -59,6 +60,9 @@ LABEL_ROUTES = [
     ["api", "-X", "POST", f"repos/{SLUG}/labels", "-f", "name=owner-action", "-f", "color=D93F0B"],
     ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "labels[]=owner-action"],
     ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/owner-action"],
+    ["api", "-X", "POST", f"repos/{SLUG}/labels", "-f", "name=owner-answered", "-f", "color=0E8A16"],
+    ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "labels[]=owner-answered"],
+    ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/owner-answered"],
 ]
 
 
@@ -85,7 +89,8 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
     if arrange.get("labels", True):
         for argv in LABEL_ROUTES:
             world.respond("gh", argv)
-    comments = [{"created_at": c["updated_at"], **c} for c in arrange.get("comments", [])]
+    comments = [{"created_at": c["updated_at"], "author_association": "OWNER", "user": {"login": "octo"}, **c}
+                for c in arrange.get("comments", [])]
     if arrange.get("store", True):
         world.comment_store(slug, issue, comments, next_id=arrange.get("next_id", 40),
                             clock=arrange.get("clock", CLOCK))
@@ -102,6 +107,10 @@ def run_case(case: dict, prefix: list[str]) -> dict:
         root = str(world.state.parent)
         (world.state.parent / "home").mkdir()
         _arrange(world, case["arrange"])
+        files = case["arrange"].get("files", {})
+        (world.state.parent / "files").mkdir()
+        for name, text in files.items():
+            (world.state.parent / "files" / name).write_text(text, encoding="utf-8")
         env = {"PATH": str(world.bin), "FORGE_WORLD": str(world.state), "HOME": f"{root}/home",
                "COLUMNS": "80", "LC_ALL": "C.UTF-8", "TZ": "UTC", "GITHUB_TOKEN": TOKEN,
                "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1",
@@ -129,8 +138,8 @@ def load_corpus(directory: Path) -> list[tuple[str, dict]]:
     return cases
 
 
-def replay(directory: Path, prefixes: dict[str, list[str]]) -> int:
-    cases = load_corpus(directory)
+def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
+    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(only)]
     differing = 0
     for command, case in cases:
         got = run_case(case, prefixes[command])
@@ -200,10 +209,11 @@ def now_reply() -> dict:
 
 
 def case(name: str, argv: list[str], comments=(), env=None, gh=(), stdin=None,
-         store: bool = True) -> tuple[str, dict]:
-    """One case: the comments the fake forge holds, or (`store` false) only the registered `gh` replies."""
+         store: bool = True, files=None) -> tuple[str, dict]:
+    """One case: the comments the fake forge holds, or (`store` false) only the registered `gh` replies;
+    `files` (name to text) are written under `<ROOT>/files` before the run."""
     arrange = {"repo": SLUG, "issue": ISSUE, "store": store, "comments": list(comments), "next_id": 40,
-               "clock": CLOCK, "labels": True, "gh": list(gh)}
+               "clock": CLOCK, "labels": True, "gh": list(gh), **({"files": files} if files else {})}
     return "forge-claim", {"name": name, "argv": argv, "stdin": stdin, "env": env or {}, "arrange": arrange}
 
 
@@ -297,7 +307,165 @@ def forge_cases() -> list[tuple[str, dict]]:
     return cases + [case(f"help/{name}", argv) for name, argv in helps]
 
 
-CASES = forge_cases()
+SENTENCES = {
+    "decision": "Delivery waits for the owner's choice: tick exactly one box under each question.",
+    "conflict": "Landing stopped on a second merge conflict with the integration branch; "
+                "resolve it on the branch, then relaunch the batch.",
+    "needs-label": "A required check needs a label that only the owner applies.",
+}
+QUESTIONS = [{"question": "Which host runs the paid smoke test?", "options": ["Run it on host one.", "Run it on host two."]},
+             {"question": "May the delivery push the scratch branch?", "options": ["Approve: push the scratch branch."]}]
+OTHER_QUESTIONS = [{"question": "Which flag wins?", "options": ["The short one.", "The long one."]}]
+UNTRUSTED = "NONE"
+
+
+def action_marker(cid: int, reason: str, items=("Which flag?",), holder: str = ME, association: str = "OWNER") -> dict:
+    body = marker("owner-action", {"issue": str(ISSUE), "reason": reason, "holder": holder}, SENTENCES[reason],
+                  "\n".join(f"- {item}" for item in items))
+    return {"id": cid, "body": body, "updated_at": RECENT, "author_association": association}
+
+
+def digest(questions: list[dict]) -> str:
+    text = json.dumps([[q["question"], q["options"]] for q in questions], separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def box_prompt(cid: int, questions=QUESTIONS, ticks=(), round_no: int = 1, opts: bool = True,
+               clears: str = "", rec: str = "", association: str = "OWNER") -> dict:
+    """A decision prompt; `ticks` holds (question index, option index) pairs to tick."""
+    fields = {"issue": str(ISSUE), "reason": "decision", "holder": ME, "round": str(round_no),
+              **({"opts": digest(questions)} if opts else {}), **({"rec": rec} if rec else {}),
+              **({"clears": clears} if clears else {})}
+    lines = []
+    for qi, q in enumerate(questions):
+        lines += ["", f"**Q{qi + 1}.** {q['question']}"]
+        lines += [f"- [{'x' if (qi, oi) in ticks else ' '}] {o}" for oi, o in enumerate(q["options"])]
+    body = marker("owner-action", fields, SENTENCES["decision"], "\n".join(lines))
+    return {"id": cid, "body": body, "updated_at": RECENT, "author_association": association}
+
+
+def oa(action: str, reason: str, *flags: str, holder: str | None = None) -> list[str]:
+    extra = ["--holder", holder] if holder else []
+    return ["owner-action", action, "--repo", SLUG, "--issue", str(ISSUE), *extra, "--reason", reason, *flags]
+
+
+def at(name: str) -> str:
+    return f"{ROOT}/files/{name}"
+
+
+def owner_action_cases() -> list[tuple[str, dict]]:
+    items = {"items.json": json.dumps(["Merge conflict in a.txt", "Merge conflict in b.txt"])}
+    spaced = {"items.json": json.dumps(["  a   spaced\titem  ", "second"])}
+    questions = {"questions.json": json.dumps(QUESTIONS)}
+    recommended = [{**QUESTIONS[0], "recommended": "Run it on host two."}, QUESTIONS[1]]
+    unmatched = [{**QUESTIONS[0], "recommended": "Run it nowhere."}, QUESTIONS[1]]
+    down = [{"argv": LIST, **FORBIDDEN}]
+    post = lambda reason, *flags, holder=ME: oa("post", reason, *flags, holder=holder)  # noqa: E731
+    conflict = ("--items-file", at("items.json"))
+    decide = ("--questions-file", at("questions.json"))
+    live = action_marker(5, "conflict")
+    cases = [
+        case("owner-action/post/conflict-items-file", post("conflict", *conflict), files=items),
+        case("owner-action/post/needs-label-items-file", post("needs-label", *conflict), files=items),
+        case("owner-action/post/batch-holder", post("conflict", *conflict, holder=BATCH), files=items),
+        case("owner-action/post/items-collapse-whitespace", post("conflict", *conflict), files=spaced),
+        case("owner-action/post/re-adopts-a-live-marker", post("conflict", *conflict), [live], files=items),
+        case("owner-action/post/another-reason-posts-its-own", post("needs-label", *conflict), [live], files=items),
+        case("owner-action/post/after-an-ended-marker", post("conflict", *conflict),
+             [live, ended(6, 5, "resolved")], files=items),
+        case("owner-action/post/decision-questions-file", post("decision", *decide), files=questions),
+        case("owner-action/post/decision-with-clears", post("decision", *decide, "--clears", "needs-triage"),
+             files=questions),
+        case("owner-action/post/decision-with-recommendation", post("decision", *decide),
+             files={"questions.json": json.dumps(recommended)}),
+        case("owner-action/post/decision-recommendation-matching-no-option", post("decision", *decide),
+             files={"questions.json": json.dumps(unmatched)}),
+        case("owner-action/post/decision-re-adopts-an-open-prompt", post("decision", *decide),
+             [box_prompt(5)], files=questions),
+        case("owner-action/post/decision-supersedes-a-prompt-of-other-questions", post("decision", *decide),
+             [box_prompt(5, OTHER_QUESTIONS)], files=questions),
+        case("owner-action/post/decision-supersedes-a-prompt-without-a-digest", post("decision", *decide),
+             [box_prompt(5, opts=False)], files=questions),
+        case("owner-action/post/decision-new-round-after-an-answered-prompt", post("decision", *decide),
+             [box_prompt(5, ticks=[(0, 1), (1, 0)])], files=questions),
+        case("owner-action/post/decision-ignores-an-untrusted-prompt", post("decision", *decide),
+             [box_prompt(5, association=UNTRUSTED)], files=questions),
+        case("owner-action/post/forge-error", post("conflict", *conflict), gh=down, store=False, files=items),
+        case("owner-action/status/conflict-none", oa("status", "conflict")),
+        case("owner-action/status/conflict-open", oa("status", "conflict"), [live]),
+        case("owner-action/status/needs-label-open", oa("status", "needs-label"),
+             [action_marker(5, "needs-label", ("Add label a", "Add label b"))]),
+        case("owner-action/status/conflict-ignores-another-reason", oa("status", "conflict"),
+             [action_marker(5, "needs-label")]),
+        case("owner-action/status/decision-none", oa("status", "decision")),
+        case("owner-action/status/decision-open-without-an-answer", oa("status", "decision"), [box_prompt(5)]),
+        case("owner-action/status/decision-half-answered-is-open", oa("status", "decision"),
+             [box_prompt(5, ticks=[(0, 0)])]),
+        case("owner-action/status/decision-answered", oa("status", "decision"),
+             [box_prompt(5, ticks=[(0, 1), (1, 0)])]),
+        case("owner-action/status/decision-answered-with-a-recommendation", oa("status", "decision"),
+             [box_prompt(5, ticks=[(0, 0), (1, 0)], rec="1.1", clears="needs-triage")]),
+        case("owner-action/status/decision-without-a-digest-is-open", oa("status", "decision"),
+             [box_prompt(5, opts=False, ticks=[(0, 0), (1, 0)])]),
+        case("owner-action/status/decision-ignores-an-untrusted-prompt", oa("status", "decision"),
+             [box_prompt(5, ticks=[(0, 0), (1, 0)], association=UNTRUSTED)]),
+        case("owner-action/status/forge-error", oa("status", "decision"), gh=down, store=False),
+        case("owner-action/end/conflict", oa("end", "conflict"), [live]),
+        case("owner-action/end/conflict-none", oa("end", "conflict")),
+        case("owner-action/end/needs-label", oa("end", "needs-label"), [action_marker(5, "needs-label")]),
+        case("owner-action/end/needs-label-none", oa("end", "needs-label")),
+        case("owner-action/end/conflict-keeps-the-label-while-another-lives", oa("end", "conflict"),
+             [live, action_marker(6, "needs-label")]),
+        case("owner-action/end/decision", oa("end", "decision"), [box_prompt(5)]),
+        case("owner-action/end/decision-answered", oa("end", "decision"), [box_prompt(5, ticks=[(0, 1), (1, 0)])]),
+        case("owner-action/end/decision-none", oa("end", "decision")),
+        case("owner-action/end/decision-keeps-the-label-while-another-lives", oa("end", "decision"),
+             [box_prompt(5), live]),
+        case("owner-action/end/forge-error", oa("end", "conflict"), gh=down, store=False),
+    ]
+    flags = ["--repo", SLUG, "--issue", str(ISSUE)]
+    usage = [
+        ("no-action", ["owner-action"], None),
+        ("unknown-action", ["owner-action", "steal", *flags, "--reason", "conflict"], None),
+        ("post-missing-reason", ["owner-action", "post", *flags, "--holder", ME, *conflict], items),
+        ("end-missing-reason", ["owner-action", "end", *flags], None),
+        ("status-missing-reason", ["owner-action", "status", *flags], None),
+        ("post-missing-holder", ["owner-action", "post", *flags, "--reason", "conflict", *conflict], items),
+        ("post-missing-repo", ["owner-action", "post", "--issue", "7", "--holder", ME, "--reason", "conflict"], None),
+        ("reason-outside-the-choices", oa("end", "stale-claim"), None),
+        ("status-reason-outside-the-choices", oa("status", "bogus"), None),
+        ("post-reason-outside-the-choices", post("done", *conflict), items),
+        ("end-takes-no-holder", oa("end", "conflict", holder=ME), None),
+        ("status-takes-no-items-file", oa("status", "conflict", *conflict), items),
+        ("missing-items-file", post("conflict", "--items-file", at("absent.json")), None),
+        ("missing-questions-file", post("decision", "--questions-file", at("absent.json")), None),
+        ("items-file-is-not-json", post("conflict", *conflict), {"items.json": "{not json"}),
+        ("items-file-holds-no-item", post("conflict", *conflict), {"items.json": "[]"}),
+        ("items-file-holds-an-empty-item", post("conflict", *conflict), {"items.json": json.dumps(["  "])}),
+        ("items-file-holds-too-many-items", post("conflict", *conflict),
+         {"items.json": json.dumps([f"item {n}" for n in range(21)])}),
+        ("items-file-is-not-an-array-of-strings", post("conflict", *conflict), {"items.json": json.dumps([1, 2])}),
+        ("questions-file-needs-a-question-and-options", post("decision", *decide),
+         {"questions.json": json.dumps([{"question": "Only a question?"}])}),
+        ("questions-file-repeats-an-option", post("decision", *decide),
+         {"questions.json": json.dumps([{"question": "Which?", "options": ["Same.", "Same."]}])}),
+        ("questions-file-recommends-a-non-string", post("decision", *decide),
+         {"questions.json": json.dumps([{"question": "Which?", "options": ["One."], "recommended": 1}])}),
+        ("conflict-needs-an-items-file", post("conflict"), None),
+        ("conflict-refuses-a-questions-file", post("conflict", *decide), questions),
+        ("conflict-refuses-clears", post("conflict", *conflict, "--clears", "needs-triage"), items),
+        ("decision-refuses-an-items-file", post("decision", *decide, "--items-file", at("items.json")),
+         {**questions, **items}),
+        ("decision-needs-a-questions-file", post("decision"), None),
+        ("clears-outside-the-label-grammar", post("decision", *decide, "--clears", "has space"), questions),
+    ]
+    cases += [case(f"owner-action/usage/{name}", argv, files=files) for name, argv, files in usage]
+    helps = [("owner-action", ["owner-action", "-h"]), ("post", ["owner-action", "post", "-h"]),
+             ("end", ["owner-action", "end", "-h"]), ("status", ["owner-action", "status", "-h"])]
+    return cases + [case(f"owner-action/help/{name}", argv) for name, argv in helps]
+
+
+CASES = forge_cases() + owner_action_cases()
 
 
 def prefix_of(option: str | None, command: str) -> list[str]:
@@ -308,6 +476,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Replay (or --record) the claims commands' parity corpus.")
     parser.add_argument("--record", action="store_true", help="record the corpus from the implementation")
     parser.add_argument("--corpus", type=Path, default=CORPUS, help="the corpus directory")
+    parser.add_argument("--only", default="", help="replay only the cases whose name starts with this")
     parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
     args = parser.parse_args()
     prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim")}
@@ -316,7 +485,7 @@ def main() -> int:
     if not any(args.corpus.glob("*.json")):
         print(f"no corpus under {args.corpus}", file=sys.stderr)
         return 2
-    return replay(args.corpus, prefixes)
+    return replay(args.corpus, prefixes, args.only)
 
 
 if __name__ == "__main__":

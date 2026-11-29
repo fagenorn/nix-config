@@ -61,6 +61,18 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual([line for line in lines[:-1] if line.endswith(": differs (stdout)")], lines[:-1])
         self.assertEqual(len(lines) - 1, count)
 
+    def test_owner_action_replays_same_on_python(self):
+        code, out = replay("--only", "owner-action/")
+        lines = out.splitlines()
+        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
+        self.assertIsNotNone(summary, out)
+        count = int(summary.group(1))
+        self.assertGreater(count, 0, "the corpus holds no owner-action case")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(lines) - 1, count)
+        self.assertEqual([line for line in lines[:-1] if line.startswith("owner-action/") and line.endswith(": same")],
+                         lines[:-1])
+
 
 if __name__ == "__main__":
     unittest.main()
