@@ -189,6 +189,7 @@ from agent_tools.console.sessions import (
 from agent_tools.console.sprints import (
     BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
     sprint_states, sprint_title)
+from agent_tools.console.not_ready import is_not_ready
 from agent_tools.console.view import (
     INBOX_CHANGED, INBOX_SEEN, InboxRecord, inbox_records, is_waiting, item_headline, repo_name,
     sprint_ball, sprint_state, sprint_waiting)
@@ -412,7 +413,7 @@ def _report_moment(event: Event, before: Mapping[str, SprintState],
         return None
     open_items = [r for r in records.values()
                   if r.item.get("project_id") == new.project_id and not r.item.get("answered")
-                  and not is_waiting(r.item)]
+                  and not is_waiting(r.item) and not is_not_ready(r.item)]
     waiting = sprint_waiting(new, open_items)
     was = _shown_words(old, sprint_waiting(old, open_items))
     now = _shown_words(new, waiting)

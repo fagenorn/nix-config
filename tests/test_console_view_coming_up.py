@@ -62,6 +62,14 @@ class ComingUpViewTest(unittest.TestCase):
         self.assertEqual(sprint["waiting"], 0)
         self.assertNotEqual(sprint["ball"], "owner")
 
+    def test_a_malformed_blocked_by_reads_as_ready(self):
+        for malformed in ([BLOCKER, None], [BLOCKER, "41"], [True], "40", {"40": 1}):
+            with self.subTest(malformed=malformed):
+                view = self.view(blocked_item("odd", 22, [], blocked_by=malformed))
+                self.assertEqual(view["statement"]["inbox_items"], 1)
+                self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["odd"])
+                self.assertEqual(view["inbox"]["coming_up"], [])
+
     def test_a_blocker_that_closes_drops_the_line(self):
         view = self.view(blocked_item("later", 22, []))
         self.assertEqual(view["inbox"]["coming_up"], [])

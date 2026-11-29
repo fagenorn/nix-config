@@ -407,6 +407,8 @@ agent-workflow-tests *args:
     tests/test_console_work_sentence.py \
     tests/test_console_done_for_now.py \
     tests/test_console_view_coming_up.py \
+    tests/test_console_not_ready_readers.py \
+    tests/test_console_inbox_blocked_by.py \
     tests/test_console_view_held_sprint.py \
     tests/test_console_draft_facts.py \
     tests/test_console_failed_start.py \
@@ -513,6 +515,7 @@ agent-workflow-tests *args:
     tests/test_console_notices.py \
     tests/test_console_reports.py \
     tests/test_console_screenshots.py \
+    tests/test_console_screenshots_coming_up.py \
     tests/test_console_screenshot_host_alerts.py \
     tests/test_console_screenshot_widths.py \
     tests/test_console_permission_shots.py \

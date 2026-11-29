@@ -885,8 +885,7 @@ def decision_prompt(extra):
 def held_node(number, comments):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": 0},
             "repository": {"defaultBranchRef": {"name": "main"}},
-            "blocking": {"totalCount": 0, "nodes": []},
-            "blockedBy": {"totalCount": 0, "nodes": []},
+            "blocking": {"totalCount": 0, "nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
             "comments": {"totalCount": len(comments), "nodes": comments}}
 
 

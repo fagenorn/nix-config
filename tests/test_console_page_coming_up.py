@@ -5,14 +5,16 @@ from agent_tools.console import service
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_guest_page import harness
-from .test_console_page import ANSWERABLE, START, check_item, frame, full, has_class, nodes, render
+from .test_console_page import (
+    ANSWERABLE, SENT_TEXT, START, check_item, frame, full, has_class, nodes, render, visible)
 
-TIER = "fast"
+TIER = "integration"
 NOT_READY = "Not ready yet; the .NET sprint will tell you."
 REASON = "Read the hourly rows after the migration."
 LATER = check_item("owner/p00#31/9002", "manual-check", project_id="owner/p00", issue=31,
                    headline="Do the hourly rows look right?", question="Do the hourly rows look right?",
-                   detail=REASON, not_ready={"text": NOT_READY, "issues": [40]})
+                   detail=REASON, check_id="c1", reading="the hourly rows", missing_pictures=["after.png"],
+                   not_ready={"text": NOT_READY, "issues": [40]})
 VIEW = {**frame([ANSWERABLE]), "inbox": {"open": [ANSWERABLE], "answered": [], "coming_up": [LATER]}}
 KEY = "coming:owner/p00#owner/p00#31/9002"
 
@@ -34,10 +36,19 @@ class PageComingUpTest(unittest.TestCase):
         self.assertIn("Do the hourly rows look right?", full(summary))
         (shown,) = lines(opened)
         self.assertTrue(shown["open"])
-        body = [c for n in shown["children"] if n["tag"] != "summary" for c in nodes(n)]
-        self.assertIn(REASON, [n["text"] for n in body])
-        self.assertTrue([n for n in body if n["tag"] == "button"], "the answer controls are in the line")
+        body = [c for n in shown["children"] if n["tag"] != "summary" for c in visible(n)]
+        self.assertIn(REASON, [n["text"] for n in body], "the reason shows after the one tap")
+        self.assertIn("Reading: the hourly rows", [n["text"] for n in body])
+        self.assertIn("after.png was not found on this host.", [n["text"] for n in body])
+        self.assertTrue([n for n in body if n["tag"] == "button"], "the answer controls show after the one tap")
         self.assertEqual([n["tag"] for n in body if n["tag"] == "a"], ["a"], "the tracker link is in the line")
+
+    def test_a_frame_that_still_shows_the_item_not_ready_takes_back_its_sent_answer(self) -> None:
+        sent, again = render([START, {"frame": VIEW}, {"open": KEY}, {"click": "ans-passed"}, {"clock": 5000},
+                              {"snapshot": True}, {"frame": VIEW}, {"snapshot": True}])
+        self.assertIn(SENT_TEXT, full(sent["inbox"]))
+        self.assertNotIn(SENT_TEXT, full(again["inbox"]))
+        self.assertIn("ans-passed", [n["cls"].split()[0] for n in visible(lines(again)[0]) if n["tag"] == "button"])
 
     def test_a_guest_sees_the_same_single_line_and_no_waiting_row_for_it(self) -> None:
         snap = harness([START, {"frame": VIEW}, {"snapshot": "page"}], service.GUEST_PAGE)[-1]

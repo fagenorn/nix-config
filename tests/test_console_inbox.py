@@ -12,11 +12,9 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.claims import forge_markers as fm
-from agent_tools.claims import forge_owner_action as foa
+from agent_tools.claims import forge_markers as fm, forge_owner_action as foa
 from agent_tools import canonical
-from agent_tools.console import inbox, pictures
-from agent_tools.console import event_log, view
+from agent_tools.console import event_log, inbox, pictures, view
 from agent_tools.delivery import look_marker
 from agent_tools.system import forge_api
 from agent_tools.system.forge_api import ForgeError
@@ -54,15 +52,12 @@ def comment_node(cid, body, assoc="OWNER"):
             "updatedAt": "2026-11-10T09:00:00Z"}
 
 
-def connection(refs):
-    return {"totalCount": len(refs),
-            "nodes": [{"number": n, "state": state, "repository": {"nameWithOwner": repo}}
-                      for n, state, repo in refs]}
-
-
 def issue_node(number, comments, blocking=0, blocks=(), blockers=()):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": blocking},
-            "blocking": connection(blocks), "blockedBy": connection(blockers),
+            "blocking": {"totalCount": len(blocks),
+                         "nodes": [{"number": n, "state": state, "repository": {"nameWithOwner": repo}}
+                                   for n, state, repo in blocks]},
+            "blockedBy": {"totalCount": len(blockers), "nodes": list(blockers)},
             "comments": {"totalCount": len(comments), "nodes": comments}}
 
 
@@ -1248,15 +1243,7 @@ class LongIssueTest(unittest.TestCase):
             self.assertEqual(len(read(page(three_nodes()))), 3)
 
 
-class InboxReadTest(unittest.TestCase):
-    def test_an_item_lists_the_open_issues_that_block_it(self):
-        blockers = [(13, "CLOSED", SLUG), (12, "OPEN", SLUG), (12, "OPEN", SLUG.upper()), (40, "OPEN", "someone/else")]
-        nodes = [issue_node(7, [comment_node(C1, decision_body())], blockers=blockers),
-                 issue_node(8, [comment_node(C2, ask())]),
-                 pr_node(9, [comment_node(C3, bullet_body("needs-label", ["needs the label"]))])]
-        items = graphql_read(page(nodes))
-        self.assertEqual({i["issue"]: i["blocked_by"] for i in items}, {7: [12], 8: [], 9: []})
-
+class ReadTest(unittest.TestCase):
     def endless(self, calls):
         def call(argv):
             calls.append(argv)
@@ -1278,8 +1265,6 @@ class InboxReadTest(unittest.TestCase):
         del no_type["__typename"]
         no_blocking = issue_node(7, [])
         del no_blocking["blocking"]
-        no_blocked_by = issue_node(7, [])
-        del no_blocked_by["blockedBy"]
 
         def blocked(**fields):
             return page([{**issue_node(7, []), "blocking": {"totalCount": 1, "nodes": [
@@ -1295,15 +1280,6 @@ class InboxReadTest(unittest.TestCase):
             ("blocking truncated", page([{**issue_node(7, []), "blocking": {"totalCount": 101, "nodes": []}}]),
              "payload_incomplete"),
             ("no blocking connection", page([no_blocking]), "payload_invalid"),
-            ("no blockedBy connection", page([no_blocked_by]), "payload_invalid"),
-            ("blockedBy truncated", page([{**issue_node(7, []), "blockedBy": {"totalCount": 101, "nodes": []}}]),
-             "payload_incomplete"),
-            ("blockedBy nodes is not a list", page([{**issue_node(7, []), "blockedBy": {"totalCount": 0,
-                                                                                         "nodes": None}}]),
-             "payload_invalid"),
-            ("a blocker with no state", page([{**issue_node(7, [], blockers=[(5, "OPEN", SLUG)]),
-                                               "blockedBy": {"totalCount": 1, "nodes": [{"number": 5,
-                                                   "repository": {"nameWithOwner": SLUG}}]}}]), "payload_invalid"),
             ("a blocked issue with no number", no_number, "payload_invalid"),
             ("a blocked issue number is a bool", blocked(number=True), "payload_invalid"),
             ("a blocked issue state is empty", blocked(state=""), "payload_invalid"),

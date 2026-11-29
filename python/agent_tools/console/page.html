@@ -5176,10 +5176,12 @@ function comingLines(items) {
     summary.appendChild(el("span", "", item.not_ready.text));
     fold.appendChild(summary);
     const state = answerable(item) ? answerState(item) : null;
+    if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
     else {
-      if (item.detail && !check(item)) fold.appendChild(el("pre", "detail", item.detail));
-      fold.appendChild(answerBox(item, state, false));
+      // The line is the fold: a check's text shows here, not in the check box's own closed fold.
+      if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
+      fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
     }
     fold.appendChild(answerLink(item));
     const row = el("li");
@@ -5329,7 +5331,7 @@ function drawInbox(view, guest = null) {
   const coming = guest === null ? comingUp(view) : [];
   const present = new Set([...open, ...coming, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
   // A frame that shows a sent item open again supersedes the page's own "sent"; a redraw of the same view does not.
-  const reopened = new Set(fresh ? tracked.filter(answerable).map(itemId) : []);
+  const reopened = new Set(fresh ? [...tracked, ...coming].filter(answerable).map(itemId) : []);
   for (const [id, state] of answers) {
     if (state.kind === "brief") {
       if (!present.has(id)) dropBriefState(id, state, briefs);

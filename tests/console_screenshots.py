@@ -8,10 +8,7 @@ Contract:
   the sprint block with its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it; `coming-up` is one answerable owner check, a running sprint titled `.NET` whose
-  report names issue 40, and a second check on issue 12 whose item has `blocked_by: [40]`: the branch's console
-  shows "1 thing needs you" with one card and one quiet Coming up line, and a base console, which ignores
-  `blocked_by`, shows "2 things need you" with two cards, the before picture (#1805); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it; `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -293,10 +290,9 @@ from agent_tools.console.service import ConsoleService
 from agent_tools.console.sprints import TELL_MINUTE_TEXT, Question, SprintState, create_secret
 from agent_tools.system.forge_api import ForgeError
 
-from . import console_screenshot_host_alerts as alert_shot
-from . import console_screenshot_stand_ins as stand_ins
-from . import console_screenshot_clock as shot_clock
+from . import console_screenshot_clock as shot_clock, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
+from .console_screenshot_coming_up import COMING_UP_STATE, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, control_report, open_end_fold
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
@@ -378,7 +374,6 @@ MILESTONES = {"Add resumable uploads": "the upload form",
               "Fix the settings page": "the settings form",
               "Keep the importer fast": "the batch reader",
               "Retire the old exporter": "the last export path",
-              ".NET": "the .NET build",
               "Try a new cache": "the cache layer"}
 OPEN_TELL = (True, "Send", TELL_MINUTE_TEXT, True)
 ASK_ANSWERED_QUESTION = "What does the build check?"
@@ -2242,21 +2237,16 @@ class _Seed:
                 **base, **where, "outcome": "failed", "message": answered.seq,
                 "reason": FORGE_DOWN})
 
-    def check(self, project: str, issue: int, ago: float, *, blocked_by: Sequence[int] | None = None,
-              question: str = "Do the before and after pictures read well?") -> None:
-        """One open `verify-ask` inbox item on `issue`, which blocks none of the manager's work.
-
-        With `blocked_by` the item carries that member (the open issues that block it); without, it has none."""
+    def check(self, project: str, issue: int, ago: float, **extra) -> None:
+        """One open `verify-ask` inbox item on `issue`, which blocks none of the manager's work; `extra` overrides its members."""
         self.put(ago, "inbox.seen", project, {
             "key": f"{project}#{issue}/9001", "project_id": project, "repo": project,
             "issue": issue, "comment_id": 9001,
             "url": f"https://github.com/{project}/issues/{issue}#issuecomment-9001",
             "reason": "verify-ask", "kind": "manual-check",
-            "question": question, "detail": "",
-            "check_id": "", "questions": [], "items": [],
+            "question": "Do the before and after pictures read well?", "detail": "", "check_id": "", "questions": [], "items": [],
             "answers": ["passed", "failed", "note"], "paid": False, "confirm": "",
-            "answered": False, "held_work": 1, "blocking": [], "version": "v1",
-            **({} if blocked_by is None else {"blocked_by": list(blocked_by)})})
+            "answered": False, "held_work": 1, "blocking": [], "version": "v1", **extra})
 
     def approval(self, project: str, issue: int, ago: float) -> None:
         """One open release confirm of `issue`: a `verify-approve` card waiting on the owner."""
@@ -2525,11 +2515,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state == "owner-check":
         seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE, held=True)
         seed.check(web, 11, 3 * MINUTE)
-    elif state == "coming-up":
-        seed.check(web, 11, 3 * MINUTE)
-        seed.sprint(web, ".NET", started=30 * MINUTE, report=6 * MINUTE,
-                    issues=[{"issue": 40, "stage": "building"}])
-        seed.check(web, 12, 4 * MINUTE, blocked_by=[40], question="Do the hourly rows look right?")
+    elif state == COMING_UP_STATE:
+        seed_coming_up(seed, web)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
