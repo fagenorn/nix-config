@@ -710,7 +710,8 @@ class StyleCheck:
 
 # The selectors clicked, in order, after a state's picture and before its style reading: the
 # look card opens its first picture in the viewer, so the viewer rows read what the owner sees.
-STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",)}
+STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",),
+                                           COMING_UP_STATE: ("#inbox details.coming > summary",)}
 WANTS = frozenset({"equals", "in", "not", "starts", "min", "max", "same_as", "gt",
                    "none_peach", "palette", "tokens", "distinct", "sizes_shared", "fills",
                    "largest_type", "right_edge", "hugs", "track_max", "tracks", "alpha_max",
@@ -1627,6 +1628,15 @@ STYLE_CHECKS += (
          "inline-flex",
          probe='<button type="button" class="cap btn-quiet btn-bare" hidden data-style-probe></button>',
          host=".top-in"),
+    # A Coming up row reads whole once opened, and at a phone width its reason wraps under the question
+    # (#1805): the rows read the opened row of `coming-up` (`STYLE_STEPS`) at both widths.
+    *_group("coming-up-text", COMING_UP_STATE, "#inbox details.coming > summary > *",
+            (("white-space", "equals", "normal", "nowrap"), ("text-overflow", "equals", "clip", "ellipsis"),
+             ("overflow-x", "equals", "visible", "hidden")), every=True),
+    _row("coming-up-phone-wrap", COMING_UP_STATE, "#inbox details.coming > summary", "flex-wrap", "equals",
+         "wrap", "nowrap", widths=(480,)),
+    _row("coming-up-phone-line", COMING_UP_STATE, "#inbox details.coming > summary > *", "flex-basis", "equals",
+         "100%", "auto", widths=(480,), every=True),
 )
 STYLE_PLACE = r"""((rows) => {
   let placed = 0;

@@ -6,7 +6,7 @@ from agent_tools.console import service
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_guest_page import harness
 from .test_console_page import (
-    ANSWERABLE, PAGE, SENT_TEXT, START, check_item, frame, full, has_class, nodes, render, visible)
+    ANSWERABLE, SENT_TEXT, START, answers, check_item, frame, full, has_class, item, nodes, render, role, visible)
 
 TIER = "integration"
 NOT_READY = "Not ready yet; the .NET sprint will tell you."
@@ -60,42 +60,25 @@ class PageComingUpTest(unittest.TestCase):
         self.assertEqual([n for n in nodes(line) if n["tag"] in ("button", "input", "textarea", "select")], [])
         self.assertEqual([n for n in nodes(line) if n["tag"] == "a"], [], "no owner action link for a guest")
 
-    def test_at_a_phone_width_the_question_shows_first_and_the_reason_wraps_instead_of_being_cut(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
-        long_reason = "Not ready yet; the Keep the importer fast sprint will tell you."
-        later = {**LATER, "not_ready": {"text": long_reason, "issues": [40]}}
-        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [later]}}
-        fakes = (
-            "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
-            " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
-            "window.fetch = () => Promise.resolve(new Response(null, {status: 204}));")
-        measure = """() => {
-          const box = (el) => { const r = el.getBoundingClientRect(); return {top: r.top, width: r.width, cut: el.scrollWidth > el.clientWidth}; };
-          const summary = document.querySelector('#inbox details.coming > summary');
-          return {head: box(summary.querySelector('b')), reason: box(summary.querySelector('span')), line: box(summary)};
-        }"""
-        html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
-        with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
-            try:
-                page = browser.new_page(viewport={"width": 390, "height": 900})
-                page.add_init_script(fakes)
-                page.route("http://console.test/", lambda route: route.fulfill(body=html, content_type="text/html"))
-                page.goto("http://console.test/")
-                page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", view)
-                got = page.evaluate(measure)
-            finally:
-                browser.close()
-        self.assertGreater(got["head"]["width"], 100, "the Coming up question has room")
-        self.assertFalse(got["head"]["cut"], "the Coming up question is not cut")
-        self.assertFalse(got["reason"]["cut"], "the reason wraps instead of being cut")
-        self.assertGreater(got["reason"]["top"], got["head"]["top"], "the reason wraps under the question")
+    def test_choosing_an_option_in_a_row_keeps_focus_there_so_enter_never_sends_the_ready_card(self) -> None:
+        blocked = item("owner/p00#C", questions=[{"question": "Which port?", "options": ["80", "8080"],
+                                                  "chosen": None, "recommended": None}],
+                       headline="Which port?", not_ready={"text": NOT_READY, "issues": [40]})
+        view = {**frame([ANSWERABLE]), "inbox": {"open": [ANSWERABLE], "answered": [], "coming_up": [blocked]}}
+        key = "coming:owner/p00#owner/p00#C"
+        steps = [START, {"frame": view}, {"open": key}, {"focus_on": "opt", "in": key, "nth": 1},
+                 {"click": "opt", "in": key, "nth": 1}]
+        (chosen, pressed, later) = render([*steps, {"snapshot": True}, {"key": "Enter", "follow": True},
+                                           {"snapshot": True}, {"clock": 5000}, {"snapshot": True}])
+        self.assertEqual(role(chosen["active"]), "opt", "the chosen option keeps the focus through the redraw")
+        self.assertEqual(answers(later), [], "Enter sent no answer: the ready card is not the one the owner chose in")
+
+    def test_a_row_that_also_waits_shows_its_wait_once_it_opens(self) -> None:
+        waits = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "wait": "Waits until 10:00."}}
+        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [waits]}}
+        (opened,) = render([START, {"frame": view}, {"open": KEY}, {"snapshot": True}])
+        (shown,) = lines(opened)
+        self.assertIn("Waits until 10:00.", [n["text"] for c in shown["children"] if c["tag"] != "summary" for n in visible(c)])
 
 
 if __name__ == "__main__":

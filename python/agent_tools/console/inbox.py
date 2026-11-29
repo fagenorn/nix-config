@@ -159,7 +159,8 @@ ordered like the open tracker items, each entry the item's inbox entry plus `"no
 (`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are the blockers ascending, and `text` is
 `NOT_READY_SPRINT_TEXT`, "Not ready yet; the <sprint title> sprint will tell you.", naming the first live drafted
 sprint of the item's project whose report names a blocker, else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
-first.", with the smallest blocker. Nothing is stored: the list is derived on each read, so a blocker that closes
+first.", with the smallest blocker; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
+`"wait"`, the wait's text, so the row keeps what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
 drops the line on the next tracker read.
 
 `read_items` makes at most `MAX_CALLS` calls for each of its two searches and asks `cancelled()` before

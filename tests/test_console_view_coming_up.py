@@ -63,6 +63,19 @@ class ComingUpViewTest(unittest.TestCase):
         self.assertEqual(sprint["waiting"], 0)
         self.assertNotEqual(sprint["ball"], "owner")
 
+    def test_a_not_ready_card_that_also_waits_is_still_listed_and_keeps_its_wait_in_the_row(self):
+        wait = {"reason": "not_before", "until": "2026-11-12T10:00:00+00:00", "what": "after 10:00"}
+        view = self.view(READY, blocked_item("later", 22, [BLOCKER], wait=wait))
+        self.assertEqual(view["statement"]["inbox_items"], 1)
+        self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["ready"])
+        (entry,) = view["inbox"]["coming_up"]
+        self.assertEqual(entry["key"], "later")
+        self.assertEqual(entry["not_ready"],
+                         {"text": "Not ready yet; the .NET sprint will tell you.", "issues": [BLOCKER],
+                          "wait": "after 10:00"})
+        plain = self.view(blocked_item("later", 22, [BLOCKER]))
+        self.assertNotIn("wait", plain["inbox"]["coming_up"][0]["not_ready"])
+
     def test_a_malformed_blocked_by_reads_as_ready(self):
         for malformed in ([BLOCKER, None], [BLOCKER, "41"], [True], "40", {"40": 1}):
             with self.subTest(malformed=malformed):

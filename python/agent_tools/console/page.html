@@ -174,6 +174,7 @@ summary { min-height: 24px; }
 .done-item summary::-webkit-details-marker, .check-more summary::-webkit-details-marker { display: none; }
 .done-item summary:hover, .check-more summary:hover { background: rgba(202, 211, 245, .05); }
 .done-item > :not(summary) { margin-top: 4px; }
+.done-item.coming[open] > summary > * { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .check-more { margin-top: 6px; }
 .abox { flex-basis: 100%; margin-top: 6px; }
 .abox .meta { margin-top: 6px; }
@@ -5156,11 +5157,23 @@ function answeredLine(item) {
 }
 // A card not ready (#1805) is one quiet line: its reason and answers show once it opens; a guest gets no tracker link.
 const comingUp = (view) => view.inbox.coming_up || [];
+const controlsOf = (node) => (node.children || []).flatMap((c) => ["BUTTON", "INPUT", "TEXTAREA", "SELECT"].includes(c.tagName) ? [c] : controlsOf(c));
+// A redraw rebuilds a row's controls, so the one focused is found again by its row and place (else the row's summary), and Enter never falls to the ready card.
+function heldComing(active) {
+  let fold = active;
+  while (fold && !(fold.tagName === "DETAILS" && fold.className.includes("coming"))) fold = fold.parentNode;
+  return fold ? { key: fold.dataset.key, at: controlsOf(fold).indexOf(active) } : null;
+}
+function refocusComing(held) {
+  const fold = [...document.querySelectorAll("#inbox details")].find((f) => f.dataset.key === held.key);
+  if (fold) (controlsOf(fold)[held.at] || fold.children[0]).focus({ preventScroll: true });
+}
 function comingLines(into, items, guest) {
   const list = el("ul", "done");
   for (const item of items) {
     const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
     const state = answerable(item) ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
+    if (item.not_ready.wait) fold.appendChild(el("p", "wait", item.not_ready.wait));
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
     else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
@@ -5235,6 +5248,7 @@ function drawInbox(view, guest = null) {
   const heldCard = [...inboxCards].find(([, card]) => card === active);
   // A permission card's answer button is rebuilt too: its prompt and label find its twin, so Enter never reaches the brief's approve key.
   const heldAnswer = active?.dataset?.held;
+  const heldRow = heldComing(active);
   permissionButtons = new Map();
   fields = new Map();
   const wasOpen = new Set();
@@ -5414,7 +5428,7 @@ function drawInbox(view, guest = null) {
     focusCard(cardOf.get(heldCard[0]));
   } else if (permissionButtons.has(heldAnswer)) {
     permissionButtons.get(heldAnswer).focus({ preventScroll: true });
-  }
+  } else if (heldRow !== null) refocusComing(heldRow);
 }
 function momentLine(moment) {
   const line = el("li");
