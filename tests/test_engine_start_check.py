@@ -138,8 +138,8 @@ class StartCheckTest(unittest.TestCase):
         edited.write_text(json.dumps(document), encoding="utf-8")
         _, options = project.command()
         process = subprocess.run(
-            [sys.executable, "-c", LAUNCH, str(edited), "deliver", "1512", "--procedures",
-             str(procedures)], capture_output=True, timeout=120, **options)
+            [sys.executable, "-c", LAUNCH, str(edited), "deliver", "1512", "--plan", "blueprint",
+             "--procedures", str(procedures)], capture_output=True, timeout=120, **options)
         self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
         self.assertEqual(process.stderr, "")
         self.assertEqual(json.loads(process.stdout), REFUSED)

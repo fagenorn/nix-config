@@ -29,11 +29,12 @@ nothing and creates no directory:
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
   an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/outline.json`, or
-`<dir>/deliver.json` with `--plan blueprint`, the entry procedure a new run records in its `run.json`
-(`--plan` absent or `outline` is `outline`; any other value is a usage error). With no --plan, a small issue runs the
-small route and a planned issue the outline route: the entry's lane step sends a small issue to the `direct`
-procedure and a planned one to the outline planning and build. `--plan blueprint` runs the blueprint route; an open run
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/default.json`,
+`<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
+run records in its `run.json` (`--plan` absent is `default`; any other value is a usage error). With no --plan, a small
+issue runs the small route and a planned issue the outline route: the default entry's lane step sends a small issue to
+the `direct` procedure and a planned one to the outline planning and build. `--plan outline` plans every issue,
+small or not, and `--plan blueprint` runs the blueprint route; an open run
 continues on the procedure its `run.json` records, whatever `--plan` says (a procedure of
 `command`, `agent`, `decide`, `group` and `call` steps; an agent step runs as one headless session through the
 account launcher, graded by its structured reply unless a bound fires, its files kept under the
@@ -95,7 +96,7 @@ from agent_tools.delivery import engine_check, engine_ledger, engine_shell, proc
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
-DEFAULT_ENTRY = "outline"
+DEFAULT_ENTRY = "default"
 
 
 def compact(value: object) -> str:

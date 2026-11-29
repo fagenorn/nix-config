@@ -26,7 +26,8 @@ LIFECYCLE = re.compile(
 START = "engine deliver <n>"
 RELEASE = "forge-claim release --repo <slug> --issue <n> --holder <host>/<run>"
 GUIDE = REPO_ROOT / "docs/areas/delivery/CONTEXT.md"
-DEFAULT = re.compile(r"With no --plan, a small issue runs the small route and a planned issue (?:runs )?the outline route")
+NO_PLAN_CLAUSE = re.compile(r"[Ww]ith no --plan[^.;]*")
+ROUTES = ("small", "outline")  # the two routes the default entry sends an issue to: a small issue, a planned one
 PROGRAM_DIGEST = "7da6115f67b6bcf6a72e7dccf4d13524b118b3f3c79583882ffb1b0f1eaf2280"
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
@@ -122,11 +123,11 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
         self.assertLess(found.index("stopped-by-request"), found.index("retry"))
         self.assertLess(found.index("stopped-by-request"), len(found) - 1 - found[::-1].index(START))
 
-    def test_the_lane_stops_send_standard_design_and_marked_issues_elsewhere(self):
+    def test_the_lane_stops_send_design_and_marked_issues_elsewhere_and_a_standard_issue_to_the_outline_route(self):
         text = normalized(self.read())
         self.assertLess(text.index("**Session.**"), text.index("**Lane stops.**"))
         lane = examples(text[text.index("**Lane stops.**"):text.index("**Delivery programs.**")])
-        self.assertEqual(lane.count("deliver-standard"), 2)
+        self.assertEqual(lane.count("deliver-standard"), 1)  # the look handoff alone: a standard issue stays on the engine
         for token in ("ineligible", "look-not-on-engine", "lane: direct"):
             with self.subTest(token=token):
                 self.assertIn(token, lane)
@@ -164,7 +165,8 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
 
 
 class DefaultEntryTextTest(unittest.TestCase):
-    """The help text, the delivery guide and the deliver-direct skill each say what `engine deliver` does with no --plan."""
+    """The help text, the delivery guide and the deliver-direct skill each map the two routes of `engine deliver` with
+    no --plan: the clause that follows the flag's absence names both."""
 
     def deliver_help(self):
         out = io.StringIO()
@@ -172,15 +174,20 @@ class DefaultEntryTextTest(unittest.TestCase):
             engine.build_parser().parse_args(["deliver", "--help"])
         return normalized(out.getvalue())
 
+    def assert_names_the_routes(self, text):
+        clause = NO_PLAN_CLAUSE.search(normalized(text))
+        self.assertIsNotNone(clause, "no clause for a run with no --plan")
+        for route in ROUTES:
+            self.assertIn(route, clause.group(0))
+
     def test_the_help_text_names_the_default(self):
-        self.assertRegex(self.deliver_help(), DEFAULT)
-        self.assertRegex(normalized(engine.__doc__), DEFAULT)
+        self.assert_names_the_routes(self.deliver_help())
 
     def test_the_delivery_guide_names_the_default(self):
-        self.assertRegex(normalized(GUIDE.read_text(encoding="utf-8")), DEFAULT)
+        self.assert_names_the_routes(GUIDE.read_text(encoding="utf-8"))
 
     def test_the_skill_session_names_the_default(self):
-        self.assertRegex(normalized(session(SKILL.read_text(encoding="utf-8"))), DEFAULT)
+        self.assert_names_the_routes(session(SKILL.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

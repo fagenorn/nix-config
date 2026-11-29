@@ -192,7 +192,7 @@ class EngineProject:
     def procedures(self, steps: list[dict], *, inputs=("issue",), stops=None,
                    keep_alive: dict | None = None,
                    children: dict[str, dict] | None = None,
-                   outline: list[dict] | None = None) -> Path:
+                   outline: list[dict] | None = None, default: list[dict] | None = None) -> Path:
         directory = Path(tempfile.mkdtemp(dir=self.tmp))
 
         def write(name: str, steps: list[dict], inputs, stops) -> None:
@@ -210,6 +210,8 @@ class EngineProject:
         write("deliver", steps, inputs, stops)
         if outline is not None:
             write("outline", outline, inputs, stops)
+        if default is not None:
+            write("default", default, inputs, stops)
         for name, child in (children or {}).items():
             write(name, child["steps"], child["inputs"], child["stops"])
         return directory
@@ -1394,8 +1396,8 @@ class LockTest(unittest.TestCase):
 
 class PlanOptionTest(unittest.TestCase):
     def two_entries(self, project: EngineProject) -> Path:
-        return project.procedures([step("a", "count-a", "done")],
-                                  outline=[step("b", "count-b", "done")])
+        return project.procedures([step("a", "count-a", "done")], outline=[step("b", "count-b", "done")],
+                                  default=[step("c", "count-c", "done")])
 
     def test_plan_outline_runs_the_outline_procedure_of_the_directory(self):
         project = EngineProject(self)
@@ -1408,17 +1410,24 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(engine_ledger.read_run(runs[0])["procedure"], "outline")
 
-    def test_no_plan_runs_the_outline_procedure_and_plan_blueprint_runs_deliver(self):
+    def test_each_plan_runs_its_own_entry_and_no_plan_runs_the_default_entry(self):
         project = EngineProject(self)
         procedures = self.two_entries(project)
-        for issue, plan in ((1512, None), (1513, "blueprint")):
+        for issue, plan in ((1512, None), (1513, "blueprint"), (1514, "outline")):
             done = project.deliver(procedures, issue=issue, plan=plan)
             self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(project.calls("b"), 1)
-        self.assertEqual(project.calls("a"), 1)
+        self.assertEqual([project.calls(name) for name in "abc"], [1, 1, 1])
         recorded = {engine_ledger.read_run(run)["issue"]: engine_ledger.read_run(run)["procedure"]
                     for run in project.runs()}
-        self.assertEqual(recorded, {1512: "outline", 1513: "deliver"})
+        self.assertEqual(recorded, {1512: "default", 1513: "deliver", 1514: "outline"})
+
+    def test_no_plan_without_a_default_file_is_refused(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "count-a", "done")], outline=[step("b", "count-b", "done")])
+        done = project.deliver(procedures, plan=None)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("no default.json", done.stderr)
+        self.assertEqual(project.runs(), [])
 
     def test_an_unknown_plan_is_a_usage_error_that_creates_no_run(self):
         project = EngineProject(self)

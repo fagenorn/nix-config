@@ -42,7 +42,7 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_OK = compact({"procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 
 
@@ -1416,6 +1416,16 @@ class ShippedProcedureTest(unittest.TestCase):
         for name in ("no-lane", "ineligible"):
             self.assertEqual(deliver["stops"][name]["reenter"], "issue", name)
         self.assertNotIn("standard-not-on-engine", deliver["stops"])
+
+    def test_the_default_entry_judges_the_lane_and_retries_an_unreadable_issue_and_outline_plans_every_issue(self):
+        default = load(PROCEDURES, "default")
+        self.assertEqual(step(default, "issue")["on"], {"read": "lane", "error": "no-lane", "refused": "no-lane"})
+        self.assertEqual(default["stops"]["no-lane"], {"need": "retry", "reenter": "issue"})
+        self.assertEqual(step(default, "lane")["on"], {"direct": "route", "standard": "plan-preflight"})
+        self.assertEqual(step(default, "route")["on"], {"direct": "direct-lane", "standard": "build"})
+        outline = load(PROCEDURES, "outline")
+        self.assertEqual(step(outline, "issue")["on"]["read"], "plan-preflight")
+        self.assertNotIn("lane", [s["id"] for s in outline["steps"]])
 
     def test_a_plan_review_is_graded_on_its_findings_and_the_plan_is_posted_by_reference(self):
         deliver = load(PROCEDURES, "deliver")

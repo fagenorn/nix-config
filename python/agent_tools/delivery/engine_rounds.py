@@ -30,8 +30,8 @@ to `run.json` or given to a child run:
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` of `ANSWERABLE_STOPS`, and
 `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written): no open run, a run
-this call replaces, a run not at such a stop and a run whose copy of the procedure the stop re-enters (the run's own, or the one a
-`call` step it re-enters runs) declares no `answers` input.
+this call replaces, a run not at such a stop and a run whose copy of the procedure the stop re-enters (the run's own, the one a
+`call` step it re-enters runs, or each one a `decide` step it re-enters routes a `call` step to) declares no `answers` input.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
@@ -132,11 +132,21 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
 
 def _consumes_answers(run_dir: Path, stop: str) -> bool:
     """Whether the procedure the answered stop re-enters declares `answers`: the run's own procedure, or the one a
-    `call` step it re-enters runs (a sibling copy that declares the input, and is not on that path, gives nothing)."""
+    `call` step it re-enters runs; a `decide` step it re-enters is followed to the `call` steps it routes to, each of
+    which must run a procedure that declares it (a sibling copy that declares the input, and is not on that path,
+    gives nothing)."""
     try:
         directory = run_dir / "procedure"
         procedure = engine_runs.load(directory / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
-        reentered = next(s for s in procedure["steps"] if s["id"] == procedure["stops"][stop]["reenter"])
+        steps = {s["id"]: s for s in procedure["steps"]}
+        reentered = steps[procedure["stops"][stop]["reenter"]]
+        if reentered["kind"] == "decide":
+            routed = [steps[target] for target in reentered["on"].values() if target in steps]
+            calls = [s for s in routed if s["kind"] == "call"]
+            if not calls:
+                return "answers" in procedure.get("inputs", [])
+            return all("answers" in engine_runs.load(directory / f"{c['procedure']}.json").get("inputs", [])
+                       for c in calls)
         if reentered["kind"] == "call":
             procedure = engine_runs.load(directory / f"{reentered['procedure']}.json")
         return "answers" in procedure.get("inputs", [])
