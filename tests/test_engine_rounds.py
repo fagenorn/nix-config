@@ -102,8 +102,8 @@ class RoundTest(unittest.TestCase):
         process = subprocess.Popen(argv, start_new_session=True, **options)
         try:
             deadline = time.monotonic() + 60
-            while not any(e["event"] == "step_entered" and e["step"] == "fix" and e["visit"] > 1
-                          for run in project.runs() for e in project.events(run)):
+            # The stand-in logs a call as it starts, so the sleeping answer is consumed once two fixes are logged.
+            while len(project.argvs("fix-seq")) < 2:
                 self.assertLess(time.monotonic(), deadline, "the second fix never started")
                 time.sleep(0.05)
         finally:
