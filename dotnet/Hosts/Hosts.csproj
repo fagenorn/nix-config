@@ -5,5 +5,10 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Claims/Claims.csproj" />
+    <ProjectReference Include="../System/System.csproj" />
   </ItemGroup>
 </Project>

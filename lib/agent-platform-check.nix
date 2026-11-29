@@ -42,21 +42,32 @@ pkgs.runCommand "agent-platform-check"
 
     # The check names the .NET package's path with its context discarded, so it compares the path
     # without building the package.
-    # The .NET executable stays out of the platform package until a command first uses it: it is
-    # neither linked in nor a requisite, and nothing puts it on PATH.
-    test ! -e ${platform}/libexec/agent-platform/agent-tools || { echo "libexec/agent-platform/agent-tools exists: the .NET executable is not part of the platform package" >&2; exit 1; }
+    # The platform package links the .NET executable, on no PATH, and every command-table row whose
+    # value is "dotnet" is a subcommand it lists.
+    # exe-begin
+    # The executable is the intended package's own bin/agent-tools, not any executable that lists the commands: a
+    # stale file at the path, or a link to another package, fails here even while the intended package is in the
+    # closure through another path.
+    exe=${platform}/libexec/agent-platform/agent-tools
+    test -x "$exe" || { echo "libexec/agent-platform/agent-tools is not executable" >&2; exit 1; }
+    test "$(readlink "$exe")" = ${builtins.unsafeDiscardStringContext "${dotnet}"}/bin/agent-tools || { echo "libexec/agent-platform/agent-tools is not a link to the agent-tools-dotnet package's bin/agent-tools" >&2; exit 1; }
+    # exe-end
     test ! -e ${platform}/bin/agent-tools || { echo "bin/agent-tools exists: the .NET executable must stay off PATH" >&2; exit 1; }
+    mkdir "$TMPDIR/dotnet-home"
+    HOME="$TMPDIR/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$TMPDIR/commands.txt"
+    for row in ${pkgs.lib.escapeShellArgs platform.dotnetCommands}; do grep -qxF "$row" "$TMPDIR/commands.txt" || { echo "agent-tools commands does not list $row" >&2; exit 1; }; done
     # requisites-begin
     # The graph must hold the platform path itself, so a missing or unreadable graph file fails
-    # here; only then does grep's status 1 (no line) show the .NET path is absent, and any other
-    # status is a grep failure.
+    # here; only then does grep's status 0 (a line) show the .NET path is a requisite, status 1
+    # (no line) that it is not, and any other status is a grep failure. The check names the .NET
+    # package's path with its context discarded, so it compares the path without building it.
     requisites="$TMPDIR/platform-requisites"
     grep -qxF ${platform} "$requisites" || { echo "$requisites does not list the platform package" >&2; exit 1; }
     status=0
     grep -qxF ${builtins.unsafeDiscardStringContext "${dotnet}"} "$requisites" || status=$?
     case "$status" in
-      0) echo "agent-tools-dotnet is a requisite of agent-platform" >&2; exit 1 ;;
-      1) ;;
+      0) ;;
+      1) echo "agent-tools-dotnet is not a requisite of agent-platform" >&2; exit 1 ;;
       *) echo "grep failed with status $status reading $requisites" >&2; exit 1 ;;
     esac
     # requisites-end
