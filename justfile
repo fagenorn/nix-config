@@ -225,6 +225,7 @@ agent-workflow-tests *args:
     tests/test_engine_stubbed_run.py \
     tests/test_engine_stubbed_guard.py \
     tests/test_engine_stubbed_findings.py \
+    tests/test_engine_stubbed_lane.py \
     tests/test_engine_stubbed_rounds.py \
     tests/test_engine_stubbed_world.py \
     tests/test_engine_plan_facts.py \
@@ -243,6 +244,7 @@ agent-workflow-tests *args:
     tests/test_land_tally.py \
     tests/test_verify_rounds.py \
     tests/test_engine_land_recovery.py \
+    tests/test_engine_look.py \
     tests/test_engine_verify_rounds.py \
     tests/test_plan_amend.py \
     tests/test_verify_block.py \
@@ -296,6 +298,7 @@ agent-workflow-tests *args:
     tests/test_forge_markers.py \
     tests/test_look_marker.py \
     tests/test_look_approval.py \
+    tests/test_look_approval_judge.py \
     tests/test_look_lint.py \
     tests/test_program_bridge.py \
     tests/test_look_gate_end_to_end.py \

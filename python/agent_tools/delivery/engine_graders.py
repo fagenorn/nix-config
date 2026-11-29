@@ -38,6 +38,11 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   failing ids needs every condition, else all).
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or
   standard, by `lane_rule.choose`, with an unknown marker read as marked.
+- `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
+- `look-answer`: the re-read answer and its words -> changes or fix (with non-blank words), wordless (that
+  answer with blank or non-string words) or unanswered (anything else).
+- `look-reviewed`: the owner-fix review -> clear only for a `pass` verdict with a list of findings none of which
+  is blocking, else findings.
 - `outline-mapped`: an outline's slices, criteria and the issue text (read by the suffixes `.slices`, `.criteria`
   and `.issue_text`, so every planner step shares it) -> mapped when the slice numbers are exactly 1..n in list
   order, every criterion names a string id and the number of a slice, and the upper-cased ids are distinct and
@@ -407,6 +412,23 @@ def _lane_rule(results: Mapping[str, object]) -> str:
                             lane_paths=results.get("issue.lane_paths")).lane
 
 
+def _look_marked(results: Mapping[str, object]) -> str:
+    return "unmarked" if results.get("issue.marked") is False else "marked"
+
+
+def _look_answer(results: Mapping[str, object]) -> str:
+    answer = results.get("reread.answer")
+    if answer not in ("changes", "fix"):
+        return "unanswered"
+    return "wordless" if _blank(results.get("reread.words")) else str(answer)
+
+
+def _look_reviewed(results: Mapping[str, object]) -> str:
+    findings = results.get("owner-review.findings")
+    clear = results.get("owner-review.verdict") == "pass" and isinstance(findings, list) and not _blocking(findings)
+    return "clear" if clear else "findings"
+
+
 def _integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -457,6 +479,9 @@ GRADERS: Mapping[str, Grader] = {
     "verify-fixed": Grader(("unrelated", "not-done", "done"), _verify_fixed),
     "verify-narrowing": Grader(("unusable", "findings", "rerun-failed-only", "rerun-all"), _verify_narrowing),
     "lane-rule": Grader(("direct", "standard"), _lane_rule),
+    "look-marked": Grader(("marked", "unmarked"), _look_marked),
+    "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
+    "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),
 }

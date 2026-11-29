@@ -9,6 +9,8 @@ when the scenario holds it, else the entry `<step>`. An entry is the structured 
 then the stub records `start = git -C <worktree> rev-parse HEAD`, writes the file, adds and
 commits it as `stub change`, and answers the reply with `start_head` = start and `commit` = the
 new HEAD. An entry may carry more effects beside `commit`, each answered with the entry's `reply`:
+`"commit_again": {"worktree", "path", "text"}` makes a second commit after the first and answers `commit` as
+the new HEAD (`start_head` stays the first commit's start);
 `"upstream": {"bare", "path", "text"}` commits that file to the `main` of the bare repository
 (as `stub upstream`) after any `commit`; `"merge": {"worktree", "resolve": {path: text}}` fetches
 origin and merges `origin/main` into the worktree (a conflict is resolved with the given files and
@@ -173,6 +175,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
             reply = dict(entry["reply"])
             if "commit" in entry:
                 reply["start_head"], reply["commit"] = commit_effect(entry["commit"])
+            if "commit_again" in entry:
+                _, reply["commit"] = commit_effect(entry["commit_again"])
             if "upstream" in entry:
                 upstream_effect(entry["upstream"])
             if "merge" in entry:

@@ -174,7 +174,8 @@ class StubbedRunTest(Scenario):
         self.assertEqual([(e["step"], e["verdict"]) for e in renewals], [("worktree", "renewed")])
         self.assertEqual(run.transitions(root), [("start", "done"), ("issue", "read"), ("lane", "direct"),
                                                  ("direct-lane", "done"), ("verification", "done"),
-                                                 ("landing", "done"), ("closing", "done")])
+                                                 ("look-gate", "unmarked"), ("landing", "done"),
+                                                 ("closing", "done")])
         direct = self.child(run, "direct")
         transitions = run.transitions(direct)
         for edge in (("implement", "done"), ("implemented", "lite"), ("lite-group", "pass"),
@@ -229,7 +230,8 @@ class PlannedRouteTest(Scenario):
                          [("start", "done"), ("issue", "read"), ("lane", "standard"), ("plan-preflight", "clear"),
                           ("plan", "planned"), ("plan-read", "read"), ("plan-review", "pass"),
                           ("plan-graded", "clean"), ("plan-note", "posted"), ("direct-lane", "done"),
-                          ("verification", "done"), ("landing", "done"), ("closing", "done")])
+                          ("verification", "done"), ("look-gate", "unmarked"), ("landing", "done"),
+                          ("closing", "done")])
         self.assertEqual(self.keys(run), ["applies", "plan", "plan-review", "implement", "lite-review"])
         self.assertIn(str(run.worktree_path), self.launch(run, "plan")["prompt"])
         self.assertIn(PLAN_TEXT, self.launch(run, "plan-review")["prompt"])
@@ -355,14 +357,6 @@ class LaneTest(Scenario):
         self.assertEqual(len(run.claims()), 1)
         self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 
-    def test_a_body_naming_a_lane_path_is_planned(self):
-        run = self.stubbed(body="Fix `secrets/x.yaml`.\n\n## Acceptance criteria\n\n- [ ] c\n",
-                           replies=REFUSED_REPLIES)
-
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.assertEqual(self.keys(run)[:2], ["applies", "plan"])
-
     def test_a_continued_plan_stop_reads_the_issue_again(self):
         # The behaviour, not the stop's `reenter` value: a continue re-plans from the issue as it stands now.
         run = self.stubbed(body=self.OVER_THE_RULE, replies=REFUSED_REPLIES)
@@ -375,23 +369,26 @@ class LaneTest(Scenario):
         self.assertEqual([e["event"] for e in events].count("run_continued"), 1)
         self.assertEqual(len([e for e in events if e["event"] == "step_entered" and e.get("step") == "plan-preflight"]), 2)
 
-    def test_an_issue_with_a_look_marker_stops_at_look_not_on_engine_and_never_asks_the_lane(self):
-        run = self.stubbed(body=LOOK_BODY)
+    def test_a_marked_issue_plans_on_the_standard_lane_and_stops_at_awaiting_look(self):
+        run = self.stubbed(body=LOOK_BODY, replies=PLANNED_REPLIES)
 
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
+        done = run.deliver()
 
-        self.assertEqual(run.transitions(self.child(run, "setup"))[-1], ("look", "marked"))
-        self.assertEqual(self.keys(run), ["applies"])
-
-    def test_a_continued_run_reattaches_a_worktree_left_on_a_clean_detached_head_at_the_tip(self):
-        run = self.stubbed(body=LOOK_BODY)
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
-        run.world.git(run.worktree_path, "checkout", "--detach")
-        self.assertEqual(self.branch_here(run, run.worktree_path), "")
-
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
-
-        self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
+        self.stopped(run, done, "awaiting-look", "owner-look")
+        transitions = run.transitions(run.runs()[0])
+        walked = [edge for edge in transitions if edge in (
+            ("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"), ("verification", "done"),
+            ("look-gate", "marked"))]
+        self.assertEqual(walked, [("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"),
+                                  ("verification", "done"), ("look-gate", "marked")])
+        self.assertEqual(transitions[-1], ("looking", "awaiting-look"))
+        self.assertEqual(self.keys(run)[:3], ["applies", "plan", "plan-review"])
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["OPEN"])
+        seen = self.stored(self.child(run, "look"), "answer")
+        head = run.origin_tip(run.branch)
+        self.assertEqual((seen["verdict"], seen["head"]), ("needed", head))
+        self.assertNotEqual(subprocess.run([REAL_GIT, "-C", run.bare, "merge-base", "--is-ancestor", head, "main"],
+                                           check=False).returncode, 0)
 
 
 class RefusalTest(Scenario):
