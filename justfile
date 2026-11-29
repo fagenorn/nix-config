@@ -228,6 +228,7 @@ agent-workflow-tests *args:
     tests/test_engine_stubbed_findings.py \
     tests/test_engine_stubbed_lane.py \
     tests/test_engine_stubbed_rounds.py \
+    tests/test_engine_update_continue.py \
     tests/test_engine_stubbed_world.py \
     tests/test_engine_plan_facts.py \
     tests/test_engine_outline.py \

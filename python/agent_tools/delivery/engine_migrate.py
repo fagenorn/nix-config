@@ -2,14 +2,13 @@
 
 `migrate(run_dir, source, table)` returns `Kept` (the copy checks; nothing is written), `Migrated` or `Moved` (nothing is
 changed: the ledger reaches another pending action through the source, or raises `CoreError`); a source that does not check,
-caps included, is `Refused`. A migration appends `procedure_migrated {from, to, changed}` (the sha256 of each `SHA256SUMS`; the
-`<procedure>/<step>`s whose `on` differs), then renames the copy to `procedure-<from>/` and the staged `.procedure-next/` to
-`procedure/`; `finish`, which `migrate` runs first, completes a swap whose last event names another `to` than the copy's."""
+caps included, is `Refused`. A migration appends `procedure_migrated {from, to, changed}` (the sha256 of each `SHA256SUMS`;
+the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/` and the staged `.procedure-next/` to
+`procedure/`; `finish`, which `migrate` runs first, completes a swap cut after its event."""
 
 from __future__ import annotations
 
 import hashlib
-import os
 import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,8 +22,7 @@ STAGED = ".procedure-next"
 
 
 @dataclass(frozen=True)
-class Kept:
-    pass
+class Kept: ...
 
 
 @dataclass(frozen=True)
@@ -59,8 +57,8 @@ def _on(directory: Path) -> dict[str, object]:
 def _swap(run_dir: Path, source: str) -> None:
     copy, kept = run_dir / "procedure", run_dir / f"procedure-{source}"
     if copy.exists():
-        shutil.rmtree(copy) if kept.exists() else os.rename(copy, kept)  # kept: the same bytes
-    os.rename(run_dir / STAGED, copy)
+        shutil.rmtree(copy) if kept.exists() else copy.rename(kept)  # kept: the same bytes
+    (run_dir / STAGED).rename(copy)
 
 
 def finish(run_dir: Path) -> None:

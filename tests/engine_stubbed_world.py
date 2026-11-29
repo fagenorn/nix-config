@@ -304,14 +304,18 @@ class StubbedRun:
             shutil.copy(ROLES / f"{name}.md", home / ".claude/agents" / f"{name}.md")
 
     def deliver(self, procedures: Path | None = None, *, plan: str | None = None,
-                validator_unimportable: bool = False, answer: Path | None = None) -> subprocess.CompletedProcess:
+                validator_unimportable: bool = False, answer: Path | None = None,
+                engine: Path | None = None) -> subprocess.CompletedProcess:
         """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
         `--plan <plan>` when `plan` is and `--answer <answer>` when `answer` is.
 
+        `engine` is the tree of an engine (`tests/engine_older.py`) the call runs on: its `python/` copy is on `PYTHONPATH`.
+
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
+        env = self.env if engine is None else {**self.env, "PYTHONPATH": str(engine)}
         return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer),
-                              cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
+                              cwd=self.fixture.root, env=env, capture_output=True, text=True, timeout=600)
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
                      plan: str | None = None, answer: Path | None = None) -> list[str]:

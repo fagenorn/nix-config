@@ -1,12 +1,10 @@
 """The engine's shell: `engine deliver` runs or continues a procedure of command, agent, decide, group and call steps (#1512, #1514, #1517).
 
-`deliver(issue, procedures_dir)` is the imperative half over the pure core: it
-refuses what it cannot run before anything is changed, creates the run directory
-(or finds the issue's open run), then loops (replay the run's events through `engine_core.replay`, act on the
-next action, record it) until the walk is `Done` or a `Stop`. `_walk` is that
-loop for any run directory: it reads the run's procedure name and inputs from
-its `run.json`, so the root run and every child run share it. A new root run records the
-`CLAUDE_CODE_SESSION_ID` of the process as `starter`.
+`deliver(issue, procedures_dir)` is the imperative half over the pure core: it refuses what it cannot run before
+anything is changed, creates the run directory (or finds the issue's open run), then loops (replay the run's events
+through `engine_core.replay`, act on the next action, record it) until the walk is `Done` or a `Stop`. `_walk` is that
+loop for any run directory: it reads the run's procedure name and inputs from its `run.json`, so the root run and
+every child run share it. A new root run records the `CLAUDE_CODE_SESSION_ID` of the process as `starter`.
 
 Every refusal raises `Refused`, before a run directory exists and before any
 process starts: the project contract must resolve from the current directory; a
@@ -30,30 +28,29 @@ again. The engine supplies four inputs, each only to a procedure that declares i
 (the issue number), `repo` (the tracker's repository slug), `repo_root` (the project root) and `holder`
 (`<host>/<run id>` of the root run, which a child run inherits); a declared one with no value in the project is refused.
 
-An agent step runs as one headless session (`engine_session`) in the project
-root: its role body, rendered prompt and a session record are stored under the
-run's `sessions/`, the session holds one of the engine route's agent slots (`engine_slots`) from before
-`session_starting` to the end of its last launch, waiting with `wait_started` and `wait_ended` (`host-slot`; a command step's declared `wait` brackets its process the same way)
-when none is free, `session_starting` is on disk before the process is spawned,
-and a session that ends normally is graded only by the `outcome_from` member of its
-structured reply, so neither the prose nor the exit code selects an outcome. A stored reply's finding whose `rule` names no id of the
-platform or project standards layer is stored with `rule` blank when the step's schema admits the blank, and the outcome is unchanged. A reading with no
-usable reply (none, or one that breaks the schema) is a miss when `engine_session.is_miss` accepts
-its stdout: the same session is then resumed once (`session_resuming`, `--resume <session>`,
-`REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its measurements the sums of
-both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other reading with no usable reply is a `Fault`. A session denied a tool call (any
-tool, the resume launches included) is not graded: its reply may rest on a check it never ran. It is asked once more on the same
-session (`--resume`, `engine_session.denial_prompt`, stored as `<step>.<visit>.denied.prompt.md`, its record `.denied.json`); a second
-denial, or a denial a bound or a usage-limit or API error came with, ends the run at the engine's own
-stop `tool-denied` (need `owner-decision`, exit 3), its detail naming every distinct denied call of the visit and an open usage-limit
-wait ended first. After that re-ask a miss is `no-reply`. A
-group or a call records one stop joining its members' or children's. Before each launch, the resumes included,
-the host's settings are read again and a lifecycle guard hook that is gone is a `Fault`. A session ended
-by a bound is graded `out-of-bounds` before any fault is considered: the bounds are a turn or spend cap
-(`engine_session.CAP_SUBTYPES`) and the wall bound, the engine's own clock per role
-(`engine_session.bounds`), past which `engine_session.launch` ends the session's group. Its stored
-result names the bound (`wall-time` for the wall bound), its measurements are recorded, and the
-engine never resumes or retries the step.
+An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and
+a session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
+(`engine_slots`) from before `session_starting` to the end of its last launch, waiting with `wait_started` and
+`wait_ended` (`host-slot`; a command step's declared `wait` brackets its process the same way) when none is free,
+`session_starting` is on disk before the process is spawned, and a session that ends normally is graded only by the
+`outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
+reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when
+the step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that
+breaks the schema) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
+(`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
+measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any
+other reading with no usable reply is a `Fault`. A session denied a tool call (any tool, the resume launches included)
+is not graded: its reply may rest on a check it never ran. It is asked once more on the same session (`--resume`,
+`engine_session.denial_prompt`, stored as `<step>.<visit>.denied.prompt.md`, its record `.denied.json`); a second
+denial, or a denial a bound or a usage-limit or API error came with, ends the run at the engine's own stop
+`tool-denied` (need `owner-decision`, exit 3), its detail naming every distinct denied call of the visit and an open
+usage-limit wait ended first. After that re-ask a miss is `no-reply`. A group or a call records one stop joining its
+members' or children's. Before each launch, the resumes included, the host's settings are read again and a lifecycle
+guard hook that is gone is a `Fault`. A session ended by a bound is graded `out-of-bounds` before any fault is
+considered: the bounds are a turn or spend cap (`engine_session.CAP_SUBTYPES`) and the wall bound, the engine's own
+clock per role (`engine_session.bounds`), past which `engine_session.launch` ends the session's group. Its stored
+result names the bound (`wall-time` for the wall bound), its measurements are recorded, and the engine never resumes
+or retries the step.
 
 A command step runs within its command's wall bound (`CommandTable.wall_seconds`), counted from the
 spawn: past it the step's group is killed, its stored result is `{"bound": "wall-time"}` and it is
@@ -90,24 +87,20 @@ appends no `run_continued`, so the continuing call closes every wait the killed 
 The same holds with earlier results stale when each stale step is a `read` command that answers as it did
 (`engine_resume.unchanged`), and for a `call` visit a killed engine left interrupted (`engine_resume`, `_owed_at_entry`).
 
-A `group` step runs its members beside each other, one thread each: each member
-records `step_entered`, `process_started`, its stored result and
-`outcome_graded`, and no `transition_taken`; the group's own grade is recorded
-once per visit from `Replay.graded`, before the shell acts on the next action,
-so a group of decide members, or one graded then exhausted in one replay, is
-recorded too. A `call` step runs its child procedure once per item of `each`
-(once with item `null` without `each`), each as a child run of its own: a run
-directory whose `run.json` names the parent, with the procedures copied from the
-parent's staged copy. At most `parallel` child walks run at once; children are
-admitted in list order, and admission stops at the first fault, while the
-children already admitted finish, and a worker that cannot start stops admission
-the same way. The parent records a `call` event for each child before that child
-walks (a child whose event cannot be recorded is removed unwalked), stores `{"items": [{"end", "item", "run"}, ...]}`
-and the members its `returns` names (`engine_resume.returned`), and takes `engine_core.call_outcome` of the ends. A fault in any child faults
-the parent with no call outcome. `engine status` reads the root run, never a
-child. A group's and a call's wait runs under `engine_session.reaping`, so a SIGTERM ends
-every live session, admits no further child, starts no further step in any walk and exits
-143 once the running steps end.
+A `group` step runs its members beside each other, one thread each: each member records `step_entered`,
+`process_started`, its stored result and `outcome_graded`, and no `transition_taken`; the group's own grade is
+recorded once per visit from `Replay.graded`, before the shell acts on the next action, so a group of decide members,
+or one graded then exhausted in one replay, is recorded too. A `call` step runs its child procedure once per item of
+`each` (once with item `null` without `each`), each as a child run of its own: a run directory whose `run.json` names
+the parent, with the procedures copied from the parent's staged copy. At most `parallel` child walks run at once;
+children are admitted in list order, and admission stops at the first fault, while the children already admitted
+finish, and a worker that cannot start stops admission the same way. The parent records a `call` event for each child
+before that child walks (a child whose event cannot be recorded is removed unwalked), stores `{"items": [{"end",
+"item", "run"}, ...]}` and the members its `returns` names (`engine_resume.returned`), and takes
+`engine_core.call_outcome` of the ends. A fault in any child faults the parent with no call outcome. `engine status`
+reads the root run, never a child. A group's and a call's wait runs under `engine_session.reaping`, so a SIGTERM ends
+every live session, admits no further child, starts no further step in any walk and exits 143 once the running steps
+end.
 
 Before each visit of a `mutates: true` command or agent step, and before each visit of a group with a
 `mutates: true` member (once for the group, recorded at the group's step), in a procedure naming a `keep_alive`,
@@ -133,7 +126,7 @@ creation lock, so no probe reads a lock file between a lock and its write.
 A run whose lock is held makes the call exit `EXIT_RUNNING`.
 
 Continuing: the issue's runs that are not done are found under the creation lock. Two or more are
-refused, naming them. One is continued on its own procedure copy (`procedures_dir` is not read) with the
+refused, naming them. One is continued on its own procedure copy with the
 inputs of its `run.json`: a visit whose result is stored with its outcome but lacks its grading or its
 transition (either may be the one a kill left; a group member's lacks only its grading, the group's own
 grade being the core's) is first completed from the stored outcome, after a pending visit's result file and
@@ -150,6 +143,9 @@ any other outcome stands for it, its document stored as the visit's result, and 
 that check as before any visit of the step. A `run_continued` carries no `head`; a `result_stored` carries
 the visit's graded `outcome` and, for a command step that holds `head`, the repository head only when it
 is the same before and after the step's process. None are open: a new run is created.
+A copy the active commands refuse (`ProcedureRefused`) is migrated first (`engine_migrate`, ADR-delivery-027): from
+`procedures_dir` for a root run, from the parent's current copy for a named child run. The command outcomes and code
+are never pinned, they are the running process's; the copy is pinned until a migration records `procedure_migrated`.
 
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a
 superseded run: the process group of the run's last `process_started` whose visit stored no result is
@@ -213,7 +209,7 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runs, engine_session, engine_slots, engine_stop,
-    host_admission, procedure_terms, rule_reader,
+    engine_migrate, host_admission, procedure_terms, rule_reader,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -574,9 +570,14 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
-                procedure = _validate(run_dir / "procedure", table, entry=recorded["procedure"])
-                inputs = recorded["inputs"]
                 held.append(_take_run_lock(run_dir, holder["started"]))
+                try:
+                    procedure = _validate(run_dir / "procedure", table, entry=recorded["procedure"])
+                except ProcedureRefused:
+                    if not isinstance(engine_migrate.migrate(run_dir, procedures_dir, table), engine_migrate.Migrated):
+                        raise
+                    procedure = _validate(run_dir / "procedure", table, entry=recorded["procedure"])
+                inputs = recorded["inputs"]
                 continued = True
             else:
                 procedure = checked if checked is not None else _validate(
@@ -666,7 +667,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and (not ledger or ledger[-1]["event"] != "stop_reached"):
+    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] != "procedure_migrated"][-1:] != ["stop_reached"]:
         return  # the owner never saw this stop: the walk reports it before anything is re-entered
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 
@@ -1139,6 +1140,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
                 held.append(_take_run_lock(child_dir, _now()))
             finally:
                 os.close(creation)
+            engine_migrate.migrate(child_dir, run_dir / "procedure", table)
             _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
         else:
             child = _load(run_dir / "procedure" / f"{action.procedure}.json")
