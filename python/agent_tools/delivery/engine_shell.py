@@ -773,8 +773,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                     return _record_stop(run_dir, walk.transitions[-1].step, "", "", "", True)
                 engine_ledger.append_event(run_dir, {"event": "run_done", "at": _now()})
             return EXIT_DONE, {
-                "detail": f"The {name} procedure reached done after {ran} step "
-                          f"{'visit' if ran == 1 else 'visits'}.",
+                "detail": " ".join([f"The {name} procedure reached done after {ran} step "
+                                    f"{'visit' if ran == 1 else 'visits'}.", *engine_ledger.reports(run_dir, _load)]),
                 "end": "done", "need": None, "run": run_dir.name}
         if isinstance(action, engine_core.Stop):
             if "round" in procedure["stops"][action.name]:

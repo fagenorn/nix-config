@@ -918,3 +918,23 @@ def process_alive(pid: int, started: str) -> bool:
     except (OSError, OverflowError):
         return False
     return True
+
+
+def reports(run_dir: Path, load: Callable[[Path], dict], seen: set[str] | None = None) -> list[str]:
+    """The `report` string of each stored result of the run and of the runs its `call` events name, in ledger order.
+
+    A string already listed is not listed again: a re-entered step reports the same wait twice."""
+    seen = set() if seen is None else seen
+    seen.add(run_dir.name)
+    found: list[str] = []
+    for event in replay(run_dir / "events.jsonl"):
+        if event["event"] == "call" and event["child"] not in seen:
+            found += [r for r in reports(runs_root() / event["child"], load, seen) if r not in found]
+        elif event["event"] == "result_stored":
+            try:
+                report = load(run_dir / event["result"]).get("report")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(report, str) and report.strip() and report.strip() not in found:
+                found.append(report.strip())
+    return found

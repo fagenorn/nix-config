@@ -24,8 +24,8 @@ from tests.engine_cut_sweep import (BROKEN_CUT, RECIPE, SAMPLE, STATE_KEYS, CutP
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Scenario
 from tests.guard_policy_world import REPO_ROOT, install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import Scenario
 from tests.test_suite_tiers import recipe_paths
 
 TIER = "integration"  # the sampled cases run the engine as a child process

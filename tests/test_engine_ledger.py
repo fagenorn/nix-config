@@ -916,6 +916,16 @@ class StatusTest(unittest.TestCase):
             self.assertIn("line 2", err)
 
 
+class ReportsTest(unittest.TestCase):
+    def test_a_report_stored_twice_for_the_same_wait_is_listed_once_and_a_different_one_after_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            for visit, report in ((1, "waited 3 minutes"), (2, "waited 3 minutes"), (3, "waited 5 minutes")):
+                store(run, visit=visit, result={"report": report})
+            found = engine_ledger.reports(run, lambda path: json.loads(path.read_text()))
+            self.assertEqual(found, ["waited 3 minutes", "waited 5 minutes"])
+
+
 class ReviewDefectsTest(unittest.TestCase):
     def test_an_append_after_a_torn_tail_cuts_the_tail_and_replays(self):
         stopped = (FIXTURES / "stopped.jsonl").read_bytes()

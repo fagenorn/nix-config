@@ -6,12 +6,14 @@
 # `agent_tools.delivery.engine_commands.PLATFORM_MODULES` mirrors the rows of the commands an
 # engine procedure may run, and tests/test_engine_commands.py pins the mirror to these rows.
 # The revision record is the flake revision a project's lock pins (adoption's lock entry).
-# The package carries no .NET executable: building it made every check that builds the package wait
-# for the .NET build. The first slice that points a command row at the executable puts it back
-# (the flake's `agent-tools-dotnet` package; lib/agent-platform-check.nix pins its absence).
+# The package links the .NET solution's agent-tools executable at libexec/agent-platform/agent-tools, on no
+# PATH. A row whose value is "dotnet" (today forge-issue) is a launcher that execs it with the row's name as
+# its subcommand (ADR-system-007); lib/agent-platform-check.nix pins the link and that its `commands` lists
+# every such row.
 {
   pkgs,
   revision,
+  agentToolsDotnet,
 }:
 let
   inherit (pkgs) lib;
@@ -59,15 +61,22 @@ let
 
   # The .NET SDK the dotnet-format lint member runs. It is in no launcher's closure (the launchers export
   # only `tools`), so the platform package stays free of the SDK; the lint builds it by this passthru.
-  # It is the same prebuilt SDK the .NET package builds with.
+  # It is the same prebuilt SDK the .NET package builds with. A runner gives `dotnet test` a PATH of this
+  # directory alone, and the SDK's own build steps run `sh` (on macOS the app host signing step, through
+  # MSBuild's Exec task), so the directory also holds the shell and the basic commands those steps call.
   dotnetTools = pkgs.buildEnv {
     name = "agent-platform-dotnet-tools";
-    paths = [ pkgs.dotnetCorePackages.sdk_10_0-bin ];
+    paths = [
+      pkgs.dotnetCorePackages.sdk_10_0-bin
+      pkgs.bash
+      pkgs.coreutils
+    ];
     pathsToLink = [ "/bin" ];
   };
 
   # A row maps a command to its module path under agent_tools, and the module is named for the command:
-  # its last segment is the command with each "-" replaced by "_".
+  # its last segment is the command with each "-" replaced by "_". A row whose value is "dotnet" instead
+  # names a subcommand of the .NET agent-tools executable the package links (dotnetRow).
   # context-map-lint is a stable path other projects' CIs call without vendoring it (parent D15).
   commands = {
     "adopt-project" = "project_contract.adopt_project";
@@ -90,7 +99,7 @@ let
     "fleet-preflight" = "project_contract.fleet_preflight";
     "folder-trust" = "console.folder_trust";
     "forge-claim" = "claims.forge_claim";
-    "forge-issue" = "claims.forge_issue";
+    "forge-issue" = "dotnet";
     "guard-policy" = "guard.guard_policy";
     "host-readiness" = "project_contract.host_readiness";
     "independent-review" = "delivery.independent_review";
@@ -125,6 +134,10 @@ let
     "verify-rounds" = "delivery.verify_rounds";
     "verify-slot" = "delivery.verify_slot";
   };
+
+  dotnetRow = "dotnet";
+  pythonCommands = lib.filterAttrs (_: path: path != dotnetRow) commands;
+  dotnetCommands = lib.attrNames (lib.filterAttrs (_: path: path == dotnetRow) commands);
 
   # -I drops every PYTHON* variable, the working directory and the user site.
   # nixpkgs' sitecustomize still reads the NIX_PYTHON* variables under -I, and
@@ -167,6 +180,23 @@ let
       ${pkgs.stdenv.shellDryRun} "$out/bin/${name}"
     '';
 
+  # A "dotnet" row's launcher. The runtime loads code named by any inherited DOTNET_*, COMPlus_* or CORECLR_*
+  # variable (DOTNET_STARTUP_HOOKS, CORECLR_PROFILER_PATH and the like), so the launcher unsets each one by prefix
+  # (bash's ${!prefix@}, the Nix bash having no compgen; the runtime reads these exact spellings) and mutes diagnostics.
+  # The linked executable is a makeWrapper bash script that would read an inherited BASH_ENV and BASH_FUNC_* functions,
+  # so the launcher runs it as `bash -p -e <script>`, which reads neither.
+  writeDotnetLauncher = name: ''
+    cat > "$out/bin/${name}" <<EOF
+    #!${pkgs.runtimeShell} -p
+    unset \''${!DOTNET_@} \''${!COMPlus_@} \''${!CORECLR_@}
+    export DOTNET_EnableDiagnostics=0
+    export AGENT_PLATFORM_ROOT=$out/share/agent-platform
+    exec ${pkgs.runtimeShell} -p -e $out/libexec/agent-platform/agent-tools ${name} "\$@"
+    EOF
+    chmod 0555 "$out/bin/${name}"
+    ${pkgs.stdenv.shellDryRun} "$out/bin/${name}"
+  '';
+
   revisionRecord = pkgs.writeText "platform-revision.json" (
     builtins.toJSON (
       {
@@ -182,17 +212,20 @@ let
       {
         passthru = {
           launchers = lib.mapAttrs (name: _: "${package}/bin/${name}") commands;
-          inherit python tools;
+          inherit python tools dotnetCommands;
           dotnet-tools = dotnetTools;
+          agent-tools-dotnet = agentToolsDotnet;
         };
       }
       ''
-        mkdir -p "$out/bin" "$out/share/agent-platform"
+        mkdir -p "$out/bin" "$out/share/agent-platform" "$out/libexec/agent-platform"
+        ln -s ${agentToolsDotnet}/bin/agent-tools "$out/libexec/agent-platform/agent-tools"
         cp ${../home/common/agent-skills/platform-manifest.json} "$out/share/agent-platform/platform-manifest.json"
         cp ${revisionRecord} "$out/share/agent-platform/platform-revision.json"
         cp -R ${../home/common/agent-skills/standards} "$out/share/agent-platform/standards"
         chmod -R u+w "$out/share/agent-platform"
-        ${lib.concatStrings (lib.mapAttrsToList writeLauncher commands)}
+        ${lib.concatStrings (lib.mapAttrsToList writeLauncher pythonCommands)}
+        ${lib.concatStrings (map writeDotnetLauncher dotnetCommands)}
       '';
 in
 package

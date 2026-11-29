@@ -22,10 +22,10 @@ from unittest import mock
 from agent_tools.claims import forge_markers
 from agent_tools.delivery import engine_stop
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, REPO_ROOT
 from tests.process_liveness import process_alive
-from tests.test_engine_stubbed_run import Scenario
 
 CUT_ENGINE = REPO_ROOT / "tests/fixtures/engine-stubbed-run/cut_engine.py"
 RESULT_FILE = "result-file"

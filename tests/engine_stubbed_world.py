@@ -33,7 +33,10 @@ on a read of `headRefOid` alone: the first as `steal-lock`, the second deleting 
 the first one's file, the others add `main-<k>.txt`); `merge_behind` makes each of the first n merges
 commit to `main` and fail as not up to date; `merge_policy` makes each of the first n merges fail
 on the base branch policy, after which one read of `mergeStateStatus` answers `BLOCKED`. A pull
-request's `mergeStateStatus` is `BEHIND` while `main` is not an ancestor of its head, else `CLEAN`.
+request's `mergeStateStatus` is `BEHIND` while `main` is not an ancestor of its head, else `CLEAN`;
+`strict=False` (default True) models a repository without branch protection's up-to-date rule: it
+reads `CLEAN` while `main` is not an ancestor of the head, and a merge of such a head lands as a real
+`--no-ff` merge.
 The environment always sets `LANDING_BOUND_SECONDS` to 0 (no wait on a lock or a pending check).
 The replies' `commit_again`, `merge`, `same_head`, `leave`, `switch` and `upstream` effects (see the launcher stand-in) are given the
 run's worktree and bare origin when they name none. `extra_files` (relative path to text) is passed to
@@ -148,7 +151,8 @@ class StubbedRun:
                  rollup: list | None = None, forge_events=(), lock_release_fails: bool = False,
                  before_pull_request: bool = False, rollups: list[list] | None = None,
                  advance_main: int = 0, main_change: dict | None = None, merge_behind: int = 0,
-                 merge_policy: int = 0, blocks=(), fail_once=(), forge_required: Sequence[dict] = (),
+                 merge_policy: int = 0, strict: bool = True, blocks=(), fail_once=(),
+                 forge_required: Sequence[dict] = (),
                  fixtures: AdoptedFixtures | None = None,
                  extra_files: Mapping[str, str] | None = None) -> None:
         self.test = test_case
@@ -200,7 +204,7 @@ class StubbedRun:
         pulls_bin = self._install_pulls(
             forge_gh, slug, GREEN if rollup is None else rollup, forge_events,
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
-             "merge_behind": merge_behind, "merge_policy": merge_policy,
+             "merge_behind": merge_behind, "merge_policy": merge_policy, "strict": strict,
              "forge_required": [dict(entry) for entry in forge_required]})
         self.env["PATH"] = os.pathsep.join(
             [str(stub_bin), str(pulls_bin), str(forge_gh.parent), self.world.env["PATH"]])

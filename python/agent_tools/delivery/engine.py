@@ -46,7 +46,8 @@ role. A `group` step runs its members beside each other; a `call` step runs a ch
 runs of their own (a `run.json` with a `parent`), never more than `parallel` at once, and admits no further child once
 one faults; `engine status` reads the root run, never a child:
 
-- exit 0: `{"detail", "end": "done", "need": null, "run"}`;
+- exit 0: `{"detail", "end": "done", "need": null, "run"}`, the detail followed by the `report` string of each stored
+  result in the run and in the runs its `call` events name, in ledger order (a step reports by storing one);
 - exit 3: `{"detail", "end": <stop name>, "need": <stop need>, "run"}`; the end may be the
   engine's own stop `quota-wait` (need `retry`), when every account is out of usage,
   `tool-denied` (need `owner-decision`), when a session was denied a tool call, or

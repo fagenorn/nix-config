@@ -2,7 +2,8 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...`
+[--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
+[--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
 `agent_tools.delivery.verification_command`). It reads no project policy: the base, the
@@ -54,8 +55,9 @@ the same MEMBER twice.
 
 Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECTION_ENV`)
 names a path, the selection is written there before anything runs, as one line of JSON with
-sorted keys: `base`, `changed`, `full`, `full_because` and `selected`, even when nothing is
-selected. A file that cannot be written prints `test-touched: cannot write the selection to
+sorted keys: `base`, `changed`, `full`, `full_because`, `rules` and `selected`, even when nothing
+is selected. `rules` is the flags as given: `build_when`, `covers` and `pairs` (each source to its
+list), `dotnet_tests`, `source_roots` and `suite_file`, so a later reading can select again. A file that cannot be written prints `test-touched: cannot write the selection to
 <path>: <error>` on stderr and changes no exit code. The build and the suite runner start
 without the variable.
 
@@ -73,7 +75,11 @@ A changed file named in `SHARED_BUILD_FILES` selects the whole set. A changed `.
 counts its own directory); a project whose stem ends `.Tests` is its own target, any other
 project's target is the one project whose stem is `<stem>.Tests`. A path with no project, or
 with no or several test projects, selects the whole set. With no `.csproj` under the solution
-root, no .NET target is selected. Any other path selects nothing. The
+root, no .NET target is selected. A `--dotnet-input SOURCE_GLOB=TEST_PROJECT` value names a file
+outside the solution root that a test project reads (a fixture): a changed path matching the glob
+(`fnmatch`, so `*` also matches `/`) counts as touching the .NET rule, and selects the named project when
+the listed projects include it (a project path relative to the root), else the whole set. A value with no
+`=` or an empty side is a usage error (exit 2). Any other path selects nothing. The
 whole set is the one solution file (a `Refusal` from `solution` prints `test-touched:
 <reason>` and returns 1 before anything runs) when it lists every test project, and the sorted
 test projects when it omits one (`listed_projects`); otherwise the targets are the sorted test
@@ -83,6 +89,23 @@ in order through the tools directory, with exactly `child_env(tools)` and none o
 prints `test-touched: .NET tools unavailable (<reason>)` and counts as exit 2), and the result
 is the first non-zero of all runs. Nothing is "touched" only when no suite member and no
 target is selected.
+
+Comparison: `compare(root, base, rules)` selects `base...HEAD` (the branch) and `HEAD...base`
+(what `base` moved) with the same recorded `rules`. The suite file, the members and every text read
+are those of the tree `git merge-tree --write-tree HEAD <base>` writes, so a test `base` added or
+rewrote is selected as it would run after the merge, and each side also selects on the suite members and
+member texts of its own tip (HEAD, or `base`), so a rewrite that drops an import, or a test that is deleted
+and unregistered, does not drop a test. Each side's
+`dependents` are the members importing, however indirectly, a module the side changed, deleted or
+moved: a source root's module by its name there, any other `.py` by its path from the root; a relative
+import is resolved against the importing module's package. With `dotnet_tests`, a .NET target also covers the
+projects its `.csproj` files reference through `ProjectReference`, however indirectly.
+It returns `branch`, `moved`, `overlap` and `full`. `overlap` lists the paths both sides changed, the
+members and .NET projects both select (a solution stands for the projects it lists and keeps its own path, so a solution
+and one of its test projects overlap, as do a solution and an edit to it), the paths one side changed that the other selects, the source
+paths one side changed that a module the other changed reaches through imports, and the paths that made
+either side full; either side being full is an overlap, and an empty `overlap` means the two sides
+share nothing the rules see.
 
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
 <base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr,
@@ -97,6 +120,7 @@ import fnmatch
 import json
 import os
 import posixpath
+import re
 import shlex
 import subprocess
 import sys
@@ -112,6 +136,7 @@ from agent_tools.delivery.suite_runner import (
     REPORT_ENV, REPORT_VERSION, suite_members, write_report)
 
 
+PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json")
@@ -140,16 +165,33 @@ def _owning_project(path: str, projects: Sequence[str]) -> str | None:
     return None
 
 
-def dotnet_relevant(path: str) -> bool:
-    """Whether the .NET rule reads `path`: a `.cs`, `.csproj` or shared build file under the solution root."""
+def _input_targets(path: str, inputs: Mapping[str, Sequence[str]]) -> list[str]:
+    """The test projects of every `--dotnet-input` glob that `path` matches."""
+    return [project for glob, projects in inputs.items() if fnmatch.fnmatchcase(path, glob)
+            for project in projects]
+
+
+def dotnet_relevant(path: str, inputs: Mapping[str, Sequence[str]] | None = None) -> bool:
+    """Whether the .NET rule reads `path`: a `.cs`, `.csproj` or shared build file there, or a test project's input."""
+    if _input_targets(path, inputs or {}):
+        return True
     return path.startswith(f"{SOLUTION_ROOT}/") and (
         posixpath.basename(path) in SHARED_BUILD_FILES or path.endswith((".cs", ".csproj")))
 
 
-def dotnet_selection(changed: Sequence[str], projects: Sequence[str]) -> DotnetSelection:
+def dotnet_selection(changed: Sequence[str], projects: Sequence[str],
+                     inputs: Mapping[str, Sequence[str]] | None = None) -> DotnetSelection:
     whole: list[str] = []
     tests: set[str] = set()
     for path in changed:
+        named = _input_targets(path, inputs or {})
+        if named:
+            for project in named:
+                if project in projects:
+                    tests.add(project)
+                else:
+                    whole.append(path)
+            continue
         if not path.startswith(f"{SOLUTION_ROOT}/"):
             continue
         if posixpath.basename(path) in SHARED_BUILD_FILES:
@@ -174,19 +216,23 @@ class GitError(RuntimeError):
     pass
 
 
-def changed_paths(root: Path, base: str) -> list[str]:
+def _range(base: str, moved: bool) -> str:
+    return f"HEAD...{base}" if moved else f"{base}...HEAD"
+
+
+def changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", f"{base}...HEAD"],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", _range(base, moved)],
         capture_output=True, text=True)
     if result.returncode != 0:
         raise GitError(result.stderr.rstrip("\n"))
     return result.stdout.splitlines()
 
 
-def exact_changed_paths(root: Path, base: str) -> list[str]:
+def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[str]:
     """The changed paths, NUL-delimited, so a non-ASCII name arrives unquoted."""
     result = subprocess.run(
-        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", _range(base, moved)],
         capture_output=True)
     if result.returncode != 0:
         raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
@@ -211,6 +257,19 @@ def module_name(path: str, source_roots: Sequence[str]) -> str | None:
         if parts:
             return ".".join(parts)
     return None
+
+
+def module_names(path: str, source_roots: Sequence[str]) -> list[str]:
+    """The module a `.py` path is imported as: through its source root, else from the repository root."""
+    named = module_name(path, source_roots)
+    if named:
+        return [named]
+    if not path.endswith(".py"):
+        return []
+    parts = path[:-len(".py")].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return [".".join(parts)] if parts else []
 
 
 def imports_module(text: str, module: str) -> bool:
@@ -273,6 +332,226 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                           pairs=pairs, covers=covers)
     return {"changed": list(changed), "full": bool(full_because),
             "full_because": full_because, "selected": selected}
+
+
+def dotnet_target_list(root: Path, exact: Sequence[str],
+                       inputs: Mapping[str, Sequence[str]] | None = None) -> list[str]:
+    """The .NET test targets the exact changed paths select; `OSError` or `Refusal` when they cannot be read."""
+    if not any(dotnet_relevant(p, inputs) for p in exact):
+        return []
+    projects = [p.relative_to(root).as_posix() for p in sources(root)
+                if p.name.endswith(".csproj")]
+    picked = dotnet_selection(exact, projects, inputs)
+    if picked.whole_because and projects:
+        whole = solution(root)
+        tests = sorted(p for p in projects if _project_stem(p).endswith(".Tests"))
+        listed = listed_projects(whole)
+        if all(Path(os.path.normpath(root / p)) in listed for p in tests):
+            return [whole.relative_to(root).as_posix()]
+        return tests
+    return list(picked.test_projects) if projects else []
+
+
+def merged_tree(root: Path, base: str) -> str:
+    """The tree `git merge-tree` writes for merging `base` into HEAD, the tree a landing would produce."""
+    result = subprocess.run(
+        ["git", "-C", str(root), "merge-tree", "--write-tree", "--no-messages", "HEAD", base],
+        capture_output=True, text=True)
+    lines = result.stdout.splitlines()
+    if result.returncode not in (0, 1) or not lines:
+        raise GitError((result.stderr or result.stdout).rstrip("\n"))
+    return lines[0]
+
+
+def tree_paths(root: Path, tree: str) -> list[str]:
+    result = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", "-z", tree],
+                            capture_output=True)
+    if result.returncode != 0:
+        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
+    return [name.decode("utf-8", errors="replace") for name in result.stdout.split(b"\0") if name]
+
+
+def tree_texts(root: Path, tree: str, paths: Sequence[str]) -> dict[str, str]:
+    """The text of each path in `tree`; a missing, non-text or undecodable one reads as an empty string."""
+    wanted = [p for p in dict.fromkeys(paths) if "\n" not in p]
+    result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
+                            input="".join(f"{tree}:{p}\n" for p in wanted).encode(),
+                            capture_output=True)
+    if result.returncode != 0:
+        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
+    out, at, texts = result.stdout, 0, {}
+    for path in wanted:
+        end = out.index(b"\n", at)
+        header = out[at:end].split()
+        at = end + 1
+        if header[-1] == b"missing":
+            texts[path] = ""
+            continue
+        size = int(header[-1])
+        body = out[at:at + size]
+        at += size + 1
+        try:
+            texts[path] = body.decode("utf-8") if header[1] == b"blob" else ""
+        except UnicodeDecodeError:
+            texts[path] = ""
+    return texts
+
+
+def package_of(path: str, source_roots: Sequence[str]) -> str:
+    """The package a `.py` path's relative imports start from (its own module for an `__init__.py`)."""
+    names = module_names(path, source_roots)
+    if not names:
+        return ""
+    return names[0] if posixpath.basename(path) == "__init__.py" else names[0].rpartition(".")[0]
+
+
+def _import_base(node: ast.ImportFrom, package: str) -> str | None:
+    """The module a `from` statement names, a relative one resolved against `package`; None when it climbs too far."""
+    if node.level == 0:
+        return node.module
+    parts = package.split(".") if package else []
+    if node.level - 1 > len(parts):
+        return None
+    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
+    return ".".join(parts)
+
+
+def _imported(text: str, package: str = "") -> set[str]:
+    """The absolute module names a source imports, with `P.name` for each `from P import name`.
+
+    A relative import is resolved against `package`, the importing module's package."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return set()
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = _import_base(node, package)
+            if base is None:
+                continue
+            if base:
+                names.add(base)
+            names.update(f"{base}.{alias.name}" if base else alias.name for alias in node.names)
+    return names
+
+
+def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
+             source_roots: Sequence[str], packages: Mapping[str, str] = {}) -> set[str]:
+    """The modules that are changed (even deleted ones), or import, however indirectly, a changed one."""
+    affected = {m for p in changed for m in module_names(p, source_roots)}
+    graph = {module: _imported(text, packages.get(module, "")) for module, text in source_texts.items()}
+    growing = True
+    while growing:
+        growing = False
+        for module, imports in graph.items():
+            if module not in affected and imports & affected:
+                affected.add(module)
+                growing = True
+    return affected
+
+
+def project_references(path: str, text: str) -> set[str]:
+    """The `.csproj` paths, relative to the repository root, that the project at `path` references."""
+    return {posixpath.normpath(posixpath.join(posixpath.dirname(path), reference.replace("\\", "/")))
+            for reference in PROJECT_REFERENCE.findall(text)}
+
+
+def covered_projects(root: Path, targets: Sequence[str],
+                     references: Mapping[str, set[str]] = {}) -> list[str]:
+    """The `.csproj` paths, relative to `root`, that the .NET targets build, with the projects they reference.
+
+    A solution stands for its projects; `references` maps a project to the ones it references."""
+    found: list[str] = []
+    for target in targets:
+        if target.endswith(".csproj"):
+            found.append(target)
+            continue
+        for project in sorted(listed_projects(root / target)):
+            try:
+                found.append(project.relative_to(root).as_posix())
+            except ValueError:
+                continue
+    for project in found:
+        found.extend(r for r in sorted(references.get(project, ())) if r not in found)
+    return list(dict.fromkeys(found))
+
+
+def compare(root: Path, base: str, rules: Mapping) -> dict:
+    """What the branch changed against what `base` moved, both selected with the same `rules`.
+
+    Each side is selected on the merged tree and on its own tip; `overlap` lists what both sides touch.
+    Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
+    tree = merged_tree(root, base)
+    texts = tree_texts(root, tree, [rules["suite_file"]])
+    members = suite_members(texts[rules["suite_file"]])
+    roots = rules["source_roots"]
+    tree_files = tree_paths(root, tree)
+    module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
+    texts.update(tree_texts(root, tree, [*members, *module_paths]))
+    tips = {}
+    for name, ref in (("branch", "HEAD"), ("moved", base)):
+        try:
+            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]])
+        except ValueError:  # a tip that has no suite registers no member
+            own_members = []
+        tips[name] =(own_members, tree_texts(root, ref, own_members))
+    references: dict[str, set[str]] = {}
+    if rules["dotnet_tests"]:
+        projects = [p for p in tree_files if p.endswith(".csproj")]
+        for ref in (tree, "HEAD", base):
+            for path, text in tree_texts(root, ref, projects).items():
+                references.setdefault(path, set()).update(project_references(path, text))
+
+    def merged(path: str) -> str:
+        return texts.get(path, "")
+
+    modules_text = {module: merged(path) for path, module in module_paths.items()}
+    packages = {module: package_of(path, roots) for path, module in module_paths.items()}
+    path_of = {module: path for path, module in module_paths.items()}
+    sides = {}
+    reach: dict[str, list[str]] = {}
+    for name, moved in (("branch", False), ("moved", True)):
+        changed = exact_changed_paths(root, base, moved=moved)
+        own_members, own = tips[name]
+        chosen = selection(changed, members, merged, source_roots=roots,
+                           pairs=rules["pairs"], covers=rules["covers"],
+                           build_globs=rules["build_when"])
+        tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
+                               source_roots=roots, pairs=rules["pairs"],
+                               covers=rules["covers"], build_globs=rules["build_when"])
+        chosen = {**chosen, "selected": [*chosen["selected"],
+                                         *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
+        reached = reaching(changed, modules_text, roots, packages)
+        reach[name] = [path_of[module] for module in reached if module in path_of]
+        through = [m for m in dict.fromkeys([*members, *own_members]) if m not in chosen["selected"]
+                   and (_imported(merged(m), package_of(m, roots))
+                        | _imported(own.get(m, ""), package_of(m, roots))) & reached]
+        chosen = {**chosen, "dependents": through}
+        if rules["dotnet_tests"]:
+            targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved),
+                                         rules.get("dotnet_inputs") or {})
+            if targets:
+                chosen = {**chosen, "dotnet": targets}
+        sides[name] = chosen
+    branch, moved = sides["branch"], sides["moved"]
+    picked = {side: [*s["selected"], *s["dependents"], *s.get("dotnet", []),
+                     *covered_projects(root, s.get("dotnet", []), references)]
+              for side, s in sides.items()}
+    overlap: list[str] = []
+    for path in (*(p for p in branch["changed"] if p in moved["changed"]),
+                 *(m for m in picked["branch"] if m in picked["moved"]),
+                 *(p for p in branch["changed"] if p in picked["moved"]),
+                 *(p for p in moved["changed"] if p in picked["branch"]),
+                 *(p for p in branch["changed"] if p in reach["moved"]),
+                 *(p for p in moved["changed"] if p in reach["branch"]),
+                 *branch["full_because"], *moved["full_because"]):
+        if path not in overlap:
+            overlap.append(path)
+    return {"branch": branch, "moved": moved, "overlap": overlap,
+            "full": bool(branch["full"] or moved["full"])}
 
 
 def _parse_mapping(parser: argparse.ArgumentParser, flag: str, shape: str,
@@ -360,7 +639,9 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--dotnet-tests", action="store_true")
+    parser.add_argument("--dotnet-input", action="append", default=[])
     args = parser.parse_args(argv)
+    dotnet_inputs = _parse_mapping(parser, "--dotnet-input", "SOURCE_GLOB=TEST_PROJECT", args.dotnet_input)
     pairs = parse_pairs(parser, args.pair)
     covers = parse_covers(parser, args.cover)
     if args.build_when and not args.build_command:
@@ -391,33 +672,24 @@ def main(argv: Sequence[str] | None = None, *,
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, build_globs=args.build_when)
     dotnet_targets: list[str] = []
-    if args.dotnet_tests and any(dotnet_relevant(p) for p in exact):
+    if args.dotnet_tests:
         try:
-            projects = [p.relative_to(root).as_posix() for p in sources(root)
-                        if p.name.endswith(".csproj")]
+            dotnet_targets = dotnet_target_list(root, exact, dotnet_inputs)
         except OSError as error:
             _say(sys.stderr, f"test-touched: cannot list the .NET projects: {error}")
             return 2
-        picked = dotnet_selection(exact, projects)
-        if picked.whole_because and projects:
-            try:
-                whole = solution(root)
-            except Refusal as refusal:
-                _say(sys.stderr, f"test-touched: {refusal.reason}")
-                return 1
-            tests = sorted(p for p in projects if _project_stem(p).endswith(".Tests"))
-            listed = listed_projects(whole)
-            if all(Path(os.path.normpath(root / p)) in listed for p in tests):
-                dotnet_targets = [whole.relative_to(root).as_posix()]
-            else:
-                dotnet_targets = tests
-        elif projects:
-            dotnet_targets = list(picked.test_projects)
+        except Refusal as refusal:
+            _say(sys.stderr, f"test-touched: {refusal.reason}")
+            return 1
         if dotnet_targets:
             chosen = {**chosen, "dotnet": dotnet_targets}
     target = os.environ.get(SELECTION_ENV)
     if target:
-        document = json.dumps({"base": args.base, **chosen}, sort_keys=True,
+        rules = {"build_when": args.build_when, "covers": covers,
+                 "dotnet_inputs": dotnet_inputs,
+                 "dotnet_tests": args.dotnet_tests, "pairs": pairs,
+                 "source_roots": args.source_root, "suite_file": args.suite_file}
+        document = json.dumps({"base": args.base, **chosen, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"
         try:
             Path(target).write_text(document, encoding="utf-8")
