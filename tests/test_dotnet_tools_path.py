@@ -3,12 +3,14 @@
 On macOS the prebuilt SDK's build steps call `sh`, and the touched-tests runner's child
 environment holds nothing but the tools directory on `PATH`, so the directory itself must
 provide the shell and the few basic commands those steps call. This test builds the
-directory for the host's system, runs `dotnet test` of the solution that way, and expects it
-to pass.
+directory for the host's system, runs `dotnet test` of the solution that way in a clean copy
+of the solution (no earlier `bin` or `obj`), and expects it to pass.
 Run: just agent-workflow-tests
 """
 
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +28,43 @@ SOLUTION = "dotnet/AgentTools.slnx"
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 BUILD_TIMEOUT = 1200
 TEST_TIMEOUT = 1800
+
+
+def copy_solution(source_root, destination):
+    """Copy the solution and the guide its tests read, leaving out every `bin` and `obj`.
+
+    The solution tests find the guide at `../docs/guides/architecture.md` from the solution
+    root, so both land under `destination` at the same relative paths. Earlier build outputs
+    stay behind: a run builds clean, and two runs never share intermediates.
+    """
+    shutil.copytree(
+        source_root / "dotnet", destination / "dotnet",
+        ignore=shutil.ignore_patterns("bin", "obj"),
+    )
+    guide = Path("docs/guides/architecture.md")
+    (destination / guide).parent.mkdir(parents=True)
+    shutil.copy2(source_root / guide, destination / guide)
+
+
+class CopySolutionTest(unittest.TestCase):
+    def test_copy_carries_sources_and_guide_but_no_build_outputs(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source, copy = Path(scratch, "source"), Path(scratch, "copy")
+            for name in ("dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
+                         "docs/guides/architecture.md",
+                         "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
+                         "dotnet/obj/project.assets.json"):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text(name)
+            copy.mkdir()
+            copy_solution(source, copy)
+            found = sorted(
+                p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file()
+            )
+            self.assertEqual(
+                ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs"],
+                found,
+            )
 
 
 class DotnetToolsPathTest(unittest.TestCase):
@@ -48,10 +87,13 @@ class DotnetToolsPathTest(unittest.TestCase):
         tools = self.tools_directory()
         env = child_env(tools)
         self.assertEqual(tools, env["PATH"])
-        done = subprocess.run(
-            [f"{tools}/dotnet", "test", SOLUTION],
-            cwd=ROOT, capture_output=True, text=True, timeout=TEST_TIMEOUT, env=env,
-        )
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(scratch)
+            copy_solution(ROOT, copy)
+            done = subprocess.run(
+                [f"{tools}/dotnet", "test", SOLUTION],
+                cwd=copy, capture_output=True, text=True, timeout=TEST_TIMEOUT, env=env,
+            )
         self.assertEqual(0, done.returncode, (done.stdout + done.stderr)[-4000:])
 
 
