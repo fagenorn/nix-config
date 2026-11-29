@@ -152,7 +152,7 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False,
+                managers=False, host=signin_run.default_host(),
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)
@@ -1971,7 +1971,7 @@ class DeliveryTest(Case):
         self.assertEqual(self.runs(), [])
         gone = self.rows("delivery.gone")
         self.assertEqual(len(gone), 1)
-        self.assertEqual(json.loads(gone[0][4]), {"run_id": "wf_t1", "session_id": self.sid})
+        self.assertEqual(set(json.loads(gone[0][4])), {"run_id", "session_id", "project", "issues"})
 
     def sprint_of(self, svc):
         return sprint_entry(svc)

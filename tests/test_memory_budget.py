@@ -52,11 +52,12 @@ class MemoryBudgetTest(unittest.TestCase):
             b["colimaGiB"] + b["colimaOverheadGiB"] + b["verifySlots"] * b["verifyRunGiB"]
             + b["ciRunners"] * b["ciJobGiB"] + b["macosGiB"] + b["agentSessionsGiB"]
         )
+        self.assertEqual(allowances, 50)
         self.assertLessEqual(allowances, b["othersBudgetGiB"])
         for key, value in (
             ("floorSamples", 3), ("floorGraceSeconds", 5), ("fastSampleSeconds", 2), ("slowSampleSeconds", 10),
             ("floorMarginGiB", 16), ("floorFallGiB", 2), ("floorMinTreeGiB", 1), ("runBoundGiB", 24), ("agentSessionsGiB", 5),
-            ("verifyRunGiB", 4),
+            ("verifyRunGiB", 3), ("verifySlots", 4),
         ):
             with self.subTest(key=key):
                 self.assertEqual(b[key], value)
@@ -309,6 +310,19 @@ class GuideTest(unittest.TestCase):
         for needle in ("peak_others_gib", "phys_footprint"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.section)
+
+    def test_the_guide_tests_one_verify_run_by_tree_samples_not_the_day_line(self):
+        self.assertNotIn("nobody has measured", self.section)
+        row = next(line for line in self.section.splitlines() if line.startswith("| `verifyRunGiB` |"))
+        self.assertIn("tree samples are the evidence", row)
+        self.assertIn("tests only the aggregate others budget", row)
+        paragraph = next(p for p in self.section.split("\n\n") if p.startswith("`verifyRunGiB`, `ciJobGiB`"))
+        flat = " ".join(paragraph.split())
+        self.assertIn("cannot show that one verification run stayed within `verifyRunGiB`", flat)
+        self.assertIn("per-tree samples", flat)
+        nix = (HOST / "memory-budget.nix").read_text()
+        comment = nix.split("verifyRunGiB = 3;")[0].rsplit("One verification run", 1)[1]
+        self.assertNotIn("checked against the day line", comment)
 
     def test_the_guide_names_the_sample_records(self):
         for needle in (

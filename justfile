@@ -107,7 +107,7 @@ test:
 
 # Run the suite members this branch touches, or the whole suite when a build input changes (the `test-touched` command).
 test-touched:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover 'python/agent_tools/delivery/engine*.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/host_admission.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_check.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_terms.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/size_caps.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/lane_rule.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/rule_reader.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_engine_*.py' --cover 'tests/engine_*.py=tests/test_engine_*.py' --cover 'tests/fixtures/engine-*=tests/test_engine_*.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*'
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover 'python/agent_tools/delivery/engine*.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/host_admission.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_check.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_terms.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/size_caps.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/lane_rule.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/acceptance_criteria.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/rule_reader.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_engine_*.py' --cover 'tests/engine_*.py=tests/test_engine_*.py' --cover 'tests/fixtures/engine-*=tests/test_engine_*.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --dotnet-tests
 
 # Run Conformance over every rule as the required CI check does (the conformance command).
 conformance:
@@ -136,6 +136,7 @@ agent-workflow-tests *args:
     home/common/agent-skills/tests/test_host_admission.py \
     home/common/agent-skills/tests/test_inprocess_cli.py \
     home/common/agent-skills/tests/test_workflow_skill_contracts.py \
+    home/common/agent-skills/tests/test_deliver_direct_engine_entry.py \
     home/common/agent-skills/tests/test_codex_review_effort.py \
     home/common/agent-skills/tests/test_dispatch_contracts.py \
     home/common/agent-skills/tests/test_shell_example_contracts.py \
@@ -177,6 +178,7 @@ agent-workflow-tests *args:
     home/common/agent-skills/tests/test_adopt_apply.py \
     home/common/agent-skills/tests/test_adopt_hook_install.py \
     home/common/agent-skills/tests/test_adopt_draft_hook_install.py \
+    home/common/agent-skills/tests/test_adopt_signing_pointer.py \
     home/common/agent-skills/tests/test_adopt_apply_formatting.py \
     home/common/agent-skills/tests/test_adopt_entries.py \
     home/common/agent-skills/tests/test_adopt_conformance.py \
@@ -191,6 +193,7 @@ agent-workflow-tests *args:
     tests/test_agent_tools_layout.py \
     tests/test_agent_tools_semver.py \
     tests/test_engine_check.py \
+    tests/test_engine_check_returns.py \
     tests/test_engine_check_process.py \
     tests/test_engine_direct_procedures.py \
     tests/test_engine_graders.py \
@@ -208,18 +211,32 @@ agent-workflow-tests *args:
     tests/test_engine_reaping.py \
     tests/test_engine_keep_alive.py \
     tests/test_engine_continue.py \
+    tests/test_engine_rounds.py \
+    tests/test_engine_cut_continue.py \
+    tests/test_engine_cut_sweep.py \
     tests/test_engine_resume.py \
     tests/test_engine_housekeeping.py \
+    tests/test_engine_history_steps.py \
     tests/test_engine_stop.py \
     tests/test_engine_caps.py \
     tests/test_engine_fanout.py \
     tests/test_engine_slots.py \
     tests/test_engine_fixture.py \
     tests/test_engine_stubbed_run.py \
+    tests/test_engine_stubbed_guard.py \
+    tests/test_engine_stubbed_findings.py \
+    tests/test_engine_stubbed_rounds.py \
     tests/test_engine_stubbed_world.py \
+    tests/test_engine_plan_facts.py \
+    tests/test_engine_outline.py \
+    tests/test_proof_run.py \
+    tests/test_bound_issues.py \
     tests/test_engine_step_coverage.py \
     tests/test_independent_review.py \
     tests/test_issue_setup.py \
+    tests/test_outline_prompts.py \
+    tests/test_outline_record.py \
+    tests/test_planner_reads.py \
     tests/test_closing.py \
     tests/test_holding.py \
     tests/test_landing.py \
@@ -283,7 +300,11 @@ agent-workflow-tests *args:
     tests/test_look_lint.py \
     tests/test_program_bridge.py \
     tests/test_look_gate_end_to_end.py \
+    tests/test_batch_intake_takeover_verdict.py \
     tests/test_forge_claim.py \
+    tests/test_forge_claims_takeover.py \
+    tests/test_claim_takeover_readings.py \
+    tests/test_claim_takeover_old_shape.py \
     tests/test_forge_issue.py \
     tests/test_forge_owner_action.py \
     tests/test_owner_actions.py \
@@ -343,6 +364,7 @@ agent-workflow-tests *args:
     tests/test_comment_lint.py \
     tests/test_cleanup_issue.py \
     tests/test_lint_time.py \
+    tests/test_job_time.py \
     tests/test_ruff_lint.py \
     tests/test_suite_source.py \
     tests/test_skipped_test_lint.py \
@@ -355,6 +377,9 @@ agent-workflow-tests *args:
     tests/test_cache_keepalive.py \
     tests/test_claude_account_routing.py \
     tests/test_branch_protection.py \
+    tests/test_dotnet_solution_job.py \
+    tests/test_agent_platform_check.py \
+    tests/test_dotnet_sdk_check.py \
     tests/test_devenv_cache_ignored.py \
     tests/test_suite_part.py \
     tests/test_suite_runner.py \
@@ -374,6 +399,7 @@ agent-workflow-tests *args:
     tests/test_console_prompt_card.py \
     tests/test_console_prompt_card_service.py \
     tests/test_console_view.py \
+    tests/test_console_host.py \
     tests/test_console_view_action.py \
     tests/test_console_view_lock_place.py \
     tests/test_console_work_sentence.py \
@@ -428,15 +454,24 @@ agent-workflow-tests *args:
     tests/test_console_cleanup_check.py \
     tests/test_adopt_hook_check.py \
     tests/test_console_lock_wait_check.py \
+    tests/test_console_lock_bump_tree.py \
+    tests/test_console_lock_bump_build.py \
+    tests/test_console_lock_bump_forge.py \
+    tests/test_console_lock_bump.py \
+    tests/test_console_lock_bump_service.py \
+    tests/test_console_lock_bump_observed.py \
     tests/test_console_serve_probe_check.py \
+    tests/test_console_absent_check.py \
     tests/test_console_run_line_check.py \
     tests/test_verify_engine_past_implement.py \
+    tests/test_verify_engine_past_setup.py \
     tests/test_console_look_check.py \
     tests/test_console_look_kept_check.py \
     tests/test_console_live_fault_check.py \
     tests/test_pr_green.py \
     tests/test_console_page.py \
     tests/test_console_page_action.py \
+    tests/test_console_page_look_retry.py \
     tests/test_console_page_move.py \
     tests/test_console_page_work.py \
     tests/test_console_page_done_for_now.py \
@@ -444,6 +479,7 @@ agent-workflow-tests *args:
     tests/test_console_long_permission_card.py \
     tests/test_console_controls.py \
     tests/test_console_goal_box.py \
+    tests/test_console_action_command_lines.py \
     tests/test_console_service.py \
     tests/test_console_publish_hold.py \
     tests/test_console_close.py \
@@ -454,7 +490,10 @@ agent-workflow-tests *args:
     tests/test_console_inbox.py \
     tests/test_console_tracker.py \
     tests/test_console_digest.py \
+    tests/test_console_delivery_ended.py \
     tests/test_console_writes.py \
+    tests/test_console_host_alerts.py \
+    tests/test_console_host_alerts_panel.py \
     tests/test_console_answer.py \
     tests/test_console_sprints.py \
     tests/test_console_manager_identity.py \
@@ -470,17 +509,21 @@ agent-workflow-tests *args:
     tests/test_console_notices.py \
     tests/test_console_reports.py \
     tests/test_console_screenshots.py \
+    tests/test_console_screenshot_host_alerts.py \
     tests/test_console_screenshot_widths.py \
     tests/test_console_permission_shots.py \
+    tests/test_console_action_shots.py \
     tests/test_console_control_shots.py \
     tests/test_console_sprint_end_fold.py \
     tests/test_console_screenshot_clock.py \
     tests/test_console_sprint_command.py \
     tests/test_console_manager_contract_held.py \
     tests/test_console_sprint_action.py \
+    tests/test_console_sprint_wait.py \
     tests/test_console_sprint_warnings.py \
     tests/test_console_pictures.py \
     tests/test_console_manager.py \
+    tests/test_console_manager_resume.py \
     tests/test_console_launch_short_id.py \
     tests/test_console_permission.py \
     tests/test_console_manager_service.py \
@@ -512,10 +555,12 @@ agent-workflow-tests *args:
     tests/test_console_guest_socket_check.py \
     tests/test_console_guest_service.py \
     tests/test_console_guest_page.py \
+    tests/test_console_host_alerts_page.py \
     tests/test_console_guest_actions.py \
     tests/test_console_guest_account.py \
     tests/test_console_units.py \
     tests/test_owner_services_units.py \
+    tests/test_proof_run_units.py \
     tests/test_system_packages.py \
     home/common/agent-skills/tests/test_program_harness.py \
     home/common/agent-skills/tests/test_deliver_standard_program.py \
@@ -544,7 +589,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 120 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
+# Shoot the console's sprint states against a fixture console, 126 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -553,6 +598,14 @@ console-screenshots out="":
   browsers=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
   dir="{{out}}"
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "${dir:-$HOME/tmp/clarity-screenshots}"
+
+# Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).
+engine-cut-sweep:
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py
+
+# Rewrite the committed record of the uninterrupted stubbed delivery that the cut sweeps compare against.
+engine-cut-reference:
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" ENGINE_CUT_RECORD=write PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py -k test_the_uninterrupted_run_matches_the_committed_record
 
 # Check the skill contracts, agent-tool launchers, generated Claude settings and Claude launchers against what the Nix build installs.
 agent-installed-skill-tests: build

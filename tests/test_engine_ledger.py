@@ -85,6 +85,9 @@ EXAMPLES = {
     "keep_alive_ran": {"event": "keep_alive_ran", "at": AT, "step": "draft", "visit": 1,
                        "attempt": 1, "verdict": "renewed"},
     "run_continued": {"event": "run_continued", "at": AT},
+    "review_round": {"event": "review_round", "at": AT, "stop": "again",
+                     "findings": [{"severity": "major", "summary": "a gap"}]},
+    "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -229,6 +232,13 @@ class ChildRunTest(unittest.TestCase):
 
 
 class EventShapeTest(unittest.TestCase):
+    def test_a_continue_may_carry_an_answer(self):
+        event = {**EXAMPLES["run_continued"], "step": "draft", "answer": "x"}
+        self.assertEqual(engine_ledger.validate_event(dict(event)), event)
+        for bad in ("", 3):
+            with self.subTest(answer=bad), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**event, "answer": bad})
+
     def test_each_event_type_round_trips_and_a_wrong_shape_is_refused(self):
         self.assertEqual(set(EVENT_MEMBERS), set(EXAMPLES))
         for kind, example in EXAMPLES.items():
@@ -262,17 +272,54 @@ class EventShapeTest(unittest.TestCase):
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "until": None})
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "wait": "checks"})
 
+    def test_a_review_round_holds_a_list_of_findings(self):
+        round_ = EXAMPLES["review_round"]
+        self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),
+                         {**round_, "findings": []})
+        for findings in ("x", [1], {"a": 1}):
+            with self.subTest(findings=findings), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**round_, "findings": findings})
+
+    def test_an_issue_read_holds_an_open_or_closed_state_and_a_sixteen_hex_digest(self):
+        read = EXAMPLES["issue_read"]
+        self.assertEqual(engine_ledger.validate_event({**read, "state": "closed"}), {**read, "state": "closed"})
+        for variant in ({**read, "state": "merged"}, {**read, "digest": "XYZ"}, {**read, "digest": "0123456789ABCDEF"},
+                        {**read, "digest": "0" * 17}, {**read, "state": None}):
+            with self.subTest(variant=variant), self.assertRaises(LedgerError):
+                engine_ledger.validate_event(variant)
+
+    def test_a_transition_and_a_stop_may_name_restated_findings(self):
+        one = {"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}
+        for kind in ("transition_taken", "stop_reached"):
+            event = EXAMPLES[kind]
+            with self.subTest(kind=kind):
+                self.assertEqual(engine_ledger.validate_event({**event, "named": [one]}), {**event, "named": [one]})
+                for refused in ([], [{k: v for k, v in one.items() if k != "file"}], [{**one, "finding": "x"}],
+                                [{**one, "restates": "Round-1:1"}], [{**one, "summary": 1}], [{**one, "extra": 1}], "x"):
+                    with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                        engine_ledger.validate_event({**event, "named": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "named": [one]})
+
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event
         stored, continued = EXAMPLES["result_stored"], EXAMPLES["run_continued"]
-        for accepted in ({**stored, "head": "a" * 40}, {**stored, "head": "b" * 64},
+        taken, one = EXAMPLES["transition_taken"], {"finding": "full-rereview:1", "criteria": ["AC2"]}
+        for accepted in ({**taken, "dropped": [one]}, {**stored, "head": "a" * 40}, {**stored, "head": "b" * 64},
                          {**stored, "outcome": "failed"},
                          {**stored, "head": "a" * 40, "outcome": "ok"},
                          {**continued, "step": "draft"},
                          {**continued, "step": "draft", "visit": 2}):
             with self.subTest(accepted=accepted):
                 self.assertEqual(validate(dict(accepted)), accepted)
-        for refused in ({**stored, "head": "A" * 40}, {**stored, "head": "a" * 39},
+        for refused in ({**taken, "dropped": []}, {**taken, "dropped": "x"},
+                        {**taken, "dropped": [{**one, "finding": "full-rereview:0"}]},
+                        {**taken, "dropped": [{**one, "finding": "Full:1"}]},
+                        {**taken, "dropped": [{**one, "criteria": []}]},
+                        {**taken, "dropped": [{**one, "criteria": [""]}]},
+                        {**taken, "dropped": [{**one, "extra": 1}]},
+                        {**EXAMPLES["outcome_graded"], "dropped": [one]},
+                        {**stored, "head": "A" * 40}, {**stored, "head": "a" * 39},
                         {**stored, "head": 40}, {**stored, "head": None},
                         {**stored, "outcome": ""}, {**stored, "outcome": 3},
                         {**continued, "step": "draft", "visit": 0},
@@ -367,6 +414,44 @@ class ResultOrderTest(unittest.TestCase):
             self.assertEqual(json.loads((run / "results/scope.1.json").read_text()),
                              {"verdict": "ok"})
             self.assertEqual(len((run / "events.jsonl").read_text().splitlines()), 1)
+
+    def test_a_stored_result_stages_its_event_before_the_result_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            seen: list[bool] = []
+            real = engine_ledger._write_result
+
+            def spy(path, document):
+                seen.append(engine_ledger.staged_path(run, "scope", 1).exists())
+                real(path, document)
+
+            with mock.patch.object(engine_ledger, "_write_result", side_effect=spy):
+                store(run, outcome="made", head="d" * 40, turns=3)
+            self.assertEqual(seen, [True])
+            (appended,) = engine_ledger.replay(run / "events.jsonl")
+            self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
+
+    def test_a_staged_event_a_cut_left_is_replaced_by_the_next_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            left = {**EXAMPLES["result_stored"], "step": "scope", "visit": 1,
+                    "result": "results/scope.1.json", "at": "2026-11-21T16:00:00Z"}
+            engine_ledger._write_staged(engine_ledger.staged_path(run, "scope", 1), left)
+            store(run, outcome="made")
+            (appended,) = engine_ledger.replay(run / "events.jsonl")
+            self.assertEqual(appended["at"], "2026-11-21T16:02:40Z")
+            self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
+
+    def test_a_staged_event_of_another_visit_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            other = {**EXAMPLES["result_stored"], "step": "s", "visit": 2,
+                     "result": "results/s.2.json"}
+            engine_ledger._write_staged(engine_ledger.staged_path(run, "s", 1), other)
+            with self.assertRaises(LedgerError) as raised:
+                engine_ledger.staged_event(run, "s", 1)
+            self.assertIn("s.1.event.json", str(raised.exception))
+            self.assertIsNone(engine_ledger.staged_event(run, "s", 3))
 
     def test_the_ledger_module_imports_no_process_or_socket_module(self):
         tree = ast.parse((DELIVERY / "engine_ledger.py").read_text(encoding="utf-8"))
@@ -909,7 +994,39 @@ class ReviewDefectsTest(unittest.TestCase):
             self.assertEqual(json.loads((run / "results/scope.1.json").read_text()),
                              {"verdict": "ok"})
             self.assertEqual(len((run / "events.jsonl").read_text().splitlines()), 1)
-            self.assertEqual([p.name for p in (run / "results").iterdir()], ["scope.1.json"])
+            self.assertEqual(sorted(p.name for p in (run / "results").iterdir()),
+                             ["scope.1.event.json", "scope.1.json"])
+
+    def test_a_second_writer_of_a_visit_waits_for_the_first_and_never_replaces_its_staged_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            real = engine_ledger._write_result
+            raced: list[threading.Thread] = []
+            failures: list[LedgerError] = []
+
+            def second() -> None:
+                try:
+                    store(run, result={"verdict": "other"}, at="2026-11-21T16:09:09Z", outcome="loser")
+                except LedgerError as error:
+                    failures.append(error)
+
+            def spy(path, document):
+                if not raced:  # the first writer, staged and not yet published: a second writer arrives
+                    raced.append(threading.Thread(target=second))
+                    raced[0].start()
+                    raced[0].join(1.0)
+                real(path, document)
+
+            with mock.patch.object(engine_ledger, "_write_result", side_effect=spy):
+                store(run, outcome="winner")
+            raced[0].join(30)
+
+            self.assertFalse(raced[0].is_alive())
+            self.assertEqual(len(failures), 1)
+            (appended,) = engine_ledger.replay(run / "events.jsonl")
+            self.assertEqual(appended["outcome"], "winner")
+            self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
+            self.assertEqual(json.loads((run / "results/scope.1.json").read_text()), {"verdict": "ok"})
 
     def test_a_writer_uses_its_own_temporary_file(self):
         with tempfile.TemporaryDirectory() as tmp:

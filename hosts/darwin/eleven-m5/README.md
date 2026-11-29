@@ -24,6 +24,13 @@ through a kill of their own. While a restart is deferred, an admin-UI save can
 overwrite the declared change in the files; the next activation writes it again.
 Applying `omlx-configure` alone does not restart active work.
 
+`omlx-restart` signals the processes of the user the server runs as, so it works
+under `sudo` too. A run whose kill ended no server process prints `oMLX: nothing was
+restarted`, keeps the marker and exits non-zero (zero when `/health` found the server
+down). After a formula upgrade the restart must not stay pending for long: Homebrew
+deletes the old Cellar directory, so the old process runs deleted code and its
+dashboard can already fail with TemplateNotFound.
+
 The JarBird model `GLM-5.3-Flash-Abliterated-MLX-4bit`, installed by oMLX's admin
 downloader under `models/grant-ai/`, is pinned so it loads at start and is never
 evicted, and the memory guard is `custom` at a 192 GB ceiling, because the pinned
@@ -86,10 +93,11 @@ number changed in one place cannot drift from the rest.
 
 The budget is `totalGiB` - `omlxCeilingGiB` - `omlxOverCeilingGiB` - `floorGiB`
 = 256 - 192 - 2 - 10 = 52 GiB for everything but the model. The allowances add
-up to 8 + 1 + 2 x 4 + 4 x 3 + 12 + 5 = 46 GiB, so 6 GiB are unallocated (the 6 GiB the
-floor gave up, see "Why the floor is 10 GiB"). The
-5 GiB for the agent's Claude sessions had to come from somewhere, and
-`verifyRunGiB` went from 6 to 4 to pay for it. The 52 GiB others budget is the
+up to 8 + 1 + 4 x 3 + 4 x 3 + 12 + 5 = 50 GiB, so 2 GiB are unallocated. The
+5 GiB for the agent's Claude sessions came from `verifyRunGiB` going from 6 to 4,
+and on 26 Nov the owner moved it from 4 to 3 and `verify_slots` from 2 to 4,
+because on 25 Nov 92 of 306 slot requests gave up after their 600 s wait; no
+verify tree in the manager's sampler or the floor log passed 1.7 GiB. The 52 GiB others budget is the
 owner's capacity number: whether it holds is a question for the lead.
 
 | Name | Value | What it bounds | Source |
@@ -99,8 +107,8 @@ owner's capacity number: whether it holds is a question for the lead.
 | `omlxOverCeilingGiB` | 2 | How far the server's footprint may pass its ceiling before the budget stops holding. | Estimate of the overshoot the guard allows; the server's footprint read 187360249992 B (174.5 GiB), under its ceiling. |
 | `colimaGiB` | 8 | The Colima VM's memory, passed as `--memory`. | `~/.colima/default/colima.yaml` shows `memory: 8`. |
 | `colimaOverheadGiB` | 1 | What the VM's host-side processes take beyond its memory. | Estimate, checked against the day line. |
-| `verifySlots` | 2 | Verification runs that may hold a slot at once. | Read from `verify_slots` in `home/common/agent-skills/host-declarations/eleven-m5.json`. |
-| `verifyRunGiB` | 4 | One verification run's memory (provisional). | Estimate; `peak_others_gib` in the day line tests it. |
+| `verifySlots` | 4 | Verification runs that may hold a slot at once. | Read from `verify_slots` in `home/common/agent-skills/host-declarations/eleven-m5.json`. |
+| `verifyRunGiB` | 3 | One verification run's memory (provisional). | Owner's decision of 26 Nov; no verify tree passed 1.7 GiB in the manager's sampler or the floor log; those tree samples are the evidence for the per-run estimate. `peak_others_gib` in the day line combines all non-model memory, so it tests only the aggregate others budget, not this estimate. |
 | `agentSessionsGiB` | 5 | What the agent's Claude sessions take together. | 4.5 GiB of Claude sessions at the 24 Nov panic. |
 | `ciRunners` | 4 | CI jobs that may run at once, one per runner. | Counted in `default.nix` from `config.services.github-runners`, not declared in `memory-budget.nix`. |
 | `ciJobGiB` | 3 | One CI job's memory (provisional). | Estimate; `peak_others_gib` in the day line tests it. |
@@ -125,8 +133,12 @@ owner's capacity number: whether it holds is a question for the lead.
 | `omlxRestartRoomGiB` | 16 | Available memory the watcher needs before it asks for a restart (provisional). | Estimate: on 26 Nov 138 of 160 samples over the trigger had at least 16 GiB free. |
 | `omlxRestartMinMinutes` | 30 | The shortest time between the end of one reactive restart and the next attempt. | The lead's choice. |
 
-`verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional: nobody has measured
-them. The day line shows whether they hold.
+`verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional. The day line's
+`peak_others_gib` shows whether their sum holds inside the others budget; it
+cannot show that one verification run stayed within `verifyRunGiB`, because a
+single run can pass its allowance while the total stays under 52 GiB. The
+per-tree samples in the manager's sampler and the floor log are the evidence
+for one run.
 
 ### Why the floor is 10 GiB
 
@@ -386,8 +398,9 @@ growth is real and the server is idle.
 
 ### Alerts
 
-Alerts go to the owner's Telegram bot. The owner sets it up on the console page,
-which writes `~/.config/host-alerts/telegram.json` (mode `0600`, owned by the
+Alerts go to the owner's Telegram bot. The owner sets it up on the console page:
+the panel opens from the Alerts button at the top of the page and offers Find
+chats, Send test and the on/off switch. It writes `~/.config/host-alerts/telegram.json` (mode `0600`, owned by the
 owner) with `enabled`, `bot_token` and `chat_id`.
 
 When the file is unreadable, too open or incomplete, or when Telegram does not
@@ -462,6 +475,26 @@ and at 51 GiB. So no exclusion is applied. An exclusion changes which paths are
 indexed or logged, not fseventsd's buffering for each client. The trim's
 record and `peak_fseventsd_gib` date the next growth, which is what to compare
 with the clients running then.
+
+## Daily proof run
+
+`proof-run.nix` declares the `org.nixos.proof-run` daemon. At 06:00 each day, as the owner, it runs
+`proof-run daily` for the delivery engine: when the platform repository's `main` tip is not yet
+proven, it resets the fixture project, files its fixed issue and delivers it with the real model.
+Nothing starts it at load or activation, so a switch spends no run. Its output goes to
+`~/Library/Logs/proof-run.log`; the attempt and proven records are in `~/.agents/state/engine`.
+
+To start a run at once, from a reset fixture, whatever `main` did:
+
+    proof-run now --platform-repo fagenorn/nix-config --branch main --fixture fagenorn/engine-fixture --fixture-branch main
+
+## Lock bumps
+
+The console runs a lock bump pass for the fixture project every ten minutes. It reads the proven
+revisions in `~/.agents/state/engine/proven.jsonl` and offers each to `fagenorn/engine-fixture` as one
+pull request that it merges once the required checks are green. Its record is
+`~/.agents/state/console/lock-bumps.json` and its `console: lock_bump ...` lines are in
+`~/Library/Logs/agent-console.log`. Which projects get bumps is a separate decision of the owner.
 
 ## Retiring a model
 

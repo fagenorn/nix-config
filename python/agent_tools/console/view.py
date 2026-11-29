@@ -65,12 +65,14 @@ Wire format, one object:
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "activation": <activation line> | null,
      "spend": <spend view> | null,
+     "host_alerts": {"token_set": <bool>, "chat_id": "<id>" | null, "enabled": <bool>, "problem": "<text>" | null} | null,
      "sharing": {"shared": <bool>, "tailnet": <this host's read name> | null,
                  "colleagues": [{"login", "projects"}, ...],
                  "state": "off" | "unreadable" | "unchecked" | "not_proxying" | "serving",
                  "last_request": <guest-door reading> | null, "socket": <guest socket path> | null,
                  "other_device_seen": <bool>}}
 
+`host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
 `guest.sharing_entry`), `SHARING_OFF` when none is given; it is never on a guest's view
 (`guest.scrub`). `last_request` is the last guest-door request's `guest.reading` (counts and flags,
@@ -331,7 +333,7 @@ is given).
 
 The top-level `profile_sessions` member (#1030) maps each profile of the capacity view to the number of
 sessions under it that have not ended (`{}` for an empty capacity; a session with no profile counts for
-none): the page states it before a removal, since a running session keeps running.
+none): the page states it before a removal, since a running session keeps running. The top-level `host` member is the `host` argument, the short name of the machine the console is served from, and null without it; a guest's view is derived without it.
 
 A sprint's `state` is `quota` ("waiting on quota until") when its manager is `started` and the
 capacity view holds an `out` entry for the manager's profile (`manager.quota_wait`), unless the
@@ -521,7 +523,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "state_text": "<text>",
                       "ball": "manager" | "owner" | "nobody" | "waiting" | "paused" | null,
                       "ball_text": "<text>" | null, "held_since": "<ISO time>" | null, "now_text": "<sentence>" | null,
-                      "now_until": "<time>" | null,
+                      "now_until": "<time>" | null, "now_reason": "<text>" | null,
                       "stated_at", "started_by": "<login>" | null, "age_text",
                       "manager_text": <text> | null,
                       "manager_state": "none" | "started" | "missing" | "failed" | "waiting"
@@ -695,7 +697,7 @@ one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
 `NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; a stated
 pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead (or with no clock),
-`NOW_WAIT_TEXT`, with `now_until` its time (and no `last seen` prefix); an unread message the console delivered
+`NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one; no `last seen` prefix); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; with no merge refusal shown, a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -1324,7 +1326,7 @@ def _millis(text: str) -> int:
     return int(datetime.fromisoformat(text).timestamp() * 1000)
 
 
-def _effective_stages(
+def effective_stages(
         state: SprintState,
         engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE) -> list[tuple[int, str, str]]:
     seen = {item.issue: item.stage for item in state.observed}
@@ -1355,7 +1357,7 @@ def sprint_open_issues(state: SprintState) -> frozenset[int]:
     with no report."""
     if state.report is None:
         return frozenset()
-    return frozenset(issue for issue, stage, _ in _effective_stages(state)
+    return frozenset(issue for issue, stage, _ in effective_stages(state)
                      if stage not in (LANDED, HELD, DROPPED, CLOSED_OUT))
 
 
@@ -1875,7 +1877,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     closing = state.closing
     stages = (sorted((issue, stage, CLOSING_OUTCOME_TEXT[stage])
                      for issue, stage in closing.issues) if closing is not None
-              else [] if report is None else _effective_stages(state, engine))
+              else [] if report is None else effective_stages(state, engine))
     waiting = sprint_waiting(state, records)
     checks = sprint_checks(state, records)
     groups = [(issue, stage if stage in (LANDED, HELD, QUEUED) else "delivery")
@@ -1922,6 +1924,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
+    stated = hold is not None and hold[0] == WAIT_UNTIL and now_text == NOW_WAIT_TEXT
     return {
         "type": "sprint",
         "sprint_id": state.sprint_id,
@@ -1933,9 +1936,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "ball_text": None if ball is None else BALL_TEXT[ball],
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
-        "now_until": (hold[1] if hold is not None and hold[0] == WAIT_UNTIL
-                      and now_text == NOW_WAIT_TEXT
-                      else engine.later_until if now_text == engine.later else None),
+        "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
+        "now_reason": report.wait_reason if stated else None,
         "stated_at": state.stated_at,
         "started_by": state.started_by,
         "age_text": age_text(elapsed),
@@ -2325,10 +2327,8 @@ def derive_view(
     deliveries: Mapping[tuple[str, str], DeliveryState] | None = None,
     now_ms: int | None = None,
     sprints: Mapping[str, SprintState] | None = None,
-    managers: bool = True,
-    pending: Mapping[str, PendingStop] | None = None,
-    signin_runs: Mapping[str, Mapping] | None = None,
-    accounts_added: Iterable[str] = (),
+    managers: bool = True, pending: Mapping[str, PendingStop] | None = None,
+    signin_runs: Mapping[str, Mapping] | None = None, accounts_added: Iterable[str] = (),
     pin: Mapping | None = None, pin_launches: Iterable[str] = (),
     registration: Mapping | None = None,
     adoption_items: Iterable[Mapping] = (), release_items: Iterable[Mapping] = (),
@@ -2344,7 +2344,7 @@ def derive_view(
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None,
-    prompted_sprints: Iterable[str] = (),
+    prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2600,8 +2600,8 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "activation": _activation_line(activation, activation_run, now_ms),
-        "spend": dict(spend) if spend is not None else None,
-        "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing),
+        "spend": dict(spend) if spend is not None else None, "host_alerts": dict(host_alerts) if host_alerts is not None else None,
+        "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing), "host": host,
     }
 
 
