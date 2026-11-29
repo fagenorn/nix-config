@@ -8,7 +8,7 @@ namespace AgentTools.Hosts.Tests;
 
 public sealed class CommandTableTests
 {
-    // Records copied from tests/fixtures/forge-issue-dependencies.json: issue 555 (id 6170576511) and the created issue 701.
+    // Records copied from tests/fixtures/forge-issue-dependencies.json: number 555 (id 6170576511) and the created number 701.
     private const string B1 =
         """{"id": 6170576511, "node_id": "I_kwDOOfxdDc8AAAABb8uGfw", "number": 555, "state": "closed", "repository_url": "https://api.github.com/repos/fagenorn/nix-config"}""";
 

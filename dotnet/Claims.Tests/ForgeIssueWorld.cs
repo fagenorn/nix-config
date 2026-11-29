@@ -155,7 +155,7 @@ public sealed class ForgeIssueWorld : IDisposable
     public Task<(int Exit, JsonObject Line)> File(InMemoryGh gh, params string[] extra) =>
         RunAsync(gh, ["create", "--repo", Slug, "--title", Title, "--body-file", BodyFile, .. extra]);
 
-    /// <summary><c>link --repo SLUG --issue 701</c> plus <paramref name="extra"/>.</summary>
+    /// <summary><c>link --repo SLUG</c> for the created number 701, plus <paramref name="extra"/>.</summary>
     public Task<(int Exit, JsonObject Line)> LinkCmd(InMemoryGh gh, params string[] extra) =>
         RunAsync(gh, ["link", "--repo", Slug, "--issue", "701", .. extra]);
 

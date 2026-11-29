@@ -1,4 +1,4 @@
-// forge-issue (issue 697): file an issue and record its blocking edges natively, by database id, read back.
+// forge-issue: file an issue and record its blocking edges natively, by database id, read back.
 //
 // Entry: the `forge-issue` subcommand of agent-tools, library `AgentTools.System` (`Forge`). Blocking
 // edges go through the forge's dependencies endpoints instead of prose.
@@ -39,7 +39,7 @@
 // `unexpected_blocked_by`, `unexpected_blocks`, `error` and `detail`. `blocked_by` and `blocks` are
 // the read-back entries as sorted `<owner>/<name>#<n>` references (the owner and name come from each
 // entry's `repository_url` after `/repos/`; null when no read-back happened); `blocked_by_states`
-// (issue 964) is null except for `read`, where it maps every `blocked_by` reference to `open` or
+// is null except for `read`, where it maps every `blocked_by` reference to `open` or
 // `closed`, the `state` of that entry in the same `dependencies/blocked_by` listing, and an entry
 // whose `state` is neither fails the read as `payload_invalid`, so no blocker reads as closed
 // unless the forge said so; `missing_*` are the requested

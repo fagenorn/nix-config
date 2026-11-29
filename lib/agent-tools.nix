@@ -182,7 +182,7 @@ let
   # and turns the diagnostics endpoint off (D11). The linked executable is itself a makeWrapper bash script, whose
   # own shebang shell is not in privileged mode, so it would read an inherited BASH_ENV and import any exported
   # BASH_FUNC_* function before the runtime starts: the launcher runs that script as `bash -p -e <script>`, which
-  # reads neither, as its own `-p` shebang already keeps them out of the launcher's lines (issue 377).
+  # reads neither, as its own `-p` shebang already keeps them out of the launcher's lines.
   writeDotnetLauncher = name: ''
     cat > "$out/bin/${name}" <<EOF
     #!${pkgs.runtimeShell} -p
