@@ -5,16 +5,10 @@ using Microsoft.Extensions.Logging;
 
 namespace AgentTools.System;
 
-/// <summary>
-/// The only place in the solution that starts a process. The child inherits this process's
-/// environment minus the names in <c>unset</c>, takes its arguments without a shell, and has
-/// stdin closed at once.
-/// </summary>
-/// <remarks>
-/// A run ends within its timeout plus <c>drainGrace</c>: after a kill the process is reaped, then its output
-/// pipes get <c>drainGrace</c> to reach end of file, because a descendant that outlives it and keeps a pipe open
-/// would otherwise hold the run for as long as it lives. Output not yet read at that point is dropped.
-/// </remarks>
+/// <summary>The only place in the solution that starts a process: no shell, stdin closed, the environment inherited
+/// minus <c>unset</c>. A run ends within its timeout plus <c>drainGrace</c>: after a kill the process is reaped, then
+/// its output pipes get <c>drainGrace</c> to reach end of file, since a surviving descendant holding a pipe would
+/// hold the run; output not yet read then is dropped.</summary>
 public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drainGrace = null)
 {
     private static readonly TimeSpan DefaultDrainGrace = TimeSpan.FromSeconds(5);

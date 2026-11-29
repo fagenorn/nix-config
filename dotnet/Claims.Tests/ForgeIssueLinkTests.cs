@@ -19,7 +19,8 @@ public sealed class ForgeIssueLinkTests : IDisposable
 
     public void Dispose() => world.Dispose();
 
-    /// <summary>Once the link is posted, the forge lists <paramref name="blockedBy"/> and <paramref name="blocking"/>.</summary>
+    /// <summary>Once the link is posted, the forge lists <paramref name="blockedBy"/> and
+    /// <paramref name="blocking"/>.</summary>
     private void Posting(IReadOnlyList<string> link, JsonObject[] blockedBy, JsonObject[] blocking) =>
         gh.WhenCalled(link, () => world.Lists(gh, 701, blockedBy, blocking));
 

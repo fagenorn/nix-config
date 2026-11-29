@@ -26,7 +26,8 @@ public static class PythonRepr
             }
             else
             {
-                text.Append(CultureInfo.InvariantCulture, $"\\u{(int)s[i]:x4}"); // a lone surrogate, as Python spells it
+                // A lone surrogate, as Python spells it.
+                text.Append(CultureInfo.InvariantCulture, $"\\u{(int)s[i]:x4}");
                 i++;
             }
         }

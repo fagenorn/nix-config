@@ -4,7 +4,8 @@ using global::System.Text;
 
 namespace AgentTools.Claims;
 
-/// <summary>forge-issue's one output line: Python's <c>json.dumps(result, sort_keys=True)</c> with <c>ensure_ascii</c>, plus a newline.</summary>
+/// <summary>forge-issue's one output line: Python's <c>json.dumps(result, sort_keys=True)</c> with
+/// <c>ensure_ascii</c>, plus a newline.</summary>
 public static class PythonJson
 {
     public static string Line(ForgeIssueResult r)

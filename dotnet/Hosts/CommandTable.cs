@@ -8,7 +8,7 @@ namespace AgentTools.Hosts;
 
 public static class CommandTable
 {
-    // Commands whose tokens after the name reach their handler unparsed: no System.CommandLine help, no @ response files.
+    // Commands whose tokens after the name reach their handler unparsed: no System.CommandLine help or @ files.
     private static readonly IReadOnlyDictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, CancellationToken, Task<int>>> Verbatim =
         new Dictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, CancellationToken, Task<int>>>(StringComparer.Ordinal)
         {

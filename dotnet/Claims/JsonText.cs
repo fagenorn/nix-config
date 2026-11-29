@@ -4,7 +4,8 @@ using global::System.Text.Json;
 
 namespace AgentTools.Claims;
 
-/// <summary>A JSON string as Python's <c>json.loads</c> reads it: a lone surrogate escape such as <c>"\ud800"</c> is kept, not refused.</summary>
+/// <summary>A JSON string as Python's <c>json.loads</c> reads it: a lone surrogate escape such as <c>"\ud800"</c>
+/// is kept, not refused.</summary>
 public static class JsonText
 {
     public static string? String(JsonElement element)

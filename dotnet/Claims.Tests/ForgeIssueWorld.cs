@@ -7,7 +7,8 @@ using Xunit;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The recorded forge world of the forge-issue tests: the fixture's issues, the gh argv shapes and the call readers.</summary>
+/// <summary>The recorded forge world of the forge-issue tests: the fixture's issues, the gh argv shapes and the call
+/// readers.</summary>
 public sealed class ForgeIssueWorld : IDisposable
 {
     public const string Title = "Wire the widget";
@@ -132,7 +133,7 @@ public sealed class ForgeIssueWorld : IDisposable
     public ForgeIssue Issue(InMemoryGh gh) =>
         new(new Forge(gh, NullLogger<Forge>.Instance), NullLogger<ForgeIssue>.Instance);
 
-    /// <summary>Runs forge-issue as the host does, through argv; asserts the one line and its thirteen keys (Python's <c>run</c>).</summary>
+    /// <summary>Runs forge-issue as the host does, through argv; asserts the one line and its thirteen keys.</summary>
     public async Task<(int Exit, JsonObject Line)> RunAsync(InMemoryGh gh, params string[] argv)
     {
         var (exit, text) = await RunTextAsync(gh, argv);

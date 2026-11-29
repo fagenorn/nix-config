@@ -152,7 +152,7 @@ def _input_targets(path: str, inputs: Mapping[str, Sequence[str]]) -> list[str]:
 
 
 def dotnet_relevant(path: str, inputs: Mapping[str, Sequence[str]] | None = None) -> bool:
-    """Whether the .NET rule reads `path`: a `.cs`, `.csproj` or shared build file under the solution root, or an input of a test project."""
+    """Whether the .NET rule reads `path`: a `.cs`, `.csproj` or shared build file there, or a test project's input."""
     if _input_targets(path, inputs or {}):
         return True
     return path.startswith(f"{SOLUTION_ROOT}/") and (

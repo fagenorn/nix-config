@@ -174,15 +174,11 @@ let
       ${pkgs.stdenv.shellDryRun} "$out/bin/${name}"
     '';
 
-  # A "dotnet" row's launcher. The package's own bin/agent-tools wrapper sets only DOTNET_ROOT, PATH and
-  # LD_LIBRARY_PATH, so the runtime would load code named by any inherited DOTNET_*, COMPlus_* or CORECLR_*
-  # variable (DOTNET_STARTUP_HOOKS, DOTNET_GCPath, DOTNET_GCName, DOTNET_JitName, DOTNET_AltJitName,
-  # CORECLR_PROFILER_PATH and the like) into the allow-listed bare command: the launcher unsets every variable
-  # with one of those prefixes (bash's ${!prefix@}: the Nix bash is built without compgen; the runtime reads them case-sensitively, so these spellings are the whole set),
-  # and turns the diagnostics endpoint off (D11). The linked executable is itself a makeWrapper bash script, whose
-  # own shebang shell is not in privileged mode, so it would read an inherited BASH_ENV and import any exported
-  # BASH_FUNC_* function before the runtime starts: the launcher runs that script as `bash -p -e <script>`, which
-  # reads neither, as its own `-p` shebang already keeps them out of the launcher's lines.
+  # A "dotnet" row's launcher. The runtime loads code named by any inherited DOTNET_*, COMPlus_* or CORECLR_*
+  # variable (DOTNET_STARTUP_HOOKS, CORECLR_PROFILER_PATH and the like), so the launcher unsets each one by prefix
+  # (bash's ${!prefix@}, the Nix bash having no compgen; the runtime reads these exact spellings) and mutes diagnostics.
+  # The linked executable is a makeWrapper bash script that would read an inherited BASH_ENV and BASH_FUNC_* functions,
+  # so the launcher runs it as `bash -p -e <script>`, which reads neither.
   writeDotnetLauncher = name: ''
     cat > "$out/bin/${name}" <<EOF
     #!${pkgs.runtimeShell} -p

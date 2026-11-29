@@ -117,7 +117,8 @@ public static class ForgeIssueArguments
         return new RequestParsed(Request(command, values));
     }
 
-    /// <summary>What a token is to one parser. An ambiguous prefix is a refusal only when the walk reaches it (<see cref="Reached"/>).</summary>
+    /// <summary>What a token is to one parser. An ambiguous prefix is a refusal only when the walk reaches it
+    /// (<see cref="Reached"/>).</summary>
     private static Token Classify(string token, IReadOnlyList<Option> options)
     {
         if (token.Length == 0 || token[0] != '-')
@@ -241,7 +242,8 @@ public static class ForgeIssueArguments
         "repo" when !RepoPattern.IsMatch(value) => throw Refuse($"argument --repo: repository {PythonRepr.Of(value)} is not <owner>/<name>"),
         "blocked_by" or "blocks" or "issue" when !NumberPattern.IsMatch(value) =>
             throw Refuse($"argument {option.Names[0]}: issue number {PythonRepr.Of(value)} is outside [1-9][0-9]*"),
-        // Python 3.13's int() refuses more than 4300 digits, which argparse reports as an invalid value of the type function.
+        // Python 3.13's int() refuses more than 4300 digits, which argparse reports as an invalid value of the
+        // type function.
         "blocked_by" or "blocks" or "issue" when value.Length > MaxDigits =>
             throw Refuse($"argument {option.Names[0]}: invalid _number value: {PythonRepr.Of(value)}"),
         "label" when value.Length == 0 => throw Refuse("argument --label: a label must not be empty"),
@@ -289,7 +291,8 @@ public static class ForgeIssueArguments
         return new CreateRequest(Last(values, "repo"), title, ReadBody(Last(values, "body_file")), labels, blockedBy, blocks);
     }
 
-    /// <summary>Python's <c>str.isspace</c> for one character: Unicode white space and the four separators U+001C to U+001F.</summary>
+    /// <summary>Python's <c>str.isspace</c> for one character: Unicode white space and the separators U+001C to
+    /// U+001F.</summary>
     private static bool IsPythonSpace(char c) => char.IsWhiteSpace(c) || c is >= '\u001C' and <= '\u001F';
 
     private static string Last(Dictionary<string, List<string>> values, string dest) => values[dest][^1];
@@ -329,7 +332,7 @@ public static class ForgeIssueArguments
         }
     }
 
-    /// <summary>Python's UnicodeDecodeError text for the first malformed byte, or null when the bytes are UTF-8 (D6).</summary>
+    /// <summary>Python's UnicodeDecodeError text for the first malformed byte, or null for UTF-8 bytes.</summary>
     private static string? Undecodable(byte[] bytes)
     {
         for (var i = 0; i < bytes.Length;)
@@ -348,7 +351,8 @@ public static class ForgeIssueArguments
         return null;
     }
 
-    /// <summary>The path as Python's <c>Path</c> spells it in an OSError: no empty or <c>.</c> segments, an empty path is <c>.</c>.</summary>
+    /// <summary>The path as Python's <c>Path</c> spells it in an OSError: no empty or <c>.</c> segments, an empty
+    /// path is <c>.</c>.</summary>
     private static string PosixText(string path)
     {
         var rooted = path.StartsWith('/');

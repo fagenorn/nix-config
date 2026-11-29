@@ -6,7 +6,8 @@ using Microsoft.Extensions.Logging;
 
 namespace AgentTools.Claims;
 
-/// <summary>Files an issue and records its blocking edges by database id, then reads them back; or links, or reads.</summary>
+/// <summary>Files an issue and records its blocking edges by database id, then reads them back; or links, or
+/// reads.</summary>
 public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
 {
     private static readonly string[] States = ["open", "closed"];
@@ -72,7 +73,8 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
     private async Task<ForgeIssueOutcome> LinkAsync(LinkRequest request, CancellationToken cancellationToken)
     {
         var issue = request.Issue;
-        var own = await DatabaseIdAsync(request.Repo, issue, cancellationToken); // also proves the issue is this repository's, not a transfer's redirect
+        // Also proves the issue is this repository's, not a transfer's redirect.
+        var own = await DatabaseIdAsync(request.Repo, issue, cancellationToken);
         var ids = await IdsAsync(request.Repo, [.. request.BlockedBy, .. request.Blocks], cancellationToken);
         var haveBlockedBy = await EntriesAsync(request.Repo, issue, "blocked_by", null, cancellationToken);
         var haveBlocking = await EntriesAsync(request.Repo, issue, "blocking", null, cancellationToken);
@@ -93,7 +95,8 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
 
     private async Task<ForgeIssueOutcome> ReadAsync(ReadRequest request, CancellationToken cancellationToken)
     {
-        await DatabaseIdAsync(request.Repo, request.Issue, cancellationToken); // proves the issue is this repository's, not a transfer's redirect
+        // Proves the issue is this repository's, not a transfer's redirect.
+        await DatabaseIdAsync(request.Repo, request.Issue, cancellationToken);
         var states = new Dictionary<string, string>(StringComparer.Ordinal);
         var blockedBy = await EntriesAsync(request.Repo, request.Issue, "blocked_by", states, cancellationToken);
         var blocking = await EntriesAsync(request.Repo, request.Issue, "blocking", null, cancellationToken);
@@ -149,7 +152,8 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         return ids;
     }
 
-    /// <summary>The database id of issue <paramref name="number"/> of <paramref name="slug"/>; a pull request, another number's or another repository's payload is an error.</summary>
+    /// <summary>The database id of issue <paramref name="number"/> of <paramref name="slug"/>; a pull request, another
+    /// number's or another repository's payload is an error.</summary>
     private async Task<BigInteger> DatabaseIdAsync(string slug, BigInteger number, CancellationToken cancellationToken)
     {
         var payload = await forge.GetAsync(string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{number}"), cancellationToken);
@@ -179,7 +183,7 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         return id;
     }
 
-    /// <summary>The <c>blocked_by</c> or <c>blocking</c> list of an issue: database id to qualified reference.</summary>
+    /// <summary>The <c>blocked_by</c> or <c>blocking</c> list of an issue: database id to reference.</summary>
     private async Task<Dictionary<BigInteger, string>> EntriesAsync(
         string slug,
         BigInteger issue,
@@ -265,7 +269,8 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         return raw.IndexOfAny(['.', 'e', 'E']) < 0 ? BigInteger.Parse(raw, CultureInfo.InvariantCulture) : null;
     }
 
-    /// <summary>Python's <c>answered == number</c> for a JSON value and an int: an integer literal, or an integral float, equal to it.</summary>
+    /// <summary>Python's <c>answered == number</c> for a JSON value and an int: an integer literal, or an integral
+    /// float, equal to it.</summary>
     private static bool Answers(JsonElement? answered, BigInteger number)
     {
         if (answered is not { ValueKind: JsonValueKind.Number } element)

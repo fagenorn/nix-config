@@ -64,7 +64,7 @@ using Microsoft.Extensions.Logging;
 
 namespace AgentTools.Claims;
 
-/// <summary>Parses forge-issue's argv, runs it and writes its one line, or its help text; returns the exit code.</summary>
+/// <summary>Parses forge-issue's argv, runs it and writes its one line or its help text; returns the exit.</summary>
 public sealed class ForgeIssueCommand(ForgeIssue issue, ILogger<ForgeIssueCommand> logger)
 {
     private static readonly string[] Commands = ["create", "link", "read"];

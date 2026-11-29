@@ -20,7 +20,7 @@ public static class ProcessStarts
         .Select(field => (OpCode)field.GetValue(null)!)
         .ToDictionary(opcode => (int)(ushort)opcode.Value);
 
-    /// <summary>The compiled production assemblies beside the tests: the solution's projects other than the test projects.</summary>
+    /// <summary>The compiled production assemblies beside the tests: the projects but the test ones.</summary>
     public static IReadOnlyList<string> Production() =>
     [
         .. Directory.EnumerateFiles(AppContext.BaseDirectory, "AgentTools.*.dll")

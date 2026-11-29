@@ -9,13 +9,9 @@ public sealed class NotADirectoryException(string path) : IOException($"not a di
 public sealed class SymbolicLinkLoopException(string path) : IOException($"too many levels of symbolic links: {path}");
 
 /// <summary>
-/// A path as the kernel resolves it. <c>Path.GetFullPath</c>, which every .NET file open applies, collapses
-/// <c>x/..</c> lexically, so <c>missing/../body.md</c> opens <c>body.md</c> and <c>link/../body.md</c> opens
-/// the file beside the link, where <c>open(2)</c> fails on the missing directory and follows the link first.
-/// .NET also reports <c>ENOTDIR</c> as a missing directory, <c>ELOOP</c> as an I/O error and an unsearchable
-/// directory as a missing one. The path is therefore walked here, one component at a time, and each failure the
-/// kernel would report is thrown as its own exception; the result holds no <c>..</c> and no symbolic link, so
-/// opening it opens what the kernel would. An empty or <c>.</c> component is dropped, as Python's <c>Path</c> does.
+/// A path as the kernel resolves it: .NET's <c>Path.GetFullPath</c> collapses <c>x/..</c> lexically and misreports
+/// <c>ENOTDIR</c>, <c>ELOOP</c> and unsearchable directories, so the path is walked one component at a time and each
+/// kernel failure is thrown as its own exception. The result has no <c>..</c> or link; empty and <c>.</c> parts drop.
 /// </summary>
 public static class KernelPath
 {
