@@ -525,17 +525,17 @@ class ContractDraftTest(unittest.TestCase):
         self.assertEqual(cd.refused_field(error),
                          ("integration-branch",
                           "The plan refused your answer to “finished work merges into”: m"))
+        labels = {"integration-branch": "finished work merges into",
+                  "lint-command": "house-rule checks command", "test-command": "test command",
+                  "release": "how it is released", "production": "production rules",
+                  "commit-environment": "changes are saved in its development shell"}
+        self.assertEqual(set(labels), {*cd.FIELDS, *cd.PROPOSED})
         for field in (*cd.FIELDS, *cd.PROPOSED):
             for pointer in cd.POINTERS[field]:
                 error = {"repair_id": "adopt.draft.invalid",
                          "violations": [{"pointer": pointer, "message": "m"}]}
-                refused = cd.refused_field(error)
-                if refused is None:
-                    continue
-                self.assertTrue(
-                    refused[1].startswith(
-                        f"The plan refused your answer to “{cd.LABELS[refused[0]]}”: "),
-                    refused)
+                self.assertEqual(cd.refused_field(error),
+                                 (field, f"The plan refused your answer to \u201c{labels[field]}\u201d: m"))
 
     def test_a_refusal_saved_in_any_earlier_wording_reads_in_todays_wording(self):
         earlier = ("lint command", "commits run in its development shell",
@@ -552,6 +552,28 @@ class ContractDraftTest(unittest.TestCase):
                          "The plan refused your answer to \u201cfinished work merges into\u201d: m")
         self.assertEqual(cd.current_reason("The plan refused the lint command: m"),
                          f"The plan refused your answer to \u201c{cd.LABELS['lint-command']}\u201d: m")
+
+    def test_literal_saved_refusals_and_replan_notices_read_in_todays_wording(self):
+        now = "The plan refused your answer to \u201cfinished work merges into\u201d: m"
+        for saved in ("The plan refused the main version finished work merges into: m",
+                      "The plan refused the branch finished work merges into: m",
+                      "The plan refused the finished work merges into: m"):
+            self.assertEqual(cd.current_reason(saved), now)
+        lead = "The console now drafts fewer settings, so the plan is made again: choose "
+        for middle in ("the main version finished work merges into", "the branch finished work merges into",
+                       "the finished work merges into"):
+            self.assertEqual(cd.current_reason(f"{lead}{middle} to go on."), cd.PLAN_AGAIN)
+        self.assertEqual(cd.PLAN_AGAIN, lead + "what finished work merges into to go on.")
+
+    def test_a_refresh_leaves_the_validators_message_as_it_was_written(self):
+        quoted = "The plan refused the test command: the lint command: x"
+        now = ("The plan refused your answer to \u201chouse-rule checks command\u201d: "
+               "it quotes The plan refused the test command: and the branch finished work merges into")
+        self.assertEqual(cd.current_reason(now), now)
+        self.assertEqual(cd.current_reason(quoted),
+                         "The plan refused your answer to \u201ctest command\u201d: the lint command: x")
+        notice = f"{cd.PLAN_AGAIN} Then choose the branch finished work merges into to go on."
+        self.assertEqual(cd.current_reason(notice), notice)
 
     def test_choices_and_typed_values_are_checked_before_the_contract(self):
         root, fields = self.remote_fields()

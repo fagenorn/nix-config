@@ -1023,26 +1023,35 @@ def _carry(fields: list[dict], name: str, remotes: int) -> list[dict]:
                              for f in fields if f["field"] in FACTS)]
 
 
-# Refusals and the replan sentence an earlier console saved in a draft, by the words it used then: the labels
-# an earlier table named, then every current label in the noun wording, each read as the one wording of today.
+# Refusals and the replan notice an earlier console saved in a draft, by the words it used then. A refusal is
+# read by its leading words only (the validator's message after them stays as written); a replan notice is read
+# only as a whole. Each earlier label an earlier table named, then every current label, reads as today's wording.
 _REFUSED = "The plan refused your answer to \u201c{}\u201d:"
-LEGACY_REASONS = (
+_REPLAN_LEAD, _REPLAN_NOW = PLAN_AGAIN.split(": ", 1)
+LEGACY_REFUSALS = (
     *((f"The plan refused the {old}:", _REFUSED.format(LABELS[field])) for old, field in (
         ("lint command", "lint-command"),
         ("commits run in its development shell", ENVIRONMENT_FIELD),
-        ("branch finished work merges into", "integration-branch"))),
-    ("choose the branch finished work merges into to go on.", PLAN_AGAIN.split(": ", 1)[1]),
+        ("branch finished work merges into", "integration-branch"),
+        ("main version finished work merges into", "integration-branch"))),
     *((f"The plan refused the {LABELS[field]}:", _REFUSED.format(LABELS[field]))
       for field in (*FIELDS, *PROPOSED)),
 )
+LEGACY_REPLANS = {
+    f"{_REPLAN_LEAD}: choose the {old} to go on.": PLAN_AGAIN
+    for old in ("branch finished work merges into", "main version finished work merges into",
+                "finished work merges into")}
 
 
 def current_reason(reason: object) -> object:
-    """A saved refusal in the words of today."""
+    """A saved refusal or replan notice in the words of today."""
     if not isinstance(reason, str):
         return reason
-    for old, new in LEGACY_REASONS:
-        reason = reason.replace(old, new)
+    if reason in LEGACY_REPLANS:
+        return LEGACY_REPLANS[reason]
+    for old, new in LEGACY_REFUSALS:
+        if reason.startswith(old):
+            return new + reason[len(old):]
     return reason
 
 
@@ -1264,7 +1273,7 @@ def refused_field(error: Mapping) -> tuple[str, str] | None:
                     best, size = field, len(candidate)
         if best is not None:
             message = " ".join(str(violation.get("message", "")).split())
-            return best, f"The plan refused your answer to “{LABELS[best]}”: {message}"
+            return best, f"{_REFUSED.format(LABELS[best])} {message}"
     return None
 
 
