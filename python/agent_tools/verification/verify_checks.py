@@ -932,7 +932,7 @@ def engine_direct_past_implement(since: str, *, runs_root: Path | None = None, l
                                   now if now is not None else _utcnow())
 
 
-DIRECT_ENTRIES = ("deliver", "default")  # the entry procedures that grade a `lane` and run a direct delivery: `--plan blueprint`, no `--plan`
+DIRECT_ENTRIES = ("deliver", "default")  # the entries that grade a lane: `--plan blueprint` and no `--plan`
 NOT_DIRECT_STOPS = ("standard-not-on-engine", "look-not-on-engine")
 
 

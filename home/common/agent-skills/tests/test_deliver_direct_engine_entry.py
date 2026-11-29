@@ -127,7 +127,7 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
         text = normalized(self.read())
         self.assertLess(text.index("**Session.**"), text.index("**Lane stops.**"))
         lane = examples(text[text.index("**Lane stops.**"):text.index("**Delivery programs.**")])
-        self.assertEqual(lane.count("deliver-standard"), 1)  # the look handoff alone: a standard issue stays on the engine
+        self.assertEqual(lane.count("deliver-standard"), 1)  # the look handoff alone
         for token in ("ineligible", "look-not-on-engine", "lane: direct"):
             with self.subTest(token=token):
                 self.assertIn(token, lane)
