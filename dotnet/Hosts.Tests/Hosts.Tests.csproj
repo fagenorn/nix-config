@@ -6,8 +6,10 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3.mtp-off" />
     <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Hosts/Hosts.csproj" />
+    <ProjectReference Include="../System/System.csproj" />
   </ItemGroup>
 </Project>

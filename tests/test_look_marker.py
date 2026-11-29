@@ -429,6 +429,34 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual(lm.look_prs(comments, 1200), (1299, 1300))
 
 
+class LatestApprovalTest(unittest.TestCase):
+    def test_the_newest_trusted_live_approval_of_the_pull_request_is_named(self):
+        found = lm.latest_approval([approval(10, A), approval(11, X, pr=1301), approval(12, F, association="CONTRIBUTOR")],
+                                   1200, 1300)
+        self.assertEqual((found.fields["head"], found.comment_id), (A, 10))
+
+    def test_no_approval_for_these_shapes(self):
+        shapes = {
+            "none": [],
+            "changes after": [approval(10, A), approval(11, X, "changes")],
+            "fix newest": [approval(10, A), approval(11, X, "fix", words="w")],
+            "untrusted": [approval(10, A, association="COLLABORATOR")],
+            "ended": [approval(10, A), comment(11, fm.end_body(10, "withdrawn"))],
+            "another pull request": [approval(10, A, pr=999)],
+            "another issue": [approval(10, A, issue=1201)],
+        }
+        for name, comments in shapes.items():
+            with self.subTest(name=name):
+                self.assertIsNone(lm.latest_approval(comments, 1200, 1300))
+
+    def test_an_approval_with_a_short_head_is_named_and_not_full(self):
+        found = lm.latest_approval(
+            [comment(10, lm.approval_body(1200, 1300, A, "approved", "m10").replace(A, "abc1234"))], 1200, 1300)
+        self.assertEqual(found.comment_id, 10)
+        self.assertFalse(lm.head_is_full(found))
+        self.assertTrue(lm.head_is_full(lm.latest_approval([approval(10, A)], 1200, 1300)))
+
+
 TEST_ONLY = ([(H, [A])], [TESTF])
 
 

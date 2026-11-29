@@ -1,15 +1,44 @@
 using System.CommandLine;
 using System.Text.Json;
+using AgentTools.Claims;
+using AgentTools.System;
+using Microsoft.Extensions.Logging;
 
 namespace AgentTools.Hosts;
 
 public static class CommandTable
 {
+    // Commands whose tokens after the name reach their handler unparsed: no System.CommandLine help or @ files.
+    private static readonly IReadOnlyDictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, CancellationToken, Task<int>>> Verbatim =
+        new Dictionary<string, Func<IReadOnlyList<string>, TextWriter, IGh, ILoggerFactory, CancellationToken, Task<int>>>(StringComparer.Ordinal)
+        {
+            ["forge-issue"] = (rest, output, gh, loggers, cancellationToken) =>
+                new ForgeIssueCommand(
+                    new ForgeIssue(new Forge(gh, loggers.CreateLogger<Forge>()), loggers.CreateLogger<ForgeIssue>()),
+                    loggers.CreateLogger<ForgeIssueCommand>()).RunAsync(rest, output, cancellationToken),
+        };
+
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)
         .Subcommands
         .Select(command => command.Name)
+        .Concat(Verbatim.Keys)
         .Order(StringComparer.Ordinal)
         .ToArray();
+
+    public static async Task<int> RunAsync(
+        IReadOnlyList<string> args,
+        TextWriter output,
+        IGh gh,
+        ILoggerFactory loggers,
+        CancellationToken cancellationToken)
+    {
+        if (args.Count > 0 && Verbatim.TryGetValue(args[0], out var handler))
+        {
+            return await handler([.. args.Skip(1)], output, gh, loggers, cancellationToken);
+        }
+
+        return await Build(output).Parse([.. args]).InvokeAsync(cancellationToken: cancellationToken);
+    }
 
     public static RootCommand Build(TextWriter output)
     {
