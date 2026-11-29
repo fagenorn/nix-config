@@ -7,6 +7,7 @@ Layout, under `~/.agents/state/engine/runs/<run id>/` (mode 0700):
                         when the run was created with one, plus `starter` (the id of the session that started a
                         root run) when the deliver process had one
     procedure/          a byte copy of the entry procedure directory's `*.json`, `*.md`, `SHA256SUMS`
+    procedure-<digest>/ the copy a migration replaced (`<digest>` hashes its `SHA256SUMS`); `.procedure-next/` stages a swap
     events.jsonl        one compact JSON event per line, appended and fsynced
     lock  the deliver process's exclusive flock and its {"pid","started"}; `read_holder` reads the
                         document and takes no lock
@@ -40,7 +41,7 @@ and a stop reached through a call carries those of its child runs' stops. `revie
 stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
 read, but `append_event` writes none without a `step`. It carries `answer`, a non-empty string, when the owner's
-`engine deliver --answer` made the continue (`engine_rounds`). `issue_read` records the `state` (open or closed) and the
+`engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated` (`engine_migrate`) is a swap's intent. `issue_read` records the `state` (open or closed) and the
 `digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that
 created a root run read them; it is that run's first event, appended to the staged directory before the run is published,
 and a root run created while the issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for item `index`
@@ -117,6 +118,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "call": frozenset(("step", "visit", "child", "index", "items")),
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
+    "procedure_migrated": frozenset(("from", "to", "changed")),
     "review_round": frozenset(("stop", "findings")),
     "issue_read": frozenset(("state", "digest")),
     "run_done": frozenset(),
@@ -220,6 +222,22 @@ def _check_inputs(inputs: Mapping[str, str | int]) -> None:
             raise LedgerError(f"input {key} must be a string or an integer")
 
 
+def copy_procedures(procedures_dir: Path, copied: Path) -> None:
+    os.mkdir(copied, 0o700)
+    sources = sorted((entry for entry in procedures_dir.iterdir()
+                      if entry.suffix in (".json", ".md")
+                      and _inside(procedures_dir, entry.name) is not None),
+                     key=lambda entry: entry.name)
+    lines = []
+    for source in sources:
+        data = source.read_bytes()
+        _write_file(copied / source.name, data)
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  {source.name}\n")
+    _write_file(copied / "SHA256SUMS", "".join(lines).encode("utf-8"))
+    _fsync_path(copied)
+    _fsync_path(copied.parent)
+
+
 def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path,
                platform_revision: str, host: str, inputs: Mapping[str, str | int],
                now: datetime, token: str | None = None, root: Path | None = None,
@@ -270,17 +288,7 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
             document[STARTER_MEMBER] = starter
         _write_file(temporary / "run.json", _compact(document).encode("utf-8"))
         copied = temporary / "procedure"
-        os.mkdir(copied, 0o700)
-        sources = sorted((entry for entry in procedures_dir.iterdir()
-                          if entry.suffix in (".json", ".md")
-                          and _inside(procedures_dir, entry.name) is not None),
-                         key=lambda entry: entry.name)
-        lines = []
-        for source in sources:
-            data = source.read_bytes()
-            _write_file(copied / source.name, data)
-            lines.append(f"{hashlib.sha256(data).hexdigest()}  {source.name}\n")
-        _write_file(copied / "SHA256SUMS", "".join(lines).encode("utf-8"))
+        copy_procedures(procedures_dir, copied)
         _write_file(temporary / "events.jsonl", b"")
         os.mkdir(temporary / "results", 0o700)
         if before_publish is not None:
@@ -449,6 +457,12 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "digest":
         if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
             raise LedgerError("digest must be 16 lowercase hex characters")
+    elif kind == "procedure_migrated" and key in ("from", "to"):
+        if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
+            raise LedgerError(f"{key} is not a sha256 digest")
+    elif key == "changed":
+        if not (isinstance(value, list) and all(isinstance(one, str) and re.fullmatch(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*", one) for one in value)):
+            raise LedgerError("changed is not a list of <procedure>/<step>")
     elif key == "head":
         if not isinstance(value, str) or not HEAD_RE.fullmatch(value):
             raise LedgerError("head is not a full lowercase hex commit id")

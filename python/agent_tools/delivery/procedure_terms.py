@@ -30,6 +30,7 @@ CLAIM_LOST = "claim-lost"
 QUOTA_WAIT = "quota-wait"
 TOOL_DENIED = "tool-denied"
 TOOL_DENIED_NEED = "owner-decision"
+PROCEDURE_MOVED = "procedure-moved"
 ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED)
 SUPERSEDED = "superseded"
 

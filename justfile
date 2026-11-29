@@ -199,6 +199,7 @@ agent-workflow-tests *args:
     tests/test_engine_graders.py \
     tests/test_engine_findings.py \
     tests/test_engine_ledger.py \
+    tests/test_engine_migrate.py \
     tests/test_engine_core.py \
     tests/test_engine_commands.py \
     tests/test_engine_guard.py \
