@@ -26,8 +26,8 @@ from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import APPLIES, IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_plan_facts import PLAN_MEMBERS
-from tests.test_engine_stubbed_run import (CLEAN_LITE, CLEAN_REREVIEW, SHA, Scenario, committing, full_findings,
-                                           lite_findings, model_of)
+from tests.test_engine_stubbed_run import (CLEAN_LITE, CLEAN_REREVIEW, LOOK_BODY, SHA, Scenario, committing,
+                                           full_findings, lite_findings, model_of)
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
@@ -143,6 +143,17 @@ class OutlineBuildTest(OutlineScenario):
     def two_slices(self, **replies) -> StubbedRun:
         return self.outlined({"outline": TWO_SLICES, "build#1": building("fixture/one.txt", "ONE\n"),
                               "build#2": building("fixture/two.txt", "TWO\n"), **replies}, reads=True)
+
+    def test_a_marked_issue_on_the_outline_route_stops_at_awaiting_look_with_the_pull_request_open(self):
+        run = self.outlined(body=LOOK_BODY)
+
+        self.finish(run, "awaiting-look", "owner-look")
+
+        root = run.runs()[0]
+        self.assertIn(("look-gate", "marked"), run.transitions(root))
+        self.assertEqual(self.entered(run, root)[-1], "looking")
+        self.assertNotIn("landing", self.entered(run, root))
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["OPEN"])
 
     def test_each_slice_is_a_fresh_implementer_session_given_the_outline_facts_and_planner_reads(self):
         pulls = [{"number": 5, "state": "MERGED", "headRefName": "docs-5", "closingIssuesReferences": []}]

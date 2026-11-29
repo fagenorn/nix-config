@@ -72,7 +72,9 @@ class ShippedSchemaTest(unittest.TestCase):
             steps.setdefault(step["id"], []).append((step, schema, prompt))
         for name in FIX_STEPS:
             with self.subTest(step=name):
-                self.assertGreaterEqual(len(steps[name]), 1)  # `outline-build` copies the direct review half
+                # `ci-fix` and `merge-fix` are declared by both `land-attempt` and `look`, and `outline-build`
+                # copies the direct review half: every declaration counts
+                self.assertGreaterEqual(len(steps[name]), 1)
                 for _, schema, _ in steps[name]:
                     self.assertIn("declines", schema["required"])
                     self.assertEqual(schema["properties"]["declines"], DECLINES)

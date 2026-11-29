@@ -239,6 +239,15 @@ class ApprovalBodyTest(unittest.TestCase):
             "The owner approved head 1a2b3c4 of pull request 1300 with one fix.",
             "The fix: make the label bold"])
 
+    def test_answer_words_reads_the_words_of_fix_and_changes_only(self):
+        def marker(answer, words=None):
+            return fm.parse(comment(5, lm.approval_body(1200, 1300, HEAD, answer, "msg-1", words=words)))
+        self.assertEqual(lm.answer_words(marker("fix", "a\nb")), "a\nb")
+        self.assertEqual(lm.answer_words(marker("changes", "c")), "c")
+        self.assertIsNone(lm.answer_words(marker("changes")))
+        self.assertIsNone(lm.answer_words(marker("approved")))
+        self.assertIsNone(lm.answer_words(None))
+
     def test_bad_fix_words_raise(self):
         for answer, words in (("fix", None), ("fix", "   "), ("fix", "x" * 2001), ("approved", "x")):
             with self.subTest(answer=answer, words=words):
