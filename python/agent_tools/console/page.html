@@ -4418,19 +4418,16 @@ function planBusy(item, state) {
   }
   return false;
 }
-function needsWords(question, index) {
-  return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index);
-}
+function needsWords(question, index) { return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index); }
 function startQuestion(item, state) {
   const words = draftOf(wordsKey(item)).value;
   const typed = words.trim() !== "";
   const pick = state.picks[0];
   const picked = typeof pick === "number";
   if (!picked && !typed) return false;
-  if (picked && !typed && needsWords(item.questions[0], pick)) {
-    state.notice = WORDS_NEEDED_NOTICE;
-    return true;
-  }
+  const refusal = picked && (typed ? (lookOf(item) || {}).approve_index === pick && LOOK_WORDS_NOTICE
+    : needsWords(item.questions[0], pick) && WORDS_NEEDED_NOTICE);
+  if (refusal) { state.notice = refusal; return true; }
   state.headline = item.headline;
   const answer = {};
   if (picked) answer.choice = pick;
@@ -4512,6 +4509,7 @@ function postPlanAnswer(body) {
 }
 const NO_REASON = "the console did not say why.";
 const WORDS_NEEDED_NOTICE = "Say what to change.";
+const LOOK_WORDS_NOTICE = "Nothing was sent: the approve option takes no words beside it. Clear the words to approve as shown, or choose the fix or changes option to send them.";
 function trackerAnswer(state) {
   return state.pending !== undefined && state.pending !== null
     && !state.pending.retry && !state.pending.plan;
@@ -4846,7 +4844,7 @@ function statusLine(act, state, item) {
       const look = lookOf(item);
       if (look === null || look.state !== "moved" || look.line !== state.reason) act.appendChild(el("span", "fail", "Could not send: " + state.reason));
       if (state.again === true && trackerAnswer(state)) {
-        act.appendChild(actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
+        act.appendChild(state.againButton = actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
       }
     }
     if (state.notice) act.appendChild(el("span", "", state.notice));
@@ -4938,6 +4936,8 @@ function noteBox(item, state, box) {
 function wordsBox(item, state, box, card) {
   const area = typedArea("words-text field-area", "Answer in your own words", "Answer in your own words");
   box.appendChild(draftField(area, wordsKey(item), () => {
+    // A retry resends the words the failed answer carried, so a changed draft withdraws it: the owner sends the new words with Send.
+    if (state.phase === "failed" && state.again === true) { state.again = false; state.againButton?.remove(); }
     if (card.send !== null) card.send.disabled = questionSendOff(item, state);
   }));
   area.disabled = !choosable(state);

@@ -530,20 +530,46 @@ class LookAnswerTest(QuestionRoutes):
         self.assertIn("gh_failed", line)
         self.assertIn("HTTP 503", line)
 
-    def test_the_approve_option_with_the_owners_words_is_an_ordinary_answer(self):
+    def test_the_approve_option_with_the_owners_words_is_refused_and_records_nothing(self):
         svc = self.open()
         sid, round_id = self.asked(svc)
         self.store_comments()
         self.pull()
         words = "approve, but make the heading bold"
+        buf = io.StringIO()
         self.assertEqual(
-            self.reply(svc, self.answer_body(sid, round_id, 0, choice=0, text=words))[0], 204)
+            answer.LOOK_WORDS_REFUSED,
+            "Nothing was sent: the approve option takes no words beside it. Clear the words to approve "
+            "as shown, or choose the fix or changes option to send them.")
+        with contextlib.redirect_stderr(buf):
+            status, _, body = self.reply(svc, self.answer_body(sid, round_id, 0, choice=0, text=words))
+        self.assertEqual((status, body), (409, answer.LOOK_WORDS_REFUSED.encode() + b"\n"))
+        self.assertEqual(gh_argvs(self.world), [])
+        self.assertEqual(self.world.stored(), [])
+        self.assertEqual(self.rows("question.answered"), [])
+        self.assertEqual(self.rows("look.recorded"), [])
+        self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
+        self.assertIn("round_answer_refused", buf.getvalue())
+        self.assertNotIn(words, buf.getvalue())
+        self.assertEqual(self.approve(svc, sid, round_id)[0], 204)
+        (answered,) = self.rows("question.answered")
+        (comment,) = self.world.stored()
+        self.assertEqual(comment["body"], self.marker_for(answered["seq"]))
+
+    def test_the_fix_option_with_the_owners_words_is_an_ordinary_answer(self):
+        svc = self.open()
+        sid, round_id = self.asked(svc)
+        self.store_comments()
+        self.pull()
+        words = "approve, but make the heading bold"
+        status = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1, text=words))[0]
+        self.assertEqual(status, 204)
         self.assertEqual(gh_argvs(self.world), [])
         self.assertEqual(self.world.stored(), [])
         self.assertEqual(self.rows("look.recorded"), [])
         (answered,) = self.rows("question.answered")
         self.assertNotIn("look", answered)
-        self.assertEqual((answered["chosen"], answered["words"]), ("Approve this head", words))
+        self.assertEqual((answered["chosen"], answered["words"]), ("Approve with one fix", words))
         (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
         self.assertEqual(message["id"], answered["seq"])
         self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])

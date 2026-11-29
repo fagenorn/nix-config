@@ -51,8 +51,8 @@ class HostAlertsShotTest(unittest.TestCase):
 
     def test_the_set_ends_with_the_host_alerts_state_and_the_recipe_counts_it(self) -> None:
         self.assertEqual(shots.STATES[-1], "host-alerts-panel")
-        self.assertEqual(len(shots.STATES), 62)
-        self.assertIn("124 PNGs into out", (TESTS.parent / "justfile").read_text())
+        self.assertEqual(len(shots.STATES), 63)
+        self.assertIn("126 PNGs into out", (TESTS.parent / "justfile").read_text())
 
     def test_the_helper_imports_nothing_the_base_commit_lacks(self) -> None:
         for node in top_level_imports(TESTS / "console_screenshot_host_alerts.py"):
