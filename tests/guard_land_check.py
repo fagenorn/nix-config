@@ -6,9 +6,14 @@ with the guard's arguments, optionally with a stand-in `gh` first on PATH. `writ
 of full ref name to sha) and `FAKE_LAND_NOW` (the forge clock, unix seconds). It carries no ref prefix
 of its own: it serves whatever names the test puts in `FAKE_LAND_REFS`. `FAKE_LAND_MODE=fail` answers
 every call with an HTTP 500, `hang` writes its pid to `FAKE_LAND_PIDFILE` and sleeps.
+`land_merge_cases(now)` is the suite's table of merge rows: each `(name, command, env, line)` is one
+merge command, the stand-in's environment and the expected one-line refusal.
 """
+import json
 import sys
 from pathlib import Path
+
+from agent_tools.claims import forge_land_lock as land_lock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,3 +85,39 @@ def write_land_bin(directory: Path, gh_dir: Path | None = None) -> Path:
         " 'land', 'permit', *sys.argv[1:]])\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def land_merge_cases(now: int) -> list[tuple[str, str, dict[str, str], str | None]]:
+    """The suite's merge rows: `(name, command, env, line)`. `line` is None for a land-check failure,
+    "" for an admitted merge, else the exact one-line refusal without its newline."""
+    head, other = "d4d9acc0505c73305b3e0ced029db43100bc0e8a", "e" * 40
+    merge = f"gh pr merge 1 --repo fagenorn/nix-config --merge --match-head-commit {head} --delete-branch"
+    unpinned = "gh pr merge 1 --repo fagenorn/nix-config --merge --delete-branch"
+    lock, limit = land_lock.lock_ref("main"), land_lock.LEASE_LAPSE - land_lock.MERGE_MARGIN
+
+    def lease(pr, sha, ago):
+        return land_lock.lease_prefix("main") + f"{now - ago}-{pr}-{now - ago}", sha
+
+    def refs(*pairs, mode=""):
+        return {"FAKE_LAND_REFS": json.dumps(dict(pairs)), "FAKE_LAND_NOW": str(now), "FAKE_LAND_MODE": mode}
+
+    at_lock = f"the land lock {lock} is at {other[:7]}, not at the head {head[:7]} of pull request 1"
+    refused = "lifecycle guard: unsafe merge: the PR does not hold the land lease: "
+    return [
+        ("taken over", merge, refs((lock, other), lease(9, other, 0)),
+         refused + at_lock + "; pull request 9 holds it under a lease"),
+        ("lock elsewhere", merge, refs((lock, other)), refused + at_lock),
+        ("lease at another head", merge, refs((lock, head), lease(1, other, 9)),
+         refused + f"the newest land lease of pull request 1 is at {other[:7]}, not at its head {head[:7]}"),
+        ("lease lapsed", merge,
+         refs((lock, head), (land_lock.lease_prefix("main") + f"{now - 900}-1-{now - limit}", head)),
+         refused + f"the newest land lease of pull request 1 last beat {limit} s ago, "
+                   f"and a merge needs a beat under {limit} s"),
+        ("unpinned under a lock", unpinned, refs((lock, head)),
+         refused + f"the land lock {lock} is held, so the merge must carry --match-head-commit {head}"),
+        ("forge failure", merge, refs((lock, head), mode="fail"), None),
+        ("no lock", merge, refs(), ""),
+        ("no lock, unpinned", unpinned, refs(), ""),
+        ("holder with no lease", merge, refs((lock, head)), ""),
+        ("holder with a fresh lease", merge, refs((lock, head), lease(1, head, 0)), ""),
+    ]

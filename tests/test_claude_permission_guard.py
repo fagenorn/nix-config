@@ -17,7 +17,6 @@ import time
 import types
 import unittest
 
-from agent_tools.claims import forge_land_lock as land_lock
 from agent_tools.claims import forge_markers
 from agent_tools.console import permit
 from agent_tools.delivery import look_marker
@@ -26,7 +25,7 @@ from .guard_fake_children import FAKE_DERIVE_SCRIPT, FAKE_GIT_SCRIPT
 from .guard_fake_gh import (
     FAKE_GH_SCRIPT, FAKE_SHELL_SCRIPT, check_run_accepts, check_run_forge, check_run_permit, check_run_reads, check_run_refusals,
     check_run_spellings, jobs_facts, rerun_production, run_facts)
-from .guard_land_check import write_land_bin, write_land_gh
+from .guard_land_check import land_merge_cases, write_land_bin, write_land_gh
 from .guard_policy_world import GuardPolicyWorld
 from .guard_sandbox_git import SandboxGit
 
@@ -118,9 +117,8 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         rows_path = Path(cls.fixture_dir.name) / "derive-rows.json"
         rows_path.write_text(json.dumps({NODO: NODO_ROW}), encoding="utf-8")
         cls.fake_derive = Path(cls.fixture_dir.name) / "fake-derive"
-        cls.fake_derive.write_text(
-            f"#!{sys.executable}\n" + FAKE_DERIVE_SCRIPT.replace("@ROWS@", repr(str(rows_path))),
-            encoding="utf-8")
+        cls.fake_derive.write_text(f"#!{sys.executable}\n" + FAKE_DERIVE_SCRIPT.replace("@ROWS@", repr(str(rows_path))),
+                                   encoding="utf-8")
         cls.fake_derive.chmod(0o755)
         # The look check (issue 1138): the source-run judge, standing in for the
         # store script the wrapper names with `--look-bin`.
@@ -184,26 +182,16 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         child_env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
         child_env["SHELL"] = str(self.fake_shell)
         child_env.update(env or {})
-        return subprocess.run(
-            [self.guard, *guard_args], input=raw, text=True, capture_output=True,
-            timeout=timeout, check=False, env=child_env,
-        )
+        return subprocess.run([self.guard, *guard_args], input=raw, text=True, capture_output=True,
+                              timeout=timeout, check=False, env=child_env)
 
     def invoke_command(self, command, *guard_args, env=None):
-        return self.invoke_raw(
-            json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
-            *guard_args, env=env,
-        )
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        return self.invoke_raw(json.dumps(payload), *guard_args, env=env)
 
     def invoke_command_in(self, command, cwd, *guard_args, env=None):
-        return self.invoke_raw(
-            json.dumps({
-                "tool_name": "Bash",
-                "tool_input": {"command": command},
-                "cwd": str(cwd),
-            }),
-            *guard_args, env=env,
-        )
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+        return self.invoke_raw(json.dumps(payload), *guard_args, env=env)
 
     def run_guard(self, command, cwd=None, env=None, guard_args=None, timeout=5):
         """Invoke the guard with the fake `gh` wired in by default."""
@@ -942,19 +930,14 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         expected = [want for _, want in rows]
         for name, override in mutants.items():
             path = directory / f"{name}.py"
-            path.write_text(source.replace(anchor, "\n" + override + anchor, 1),
-                            encoding="utf-8")
+            path.write_text(source.replace(anchor, "\n" + override + anchor, 1), encoding="utf-8")
             outcomes = []
             for command, _ in rows:
                 result = subprocess.run(
-                    [sys.executable, "-I", str(path),
-                     "--base-policy", str(BASE_POLICY_PATH),
-                     "--policy", str(directory / "absent-policy.json"),
-                     "--derive-bin", "/usr/bin/false"],
-                    input=json.dumps({"tool_name": "Bash",
-                                      "tool_input": {"command": command}}),
-                    text=True, capture_output=True, timeout=10, check=False,
-                )
+                    [sys.executable, "-I", str(path), "--base-policy", str(BASE_POLICY_PATH),
+                     "--policy", str(directory / "absent-policy.json"), "--derive-bin", "/usr/bin/false"],
+                    input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                    text=True, capture_output=True, timeout=10, check=False)
                 outcomes.append(outcome(result))
             with self.subTest(mutant=name):
                 if name == "control":
@@ -1166,18 +1149,14 @@ class ClaudePermissionGuardTest(unittest.TestCase):
                 payload = {"tool_name": "Bash", "tool_input": {"command": command}}
                 if repos[repo] is not None:
                     payload["cwd"] = str(repos[repo])
-                argv = [sys.executable, "-I", str(path),
-                        "--base-policy", str(BASE_POLICY_PATH),
-                        "--policy", str(directory / "absent-policy.json"),
-                        "--derive-bin", "/usr/bin/false"]
+                argv = [sys.executable, "-I", str(path), "--base-policy", str(BASE_POLICY_PATH),
+                        "--policy", str(directory / "absent-policy.json"), "--derive-bin", "/usr/bin/false"]
                 env = dict(base_env)
                 if mode is not None:
                     argv += ["--git-bin", str(self.fake_git), "--child-timeout-seconds", "0.5"]
                     env["FAKE_PUSH_URL_MODE"] = mode
-                result = subprocess.run(
-                    argv, input=json.dumps(payload), env=env,
-                    text=True, capture_output=True, timeout=10, check=False,
-                )
+                result = subprocess.run(argv, input=json.dumps(payload), env=env, text=True, capture_output=True,
+                                        timeout=10, check=False)
                 outcomes.append(outcome(result))
             outcomes.append(oserror_outcome(text, path))
             labels = [command for command, *_ in rows] + ["push_url_problem with no git"]
@@ -3332,8 +3311,8 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         # into a signed annotated one and demand a message.
         identity = ["git", "-c", "user.name=t", "-c", "user.email=t@t",
                     "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
-        subprocess.run([*identity, "commit", "--quiet", "--allow-empty", "-m", "init"],
-                       cwd=repo, check=True, capture_output=True)
+        subprocess.run([*identity, "commit", "--quiet", "--allow-empty", "-m", "init"], cwd=repo, check=True,
+                       capture_output=True)
         argv = [*identity, "tag"]
         argv += ["-a", tag, "-m", "release"] if annotated else [tag]
         subprocess.run(argv, cwd=repo, check=True, capture_output=True)
@@ -3484,8 +3463,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         added to its local git config, in order (issue 655)."""
         repo = self.make_repo("git@github.com:fagenorn/nix-config.git")
         for key, value in config:
-            subprocess.run(["git", "config", "--add", key, value], cwd=repo, check=True,
-                           capture_output=True)
+            subprocess.run(["git", "config", "--add", key, value], cwd=repo, check=True, capture_output=True)
         return repo
 
     def test_a_push_whose_effective_push_url_names_another_repository_is_refused(self):
@@ -3522,8 +3500,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
                     self.assertNotIn("; accepted: ", result.stderr)
         # The tag arm, and a push judged in a -C directory from a clean cwd.
         tagged = self.tagged_repo(here)
-        subprocess.run(["git", "config", "remote.origin.pushurl", other], cwd=tagged,
-                       check=True, capture_output=True)
+        subprocess.run(["git", "config", "remote.origin.pushurl", other], cwd=tagged, check=True, capture_output=True)
         clean = self.make_repo(f"git@github.com:{here}.git")
         for command, cwd in (("git push origin refs/tags/v1.2.3", tagged),
                              (f"git -C {refused['pushurl'][0]} push origin {topic}", clean)):
@@ -4188,12 +4165,10 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         runs it from; local subcommands still pass."""
         repo = self.make_repo("git@github.com:fagenorn/nix-config.git")
         # A configured alias resolving to push: refused by name, never by reading it.
-        subprocess.run(["git", "config", "alias.p", "push"], cwd=repo, check=True,
-                       capture_output=True)
+        subprocess.run(["git", "config", "alias.p", "push"], cwd=repo, check=True, capture_output=True)
         topic = "issue-655-topic"
         url = "git@github.com:fagenorn/nix-config.git"
-        unknown = ("is not a known local git subcommand; an alias, a git-* program "
-                   "or a transport could transmit refs")
+        unknown = "is not a known local git subcommand; an alias, a git-* program or a transport could transmit refs"
         evaluator = "shell source passed to an evaluator cannot be validated"
         split = "command text handed to env -S cannot be validated"
         uncertain = "the git invocation continues past a shell substitution or grouping"
@@ -4396,11 +4371,9 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         continuation, `${G:-git}` or through an assigned variable, or handed to an
         evaluator on stdin or in a heredoc, is judged like a plain git word."""
         repo = self.make_repo("git@github.com:fagenorn/nix-config.git")
-        subprocess.run(["git", "config", "alias.p", "push"], cwd=repo, check=True,
-                       capture_output=True)
+        subprocess.run(["git", "config", "alias.p", "push"], cwd=repo, check=True, capture_output=True)
         topic = "issue-655-topic"
-        unknown = ("is not a known local git subcommand; an alias, a git-* program "
-                   "or a transport could transmit refs")
+        unknown = "is not a known local git subcommand; an alias, a git-* program or a transport could transmit refs"
         evaluator = "shell source passed to an evaluator cannot be validated"
         quoted = "a command substitution inside a quoted word cannot be validated"
         for command, reason in (
@@ -4451,12 +4424,10 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         that assigns the command word or quotes a global-option operand are judged
         like a plain git word; the mention forms still pass."""
         repo = self.make_repo("git@github.com:fagenorn/nix-config.git")
-        subprocess.run(["git", "config", "alias.p", "push"], cwd=repo, check=True,
-                       capture_output=True)
+        subprocess.run(["git", "config", "alias.p", "push"], cwd=repo, check=True, capture_output=True)
         topic = "issue-655-topic"
         force = "git push --force origin main"
-        unknown = ("is not a known local git subcommand; an alias, a git-* program "
-                   "or a transport could transmit refs")
+        unknown = "is not a known local git subcommand; an alias, a git-* program or a transport could transmit refs"
         evaluator = "shell source passed to an evaluator cannot be validated"
         uncertain = "the git invocation continues past a shell substitution or grouping"
         fed = "a git word with no subcommand reads its subcommand from a pipe or redirection"
@@ -6755,38 +6726,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         self.assertIn(f'exec {self.installed_launcher("forge-claim")} land permit "$@"\n', script)
 
     def test_a_merge_not_holding_the_land_lease_is_refused_naming_its_condition(self):
-        head, other = "d4d9acc0505c73305b3e0ced029db43100bc0e8a", "e" * 40
-        merge = f"gh pr merge 1 --repo fagenorn/nix-config --merge --match-head-commit {head} --delete-branch"
-        unpinned = "gh pr merge 1 --repo fagenorn/nix-config --merge --delete-branch"
-        lock, limit = land_lock.lock_ref("main"), land_lock.LEASE_LAPSE - land_lock.MERGE_MARGIN
-        now = int(time.time())
-
-        def lease(pr, sha, ago):
-            return land_lock.lease_prefix("main") + f"{now - ago}-{pr}-{now - ago}", sha
-
-        def refs(*pairs, mode=""):
-            return {"FAKE_LAND_REFS": json.dumps(dict(pairs)), "FAKE_LAND_NOW": str(now),
-                    "FAKE_LAND_MODE": mode}
-
-        at_lock = f"the land lock {lock} is at {other[:7]}, not at the head {head[:7]} of pull request 1"
-        refused = "lifecycle guard: unsafe merge: the PR does not hold the land lease: "
-        for name, command, env, line in (
-            ("taken over", merge, refs((lock, other), lease(9, other, 0)),
-             refused + at_lock + "; pull request 9 holds it under a lease"),
-            ("lock elsewhere", merge, refs((lock, other)), refused + at_lock),
-            ("lease at another head", merge, refs((lock, head), lease(1, other, 9)),
-             refused + f"the newest land lease of pull request 1 is at {other[:7]}, not at its head {head[:7]}"),
-            ("lease lapsed", merge, refs((lock, head), (land_lock.lease_prefix("main") + f"{now - 900}-1-{now - limit}", head)),
-             refused + f"the newest land lease of pull request 1 last beat {limit} s ago, "
-                       f"and a merge needs a beat under {limit} s"),
-            ("unpinned under a lock", unpinned, refs((lock, head)),
-             refused + f"the land lock {lock} is held, so the merge must carry --match-head-commit {head}"),
-            ("forge failure", merge, refs((lock, head), mode="fail"), None),
-            ("no lock", merge, refs(), ""),
-            ("no lock, unpinned", unpinned, refs(), ""),
-            ("holder with no lease", merge, refs((lock, head)), ""),
-            ("holder with a fresh lease", merge, refs((lock, head), lease(1, head, 0)), ""),
-        ):
+        for name, command, env, line in land_merge_cases(int(time.time())):
             with self.subTest(name):
                 result = self.run_guard(
                     command, self.make_repo("git@github.com:fagenorn/nix-config.git"), env, timeout=60)
