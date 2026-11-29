@@ -396,6 +396,7 @@ def review_key(slug: str, issue: int, index: int) -> str:
 
 _PART_LABEL = re.compile(r"^\s*(?:[-*+]\s*)?(why|steps|where|pass)\s*:(.*)$", re.IGNORECASE)
 _FENCE_LINE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_FENCE_OPENER = re.compile(r"^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})")
 
 
 def _indent(line: str) -> int:
@@ -406,8 +407,9 @@ def _indent(line: str) -> int:
 def criterion_parts(body: str, criterion: Criterion) -> dict[str, str]:
     """The `why`, `steps` (with its `steps_label`, `Steps` or `Where`) and `pass` lines nested under a criterion.
 
-    Read from the lines after the checkbox line that are indented deeper than it, outside fences (a fence closes
-    only on a line of its own delimiter character at least as long as the opener, with nothing after it; an
+    Read from the lines after the checkbox line that are indented deeper than it, outside fences (a fence opens
+    on a run of three or more backticks or tildes, alone or right after list markers, and closes only on a line
+    of its own delimiter character at least as long as the opener, with nothing after it and no marker; an
     unclosed one runs to the end of the item), up to the first non-blank line indented no deeper; a label is read case-insensitively after an optional list marker, its text
     stripped and whitespace-collapsed; an empty text is no part and the first line of a part wins. A missing part
     is `""`."""
@@ -421,13 +423,14 @@ def criterion_parts(body: str, criterion: Criterion) -> dict[str, str]:
             continue
         if _indent(line) <= base:
             break
-        run = _FENCE_LINE.match(line.strip())
         if fence:
+            run = _FENCE_LINE.match(line.strip())
             if run and run.group(1)[0] == fence[0] and len(run.group(1)) >= len(fence) and not run.group(2).strip():
                 fence = ""
             continue
-        if run:
-            fence = run.group(1)
+        opener = _FENCE_OPENER.match(line.strip())
+        if opener:
+            fence = opener.group(1)
             continue
         found = _PART_LABEL.match(line)
         text = " ".join(found.group(2).split()) if found else ""

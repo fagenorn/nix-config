@@ -161,12 +161,21 @@ class HeldCheckPartsTest(unittest.TestCase):
         cases = {"a shorter run inside a longer fence": [HUMAN, "  ````", "  ```", "  Steps: example", "  ````"],
                  "another character inside": [HUMAN, "  ```", "  ~~~", "  Steps: example", "  ```"],
                  "a closer with text after it": [HUMAN, "  ```", "  ``` x", "  Steps: example", "  ```"],
-                 "unclosed": [HUMAN, "  ```", "  Steps: example"]}
+                 "unclosed": [HUMAN, "  ```", "  Steps: example"],
+                 "opened right after a list marker": [HUMAN, "  - ```", "    Steps: example", "    Pass: example",
+                                                      "    ```"],
+                 "opened after a tilde list marker": [HUMAN, "  * ~~~", "    Steps: example", "    ~~~"],
+                 "opened after nested list markers": [HUMAN, "  - - ```", "      Steps: example", "      ```"],
+                 "a marker line inside a fence is no closer": [HUMAN, "  ```", "  - ```", "  Steps: example", "  ```"]}
         for name, lines in cases.items():
             with self.subTest(name):
-                self.assertIs(card(held(ac_body(*lines)))["steps_missing"], True)
+                item = card(held(ac_body(*lines)))
+                self.assertIs(item["steps_missing"], True)
+                self.assertNotIn("pass", texts(item))
         after = card(held(ac_body(HUMAN, "  ````", "  ```", "  ````", "  - Steps: real")))
         self.assertEqual(texts(after)["steps"], "Steps: real")
+        marked = card(held(ac_body(HUMAN, "  - ```", "    Steps: example", "    ```", "  - Steps: real")))
+        self.assertEqual(texts(marked)["steps"], "Steps: real")
 
     def test_the_review_version_follows_the_displayed_lines(self):
         plain = card(held(ac_body(HUMAN)))["version"]
