@@ -1065,9 +1065,31 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
     return calls
 
 
+class ScreenshotContractTest(unittest.TestCase):
+    def test_every_state_is_named_and_seeded(self) -> None:
+        self.assertIn("coming-up", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = shots.build_fixture(Path(tmp).resolve(), "coming-up", time.time())
+            log = shots.EventLog(fixture.store)
+            try:
+                events = log.events()
+            finally:
+                log.close()
+        seen = {e.payload["issue"]: e.payload for e in events if e.kind == "inbox.seen"}
+        sprint = [e.payload for e in events if e.kind == "sprint.reported"]
+        (blocker,) = {n for p in seen.values() for n in p.get("blocked_by", [])}
+        self.assertEqual(len([p for p in seen.values() if not p.get("blocked_by")]), 1)
+        (blocked,) = [p for p in seen.values() if p.get("blocked_by")]
+        self.assertEqual(blocked["blocked_by"], [blocker])
+        self.assertEqual(blocked["reason"], "verify-ask")
+        self.assertEqual([r["report"]["issues"][0]["issue"] for r in sprint], [blocker])
+        titles = [e.payload["brief"]["title"] for e in events if e.kind == "brief.sent"]
+        self.assertEqual(titles, [".NET"])
+
+
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_three_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 63)
+    def test_the_set_is_sixty_four_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 64)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))

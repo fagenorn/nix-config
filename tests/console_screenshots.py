@@ -3,12 +3,15 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the sixty-three screens the sprint block, the finished list, the message life, the
+- `STATES` names the sixty-four screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it; `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it; `coming-up` is one answerable owner check, a running sprint titled `.NET` whose
+  report names issue 40, and a second check on issue 12 whose item has `blocked_by: [40]`: the branch's console
+  shows "1 thing needs you" with one card and one quiet Coming up line, and a base console, which ignores
+  `blocked_by`, shows "2 things need you" with two cards, the before picture (#1805); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -304,7 +307,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "spend-page", "notices-fold",
+          "owner-check", "coming-up", "spend-page", "notices-fold",
           "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
@@ -375,6 +378,7 @@ MILESTONES = {"Add resumable uploads": "the upload form",
               "Fix the settings page": "the settings form",
               "Keep the importer fast": "the batch reader",
               "Retire the old exporter": "the last export path",
+              ".NET": "the .NET build",
               "Try a new cache": "the cache layer"}
 OPEN_TELL = (True, "Send", TELL_MINUTE_TEXT, True)
 ASK_ANSWERED_QUESTION = "What does the build check?"
@@ -2238,17 +2242,21 @@ class _Seed:
                 **base, **where, "outcome": "failed", "message": answered.seq,
                 "reason": FORGE_DOWN})
 
-    def check(self, project: str, issue: int, ago: float) -> None:
-        """One open `verify-ask` inbox item on `issue`, which blocks none of the manager's work."""
+    def check(self, project: str, issue: int, ago: float, *, blocked_by: Sequence[int] | None = None,
+              question: str = "Do the before and after pictures read well?") -> None:
+        """One open `verify-ask` inbox item on `issue`, which blocks none of the manager's work.
+
+        With `blocked_by` the item carries that member (the open issues that block it); without, it has none."""
         self.put(ago, "inbox.seen", project, {
             "key": f"{project}#{issue}/9001", "project_id": project, "repo": project,
             "issue": issue, "comment_id": 9001,
             "url": f"https://github.com/{project}/issues/{issue}#issuecomment-9001",
             "reason": "verify-ask", "kind": "manual-check",
-            "question": "Do the before and after pictures read well?", "detail": "",
+            "question": question, "detail": "",
             "check_id": "", "questions": [], "items": [],
             "answers": ["passed", "failed", "note"], "paid": False, "confirm": "",
-            "answered": False, "held_work": 1, "blocking": [], "version": "v1"})
+            "answered": False, "held_work": 1, "blocking": [], "version": "v1",
+            **({} if blocked_by is None else {"blocked_by": list(blocked_by)})})
 
     def approval(self, project: str, issue: int, ago: float) -> None:
         """One open release confirm of `issue`: a `verify-approve` card waiting on the owner."""
@@ -2517,6 +2525,11 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state == "owner-check":
         seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE, held=True)
         seed.check(web, 11, 3 * MINUTE)
+    elif state == "coming-up":
+        seed.check(web, 11, 3 * MINUTE)
+        seed.sprint(web, ".NET", started=30 * MINUTE, report=6 * MINUTE,
+                    issues=[{"issue": 40, "stage": "building"}])
+        seed.check(web, 12, 4 * MINUTE, blocked_by=[40], question="Do the hourly rows look right?")
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
