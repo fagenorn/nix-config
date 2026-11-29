@@ -37,6 +37,7 @@ CLOSING = {"summary": "Importer resumes after a crash\nwith detail",
 CHECKED = {**REPORT, "issues": [{"issue": 12, "stage": "building"},
                                 {"issue": 13, "stage": "landed"}]}
 NOW = 1_800_000_000  # 2027-01-15T08:00:00Z
+NO_REASON = "the report's wait_until needs a wait_reason: one line saying what the sprint waits for"
 
 
 class ReportRouteTest(Case):
@@ -206,9 +207,9 @@ class ReportRouteTest(Case):
         secret = self.secret(sid)
         self.refused(svc, lambda: self.report(
             svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z"}),
-            409, sprints.WAIT_NO_REASON.encode())
+            409, NO_REASON.encode())
         got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T10:00:00Z"})
-        self.assertEqual((got[0], got[2]), (409, sprints.WAIT_NO_REASON.encode() + b"\n"))
+        self.assertEqual((got[0], got[2]), (409, NO_REASON.encode() + b"\n"))
         got = self.report(svc, sid, secret, {
             **REPORT, "wait_until": "2027-01-15T10:00:00Z",
             "wait_reason": "  the daily verification workflow  "})
@@ -337,6 +338,21 @@ class ReportRouteTest(Case):
         svc.close()
         second = self.start(clock=lambda: NOW + 3 * 3600)
         self.assertEqual(second._sprints[sid].report.wait_until, "2027-01-15T10:00:00+00:00")
+
+    def test_a_stored_wait_without_a_reason_folds_with_its_deadline_and_still_holds_after_a_restart(self):
+        svc = self.open(clock=lambda: NOW)
+        sid = self.started(svc)
+        legacy = {**REPORT, "wait_until": "2027-01-15T10:00:00+00:00"}
+        with svc._ingest:
+            svc._apply(svc.log.append([("sprint.reported", "owner/p01", {
+                "sprint_id": sid, "goal": GOAL_TEXT, "report": legacy})]))
+        svc.close()
+        second = self.start(clock=lambda: NOW)
+        report = second._sprints[sid].report
+        self.assertEqual((report.wait_until, report.wait_reason),
+                         ("2027-01-15T10:00:00+00:00", None))
+        self.assertEqual(sprints.stated_hold(second._sprints[sid], NOW * 1000),
+                         (sprints.WAIT_UNTIL, "2027-01-15T10:00:00+00:00"))
 
     def test_a_report_survives_a_restart(self):
         svc = self.open()

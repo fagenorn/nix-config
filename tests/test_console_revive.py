@@ -240,10 +240,35 @@ class NextStepTest(unittest.TestCase):
         self.assertEqual(
             revive.next_step(sessionless, 0, BASE, now, True, out=True, room_elsewhere=True),
             "takeover")
-        self.assertIs(revive.would_wake(waiting, 0, BASE, now, True), True)
         self.assertIsNone(revive.next_step(waiting, 0, BASE, now, True))
-        self.assertIs(revive.would_wake(with_rows(lambda rows: []), 0, BASE, BASE + 60_000, True),
-                      False)
+
+    def test_a_stated_wait_is_kept_when_the_revival_limit_stops_the_quota_move(self):
+        wait = BASE + 3_600_000
+        recent = [BASE + 1_000_000, BASE + 2_000_000, BASE + 3_000_000]
+        revived = with_rows(lambda r: [r.woken(ms, back=True) for ms in recent])
+        waiting = self.stating(revived, wait)
+        now = BASE + 3_300_000
+        self.assertEqual(
+            revive.next_step(revived, 0, BASE, now, True, out=True, room_elsewhere=True),
+            revive.STALL)
+        for out, room in ((False, False), (True, False), (True, True)):
+            self.assertIsNone(revive.next_step(waiting, 0, BASE, now, True, out, room))
+        self.assertIs(revive.quota_move(waiting, 0, BASE, now, True), False)
+
+    def test_a_takeover_that_only_the_quota_authorizes_is_a_quota_move(self):
+        wait = BASE + 3_600_000
+        now = wait - 1
+        listed = self.stating(with_rows(lambda rows: []), wait)
+        sessionless = self.stating(with_rows(lambda rows: [], session=False), wait)
+        self.assertIs(revive.quota_move(listed, 0, BASE, now, True), True)
+        self.assertIs(revive.quota_move(sessionless, 0, BASE, now, True), True)
+        self.assertIs(revive.quota_move(listed, 0, BASE, now, False), True)
+        for state in (with_rows(lambda rows: [], session=False), with_rows(lambda rows: [])):
+            self.assertIs(revive.quota_move(state, 0, BASE, BASE + 60_000, True), False)
+        plain = with_rows(lambda rows: [], session=False)
+        self.assertIs(revive.quota_move(plain, 0, BASE, BASE + 180_000, True), False)
+        self.assertIs(revive.quota_move(with_rows(lambda rows: []), 0, BASE, BASE + 180_000, True),
+                      True)
 
     def test_two_failed_wakes_in_a_row_mean_a_takeover(self):
         table = [

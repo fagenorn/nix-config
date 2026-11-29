@@ -1750,7 +1750,7 @@ raises ends the reservation and appends nothing), then launches only while the s
 neither the fresh listing nor the folded sessions show the manager and `_revive_step` is still a
 takeover; a release because only the fresh listing shows the manager appends `manager.held {sprint_id, goal, reason}` and prints
 `console: takeover_held <sprint_id> <reason>` once per run of releases (`_unmatched`, cleared when the folded sessions list the manager), any other release appends nothing. A takeover the bring-back reserves because the manager's
-account is out (`_quota_target`: out, and the step would otherwise be a wake) carries the profile it
+account is out (`_quota_target`: out, and the step would otherwise be a wake or, during a stated wait, a takeover) carries the profile it
 chose as `target` on its `_TakeoverReservation`. The launch is prepared on that profile without
 choosing again, and with the account identity (its sign-in account and its counted reading's account
 id) and the owner's pin as they were when it was reserved. When it is prepared, and again after the
@@ -8827,7 +8827,7 @@ class ConsoleService(ActionPermit):
     def _quota_target(self, sprint: sprints.SprintState, now: int) -> str | None:
         """Under the ingest lock: the profile a takeover moves to because the manager's account is out, else None."""
         if (self._quota_wait(sprint) is not None
-                and revive.would_wake(sprint, self._waiting(sprint),
+                and revive.quota_move(sprint, self._waiting(sprint),
                                       self._last_listed.get(sprint.sprint_id,
                                                             self._revive_since_ms),
                                       now, self._nudger is not None)):

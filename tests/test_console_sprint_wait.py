@@ -5,8 +5,6 @@ Run: just agent-workflow-tests
 import json
 from datetime import datetime, timedelta, timezone
 
-from agent_tools.console import sprints
-
 from . import test_console_sprint_command as commands
 from .test_console_reports import REPORT
 from .test_console_sprint_command import run_sprint
@@ -34,7 +32,8 @@ class SprintWaitTest(Case):
                   "wait_reason": REASON},
                  "the report's wait_until is more than 24 hours ahead"),
                 ({**REPORT, "wait_until": (now + timedelta(hours=2)).isoformat()},
-                 sprints.WAIT_NO_REASON)):
+                 "the report's wait_until needs a wait_reason: "
+                 "one line saying what the sprint waits for")):
             with self.subTest(text=text):
                 path.write_text(json.dumps(report))
                 got = self.assert_unchanged(svc, lambda: run_sprint(
