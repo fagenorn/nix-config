@@ -101,7 +101,8 @@ cannot be derived and its value is then the words naming why. `facts(root, readi
 plan and no field's card reopens.
 
 Earlier drafts. `refresh(root, fields)` gives a saved draft today's label, option labels, card question and
-refusal wording (`current_reason`, by `LEGACY_REASONS`).
+refusal wording (`current_reason`: a refusal by its leading words, by `LEGACY_REFUSALS`; a replan notice whole,
+by `LEGACY_REPLANS`).
 An amendment (a reconcile proposal) keeps its records. Any other saved draft is carried onto `FIELDS`
 (`integration-branch` from its saved value, else the earlier default branch; a test command unless it was
 `none`; the release; the production) and the saved facts; every other record of an earlier table
@@ -136,7 +137,7 @@ missing fact reading as `none`, and every other one is supported), `projections`
 only when it is not `none`. It has no `project`, `platform` or constant member: the platform derives them.
 
 Refusals. `refused_field(error)` maps an `adopt.draft.invalid` error to the field its first matching violation
-names (the longest matching pointer wins) and the one wording `The plan refused the <label>: <message>`;
+names (the longest matching pointer wins) and the one wording `The plan refused your answer to “<label>”: <message>`;
 `mark_refused` opens that field's card with it as the reason. No text here carries a pointer or a repair id.
 """
 
@@ -1023,23 +1024,35 @@ def _carry(fields: list[dict], name: str, remotes: int) -> list[dict]:
                              for f in fields if f["field"] in FACTS)]
 
 
-# Refusals and the replan sentence an earlier console saved in a draft, by the words it used then.
-LEGACY_REASONS = (
-    ("The plan refused the lint command:", f"The plan refused the {LABELS['lint-command']}:"),
-    ("The plan refused the commits run in its development shell:",
-     f"The plan refused the {LABELS[ENVIRONMENT_FIELD]}:"),
-    ("choose the branch finished work merges into to go on.", PLAN_AGAIN.split(": ", 1)[1]),
-    ("The plan refused the branch finished work merges into:",
-     f"The plan refused the {LABELS['integration-branch']}:"),
+# Refusals and the replan notice an earlier console saved in a draft, by the words it used then. A refusal is
+# read by its leading words only (the validator's message after them stays as written); a replan notice is read
+# only as a whole. Each earlier label an earlier table named, then every current label, reads as today's wording.
+_REFUSED = "The plan refused your answer to \u201c{}\u201d:"
+_REPLAN_LEAD, _REPLAN_NOW = PLAN_AGAIN.split(": ", 1)
+LEGACY_REFUSALS = (
+    *((f"The plan refused the {old}:", _REFUSED.format(LABELS[field])) for old, field in (
+        ("lint command", "lint-command"),
+        ("commits run in its development shell", ENVIRONMENT_FIELD),
+        ("branch finished work merges into", "integration-branch"),
+        ("main version finished work merges into", "integration-branch"))),
+    *((f"The plan refused the {LABELS[field]}:", _REFUSED.format(LABELS[field]))
+      for field in (*FIELDS, *PROPOSED)),
 )
+LEGACY_REPLANS = {
+    f"{_REPLAN_LEAD}: choose the {old} to go on.": PLAN_AGAIN
+    for old in ("branch finished work merges into", "main version finished work merges into",
+                "finished work merges into")}
 
 
 def current_reason(reason: object) -> object:
-    """A saved refusal in the words of today."""
+    """A saved refusal or replan notice in the words of today."""
     if not isinstance(reason, str):
         return reason
-    for old, new in LEGACY_REASONS:
-        reason = reason.replace(old, new)
+    if reason in LEGACY_REPLANS:
+        return LEGACY_REPLANS[reason]
+    for old, new in LEGACY_REFUSALS:
+        if reason.startswith(old):
+            return new + reason[len(old):]
     return reason
 
 
@@ -1261,7 +1274,7 @@ def refused_field(error: Mapping) -> tuple[str, str] | None:
                     best, size = field, len(candidate)
         if best is not None:
             message = " ".join(str(violation.get("message", "")).split())
-            return best, f"The plan refused the {LABELS[best]}: {message}"
+            return best, f"{_REFUSED.format(LABELS[best])} {message}"
     return None
 
 

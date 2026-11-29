@@ -259,9 +259,11 @@ agent-workflow-tests *args:
     tests/test_closing.py \
     tests/test_holding.py \
     tests/test_landing.py \
+    tests/test_landing_fresh.py \
     tests/test_land_tally.py \
     tests/test_verify_rounds.py \
     tests/test_engine_land_recovery.py \
+    tests/test_engine_land_moved_main.py \
     tests/test_engine_land_sweep.py \
     tests/test_engine_land_conflict.py \
     tests/test_engine_land_conflict_review.py \

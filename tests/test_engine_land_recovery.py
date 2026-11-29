@@ -72,7 +72,7 @@ class SyncTest(Landing):
 
         self.finish(run, "done")
 
-        self.assert_in_order(self.walk(run), ("gate", "green"), ("lock", "held"), ("fresh", "behind"),
+        self.assert_in_order(self.walk(run), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
                              ("lock-sync", "done"), ("merge-of", "clean"), ("gate", "green"),
                              ("merge-pr", "ok"))
         self.assertEqual(run.transitions(self.land_run(run))[-1], ("release", "done"))
@@ -170,6 +170,9 @@ class ShapeTest(unittest.TestCase):
                 self.assertEqual(steps[step].get("max_visits"), bound)
                 self.assertEqual(steps[step]["on"]["exhausted"], stop)
 
+    def test_checks_read_green_after_the_lock_was_retaken_are_compared_with_main_again_at_fresh(self):
+        self.assertEqual(steps_of("land-attempt")["retake"]["on"]["green"], "fresh")
+
     def test_the_attempt_has_exactly_the_step_cap(self):
         self.assertEqual(len(procedure("land-attempt")["steps"]), size_caps.PROCEDURE_STEPS)
 
@@ -190,10 +193,12 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(sorted(attempt["stops"]), sorted(STOPS))
         self.assertEqual(sorted(landing.RELEASE_ENDS), sorted(["done", *STOPS]))
         steps = steps_of("land")
-        self.assertEqual(list(steps), ["attempt", "release"])
+        self.assertEqual(list(steps), ["attempt", "waited", "release"])
         self.assertEqual(steps["attempt"]["kind"], "call")
         self.assertEqual(steps["attempt"]["procedure"], "land-attempt")
-        self.assertEqual(steps["attempt"]["on"], {name: "release" for name in ["done", *STOPS]})
+        self.assertEqual(steps["attempt"]["on"], {"done": "waited", **{name: "release" for name in STOPS}})
+        self.assertEqual(steps["waited"]["subcommand"], "forced-wait")
+        self.assertEqual(steps["waited"]["on"], {name: "release" for name in ("forced", "none", "error", "refused")})
         want = {name: name for name in landing.RELEASE_ENDS if name != "done"}
         want.update({"done": "done", "unreleased": "unreleased-lock", "refused": "unreleased-lock"})
         self.assertEqual(steps["release"]["on"], want)

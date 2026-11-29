@@ -1677,7 +1677,7 @@ class DraftRealTest(DraftCase):
         (question,) = shown["questions"]
         self.assertEqual(question["subject"], "release")
         self.assertEqual(question["why"],
-                         "The plan refused the how it is released: release is missing profiles")
+                         "The plan refused your answer to “how it is released”: release is missing profiles")
         self.assertIs(question["text"], True)
         text = json.dumps(self.view())
         for word in ("adopt.draft", "contract.release", "/release", "/bindings"):
