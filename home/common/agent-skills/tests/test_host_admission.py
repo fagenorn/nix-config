@@ -36,15 +36,15 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertNotIn("verify_repository_slots", committed)
         self.assertEqual(host_admission.route_slots(committed, host_admission.ENGINE_ROUTE), 8)
 
-    def test_the_eleven_m5_declaration_has_four_verify_slots_and_lets_nix_config_hold_two_and_jarbird_one(self):
+    def test_the_eleven_m5_declaration_has_four_verify_slots_and_lets_nix_config_hold_four_and_jarbird_one(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         self.assertEqual(host_admission.validate_declaration(eleven), eleven)
         self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
         self.assertEqual(eleven["verify_repository_slots"],
-                         {"fagenorn/nix-config": 2, "elevenyellow/jarbird": 1})
-        self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 2)
+                         {"fagenorn/nix-config": 4, "elevenyellow/jarbird": 1})
+        self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 4)
         self.assertEqual(host_admission.repository_verify_slots(eleven, "elevenyellow/jarbird"), 1)
         self.assertEqual(host_admission.repository_verify_slots(eleven, "example/other"), 1)
         self.assertEqual({k: v for k, v in eleven.items()

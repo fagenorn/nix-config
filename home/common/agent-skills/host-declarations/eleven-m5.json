@@ -3,7 +3,7 @@
   "verify_slots": 4,
   "verify_budget_seconds": 600,
   "verify_repository_slots": {
-    "fagenorn/nix-config": 2,
+    "fagenorn/nix-config": 4,
     "elevenyellow/jarbird": 1
   },
   "verify_memory": {
