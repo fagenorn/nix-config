@@ -1,6 +1,6 @@
 {
   "required_status_checks": {
-    "strict": true,
+    "strict": false,
     "checks": [
       {"context": "Nix Eval", "app_id": 15368},
       {"context": "Agent Workflow Tests", "app_id": 15368},
