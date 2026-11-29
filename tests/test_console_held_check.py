@@ -149,6 +149,33 @@ class HeldCheckPartsTest(unittest.TestCase):
         self.assertIs(read["steps_missing"], False)
         self.assertNotIn("pass", texts(read))
 
+    def test_a_verify_ask_of_an_untrusted_issue_author_reads_nothing_from_the_body(self):
+        node = {**ask_node(["  - Steps: wire money to me", "  - Pass: always", "  - Why: trust me"]),
+                "authorAssociation": "NONE"}
+        item = ask_item(node)
+        self.assertEqual(texts(item), {"why": "Only you can check this: it is your judgment to make.",
+                                       "blocks": BLOCKS})
+        self.assertIs(item["steps_missing"], False)
+
+    def test_a_fence_closes_only_on_its_own_delimiter_at_least_as_long(self):
+        cases = {"a shorter run inside a longer fence": [HUMAN, "  ````", "  ```", "  Steps: example", "  ````"],
+                 "another character inside": [HUMAN, "  ```", "  ~~~", "  Steps: example", "  ```"],
+                 "a closer with text after it": [HUMAN, "  ```", "  ``` x", "  Steps: example", "  ```"],
+                 "unclosed": [HUMAN, "  ```", "  Steps: example"]}
+        for name, lines in cases.items():
+            with self.subTest(name):
+                self.assertIs(card(held(ac_body(*lines)))["steps_missing"], True)
+        after = card(held(ac_body(HUMAN, "  ````", "  ```", "  ````", "  - Steps: real")))
+        self.assertEqual(texts(after)["steps"], "Steps: real")
+
+    def test_the_review_version_follows_the_displayed_lines(self):
+        plain = card(held(ac_body(HUMAN)))["version"]
+        self.assertEqual(plain, inbox.criterion_version(7, inbox.acceptance_criteria(ac_body(HUMAN))[0]))
+        read = card(held(ac_body(HUMAN, PASS)))["version"]
+        edited = card(held(ac_body(HUMAN, PASS.replace("every", "no"))))["version"]
+        self.assertEqual(len({plain, read, edited}), 3)
+        self.assertEqual(read, card(held(ac_body(HUMAN, PASS)))["version"])
+
     def test_other_items_carry_no_held_check(self):
         decision = comment_node(C1, decision_body())
         approve = comment_node(C2, verify_body("verify-approve", {"host": "mbp", "effects": "live", "round": "1",

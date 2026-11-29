@@ -2,15 +2,17 @@
 
 Two separate rules decide one read of a project's inbox items (`withhold`):
 
-Withhold. An item raises no card exactly when its `steps_missing` member is true and an open sprint of the
-project names its issue (in its report's issues or `inbox`). Open means not stopped and not ended. This
-never depends on whether a request was sent: the card stays withheld on every later read while both hold,
-and shows once the criterion gets steps or no open sprint names the issue.
+Withhold. An item raises no card exactly when its `steps_missing` member is true, it is not answered (a ticked
+prompt awaiting the runner's sweep is shown as it is) and an open sprint of the project names its issue (in
+its report's issues or `inbox`). Open means not stopped and not ended. This never depends on whether a request
+was sent: the card stays withheld on every later read while all hold, and shows once the criterion gets steps
+or no open sprint names the issue.
 
 Ask. A withheld item gets one `sprint.messaged` row, `{"sprint_id", "goal", "text", "check": <item key>}`,
-only when no sprint of the project already holds a `steps` message for that key. The row goes to the
-naming open sprint with the largest `stated_seq`, and the sprint folds it as a `MESSAGE_STEPS` message
-the owner's sprint block never shows. Once one exists, no row is written again.
+only when the sprint currently responsible for it, the naming open sprint with the largest `stated_seq`, holds
+no `steps` message for that key. The row goes to that sprint, and the sprint folds it as a `MESSAGE_STEPS`
+message the owner's sprint block never shows. A request an earlier sprint holds, one stopped or ended or
+superseded by a handoff, never stands in for the current sprint's own.
 
 This module imports `inbox` and `sprints` only, never `view`: `view` imports `inbox`.
 """
@@ -44,17 +46,17 @@ def withhold(project_id: str, items: list[dict],
     """`(shown_items, rows)`: the items still raising a card, and the `sprint.messaged` payloads to write."""
     own = [state for state in states if state.project_id == project_id]
     open_sprints = [state for state in own if state.stopped_at is None and sprints.ended_at(state) is None]
-    asked = {message.check for state in own for message in state.messages
-             if message.kind == sprints.MESSAGE_STEPS and message.check is not None}
-    shown, rows = [], []
+    shown, rows, asked = [], [], set()
     for item in items:
         naming = [state for state in open_sprints if item.get("issue") in _named(state)]
-        if item.get("steps_missing") is not True or not naming:
+        if item.get("steps_missing") is not True or item.get("answered") or not naming:
             shown.append(item)
             continue
-        if item["key"] not in asked:
-            asked.add(item["key"])
-            sprint = max(naming, key=lambda state: state.stated_seq)
+        sprint = max(naming, key=lambda state: state.stated_seq)
+        held = (sprint.sprint_id, item["key"])
+        if held not in asked and not any(message.kind == sprints.MESSAGE_STEPS and message.check == item["key"]
+                                         for message in sprint.messages):
+            asked.add(held)
             rows.append({"sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": ask_text(item),
                          "check": item["key"]})
     return shown, rows

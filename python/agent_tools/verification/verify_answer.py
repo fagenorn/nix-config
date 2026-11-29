@@ -28,6 +28,9 @@ issue: `comments` are `(comment id, author association, body)` triples, the bloc
 unparsable block, one without a `checks` list and a check without a string `ac` add nothing. The console reads
 it so that a human criterion the runner will ask itself raises no review card of its own.
 
+`held_check_at(comments, block, index)` is the check at `index` of that same block when the block's key is `block`, else
+None: the console reads the check a runner prompt names (its `block` and `check` marker fields) through it.
+
 `held_settled(comments)` (#1327) is whether the runner has already settled that block, over the same
 triples and the same block, so the console raises no review card for it. It is true when the winning live
 `verify-closed` marker of the block's version has an `outcome` in `CLOSED_OUTCOMES` (`verified`, `expired`:
@@ -144,6 +147,21 @@ def held_acs(comments: Sequence[tuple[int, str, str]]) -> frozenset[str]:
         return frozenset()
     return frozenset(check["ac"].upper() for check in checks
                      if isinstance(check, dict) and isinstance(check.get("ac"), str))
+
+
+def held_check_at(comments: Sequence[tuple[int, str, str]], block: object, index: int) -> dict | None:
+    """The check at `index` of the issue's held verify block when that block's key is `block`, else None.
+
+    `comments` are the same triples and the block the same one as `held_acs`; a block of another key, an
+    unparsable one, one without a `checks` list, an index out of range and a check that is no object give None."""
+    held = verify_issues.select([verify_issues.Comment(cid, association, body, "1970-01-01T00:00:00Z")
+                                 for cid, association, body in comments])
+    found = held.block if held is not None else None
+    checks = found.get("checks") if isinstance(found, dict) else None
+    if held is None or held.key != block or not isinstance(checks, list) or not 0 <= index < len(checks):
+        return None
+    check = checks[index]
+    return check if isinstance(check, dict) else None
 
 
 def held_settled(comments: Sequence[tuple[int, str, str]]) -> bool:

@@ -94,6 +94,34 @@ class WithholdTest(unittest.TestCase):
                       {"goal": "g", "text": "ask", "check": KEY})]
         self.assertEqual(held_check.withhold("owner/p00", [bare()], states_of(rows)), ([], []))
 
+    def test_a_request_to_a_sprint_that_ended_does_not_hold_back_a_new_sprints(self):
+        asked = extra_row(10, "owner/p00", "s1", event_log.SPRINT_MESSAGED, {"goal": "g", "text": "ask", "check": KEY})
+        closing = {"summary": "Importer resumes", "issues": [{"issue": 7, "stage": "landed"}],
+                   "differently": "nothing"}
+        closed = extra_row(11, "owner/p00", "s1", event_log.SPRINT_CLOSED, {"goal": "g", "closing": closing})
+        stopped = [extra_row(11, "owner/p00", "s1", event_log.SPRINT_STOP_REQUESTED, {"goal": "g"}),
+                   extra_row(12, "owner/p00", "s1", event_log.MANAGER_STOPPED, {"goal": "g"})]
+        for label, end in (("closed", [closed]), ("stopped", stopped)):
+            with self.subTest(label):
+                rows = [*sprint_rows(1, "owner/p00", "s1", (7,)), asked, *end, *sprint_rows(20, "owner/p00", "s2", (7,))]
+                shown, asks = held_check.withhold("owner/p00", [bare()], states_of(rows))
+                self.assertEqual((shown, [row["sprint_id"] for row in asks]), ([], ["s2"]))
+
+    def test_a_request_to_the_former_of_two_open_sprints_is_repeated_to_the_current_one_once(self):
+        rows = [*sprint_rows(1, "owner/p00", "s1", (7,)),
+                extra_row(10, "owner/p00", "s1", event_log.SPRINT_MESSAGED, {"goal": "g", "text": "ask", "check": KEY}),
+                *sprint_rows(20, "owner/p00", "s2", (7,))]
+        self.assertEqual([row["sprint_id"] for row in held_check.withhold("owner/p00", [bare()], states_of(rows))[1]],
+                         ["s2"])
+        rows.append(extra_row(30, "owner/p00", "s2", event_log.SPRINT_MESSAGED,
+                              {"goal": "g", "text": "ask", "check": KEY}))
+        self.assertEqual(held_check.withhold("owner/p00", [bare()], states_of(rows)), ([], []))
+
+    def test_an_answered_item_is_shown_and_never_asked_for(self):
+        states = states_of(sprint_rows(1, "owner/p00", "s1", (7,)))
+        item = bare(answered=True)
+        self.assertEqual(held_check.withhold("owner/p00", [item], states), ([item], []))
+
     def test_two_naming_sprints_get_one_request_on_the_latest(self):
         rows = sprint_rows(1, "owner/p00", "s1", (7,)) + sprint_rows(20, "owner/p00", "s2", (7,))
         shown, asks = held_check.withhold("owner/p00", [bare()], states_of(rows))

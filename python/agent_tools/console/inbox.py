@@ -51,8 +51,8 @@ equals, case-insensitively, the `ac` of a check of the newest block of a trusted
 (`verify_answer.held_acs`) is left to the runner, which asks it when due, so the owner is never asked twice.
 Each remaining one raises one review item, keyed `<slug>#<issue>/ac<index>`,
 with `reason` `held-review`, `kind` `owner-review`, `answers` `["passed", "note"]`, `comment_id` None,
-`criterion` its index and `version` `criterion_version` (a digest of issue, index, kind and text, never the
-tick), plus the `check_id` `""` and `reading` `""` of an owner check and a `detail` that is the criterion's whole text,
+`criterion` its index and `version` `review_version` (`criterion_version`, a digest of issue, index, kind and text,
+never the tick; a criterion with a why, steps or pass line under it gets a digest of that and the lines too), plus the `check_id` `""` and `reading` `""` of an owner check and a `detail` that is the criterion's whole text,
 measured tail included, which the card shows in its "Show the check" fold. Its `question`, the card's
 heading and the digest line, is the criterion's text cut before its first measured tail (a whitespace,
 any dash, whitespace, `measured:`, case-insensitive: ` \u2014 measured:` and ` - measured:`), without any word that names a PNG file or a folder (a
@@ -70,7 +70,9 @@ untitled; untitled blocked tasks are counted, `2 other tasks`). The why, steps a
 deeper-indented lines, outside fences, a label read case-insensitively after an optional `-`, `*` or `+` marker,
 the text whitespace-collapsed). A `verify-ask` item's criterion is the one its held check (the check at the
 prompt's `check` index of the held block keyed by its `block`) names by `ac`; a `Why:` line wins, else the
-check's `reason` gives the why (`REASON_WORDS`); an unresolved check gives neither. `steps_missing` is true
+check's `reason` gives the why (`REASON_WORDS`); an unresolved check gives neither. The issue body is read for
+those lines only when the issue's author is trusted (`verify_answer.TRUSTED`); an untrusted author's body gives
+none, and its `steps_missing` is false, since nobody can supply the lines there. `steps_missing` is true
 exactly when the steps and the pass are both empty (and, for a `verify-ask` item, its `reading` too). Other
 items carry neither member. `QUERY` reads each issue's `title` and each blocked issue's.
 An issue whose `state` is `CLOSED` (a node with no `state` reads open, another value is `payload_invalid`) or whose
@@ -211,7 +213,7 @@ from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptanc
 from agent_tools.console import pictures
 from agent_tools.console.sprints import MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, cut
 from agent_tools.system import forge_api
-from agent_tools.verification import verify_answer, verify_issues, verify_wait
+from agent_tools.verification import verify_answer, verify_wait
 
 MAX_CALLS = 4
 PAGE_SIZE = 25
@@ -356,6 +358,17 @@ def criterion_version(issue: int, criterion: Criterion) -> str:
                              "text": criterion.text})
 
 
+def review_version(issue: int, criterion: Criterion, body: str) -> str:
+    """A review card's version: `criterion_version`, and with it the why, steps and pass lines the card shows.
+
+    A criterion with none of those lines keeps its `criterion_version`; one with any gets a digest of both, so
+    editing only a `Pass:` line after the owner read the card makes his answer stale (`answer_criterion`)."""
+    parts = criterion_parts(body, criterion)
+    shown = {name: parts[name] for name in ("why", "steps", "steps_label", "pass") if parts[name]}
+    version = criterion_version(issue, criterion)
+    return telemetry_digest({"version": version, "parts": shown}) if shown else version
+
+
 MET_KINDS = ("code", "human", "note")
 
 
@@ -382,7 +395,7 @@ def review_key(slug: str, issue: int, index: int) -> str:
 
 
 _PART_LABEL = re.compile(r"^\s*(?:[-*+]\s*)?(why|steps|where|pass)\s*:(.*)$", re.IGNORECASE)
-_FENCES = ("```", "~~~")
+_FENCE_LINE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 
 
 def _indent(line: str) -> int:
@@ -393,24 +406,30 @@ def _indent(line: str) -> int:
 def criterion_parts(body: str, criterion: Criterion) -> dict[str, str]:
     """The `why`, `steps` (with its `steps_label`, `Steps` or `Where`) and `pass` lines nested under a criterion.
 
-    Read from the lines after the checkbox line that are indented deeper than it, outside fences, up to the first
-    non-blank line indented no deeper; a label is read case-insensitively after an optional list marker, its text
+    Read from the lines after the checkbox line that are indented deeper than it, outside fences (a fence closes
+    only on a line of its own delimiter character at least as long as the opener, with nothing after it; an
+    unclosed one runs to the end of the item), up to the first non-blank line indented no deeper; a label is read case-insensitively after an optional list marker, its text
     stripped and whitespace-collapsed; an empty text is no part and the first line of a part wins. A missing part
     is `""`."""
     parts = {"why": "", "steps": "", "steps_label": "", "pass": ""}
     lines = body.split("\n")
     if not 0 <= criterion.line < len(lines):
         return parts
-    base, fenced = _indent(lines[criterion.line]), False
+    base, fence = _indent(lines[criterion.line]), ""
     for line in lines[criterion.line + 1:]:
         if not line.strip():
             continue
         if _indent(line) <= base:
             break
-        if line.strip().startswith(_FENCES):
-            fenced = not fenced
+        run = _FENCE_LINE.match(line.strip())
+        if fence:
+            if run and run.group(1)[0] == fence[0] and len(run.group(1)) >= len(fence) and not run.group(2).strip():
+                fence = ""
             continue
-        found = None if fenced else _PART_LABEL.match(line)
+        if run:
+            fence = run.group(1)
+            continue
+        found = _PART_LABEL.match(line)
         text = " ".join(found.group(2).split()) if found else ""
         if not text:
             continue
@@ -454,20 +473,15 @@ def _held_check(own: object, blocking: Sequence[int], titles: Mapping[int, str],
 def _ask_check(marker: fm.Marker, body: str, runner_comments: Sequence[tuple[int, str, str]]):
     """The `(criterion, reason_word)` a `verify-ask` prompt asks, else None.
 
-    The check is the one at the prompt's `check` index of the held block whose key is the prompt's `block`;
-    its criterion is the one whose `ac_id` is the check's `ac`, case-insensitively."""
-    held = verify_issues.select([verify_issues.Comment(cid, association, text, "1970-01-01T00:00:00Z")
-                                 for cid, association, text in runner_comments])
-    block = held.block if held is not None else None
-    checks = block.get("checks") if isinstance(block, dict) else None
-    if held is None or held.key != marker.fields.get("block") or not isinstance(checks, list):
-        return None
+    The check is the one at the prompt's `check` index of the held block whose key is the prompt's `block`
+    (`verify_answer.held_check_at`); its criterion is the one whose `ac_id` is the check's `ac`,
+    case-insensitively."""
     try:
         index = int(marker.fields["check"])
     except (KeyError, TypeError, ValueError):
         return None
-    check = checks[index] if 0 <= index < len(checks) else None
-    ac = check.get("ac") if isinstance(check, dict) else None
+    check = verify_answer.held_check_at(runner_comments, marker.fields.get("block"), index)
+    ac = check.get("ac") if check is not None else None
     if not isinstance(ac, str):
         return None
     criterion = next((c for c in acceptance_criteria(body) if ac_id(c).upper() == ac.upper()), None)
@@ -476,7 +490,7 @@ def _ask_check(marker: fm.Marker, body: str, runner_comments: Sequence[tuple[int
 
 
 def _review_item(project_id: str, slug: str, issue: int, held: int, criterion: Criterion,
-                 blocking: list[int], card: dict | None = None) -> dict:
+                 blocking: list[int], card: dict | None = None, version: str | None = None) -> dict:
     return {**(card or {}),
         "key": review_key(slug, issue, criterion.index), "project_id": project_id, "repo": slug,
         "issue": issue, "comment_id": None, "url": f"https://github.com/{slug}/issues/{issue}",
@@ -484,7 +498,7 @@ def _review_item(project_id: str, slug: str, issue: int, held: int, criterion: C
         "criterion_text": criterion.text, "detail": criterion.text,
         "check_id": "", "reading": "", "questions": [], "items": [], "answers": list(REVIEW_ANSWERS),
         "paid": False, "confirm": "", "answered": False, "held_work": held, "blocking": list(blocking),
-        "version": criterion_version(issue, criterion), "criterion": criterion.index,
+        "version": version or criterion_version(issue, criterion), "criterion": criterion.index,
     }
 
 
@@ -737,9 +751,14 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
         return _held_check(own, blocks, titles, parts, reason_word, reading)
 
     def ask_card(marker: fm.Marker, reading: str) -> dict:
+        # The issue body is the author's words: read steps and pass from it only when the author is trusted.
+        trusted = node.get("authorAssociation") in verify_answer.TRUSTED
         found = _ask_check(marker, _body(node), runner_comments)
-        return card(criterion_parts(_body(node), found[0]), found[1], reading) if found else card(
-            {"why": "", "steps": "", "steps_label": "", "pass": ""}, "", reading)
+        criterion, word = found if found else (None, "")
+        parts = criterion_parts(_body(node), criterion) if trusted and criterion is not None else {
+            "why": "", "steps": "", "steps_label": "", "pass": ""}
+        held = card(parts, word, reading)
+        return held if trusted else {**held, "steps_missing": False}
 
     prompts = [(m, _verify_item(project_id, slug, number, held_work, m, runner_markers, blocks, ask_card))
                for m in live]
@@ -752,7 +771,8 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
         looks = [c for c in reviews if look_marker.marker_line(lines[c.line])]
         if looks and _look_answered(slug, number, comments, call, cancelled):
             reviews = [c for c in reviews if c not in looks]
-        items += [_review_item(project_id, slug, number, held_work, c, blocks, card(criterion_parts(_body(node), c), ""))
+        items += [_review_item(project_id, slug, number, held_work, c, blocks,
+                               card(criterion_parts(_body(node), c), ""), review_version(number, c, _body(node)))
                   for c in reviews]
     if node.get("__typename") == "Issue" and _holds_block(comments):
         held, waits = verify_wait.held_waits(
