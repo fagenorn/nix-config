@@ -19,11 +19,11 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, FINDING, Scenario, committing, lite_findings
 from tests.engine_stubbed_world import (APPLIES, DEFAULT_BODY, EVIDENCE_CHECK, IMPLEMENTED, StubbedRun,
                                         drafted)
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import (CLEAN_REREVIEW, FINDING, HUMAN_CHECK, SPLIT_BODY, Scenario, committing,
-                                           lite_findings)
+from tests.test_engine_stubbed_close_out_continue import HUMAN_CHECK, SPLIT_BODY
 from tests import test_engine_stubbed_run as lane_cases
 
 TIER = "integration"  # every case builds a repository and runs the engine and the fake forge as child processes

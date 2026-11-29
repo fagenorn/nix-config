@@ -16,8 +16,8 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import LOOK_BODY, Scenario
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
