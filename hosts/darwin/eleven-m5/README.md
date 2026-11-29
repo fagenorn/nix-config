@@ -120,8 +120,12 @@ owner's capacity number: whether it holds is a question for the lead.
 | `fseventsdRestartMinutes` | 60 | The shortest time between two `fseventsd-trim` restarts. | See "What makes fseventsd grow". |
 | `unownedAlertGiB` | 5 | Unowned memory over which the watcher sends `unowned_memory`, once per episode. | The lead's 25 Nov reading: 35 GiB unowned before an oMLX restart, about 0 after. |
 
-`verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional: nobody has measured
-them. The day line shows whether they hold.
+`verifyRunGiB`, `ciJobGiB` and `macosGiB` are provisional. The day line's
+`peak_others_gib` shows whether their sum holds inside the others budget; it
+cannot show that one verification run stayed within `verifyRunGiB`, because a
+single run can pass its allowance while the total stays under 52 GiB. The
+per-tree samples in the manager's sampler and the floor log are the evidence
+for one run.
 
 ### Why the floor is 10 GiB
 
