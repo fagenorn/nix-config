@@ -437,9 +437,8 @@ class ReadingTest(unittest.TestCase):
             self.assertTrue(self.ct.qualifies(claim(**full), env))
             reading.assert_called_once_with(DEAD, TAKER_SESSION, 2165, "976")
             cases = (
-                ("claim without session", claim(sprint=SPRINT), env, "eleven-m5"),
+                ("claim without session or process", claim(sprint=SPRINT), env, "eleven-m5"),
                 ("claim without sprint", claim(session=DEAD, **PD), env, "eleven-m5"),
-                ("claim without a process", claim(session=DEAD, sprint=SPRINT), env, "eleven-m5"),
                 ("claim with a malformed pid", claim(**{**full, "pid": "0"}), env, "eleven-m5"),
                 ("claim with a malformed start time", claim(**{**full, "pstart": "0976"}), env, "eleven-m5"),
                 ("other host", claim(**full), env, "anis-desktop"),
@@ -456,6 +455,12 @@ class ReadingTest(unittest.TestCase):
                     with mock.patch.object(self.ct, "this_host", return_value=host):
                         self.assertFalse(self.ct.qualifies(marker, environ))
                     reading.assert_not_called()
+            old_shape = claim(session=DEAD, sprint=SPRINT)
+            for label, stale, expected in (("no staleness judge", None, False), ("not stale", lambda: False, False),
+                                           ("stale", lambda: True, True)):
+                with self.subTest(f"claim without a process, {label}"):
+                    self.assertEqual(self.ct.qualifies(old_shape, env, stale), expected)
+            reading.assert_called_with(DEAD, TAKER_SESSION, None, None)
             for other in (self.ct.RUNNING, self.ct.UNREADABLE):
                 with self.subTest(f"reading {other}"):
                     reading.return_value = other
@@ -640,10 +645,10 @@ class TakeoverAcquireTest(TakeoverWorld):
              lambda: self.registry_only(self.dead_record()), None),
             ("caller's record not running", DEAD_HOLDER, claim(),
              lambda: self.registry_only(self.dead_record(TAKER_SESSION)), None),
-            ("claim records no process", DEAD_HOLDER, claim(pid=None, pstart=None), lambda: None, None),
             ("holder's process runs under a new session id", DEAD_HOLDER, claim(pid="2166"),
              lambda: self.registry_only(self.taker_record(), self.running_record("0b0b0b0b-renamed")), None),
-            ("claim has no session", DEAD_HOLDER, claim(session=None), lambda: None, None),
+            ("claim has no session and no process", DEAD_HOLDER, claim(session=None, pid=None, pstart=None),
+             lambda: None, None),
             ("claim has no sprint", DEAD_HOLDER, claim(sprint=None), lambda: None, None),
             ("taker has no session", DEAD_HOLDER, claim(), without_taker_session, None),
             ("taker has no sprint", DEAD_HOLDER, claim(), without_taker_sprint, None),
@@ -884,16 +889,15 @@ class TakeoverAcquireTest(TakeoverWorld):
         holder = f"{HOST}/batch-1"
         cases = [
             ("the same session and sprint", {}, None,
-             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint=SPRINT, **PT,
+             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint=SPRINT,
                         took="5", tookbranch=BRANCH)),
             ("another session", {"CLAUDE_CODE_SESSION_ID": "0f0f0f0f-next"}, None,
              claim_body(holder, branch=BRANCH, renewed="1", session="0f0f0f0f-next", sprint=SPRINT)),
             ("no session", {}, "CLAUDE_CODE_SESSION_ID",
              claim_body(holder, branch=BRANCH, renewed="1", sprint=SPRINT)),
             ("another sprint", {"CONSOLE_SPRINT_ID": "fedcba9876543210"}, None,
-             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint="fedcba9876543210",
-                        **PT)),
-        ]
+             claim_body(holder, branch=BRANCH, renewed="1", session=TAKER_SESSION, sprint="fedcba9876543210")),
+        ]  # a batch's holder is its runner: none is identifiable here, so no process is recorded
         for label, environment, popped, expected in cases:
             with self.subTest(label), mock.patch.dict(os.environ, environment):
                 if popped:
@@ -948,6 +952,10 @@ class TakeoverAcquireTest(TakeoverWorld):
 class TakeoverRecoveryTest(TakeoverWorld):
     def setUp(self):
         super().setUp()
+        # A batch's holder is the nearest running registered ancestor of the caller: here the caller's own process.
+        ancestors = mock.patch.object(claim_takeover, "_ancestors", return_value=[2164])
+        ancestors.start()
+        self.addCleanup(ancestors.stop)
         self.END = fm.end_body(5, "holder-gone", successor=TAKER_SESSION, sprint=SPRINT)
         self.OTHER_END = fm.end_body(5, "holder-gone", successor="0f0f0f0f-other", sprint=SPRINT)
         self.RELEASED_5 = claim_body(DEAD_HOLDER, branch=BRANCH, session=DEAD, sprint=SPRINT, **PD, released="holder-gone")
@@ -1098,7 +1106,8 @@ class TakeoverRecoveryTest(TakeoverWorld):
         cases = (
             ("same session", claim_body(self.BATCH, branch=BRANCH, session=TAKER_SESSION, sprint=SPRINT),
              None, {}, None),
-            ("old session still runs", self.GONE_5, (lambda: self.registry_only(
+            ("runner still runs", claim_body(self.BATCH, branch=BRANCH, session=DEAD, sprint=SPRINT, pid="2166",
+                                             pstart="976"), (lambda: self.registry_only(
                 self.taker_record(), self.running_record())), {}, None),
             ("caller not in the registry", self.GONE_5, self.registry_only, {}, None),
             ("after the handoff", self.HANDED, None, {}, self.HANDED_REPORT),
