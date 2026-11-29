@@ -36,7 +36,7 @@ LAUNCHER = re.compile(
 # code-loading variables, then execs the platform's linked .NET executable with the row's name.
 DOTNET_LAUNCHER = re.compile(
     rb"#![^\n]+\n"
-    rb"unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING\n"
+    rb"unset \$\{!DOTNET_@\} \$\{!COMPlus_@\} \$\{!CORECLR_@\}\n"
     rb"export DOTNET_EnableDiagnostics=0\n"
     rb"export AGENT_PLATFORM_ROOT=(?P<root>/nix/store/[0-9a-z]{32}-agent-platform/share/agent-platform)\n"
     rb"exec (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
@@ -72,10 +72,16 @@ def launcher_bytes(module: bytes) -> bytes:
     )
 
 
+# Every variable the runtime reads with a prefix of its own can name native code to load (DOTNET_GCPath,
+# DOTNET_GCName, DOTNET_JitName, DOTNET_AltJitName, CORECLR_PROFILER_PATH, a startup hook), so the launcher
+# clears the whole prefixes, not a list of names.
+DOTNET_CLEAR_LINE = b'unset ${!DOTNET_@} ${!COMPlus_@} ${!CORECLR_@}\n'
+
+
 def dotnet_launcher_bytes(command: bytes) -> bytes:
     return (
         b"#!/nix/store/" + b"a" * 32 + b"-bash/bin/bash -p\n"
-        b"unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING\n"
+        + DOTNET_CLEAR_LINE +
         b"export DOTNET_EnableDiagnostics=0\n"
         b"export AGENT_PLATFORM_ROOT=/nix/store/" + b"c" * 32 + b"-agent-platform/share/agent-platform\n"
         b"exec /nix/store/" + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools "
@@ -96,11 +102,24 @@ class LauncherPatternTest(unittest.TestCase):
 
     def test_a_dotnet_launcher_without_the_unset_line_does_not_match(self):
         data = dotnet_launcher_bytes(b"forge-issue")
-        unset = next(line for line in data.splitlines(keepends=True) if line.startswith(b"unset "))
         diagnostics = b"export DOTNET_EnableDiagnostics=0\n"
 
-        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(unset, b"")))
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, b"")))
         self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(diagnostics, b"")))
+
+    def test_a_dotnet_launcher_clearing_a_list_of_names_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        listed = b"unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING\n"
+
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, listed)))
+
+    def test_a_dotnet_launcher_clearing_one_prefix_less_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        for prefix in (b"${!DOTNET_@} ", b"${!COMPlus_@} ", b" ${!CORECLR_@}"):
+            with self.subTest(prefix=prefix):
+                narrowed = DOTNET_CLEAR_LINE.replace(prefix, b"")
+                self.assertNotEqual(narrowed, DOTNET_CLEAR_LINE)
+                self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(DOTNET_CLEAR_LINE, narrowed)))
 
     def test_a_launcher_naming_an_area_module_matches(self):
         data = launcher_bytes(b"claims.forge_claim")
@@ -306,6 +325,20 @@ class AgentToolsLauncherTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
                         done.stdout[:200])
+
+    def test_an_inherited_native_loader_variable_is_not_honoured(self):
+        # Each of these makes the runtime load, or fail loading, the library it names, so a hostile
+        # value reaching the runtime exits non-zero (probed: 134, 137 or 139) before any usage text.
+        for name in ("DOTNET_GCPath", "DOTNET_GCName", "COMPlus_GCName", "DOTNET_JitName",
+                     "DOTNET_AltJit", "CORECLR_PROFILER_PATH"):
+            with self.subTest(variable=name):
+                env = dict(self.dependency_env(), **{name: str(self.hostile / "missing-library.dylib")})
+                if name == "DOTNET_AltJit":
+                    env["DOTNET_AltJitName"] = str(self.hostile / "missing-library.dylib")
+                done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                                done.stdout[:200])
 
     def test_the_installed_home_holds_no_module_library(self):
         # Issue 689: every helper runs from the store; nothing is imported from ~/.agents/lib.

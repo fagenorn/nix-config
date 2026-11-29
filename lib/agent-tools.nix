@@ -175,13 +175,15 @@ let
     '';
 
   # A "dotnet" row's launcher. The package's own bin/agent-tools wrapper sets only DOTNET_ROOT, PATH and
-  # LD_LIBRARY_PATH, so the runtime would load an assembly named by an inherited DOTNET_STARTUP_HOOKS (or
-  # DOTNET_ADDITIONAL_DEPS, DOTNET_SHARED_STORE, a CORECLR profiler) into the allow-listed bare command: the
-  # launcher clears them, and turns the diagnostics endpoint off (D11).
+  # LD_LIBRARY_PATH, so the runtime would load code named by any inherited DOTNET_*, COMPlus_* or CORECLR_*
+  # variable (DOTNET_STARTUP_HOOKS, DOTNET_GCPath, DOTNET_GCName, DOTNET_JitName, DOTNET_AltJitName,
+  # CORECLR_PROFILER_PATH and the like) into the allow-listed bare command: the launcher unsets every variable
+  # with one of those prefixes (bash's ${!prefix@}: the Nix bash is built without compgen; the runtime reads them case-sensitively, so these spellings are the whole set),
+  # and turns the diagnostics endpoint off (D11).
   writeDotnetLauncher = name: ''
     cat > "$out/bin/${name}" <<EOF
     #!${pkgs.runtimeShell} -p
-    unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING
+    unset \''${!DOTNET_@} \''${!COMPlus_@} \''${!CORECLR_@}
     export DOTNET_EnableDiagnostics=0
     export AGENT_PLATFORM_ROOT=$out/share/agent-platform
     exec $out/libexec/agent-platform/agent-tools ${name} "\$@"

@@ -228,6 +228,9 @@ prepare_tree_env() {
   commands=$(awk '/^[[:space:]]*commands = \{/ {inside = 1; next} inside && /^[[:space:]]*\};/ {exit} inside && /^[[:space:]]*"[^"]+"[[:space:]]*=[[:space:]]*"[^"]+";/ {split($0, part, "\""); print part[2], part[4]}' "$EVAL_TREE/lib/agent-tools.nix")
   [ -n "$commands" ] || die "no commands found in $EVAL_TREE/lib/agent-tools.nix"
   while read -r cmd path; do
+    # A "dotnet" row names a subcommand of the platform's .NET executable, not a Python module: it gets no
+    # shim, so the deployed launcher answers it.
+    [ "$path" = dotnet ] && continue
     {
       echo '#!/usr/bin/env bash'
       echo 'unset NIX_PYTHONPATH NIX_PYTHONPREFIX NIX_PYTHONEXECUTABLE'

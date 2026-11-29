@@ -53,6 +53,7 @@ fi
   printf 'force_session_persistence=%s\n' "${CLAUDE_CODE_FORCE_SESSION_PERSISTENCE:-}"
   printf 'resolve_project=%s\n' "$(command -v resolve-project)"
   printf 'resolve_project_module=%s\n' "$(sed -n 's/.* -m \([^ ]*\) .*/\1/p' "$(command -v resolve-project)")"
+  printf 'forge_issue=%s\n' "$(command -v forge-issue)"
   printf 'gh=%s\n' "$(command -v gh)"
   printf 'cwd=%s\n' "$(pwd -P)"
   printf 'args=%s\n' "$(printf '%s' "$*" | tr '\n' ' ')"
@@ -294,6 +295,9 @@ check "settings: the guard entry is unchanged" jq -e '.hooks.PreToolUse[0].hooks
 check "shim: resolve-project resolves to the tree shim" grep -q '^resolve_project=.*/run-eval-tree\.[^/]*/bin/resolve-project$' "$STATE/record"
 check "shim: the resolve-project shim runs its table module" grep -qxF 'resolve_project_module=agent_tools.project_contract.resolve_project' "$STATE/record"
 check "row: no policy key" jq -e 'select(has("policy") | not)' "$COPY/results/results.jsonl"
+# A "dotnet" row has no Python module to shim: forge-issue must not resolve to a tree shim.
+forge_issue_has_no_tree_shim() { case "$(recorded forge_issue)" in */run-eval-tree.*/bin/forge-issue) false ;; *) true ;; esac; }
+check "shim: a dotnet row (forge-issue) gets no tree shim" forge_issue_has_no_tree_shim
 
 # --- a settings file without any hook is accepted unchanged ------------------------
 scenario no-hooks
