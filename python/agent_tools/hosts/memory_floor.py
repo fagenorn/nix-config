@@ -35,10 +35,12 @@ and records each kill. A reading slower than `fastSampleSeconds` logs one
 (`slow_readings`, the count, and `slow_reading_recent`, the last entries), and changes no decision. A floor kill must be able to help:
 the trees of at least the declared minimum that were not yet ended in this sample, added together
 and to available memory, must reach the floor, and then the first of them in class order is ended,
-unless a tree of an earlier class of at least that minimum is still in the process table (one
-already signalled that has not left yet): then nothing more is ended that sample. A tree over the
+unless a tree of an earlier class, of any size, is still in the process table (one already
+signalled that has not left yet, or one under the minimum): then nothing more is ended that sample.
+A tree under the minimum is never signalled, and it keeps every later class out of the candidates
+(a tree of its own class or an earlier one is not held by it). A tree over the
 run bound is ended at once while memory is at or over the floor; under the floor it waits while any
-tree of an earlier class of at least the minimum exists. When no candidate can help, nothing is
+tree of an earlier class exists, whatever its size. When no candidate can help, nothing is
 ended, and the episode logs one `floor_unmet` line (available
 memory and the largest candidate's size) and keeps it in the record (`floor_unmets`, the count, and `floor_unmet_recent`, the last entries, each with
 its `seq`) for the owner's sampler to alert on; the next episode starts after memory is over the floor
@@ -569,10 +571,9 @@ def enforce_once(
     for workload in first[0] if first else ():
         if workload.size <= limits.run_bound_bytes:
             continue
-        # Under the floor a tree over the bound waits for any earlier-class tree the floor could end.
+        # Under the floor a tree over the bound waits for any earlier-class tree, whatever its size.
         if available < limits.floor_bytes and any(
-            w.size >= limits.min_tree_bytes and CLASSES.index(w.cls) < CLASSES.index(workload.cls)
-            for w in first[0]
+            CLASSES.index(w.cls) < CLASSES.index(workload.cls) for w in first[0]
         ):
             continue
         if not end(workload, "run_bound"):
@@ -582,8 +583,12 @@ def enforce_once(
         again, fresh = fresh or _candidates(limits, io, owners, record, out), None
         if again is None:
             break
-        eligible = [w for w in again[0] if w.size >= limits.min_tree_bytes]
-        candidates = [w for w in eligible if w.root_pid not in attempted]
+        # A tree under the minimum is never signalled, but it keeps every later class out of the candidates.
+        blocking = min((CLASSES.index(w.cls) for w in again[0] if w.size < limits.min_tree_bytes), default=len(CLASSES))
+        candidates = [
+            w for w in again[0]
+            if w.size >= limits.min_tree_bytes and w.root_pid not in attempted and CLASSES.index(w.cls) <= blocking
+        ]
         if not candidates or available + sum(w.size for w in candidates) < limits.floor_bytes:
             # The candidates together are the most the floor can free, so when they cannot help nothing can.
             if not loop.unmet_open:
@@ -592,8 +597,8 @@ def enforce_once(
                 _unmet(io, record, available, largest, out)
             break
         chosen = candidates[0]
-        # A tree of an earlier class still in the table, one already signalled, holds this one back.
-        if any(CLASSES.index(w.cls) < CLASSES.index(chosen.cls) for w in eligible):
+        # A tree of an earlier class still in the table, one already signalled or a small one, holds this one back.
+        if any(CLASSES.index(w.cls) < CLASSES.index(chosen.cls) for w in again[0]):
             break
         unreadable = not end(chosen, "floor")
     if first is not None:

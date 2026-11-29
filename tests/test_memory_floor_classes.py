@@ -251,5 +251,47 @@ class HelpRuleTest(unittest.TestCase):
         self.assertEqual((last["root_pid"], last["reason"]), (601, "floor"))
 
 
+class SmallTreeTest(unittest.TestCase):
+    def small_run_beside_the_bound(self):
+        table = HelpRuleTest().over_the_bound()
+        table[720] = proc(720, 1, 501, W1, 0.5, "node vitest run")
+        return table
+
+    def test_a_ci_job_waits_for_a_local_run_under_the_minimum_and_the_episode_is_unmet(self):
+        table = table_of(*ci_job(), proc(720, 1, 501, W1, 0.5, "node vitest run"))
+        daemon = daemon_of([10], table)
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+        unmet = [line for line in daemon.lines if " floor_unmet " in line]
+        self.assertEqual(len(unmet), 1)
+        self.assertIn("floor_unmet available_gib=10.0 largest_gib=8.0", unmet[0])
+
+    def test_under_the_floor_a_run_bound_ci_job_waits_for_a_local_run_under_the_minimum(self):
+        daemon = daemon_of([10], self.small_run_beside_the_bound())
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+
+    def test_over_the_floor_a_run_bound_ci_job_still_ends_beside_a_small_local_run(self):
+        daemon = daemon_of([40], self.small_run_beside_the_bound())
+        daemon.sample(1)
+        self.assertEqual(termed(daemon), [602, 601])
+        self.assertEqual([e["reason"] for e in daemon.record["recent"]], ["run_bound"])
+
+    def test_a_small_session_holds_the_ci_job_but_not_an_earlier_agent_run(self):
+        table = table_of(
+            *ci_job(),
+            proc(720, 1, 501, W1, 7, "node vitest run"),
+            proc(700, 1, 501, W3, 0.5, "claude --session-id s1"),
+        )
+        daemon = daemon_of([10], table)
+        daemon.sample(3)
+        self.assertEqual(termed(daemon), [720])
+        unmet = [i for i, line in enumerate(daemon.lines) if " floor_unmet " in line]
+        kills = [i for i, line in enumerate(daemon.lines) if " memory_kill " in line]
+        self.assertEqual(len(unmet), 1)
+        self.assertEqual(len(kills), 1)
+        self.assertGreater(unmet[0], kills[0])
+
+
 if __name__ == "__main__":
     unittest.main()

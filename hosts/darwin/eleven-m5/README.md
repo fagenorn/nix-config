@@ -261,7 +261,10 @@ and while the trees of at least that size, added together and to available
 memory, still leave memory under the floor, nothing is ended. A tree of a later
 class waits while a tree of an earlier class is still present, for instance one
 it signalled that has not left the process table yet; the next sample signals
-that one again first.
+that one again first. The wait holds whatever the earlier tree's size: a tree
+under `floorMinTreeGiB` is never signalled, but it keeps every later class
+waiting, so a CI job is not ended while a small agent session is still running
+(the episode then logs `floor_unmet`).
 It signals the workload's processes with SIGTERM, deepest in the process tree
 first (leaves first), waits `floorGraceSeconds`, and sends SIGKILL to what is
 left, then reads memory again. If memory is still under the floor, it ends the
