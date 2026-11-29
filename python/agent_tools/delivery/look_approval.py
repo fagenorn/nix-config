@@ -65,7 +65,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    `status`: an issue object with no `body` key is a forge error. The delivery programs (issue
    1139) use it to decide whether a delivery stops at awaiting look. Output keys: `repo`, `issue`,
    `verdict`, `covers`, `acs`.
-3a. `latest` (issue 1918) reads the issue body and comments and names the approval a resume may carry
+3a. `latest` reads the issue body and comments and names the approval a resume may carry
    from: the newest trusted live `look` marker naming this issue and pull request, whatever its head,
    when its answer is `approved` (`look_marker.latest_approval`). A
    marker for another pull request is never named. `verdict` is `unmarked` (the body carries no look
@@ -327,7 +327,7 @@ def marked(args: argparse.Namespace) -> int:
 
 
 def latest(args: argparse.Namespace) -> int:
-    """Name the approval a resume may carry from (issue 1918): the newest trusted live look marker, if approved."""
+    """Name the approval a resume may carry from: the newest trusted live look marker, if approved."""
     body = _issue_body(args)
     out: dict[str, Any] = {"command": COMMAND, "action": "latest", "repo": args.repo, "issue": args.issue,
                            "pr": args.pr}

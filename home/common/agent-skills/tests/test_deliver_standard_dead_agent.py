@@ -1,4 +1,4 @@
-"""deliver-standard.js: dead_agents names the agent that returned nothing (moved out of the program module, issue 1918).
+"""deliver-standard.js: dead_agents names the agent that returned nothing (moved out of the program module).
 
 Run: just agent-workflow-tests
 """
@@ -13,7 +13,7 @@ TIER = "integration"
 
 
 class DeadAgentTest(unittest.TestCase):
-    """deliver-batch (#636 D12) reads dead_agents to tell an agent that returned nothing from a stop."""
+    """deliver-batch reads dead_agents to tell an agent that returned nothing from a stop."""
 
     def test_each_dead_agent_shape_names_its_label(self):
         for label, stage in (("setup", "setup"), ("plan-review", "plan-review"), ("review-1", "task-review"),

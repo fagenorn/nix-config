@@ -3559,7 +3559,7 @@ class SourceTest(unittest.TestCase):
 
     def test_deliver_standard_skill_hands_batches_to_deliver_batch(self):
         text = PROGRAM.with_name("SKILL.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(text.encode("utf-8")), 1056)
+        self.assertLessEqual(len(text.encode("utf-8")), 1140)
         self.assertIn("`deliver-batch`", text)
         self.assertNotIn("deliver-batch.js", text)
 

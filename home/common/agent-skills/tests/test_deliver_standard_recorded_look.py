@@ -1,4 +1,4 @@
-"""deliver-standard.js: a marked resume with no approved head carries the approval the console recorded (issue 1918).
+"""deliver-standard.js: a marked resume with no approved head carries the approval the console recorded.
 
 Run: just agent-workflow-tests
 """
@@ -43,7 +43,7 @@ class RecordedLookResumeTest(unittest.TestCase):
 
 
 class RecordedLookStopTest(unittest.TestCase):
-    """The resume's stop names what stopped the carry; a refused or failed read stores nothing (issue 1918)."""
+    """The resume's stop names what stopped the carry; a refused or failed read stores nothing."""
 
     BARE = {"head": D, "clean": True, "merge_only": True,
             "results": [{"id": "build", "status": "pass", "summary": "ok"}]}
