@@ -33,6 +33,15 @@ arguments hold those words fails the program check, so neither is a holder. The 
 without a lock (`O_RDONLY | O_NOFOLLOW`): a missing directory is no holder, and any other failure
 or a record that is not a JSON object with an integer `pid` is an unreadable reading.
 
+Every kill line ends `class=<class> local_processes=<n>`: the ended workload's class and the number of
+agent-user processes with a cwd in a declared root that the kill leaves running, counted on the table
+the kill was decided on (a kill after another in the same sample reads the table again first, so a tree
+ended before it is not counted once gone). The count excludes the ended tree, protected pids, other users
+and cwds outside every root; it uses no class, holder or minimum, so a launchd-started process in a root,
+which the floor refuses, is counted. A daemon started by `enforce` logs one
+`floor_start classes=<CLASSES in order>` line before anything else: the first such line in the log marks
+the first start of a daemon running this order, which the `ci-order` check anchors on.
+
 The selection is pure over a process table, so it runs against stubbed tables. The enforcement loop
 reaches the machine only through `Io`: it samples available memory, ends workloads in class order
 while memory stays under the floor for the declared samples (and any workload over the run bound),
@@ -297,6 +306,21 @@ def launchd_started(proc: Proc) -> bool:
     return program.startswith(LAUNCHD_SERVICE_PREFIXES)
 
 
+def local_processes(
+    table: dict[int, Proc], owners: Owners, protected: Collection[int], excluded: Collection[int]
+) -> int:
+    """The agent-user processes with a cwd in a declared root that a kill leaves running.
+
+    It counts by user and cwd alone, never by workload, class, holder or minimum, so a process the floor
+    refuses (a launchd-started one in a root) is counted. Protected and excluded pids are not.
+    """
+    skip = set(protected) | set(excluded)
+    return sum(
+        1 for pid, p in table.items()
+        if pid not in skip and p.uid == owners.agent_uid and root_of(p.cwd, owners.agent_roots) is not None
+    )
+
+
 def workloads(
     table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset()
 ) -> list[Workload]:
@@ -494,11 +518,12 @@ class Loop:
     priority_set: bool = False
     priority_kept_pid: int | None = None
     refused_logged: set[int] = field(default_factory=set)
+    announced: bool = True
 
 
 def restore_loop(record: dict) -> Loop:
-    """A fresh loop that carries the one thing a restart must not forget: an episode still open."""
-    return Loop(unmet_open=record.get("floor_unmet_open") is True)
+    """A loop for a started daemon: it carries an episode still open and announces itself once."""
+    return Loop(unmet_open=record.get("floor_unmet_open") is True, announced=False)
 
 
 def kernel_priority(pid: int, control: Callable[[int, int, int, bytearray], int]) -> int | None:
@@ -620,6 +645,9 @@ def _candidates(
 def enforce_once(
     limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, out: Callable[[str], None]
 ) -> float:
+    if not loop.announced:
+        loop.announced = True
+        out(f"{io.now().isoformat(timespec='seconds')} floor_start classes={','.join(CLASSES)}\n")
     try:
         available = _timed(limits, io, record, out, "available", io.available)
     except ReadingError as error:
@@ -631,7 +659,7 @@ def enforce_once(
         loop.unmet_open = False
     attempted: set[int] = set()
 
-    def end(workload: Workload, reason: str) -> bool:
+    def end(workload: Workload, reason: str, among: Candidates) -> bool:
         """End one workload and read memory again; False when that reading failed."""
         nonlocal available, fresh
         fresh = None
@@ -652,7 +680,8 @@ def enforce_once(
             "reason": reason, "owner": workload.owner, "workload": workload.key, "root_pid": workload.root_pid,
             "root_command": workload.root_command, "processes": len(workload.pids),
             "tree_bytes": workload.size, "available_before_bytes": before,
-            "available_after_bytes": available, "signals": signals,
+            "available_after_bytes": available, "signals": signals, "class": workload.cls,
+            "local_processes": local_processes(among.table, owners, among.protected, workload.pids),
         }
         record["kills"] = entry["seq"]
         record["recent"] = [*record.get("recent", []), entry][-RECENT:]
@@ -662,17 +691,25 @@ def enforce_once(
     first = _candidates(limits, io, owners, loop, record, out)
     fresh = first
     unreadable = first is None
+    current = first
     for workload in first[0] if first else ():
         if workload.size <= limits.run_bound_bytes:
             continue
+        if current is None:
+            # A kill of this sample happened: decide on a fresh table, so the count and the hold see it.
+            current = fresh = _candidates(limits, io, owners, loop, record, out)
+            if current is None:
+                unreadable = True
+                break
         # Under the floor a tree over the bound waits for any earlier-class tree, whatever its size.
         if available < limits.floor_bytes and any(
-            CLASSES.index(w.cls) < CLASSES.index(workload.cls) for w in first[0]
+            CLASSES.index(w.cls) < CLASSES.index(workload.cls) for w in current[0]
         ):
             continue
-        if not end(workload, "run_bound"):
+        if not end(workload, "run_bound", current):
             unreadable = True
             break
+        current = None
     while not unreadable and loop.streak >= limits.floor_samples:
         again, fresh = fresh or _candidates(limits, io, owners, loop, record, out), None
         if again is None:
@@ -694,7 +731,7 @@ def enforce_once(
         # A tree of an earlier class still in the table, one already signalled or a small one, holds this one back.
         if any(CLASSES.index(w.cls) < CLASSES.index(chosen.cls) for w in again[0]):
             break
-        unreadable = not end(chosen, "floor")
+        unreadable = not end(chosen, "floor", again)
     if first is not None:
         _prioritize(limits, io, loop, record, first[1], out)
     interval = next_interval(limits, available, loop.previous, loop.streak)

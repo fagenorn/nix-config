@@ -294,11 +294,20 @@ entries); it changes no decision.
 Each kill is one line:
 
 ```
-<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill>
+<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill> class=<agent_run|verify_run|agent_session|ci_job> local_processes=<n>
 ```
 
 The workload key is percent-encoded (`/` and `:` kept), so a directory name with a
-space or a newline stays on one line.
+space or a newline stays on one line. `class` is the ended workload's class.
+`local_processes` is the number of agent-user processes with a cwd in a declared
+root that the kill leaves running, counted on a table read for that kill and
+without the ended tree, protected pids, other users and cwds outside every root;
+it counts a launchd-started process in a root, which the floor refuses to root a
+tree at. A daemon logs one `floor_start classes=agent_run,verify_run,agent_session,ci_job`
+line when it starts, before anything else. The `memory-floor ci-order` verify
+check anchors on the first `floor_start` line and is met when no
+`reason=floor` `class=ci_job` kill in the following seven days has
+`local_processes` above 0.
 
 It lands at once in the root daemon's `/var/log/memory-floor.log`, and within a
 minute in `~/.omlx/logs/memory-watch.log`, where the owner's sampler writes it:

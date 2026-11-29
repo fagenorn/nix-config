@@ -27,6 +27,15 @@ record. Met (`{"verdict": "met", "at", "workload", "root_pid", "root"}`) with th
 `memory_kill reason=run_bound` of a `workload=agent:session:<pid>`, a run-bound kill of an agent tree
 outside every root; a floor kill, a rooted or CI workload and a line without `workload` do not count.
 Not yet (`{"verdict": "not_yet"}`) when no line matches. A log that cannot be read is exit 2.
+
+`ci-order [--log FILE] [--days N] [--now ISO]`: reads the same log. The interval starts at the first
+`floor_start classes=` line (the first start of a daemon that ends trees in class order) and runs `days`
+(default 7). Not yet (`{"verdict": "not_yet"}`, with `since` once anchored) with no such line or while
+`now` is inside the interval's first `days`. Otherwise the kills counted are the `memory_kill reason=floor`
+lines of `class=ci_job` inside `[anchor, anchor + days)`; run-bound lines, classless lines and lines
+outside never count. A kill that left a local process (`local_processes` above 0) is a violation. Met
+(`{"verdict": "met", "since", "until", "ci_floor_kills", "violations": []}`) with none, else not met with
+the violations (`at`, `root_pid`, `local_processes`). A log that cannot be read is exit 2.
 """
 
 import argparse
@@ -50,6 +59,11 @@ LOG = Path("/var/log/memory-floor.log")
 SESSION_KILL = re.compile(
     r'^(?P<at>\S+) memory_kill reason=run_bound owner=\S+ workload=(?P<workload>agent:session:\d+)'
     r' root_pid=(?P<root_pid>\d+) root=(?P<root>"(?:[^"\\]|\\.)*")'
+)
+FLOOR_START = re.compile(r"^(?P<at>\S+) floor_start classes=")
+CI_FLOOR_KILL = re.compile(
+    r'^(?P<at>\S+) memory_kill reason=floor owner=\S+(?: workload=\S+)? root_pid=(?P<root_pid>\d+)'
+    r' root="(?:[^"\\]|\\.)*" .* class=(?P<cls>\S+) local_processes=(?P<local>\d+)$'
 )
 
 
@@ -127,6 +141,31 @@ def session_kill(args: argparse.Namespace) -> tuple[int, dict]:
     }
 
 
+def ci_order(args: argparse.Namespace) -> tuple[int, dict]:
+    lines = args.log.read_text(encoding="utf-8").splitlines()
+    anchor = next((m for m in map(FLOOR_START.match, lines) if m), None)
+    if anchor is None:
+        return NOT_YET, {"verdict": "not_yet"}
+    start = datetime.fromisoformat(anchor["at"])
+    end = start + timedelta(days=args.days)
+    now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
+    if now < end:
+        return NOT_YET, {"verdict": "not_yet", "since": anchor["at"]}
+    kills = []
+    for line in lines:
+        match = CI_FLOOR_KILL.match(line)
+        if match and match["cls"] == "ci_job" and start <= datetime.fromisoformat(match["at"]) < end:
+            kills.append(match)
+    violations = [
+        {"at": m["at"], "root_pid": int(m["root_pid"]), "local_processes": int(m["local"])}
+        for m in kills if int(m["local"]) > 0
+    ]
+    return (NOT_MET if violations else MET), {
+        "verdict": "not_met" if violations else "met", "since": anchor["at"], "until": end.isoformat(),
+        "ci_floor_kills": len(kills), "violations": violations,
+    }
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="memory-floor", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="check", required=True)
@@ -134,6 +173,10 @@ def main(argv=None) -> int:
         one = sub.add_parser(name)
         one.add_argument("--record", type=Path, default=RECORD)
     sub.add_parser("session-kill").add_argument("--log", type=Path, default=LOG)
+    order = sub.add_parser("ci-order")
+    order.add_argument("--log", type=Path, default=LOG)
+    order.add_argument("--days", type=int, default=7)
+    order.add_argument("--now", default=None)
     weekly = sub.choices["week"]
     weekly.add_argument("--state-dir", type=Path, default=Path.home() / ".omlx/memory")
     weekly.add_argument("--reports-dir", type=Path, default=REPORTS)
@@ -141,7 +184,9 @@ def main(argv=None) -> int:
     weekly.add_argument("--now", default=None)
     args = parser.parse_args(argv)
     try:
-        code, answer = {"week": week, "priority": priority, "session-kill": session_kill}[args.check](args)
+        code, answer = {
+            "week": week, "priority": priority, "session-kill": session_kill, "ci-order": ci_order,
+        }[args.check](args)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"memory-floor: {error}", file=sys.stderr)
         return UNREADABLE

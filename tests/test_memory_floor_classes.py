@@ -6,14 +6,19 @@ holders and the table's lingering processes supplied through a `FakeIo` subclass
 Run: just agent-workflow-tests
 """
 
+import contextlib
 import dataclasses
+import io
+import json
 import os
+import re
 import signal
 import tempfile
 import unittest
 from pathlib import Path
 
 from agent_tools.delivery import verify_queue
+from agent_tools.hosts import memory_floor_check
 from agent_tools.hosts.memory_floor import (
     CLASSES,
     Proc,
@@ -249,6 +254,74 @@ class HelpRuleTest(unittest.TestCase):
         self.assertEqual(termed(daemon)[2:], [602, 601])
         last = daemon.record["recent"][-1]
         self.assertEqual((last["root_pid"], last["reason"]), (601, "floor"))
+
+
+class KillClassTest(unittest.TestCase):
+    def kills(self, daemon):
+        return [line for line in daemon.lines if " memory_kill " in line]
+
+    def test_each_kill_line_names_its_class_and_the_local_processes_left(self):
+        daemon = daemon_of([10], every_class(), holders={710})
+        daemon.sample(3)
+        found = [
+            re.search(r" class=(\S+) local_processes=(\d+)\n$", line).groups() for line in self.kills(daemon)
+        ]
+        self.assertEqual(
+            found,
+            [("agent_run", "5"), ("agent_run", "4"), ("verify_run", "1"), ("agent_session", "0"), ("ci_job", "0")],
+        )
+        self.assertEqual(
+            [e["class"] for e in daemon.record["recent"]],
+            ["agent_run", "agent_run", "verify_run", "agent_session", "ci_job"],
+        )
+
+    def test_a_run_bound_ci_kill_over_the_floor_counts_the_local_run_still_running(self):
+        daemon = daemon_of([40], HelpRuleTest().over_the_bound())
+        daemon.sample(1)
+        (line,) = self.kills(daemon)
+        self.assertIn("reason=run_bound", line)
+        self.assertTrue(line.endswith(" class=ci_job local_processes=1\n"), line)
+
+    def test_a_later_run_bound_kill_counts_a_run_ended_before_it_only_while_it_lingers(self):
+        table = table_of(
+            proc(601, 1, 534, None, 1, "/private/var/lib/github-runners/x/bin/Runner.Worker spawnclient 1 2"),
+            proc(602, 601, 534, None, 24, "node build"),
+            proc(720, 1, 501, W1, 25, "node vitest run"),
+        )
+        rows = {"exits": ({}, "0"), "lingers": ({"lingering": {720}}, "1")}
+        for name, (kwargs, expected) in rows.items():
+            with self.subTest(name):
+                daemon = daemon_of([40], table, **kwargs)
+                daemon.sample(1)
+                agent, ci = self.kills(daemon)
+                self.assertTrue(agent.endswith(" class=agent_run local_processes=0\n"), agent)
+                self.assertTrue(ci.endswith(f" class=ci_job local_processes={expected}\n"), ci)
+
+    def test_a_floor_ci_kill_beside_a_launchd_started_agent_process_in_a_root_counts_it_and_fails_ci_order(self):
+        launchd = dataclasses.replace(
+            proc(810, 1, 501, W1, 0.2, "/usr/libexec/xpchelper"), executable="/usr/libexec/xpchelper"
+        )
+        daemon = daemon_of([10], table_of(*ci_job(), launchd))
+        daemon.sample(3)
+        (line,) = self.kills(daemon)
+        self.assertIn("reason=floor", line)
+        self.assertTrue(line.endswith(" class=ci_job local_processes=1\n"), line)
+        with tempfile.TemporaryDirectory() as scratch:
+            log = Path(scratch) / "memory-floor.log"
+            log.write_text(
+                "2026-11-24T00:00:00+00:00 floor_start classes=agent_run,verify_run,agent_session,ci_job\n"
+                + "".join(daemon.lines)
+            )
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = memory_floor_check.main(
+                    ["ci-order", "--log", str(log), "--now", "2026-12-02T00:00:00+00:00"]
+                )
+        self.assertEqual(code, 1, out.getvalue())
+        answer = json.loads(out.getvalue())
+        self.assertEqual(answer["verdict"], "not_met")
+        (violation,) = answer["violations"]
+        self.assertEqual((violation["root_pid"], violation["local_processes"]), (601, 1))
 
 
 class SmallTreeTest(unittest.TestCase):
