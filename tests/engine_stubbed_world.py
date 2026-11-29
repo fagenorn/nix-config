@@ -306,8 +306,7 @@ class StubbedRun:
     def deliver(self, procedures: Path | None = None, *, plan: str | None = "blueprint",
                 validator_unimportable: bool = False, answer: Path | None = None) -> subprocess.CompletedProcess:
         """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
-        `--plan <plan>` when `plan` is (the blueprint route unless a case names another: `None` leaves the flag out,
-        the default entry) and `--answer <answer>` when `answer` is.
+        `--plan <plan>` when `plan` is (`None`: the default entry) and `--answer <answer>` when `answer` is.
 
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
