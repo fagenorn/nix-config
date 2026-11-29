@@ -541,6 +541,31 @@ class LookCarryLandingTest(unittest.TestCase):
 
     OLD = [{"kind": "before", "path": "/r/old/before.png"}, {"kind": "after", "path": "/r/old/after.png"}]
     NEW = [{"kind": "before", "path": "/r/new/before.png"}, {"kind": "after", "path": "/r/new/after.png"}]
+    LATER = [{"kind": "before", "path": "/r/later/before.png"}, {"kind": "after", "path": "/r/later/after.png"}]
+
+    def test_an_untouched_resync_never_carries_the_earlier_head_s_pictures(self):
+        """Sync D touched a pull request file and was verified with pictures; sync F changes only a shared file, so it
+        reads as untouched. The pictures of D were never taken at F: F is verified afresh and its own pictures are compared."""
+        stale = {"merged": False, "behind": True, "notes": "Head branch is not up to date with the base branch", "renew": {"verdict": "renewed"},
+                 "lock": {"verdict": "already_held", "lock_sha": D}}
+        fresh = {"head": F, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.LATER}
+        replies = {"look-status": [{"verdict": "needed", "kept_from": None}, {"verdict": "approved", "kept_from": SHA}] * 2,
+                   "merge": [stale, {"merged": True, "merge_commit": F, "notes": "merged", "renew": {"verdict": "renewed"},
+                                     "lock": {"verdict": "already_held", "lock_sha": F}}],
+                   "look-carry": self.CARRIED,
+                   "look-carry-verify": [dict(self.BARE, pictures=self.NEW), fresh]}
+        passed = {"state": "passed", "head": F, "required": ["ci"], "passed": ["ci"]}
+        patch = dict(base.LookResumeTest.MOVED, **{"checks-4": {"state": "behind", "head": D}, "sync-2": {"merge_commit": F, "head": F},
+                                              "checks-5": passed, "checks-6": passed, "green-checks-2": passed})
+        result, calls = self.approve(patch=patch, replies=replies)
+        self.assertEqual(result["stage"], "done", labels(calls))
+        verifies = [c["prompt"] for c in calls if c["label"] == "look-carry-verify"]
+        carries = [c["prompt"] for c in calls if c["label"] == "look-carry"]
+        self.assertEqual(len(verifies), 2, labels(calls))
+        self.assertNotIn("untouched is true only when", verifies[1])
+        self.assertIn(" --head " + D + " --before /r/new/before.png --after /r/new/after.png", carries[0])
+        self.assertIn(" --head " + F + " --before /r/later/before.png --after /r/later/after.png", carries[1])
+        self.assertNotIn("/r/new/", carries[1])
 
     @staticmethod
     def resolved():
