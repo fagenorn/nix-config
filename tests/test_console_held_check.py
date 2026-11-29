@@ -166,7 +166,13 @@ class HeldCheckPartsTest(unittest.TestCase):
                                                       "    ```"],
                  "opened after a tilde list marker": [HUMAN, "  * ~~~", "    Steps: example", "    ~~~"],
                  "opened after nested list markers": [HUMAN, "  - - ```", "      Steps: example", "      ```"],
-                 "a marker line inside a fence is no closer": [HUMAN, "  ```", "  - ```", "  Steps: example", "  ```"]}
+                 "a marker line inside a fence is no closer": [HUMAN, "  ```", "  - ```", "  Steps: example", "  ```"],
+                 "a deep-indented fence line is content": [HUMAN, "  ```", "          ```", "  Steps: example",
+                                                           "  ```"],
+                 "a deep-indented tilde line is content": [HUMAN, "  ~~~", "          ~~~", "  Pass: example",
+                                                           "  ~~~"],
+                 "a closer four columns past the container is content": [HUMAN, "  ```", "      ```",
+                                                                         "  Steps: example", "  ```"]}
         for name, lines in cases.items():
             with self.subTest(name):
                 item = card(held(ac_body(*lines)))
@@ -176,6 +182,19 @@ class HeldCheckPartsTest(unittest.TestCase):
         self.assertEqual(texts(after)["steps"], "Steps: real")
         marked = card(held(ac_body(HUMAN, "  - ```", "    Steps: example", "    ```", "  - Steps: real")))
         self.assertEqual(texts(marked)["steps"], "Steps: real")
+
+    def test_a_fence_opens_and_ends_as_the_acceptance_parser_reads_it(self):
+        cases = {"a closer three columns past the container": [HUMAN, "  ```", "     ```", "  Steps: real"],
+                 "a line left of a marker fence's item ends it": [HUMAN, "  - ```", "    x", "  Steps: real"],
+                 "an opener four columns past the container is no fence": [HUMAN, "      ```", "  Steps: real"]}
+        for name, lines in cases.items():
+            with self.subTest(name):
+                item = card(held(ac_body(*lines)))
+                self.assertEqual(texts(item)["steps"], "Steps: real")
+                self.assertIs(item["steps_missing"], False)
+        for name, lines in {"deep inner line": ["  ```", "          ```", "  Steps: example", "  ```"]}.items():
+            with self.subTest(name):
+                self.assertIs(card(held(ac_body(HUMAN, *lines, "  - Steps: real")))["steps_missing"], False)
 
     def test_the_review_version_follows_the_displayed_lines(self):
         plain = card(held(ac_body(HUMAN)))["version"]

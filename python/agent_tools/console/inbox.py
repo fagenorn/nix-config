@@ -209,7 +209,7 @@ from agent_tools.claims import forge_owner_action as foa
 from agent_tools.claims import owner_actions
 from agent_tools.canonical import telemetry_digest
 from agent_tools.delivery import look_marker
-from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria
+from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria, body_lines
 from agent_tools.console import pictures
 from agent_tools.console.sprints import MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, cut
 from agent_tools.system import forge_api
@@ -395,8 +395,6 @@ def review_key(slug: str, issue: int, index: int) -> str:
 
 
 _PART_LABEL = re.compile(r"^\s*(?:[-*+]\s*)?(why|steps|where|pass)\s*:(.*)$", re.IGNORECASE)
-_FENCE_LINE = re.compile(r"^(`{3,}|~{3,})(.*)$")
-_FENCE_OPENER = re.compile(r"^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})")
 
 
 def _indent(line: str) -> int:
@@ -407,30 +405,23 @@ def _indent(line: str) -> int:
 def criterion_parts(body: str, criterion: Criterion) -> dict[str, str]:
     """The `why`, `steps` (with its `steps_label`, `Steps` or `Where`) and `pass` lines nested under a criterion.
 
-    Read from the lines after the checkbox line that are indented deeper than it, outside fences (a fence opens
-    on a run of three or more backticks or tildes, alone or right after list markers, and closes only on a line
-    of its own delimiter character at least as long as the opener, with nothing after it and no marker; an
-    unclosed one runs to the end of the item), up to the first non-blank line indented no deeper; a label is read case-insensitively after an optional list marker, its text
-    stripped and whitespace-collapsed; an empty text is no part and the first line of a part wins. A missing part
-    is `""`."""
+    Read from the lines after the checkbox line that are indented deeper than it, outside fences, up to the first
+    non-blank line indented no deeper. What is fenced is the acceptance parser's own reading
+    (`acceptance_criteria.body_lines`): its opener, closer and dedent rules, never a copy of them. A label is read
+    case-insensitively after an optional list marker, its text stripped and whitespace-collapsed; an empty text is
+    no part and the first line of a part wins. A missing part is `""`."""
     parts = {"why": "", "steps": "", "steps_label": "", "pass": ""}
-    lines = body.split("\n")
-    if not 0 <= criterion.line < len(lines):
+    read = body_lines(body)
+    if not 0 <= criterion.line < len(read):
         return parts
-    base, fence = _indent(lines[criterion.line]), ""
-    for line in lines[criterion.line + 1:]:
+    base = _indent(read[criterion.line].text)
+    for each in read[criterion.line + 1:]:
+        line = each.text
         if not line.strip():
             continue
         if _indent(line) <= base:
             break
-        if fence:
-            run = _FENCE_LINE.match(line.strip())
-            if run and run.group(1)[0] == fence[0] and len(run.group(1)) >= len(fence) and not run.group(2).strip():
-                fence = ""
-            continue
-        opener = _FENCE_OPENER.match(line.strip())
-        if opener:
-            fence = opener.group(1)
+        if each.fenced:
             continue
         found = _PART_LABEL.match(line)
         text = " ".join(found.group(2).split()) if found else ""
