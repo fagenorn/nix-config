@@ -147,6 +147,21 @@ case-insensitively) that the issue blocks; a pull request's is `[]`. It carries 
 connection the same way (at most 100 nodes, the same refusals), and `blocked_by` lists, ascending and
 without repeats, the open issues of the same repository that block it; a pull request's is `[]`.
 
+The card that is not ready: an item is not ready when its `blocked_by` is a non-empty list of issue numbers
+(`is_not_ready`, over `open_blockers`). A `blocked_by` that is missing, not a list, or holds anything but integers
+reads as ready, so a malformed read never hides a card. Every reader of the owner's waiting items asks
+`is_not_ready` (the view's heading and cards, the manager's waiting count, the digest's moments), so none counts
+what the desk does not (`split_not_ready` splits inbox records into the ready and the not ready).
+
+The view keeps a not-ready item out of `inbox_items`, the headline, every sentence branch, `inbox.open`, the
+project entries' open records and so every sprint's `waiting` and `ball`, and lists it in `inbox.coming_up`,
+ordered like the open tracker items, each entry the item's inbox entry plus `"not_ready": {"text", "issues"}`
+(`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are the blockers ascending, and `text` is
+`NOT_READY_SPRINT_TEXT`, "Not ready yet; the <sprint title> sprint will tell you.", naming the first live drafted
+sprint of the item's project whose report names a blocker, else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
+first.", with the smallest blocker. Nothing is stored: the list is derived on each read, so a blocker that closes
+drops the line on the next tracker read.
+
 `read_items` makes at most `MAX_CALLS` calls for each of its two searches and asks `cancelled()` before
 each one (`ForgeError` `cancelled`, no call made). In the owner search a search still paging after the last
 call or fewer nodes than `issueCount` is `payload_incomplete`, and so is a comment connection with more
