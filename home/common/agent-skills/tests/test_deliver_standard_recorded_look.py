@@ -15,7 +15,7 @@ TIER = "integration"
 class RecordedLookResumeTest(unittest.TestCase):
     """The record names the pull request and no approved head; the forge's latest read names an approval at an earlier head."""
 
-    APPROVED = {"verdict": "approved", "head": B, "comment_id": 7}
+    APPROVED = {"verdict": "approved", "head": B, "comment_id": 7, "pr": 42}
     CARRIED = {"verdict": "carried", "from": B, "reason": None, "rule": "pictures", "comment_id": 501}
 
     def resume(self, replies=None):
@@ -69,8 +69,15 @@ class RecordedLookStopTest(unittest.TestCase):
         replies = dict(self.needed("look-files-differ", "look-files"), **{"look-carry-verify": self.BARE})
         self.stops(replies, self.LOOK + ": look-files-differ")
 
-    def test_a_touched_own_file_stops_naming_the_own_files_rule(self):
-        self.stops(self.needed("own-files-touched", "own-files"), self.LOOK + ": own-files-touched")
+    def test_a_touched_own_file_with_no_pictures_taken_stops_for_the_pictures_naming_the_own_files_rule(self):
+        # With no pictures taken the CLI falls back to the own-files rule, and only pictures can settle its refusal.
+        replies = dict(self.needed("own-files-touched", "own-files"), **{"look-carry-verify": self.BARE})
+        result, calls = RecordedLookResumeTest().resume(replies)
+        self.assertEqual(result["stage"], "look-pictures", labels(calls))
+        self.assertEqual(result["reason"], "the approval of " + B + " may carry to " + D
+                         + " when the pictures of " + D + " are identical to the ones the owner approved, which this "
+                         "delivery did not take (own-files-touched); issue 9 needs the pictures of the head it names")
+        self.assertNotIn("merge", labels(calls))
 
     def test_a_non_merge_commit_stops_naming_the_merges_rule(self):
         self.stops(self.needed("not-merges", "pictures"), self.LOOK + ": not-merges")
@@ -79,12 +86,19 @@ class RecordedLookStopTest(unittest.TestCase):
         cases = {"error": ({"verdict": "error", "detail": "forge outage"}, ": forge outage"),
                  "missing": (None, ""),
                  "no verdict": ({"detail": "x"}, ": x"),
-                 "short head": ({"verdict": "approved", "head": "abc1234", "comment_id": 7}, "")}
+                 "throw": ("throw", ""),
+                 "no pull request": (dict(RecordedLookResumeTest.APPROVED, pr=None), ""),
+                 "malformed record": ({"verdict": "error", "error": "malformed", "detail": "the newest recorded approval "
+                                       "(comment 7) names a head that is not a full sha"},
+                                      ": the newest recorded approval (comment 7) names a head that is not a full sha")}
         for name, (reply, detail) in cases.items():
             with self.subTest(case=name):
                 got = self.stops({"look-latest": reply}, "the recorded approval could not be read: look-approval latest answered "
-                                 + ("nothing" if reply is None else reply.get("verdict") or "no verdict") + detail, head=SHA)
+                                 + ("nothing" if reply in (None, "throw") else reply.get("verdict") or "no verdict") + detail, head=SHA)
                 self.assertNotIn("look-carry", got)
+        with self.subTest(case="short head reported as approved"):
+            self.stops({"look-latest": {"verdict": "approved", "head": "abc1234", "comment_id": 7, "pr": 42}},
+                       "the recorded approval could not be read: look-approval latest answered approved", head=SHA)
 
     def test_another_pull_requests_approval_is_never_carried(self):
         got = self.stops({"look-latest": dict(RecordedLookResumeTest.APPROVED, pr=43)},

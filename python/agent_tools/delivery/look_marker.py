@@ -674,12 +674,17 @@ def _look_markers(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) ->
 
 
 def latest_approval(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) -> forge_markers.Marker | None:
-    """The newest trusted live look marker of this issue and pull request when it is an approval at a full sha, else None."""
+    """The newest trusted live look marker of this issue and pull request when it is an approval, else None.
+
+    Its head is whatever the record holds: the caller checks `head_is_full` and names a malformed record."""
     named = _look_markers(comments, issue, pr)
     latest = max(named, key=lambda m: m.comment_id, default=None)
-    if latest is None or latest.fields.get("answer") != "approved" or not _sha(latest.fields.get("head")):
-        return None
-    return latest
+    return latest if latest is not None and latest.fields.get("answer") == "approved" else None
+
+
+def head_is_full(marker: forge_markers.Marker) -> bool:
+    """Whether the marker's head is a full 40-hex sha."""
+    return _sha(marker.fields.get("head"))
 
 
 def carry_candidate(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, head: str) -> Candidate | None:

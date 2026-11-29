@@ -3347,11 +3347,11 @@ if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.an
   const latest = await call(`${CTX}
 Read the newest look approval recorded for issue #${ISSUE} of ${SLUG} and PR #${lookAt.pr}; post nothing. Run alone and exactly: look-approval latest --repo ${SLUG} --issue ${ISSUE} --pr ${lookAt.pr}
 It prints one JSON line. Return its verdict, pr, head, comment_id and any detail. Run nothing else.
-${RULES}`, { label: 'look-latest', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_LATEST_SCHEMA })
+${RULES}`, { label: 'look-latest', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_LATEST_SCHEMA }).catch(() => null)
   // A read that failed or a reply that cannot be trusted stores nothing: lookWhy names it on the stop, and the next
   // resume reads the recorded approvals again. 'none' is an answer, not a failure, and says nothing.
   const read = isEntry(latest) ? latest : null
-  if (read && read.verdict === 'approved' && typeof read.head === 'string' && SHA_RE.test(read.head) && (read.pr === undefined || read.pr === null || read.pr === lookAt.pr)) {
+  if (read && read.verdict === 'approved' && typeof read.head === 'string' && SHA_RE.test(read.head) && read.pr === lookAt.pr) {
     const row = await settleApproval(read.head, 'approve', null)
     if (row) return row
   } else if (read && read.verdict === 'approved' && Number.isInteger(read.pr) && read.pr !== lookAt.pr) {

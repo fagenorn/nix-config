@@ -286,6 +286,13 @@ class LatestApprovalTest(unittest.TestCase):
         self.assertEqual((code, out["verdict"], out["action"]), (1, "error", "latest"))
         self.assertIn("detail", out)
 
+    def test_latest_of_a_malformed_stored_approval_is_an_error_naming_it(self):
+        self.seed([comment(5, lm.approval_body(7, 1300, A, "approved", "m5").replace(A, "abc1234"))])
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"], out["error"]), (1, "error", "malformed"))
+        self.assertIn("comment 5", out["detail"])
+        self.assertNotIn("head", out)
+
     def test_latest_needs_a_pull_request(self):
         code, out = run("latest", "--repo", SLUG, "--issue", "7")
         self.assertEqual((code, out["error"]), (2, "usage"))

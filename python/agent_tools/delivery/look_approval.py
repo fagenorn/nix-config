@@ -67,11 +67,12 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    `verdict`, `covers`, `acs`.
 3a. `latest` (issue 1918) reads the issue body and comments and names the approval a resume may carry
    from: the newest trusted live `look` marker naming this issue and pull request, whatever its head,
-   when its answer is `approved` and its head is 40 lowercase hex (`look_marker.latest_approval`). A
+   when its answer is `approved` (`look_marker.latest_approval`). A
    marker for another pull request is never named. `verdict` is `unmarked` (the body carries no look
    marker), `approved` (that marker; adds `head` and `comment_id`), `none` (no such marker, or the
    newest one is a `changes`, `fix` or answerless marker, so a later changes answer outranks an earlier
-   approval) or `error` (a `forge_api.ForgeError`, with `error` the code and `detail`; exit 1). Exit 0
+   approval) or `error` (a `forge_api.ForgeError`, with `error` the code and `detail`, or `malformed`
+   when that approval's head is not 40 lowercase hex; exit 1). Exit 0
    otherwise. Output keys: `command`, `action`, `repo`, `issue`, `pr`, `verdict`, then `head` and
    `comment_id` for `approved`. It writes nothing and reads no pull request or compare: carrying the
    approval is `carry`'s decision.
@@ -336,6 +337,10 @@ def latest(args: argparse.Namespace) -> int:
     found = lm.latest_approval(forge_markers.list_comments(args.repo, args.issue), args.issue, args.pr)
     if found is None:
         emit({**out, "verdict": "none"})
+    elif not lm.head_is_full(found):
+        emit({**out, "verdict": "error", "error": "malformed",
+              "detail": f"the newest recorded approval (comment {found.comment_id}) names a head that is not a full sha"})
+        return 1
     else:
         emit({**out, "verdict": "approved", "head": found.fields["head"], "comment_id": found.comment_id})
     return 0
