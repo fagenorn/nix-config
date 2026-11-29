@@ -32,14 +32,25 @@ LAUNCHER = re.compile(
     rb"exec (?P<python>/nix/store/[^/\s]+/bin/python3)"
     rb' -I -m agent_tools\.(?P<module>[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?) "\$@"\n*'
 )
+# A "dotnet" row's launcher (lib/agent-tools.nix writeDotnetLauncher) clears the runtime's
+# code-loading variables, then execs the platform's linked .NET executable with the row's name.
+DOTNET_LAUNCHER = re.compile(
+    rb"#![^\n]+\n"
+    rb"unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING\n"
+    rb"export DOTNET_EnableDiagnostics=0\n"
+    rb"export AGENT_PLATFORM_ROOT=(?P<root>/nix/store/[0-9a-z]{32}-agent-platform/share/agent-platform)\n"
+    rb"exec (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
+    rb' (?P<command>[a-z][a-z0-9-]*) "\$@"\n*')
 MARKER = "HOSTILE agent_tools IMPORTED"
 HOSTILE_EXIT = 97
 TIMEOUT_SECONDS = 60
 # The commands #175, #179, #177, #249, #264, #279, #353, #403, #424, #623, #624, #697 and #1440 accepted as launchers: a floor, not the
 # full set, which the command table in lib/agent-tools.nix owns (#175 D8).
 LAUNCHER_FLOOR = ("adopt-project", "adr-number", "agent-model-matrix", "artifact-budget", "conformance",
-                  "context-map-lint", "diff-scope", "forge-claim", "forge-issue",
+                  "context-map-lint", "diff-scope", "forge-claim",
                   "owner-actions", "resolve-project")
+# The rows of that table whose value is "dotnet": a launcher of the platform's .NET executable.
+DOTNET_LAUNCHER_FLOOR = ("forge-issue",)
 # Legacy commands may treat --help as misuse, including parser-backed commands
 # with help disabled; pin each existing exit/stdout/stderr contract.
 MISUSE_USAGE = {"context-map-lint": "Usage: context-map-lint --repo-root "}
@@ -61,7 +72,36 @@ def launcher_bytes(module: bytes) -> bytes:
     )
 
 
+def dotnet_launcher_bytes(command: bytes) -> bytes:
+    return (
+        b"#!/nix/store/" + b"a" * 32 + b"-bash/bin/bash -p\n"
+        b"unset DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE CORECLR_ENABLE_PROFILING\n"
+        b"export DOTNET_EnableDiagnostics=0\n"
+        b"export AGENT_PLATFORM_ROOT=/nix/store/" + b"c" * 32 + b"-agent-platform/share/agent-platform\n"
+        b"exec /nix/store/" + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools "
+        + command + b' "$@"\n'
+    )
+
+
 class LauncherPatternTest(unittest.TestCase):
+    def test_a_dotnet_launcher_matches(self):
+        match = DOTNET_LAUNCHER.fullmatch(dotnet_launcher_bytes(b"forge-issue"))
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match["command"], b"forge-issue")
+
+    def test_a_dotnet_launcher_is_not_a_python_launcher(self):
+        self.assertIsNone(LAUNCHER.fullmatch(dotnet_launcher_bytes(b"forge-issue")))
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(launcher_bytes(b"claims.forge_claim")))
+
+    def test_a_dotnet_launcher_without_the_unset_line_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        unset = next(line for line in data.splitlines(keepends=True) if line.startswith(b"unset "))
+        diagnostics = b"export DOTNET_EnableDiagnostics=0\n"
+
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(unset, b"")))
+        self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data.replace(diagnostics, b"")))
+
     def test_a_launcher_naming_an_area_module_matches(self):
         data = launcher_bytes(b"claims.forge_claim")
 
@@ -193,6 +233,8 @@ class AgentToolsLauncherTest(unittest.TestCase):
             for launcher in sorted((path / "bin").iterdir()):
                 data = launcher.read_bytes()
                 match = LAUNCHER.fullmatch(data)
+                if match is None and DOTNET_LAUNCHER.fullmatch(data):
+                    continue
                 self.assertIsNotNone(match, f"{launcher} is not a recognized agent-tools launcher")
                 launchers.append((launcher, match["python"].decode()))
         return launchers
@@ -238,6 +280,32 @@ class AgentToolsLauncherTest(unittest.TestCase):
         for name in LAUNCHER_FLOOR:
             with self.subTest(launcher=name):
                 self.assertIn(name, launchers)
+
+    def test_each_dotnet_row_is_a_launcher_of_its_package(self):
+        for name in DOTNET_LAUNCHER_FLOOR:
+            with self.subTest(launcher=name):
+                entry = self.root / ".agents" / "bin" / name
+                match = DOTNET_LAUNCHER.fullmatch(entry.read_bytes())
+                self.assertIsNotNone(match, f"{entry} is not a generated .NET launcher")
+                self.assertEqual(match["command"].decode(), name)
+                package = entry.resolve().parent.parent
+                for member in ("root", "exe"):
+                    self.assertIn(package, Path(match[member].decode()).parents)
+                self.assertTrue(os.access(match["exe"].decode(), os.X_OK))
+
+    def test_the_dotnet_forge_issue_prints_its_help(self):
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"],
+                              self.dependency_env(), self.hostile)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                        done.stdout[:200])
+
+    def test_an_inherited_startup_hook_is_not_loaded(self):
+        env = dict(self.dependency_env(), DOTNET_STARTUP_HOOKS=str(self.hostile / "missing-hook.dll"))
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                        done.stdout[:200])
 
     def test_the_installed_home_holds_no_module_library(self):
         # Issue 689: every helper runs from the store; nothing is imported from ~/.agents/lib.

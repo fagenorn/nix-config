@@ -1,14 +1,15 @@
 """The requisite check of `lib/agent-platform-check.nix` fails when it cannot read the graph.
 
-The check passes only when the platform package's own path is a line of the requisites file
-and the .NET package's path is not. A missing or unreadable file, or one that does not hold the
+The check passes only when the platform package's own path and the .NET package's path are both
+lines of the requisites file. A missing or unreadable file, or one that does not hold the
 platform path, must fail it. The test runs the shell block between the `requisites-begin` and
 `requisites-end` comments of the Nix text against fabricated requisites files, with the Nix
 interpolations replaced by store-shaped paths.
 A second class evaluates the flake itself (no build): the flake's check must name the path of
-the flake's `agent-tools-dotnet` package, and neither the platform package's derivation nor the
-check's derivation may reach that package's derivation, so a flake that wires the check to
-another package, or a platform that depends on the .NET package, fails here.
+the flake's `agent-tools-dotnet` package and run the linked executable's `commands`, and the
+platform package's derivation and the check's derivation must both reach that package's
+derivation, so a flake that wires the check to another package, or a platform that does not
+link the .NET package, fails here.
 Run: just agent-workflow-tests
 """
 
@@ -59,13 +60,13 @@ def run(requisites):
 
 
 class RequisiteCheckTest(unittest.TestCase):
-    def test_a_graph_with_the_platform_and_without_dotnet_passes(self):
-        self.assertEqual(0, run([PLATFORM, OTHER])[0])
+    def test_a_graph_with_the_platform_and_dotnet_passes(self):
+        self.assertEqual(0, run([PLATFORM, DOTNET, OTHER])[0])
 
-    def test_a_graph_holding_dotnet_fails(self):
-        status, message = run([PLATFORM, DOTNET, OTHER])
+    def test_a_graph_without_dotnet_fails(self):
+        status, message = run([PLATFORM, OTHER])
         self.assertEqual(1, status)
-        self.assertIn("agent-tools-dotnet is a requisite of agent-platform", message)
+        self.assertIn("agent-tools-dotnet is not a requisite of agent-platform", message)
 
     def test_a_missing_graph_file_fails(self):
         self.assertEqual(1, run(None)[0])
@@ -73,12 +74,12 @@ class RequisiteCheckTest(unittest.TestCase):
     def test_an_empty_graph_fails(self):
         self.assertEqual(1, run([])[0])
 
-    def test_a_graph_without_the_platform_path_fails_even_with_dotnet_absent(self):
-        self.assertEqual(1, run([OTHER])[0])
+    def test_a_graph_without_the_platform_path_fails_even_with_dotnet_present(self):
+        self.assertEqual(1, run([DOTNET, OTHER])[0])
 
     def test_the_platform_path_must_be_a_whole_line(self):
-        self.assertEqual(1, run([PLATFORM + "-extra", OTHER])[0])
-        self.assertEqual(1, run(["x" + PLATFORM, OTHER])[0])
+        self.assertEqual(1, run([PLATFORM + "-extra", DOTNET, OTHER])[0])
+        self.assertEqual(1, run(["x" + PLATFORM, DOTNET, OTHER])[0])
 
 
 def nix(*args):
@@ -120,7 +121,7 @@ class FlakeWiringTest(unittest.TestCase):
         self.assertEqual(1, len(received))
         self.assertIn("--no-eval-cache", received[0])
 
-    def test_the_check_names_the_flakes_dotnet_package_and_the_closures_exclude_it(self):
+    def test_the_check_names_the_flakes_dotnet_package_and_the_platform_closure_holds_it(self):
         for system in SYSTEMS:
             with self.subTest(system=system):
                 dotnet_out = evaluate(f"packages.{system}.agent-tools-dotnet.outPath")
@@ -138,9 +139,13 @@ class FlakeWiringTest(unittest.TestCase):
                     any(f"grep -qxF {platform_out} " in line for line in lines),
                     f"the check does not require {platform_out}",
                 )
+                self.assertTrue(
+                    any('"$exe" commands' in line for line in lines),
+                    "the check does not run the linked executable's commands",
+                )
                 for name, drv in (("platform package", platform_drv), ("platform check", check_drv)):
                     closure = nix("nix-store", "--query", "--requisites", drv).split()
-                    self.assertFalse(dotnet_drv in closure, f"the {name} derivation reaches {dotnet_drv}")
+                    self.assertTrue(dotnet_drv in closure, f"the {name} derivation does not reach {dotnet_drv}")
 
 
 if __name__ == "__main__":

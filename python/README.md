@@ -1,13 +1,13 @@
 # agent_tools — the agent helper package
 
-Every agent-workflow helper is a module of one standard-library Python package, `agent_tools`; this file is its overview. A command's contract is its module docstring, so read the code's own head, not a copy of it.
+Every agent-workflow helper is a module of one standard-library Python package, `agent_tools`; this file is its overview. A command's contract is its module docstring, or for a `"dotnet"` row the head comment of its .NET command class (forge-issue: `dotnet/Claims/ForgeIssueCommand.cs`), so read the code's own head, not a copy of it.
 
 ## Layout
 
 - `python/agent_tools/` holds the modules in one subpackage per docs area (`claims`, `console`, `delivery`, `guard`, `hosts`, `project_contract`, `release`, `verification`, and `system` for code no area owns) beside the gate-pinned top level (`instruction_load`, `skill_lint`, `agent_model_matrix`, `canonical`), and `python/pyproject.toml` declares the package. The layout rule is [`docs/standards/package-layout.md`](../docs/standards/package-layout.md).
-- `lib/agent-tools.nix` builds the platform package (the commands, the standards directory and the manifest, with no .NET executable until a command uses it; flake attribute `packages.<system>.agent-platform`) from the package in one Python environment, import-checks every module so that a broken import fails `just build`, and holds the command table. Each command is a module plus one row of that table, and the row is its only install route (ADR-system-002).
+- `lib/agent-tools.nix` builds the platform package (the commands, the standards directory and the manifest, and the .NET `agent-tools` executable that its `"dotnet"` rows run; flake attribute `packages.<system>.agent-platform`) from the package in one Python environment, import-checks every module so that a broken import fails `just build`, and holds the command table. Each command is a module plus one row of that table, and the row is its only install route (ADR-system-002).
 - `home/common/agent-tools/default.nix` hands every home configuration the flake's `packages.<system>.agent-platform` as the `agentTools` module argument, which agent-skills, claude-code, console and verify-pending consume; `~/.agents/bin`, `~/.agents/standards` and `~/.agents/share/platform-manifest.json` link into it.
-- Each row becomes a `~/.agents/bin/<command>` launcher of the platform package's `bin/<command>`. It unsets the `NIX_PYTHON*` variables and exports `AGENT_PLATFORM_ROOT` and runs `python3 -I -m agent_tools.<area>.<module>` (`agent_tools.<module>` for a top-level module) from the built environment, so nothing on `PYTHONPATH` or in the working directory can shadow the store copy.
+- Each row becomes a `~/.agents/bin/<command>` launcher of the platform package's `bin/<command>`. It unsets the `NIX_PYTHON*` variables and exports `AGENT_PLATFORM_ROOT` and runs `python3 -I -m agent_tools.<area>.<module>` (`agent_tools.<module>` for a top-level module) from the built environment, so nothing on `PYTHONPATH` or in the working directory can shadow the store copy. A `"dotnet"` row's launcher instead unsets `DOTNET_STARTUP_HOOKS`, `DOTNET_ADDITIONAL_DEPS`, `DOTNET_SHARED_STORE` and `CORECLR_ENABLE_PROFILING`, exports `DOTNET_EnableDiagnostics=0` and `AGENT_PLATFORM_ROOT`, and execs `libexec/agent-platform/agent-tools <command>`, so no inherited variable loads code into the runtime.
 - The installed-layout check pins the built system closure to one `agent_tools` package build, every launcher to the platform package's `bin/` and one Python environment, and that environment's imports to the closure's package build. `just agent-installed-skill-tests` passes `AGENT_TOOLS_SYSTEM_RESULT` to the check.
 
 ## Running a command
@@ -15,7 +15,7 @@ Every agent-workflow helper is a module of one standard-library Python package, 
 - Installed: call the launcher by its command name, for example `forge-issue` or `resolve-project`.
 - From source: `PYTHONPATH=python python3 -m agent_tools.<area>.<module>`, or `-m agent_tools.<module>` for a top-level module, from the repository root.
 - The `just` recipes that run package code (`agent-workflow-tests`, `agent-run-profile`, `verify` and the others) set `PYTHONPATH` to `python/` themselves.
-- A command's contract (arguments, output, exit codes) is its module docstring. Read it with `python3 -m pydoc agent_tools.<area>.<module>` (`agent_tools.<module>` for a top-level module) or from the head of the file.
+- A command's contract (arguments, output, exit codes) is its module docstring (for a `"dotnet"` row, the head comment of its command class). Read it with `python3 -m pydoc agent_tools.<area>.<module>` (`agent_tools.<module>` for a top-level module) or from the head of the file.
 
 ## Testing
 
