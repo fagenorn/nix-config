@@ -265,7 +265,7 @@ class BatchClaimTest(OldShapeWorld):
 
 
 class ClaimShapeTest(OldShapeWorld):
-    """Which markers may be read gone at all: the sessionless exception is a batch's, the legacy shape has no process field."""
+    """Which markers may be read gone at all: only a batch may lack a session; the legacy shape has no process."""
 
     def test_a_marker_outside_the_two_shapes_is_never_taken_over(self):
         for label, body in (
