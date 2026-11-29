@@ -77,7 +77,7 @@ class LookLandTest(LookRun):
         land = self.child(run, "land", last=True)
         attempt = run.children(land)[-1]
         walk = run.transitions(attempt)
-        for edge in (("fresh", "behind"), ("lock-sync", "done"), ("recheck", "look")):
+        for edge in (("fresh", "forced"), ("lock-sync", "done"), ("recheck", "look")):
             self.assertIn(edge, walk)
         self.assertIn(("release", "awaiting-look"), run.transitions(land))
         h2 = run.origin_tip(run.branch)
