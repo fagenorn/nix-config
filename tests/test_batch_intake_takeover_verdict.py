@@ -1,4 +1,4 @@
-"""A batch's intake accepts and carries the `takeover-eligible` claim verdict of `forge-claim status` through to acquisition (issue 2032).
+"""A batch's intake accepts and carries the `takeover-eligible` claim verdict of `forge-claim status` through to acquisition.
 
 Run: just agent-workflow-tests
 """
@@ -7,6 +7,9 @@ import unittest
 
 from .look_gate_world import BATCH_ID, PROGRAMS, UNMARKED, LookGateWorld
 from .program_bridge import run_program
+
+
+TIER = "fast"
 
 VERDICT = "takeover-eligible"
 
