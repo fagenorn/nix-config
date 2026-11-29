@@ -97,7 +97,7 @@ class RoundTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = arrange(project, fix=[OK, {**OK, "sleep": 120}, OK])
         self.assertEqual(check(project, procedures).returncode, 0)
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, start_new_session=True, **options)
         try:
@@ -217,7 +217,7 @@ class AnswerTest(unittest.TestCase):
         return path
 
     def answered(self, project: EngineProject, procedures: Path, path: Path) -> subprocess.CompletedProcess:
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         "--answer", str(path))
         return subprocess.run(argv, capture_output=True, timeout=120, **options)
 

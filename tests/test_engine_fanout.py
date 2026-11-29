@@ -1130,7 +1130,7 @@ def alive(pid: int) -> bool:
 
 class SigtermTest(unittest.TestCase):
     def start(self, project: EngineProject, directory: Path) -> subprocess.Popen:
-        argv, options = project.command("deliver", "1517", "--procedures", str(directory))
+        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
         engine = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
         self.addCleanup(self.reap, engine)
         return engine

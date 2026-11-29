@@ -417,7 +417,7 @@ class EngineStopTest(unittest.TestCase):
 
     def start(self, engine_project: EngineProject, procedures: Path, issue: int):
         argv, options = engine_project.command(
-            "deliver", str(issue), "--procedures", str(procedures),
+            "deliver", str(issue), "--procedures", str(procedures), "--plan", "blueprint",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.communicate)

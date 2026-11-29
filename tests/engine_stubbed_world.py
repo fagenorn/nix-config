@@ -303,10 +303,11 @@ class StubbedRun:
         for name in ("planner", "implementer", "reviewer", "reviewer-lite"):
             shutil.copy(ROLES / f"{name}.md", home / ".claude/agents" / f"{name}.md")
 
-    def deliver(self, procedures: Path | None = None, *, plan: str | None = None,
+    def deliver(self, procedures: Path | None = None, *, plan: str | None = "blueprint",
                 validator_unimportable: bool = False, answer: Path | None = None) -> subprocess.CompletedProcess:
         """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
-        `--plan <plan>` when `plan` is and `--answer <answer>` when `answer` is.
+        `--plan <plan>` when `plan` is (the blueprint route unless a case names another: `None` leaves the flag out,
+        the default entry) and `--answer <answer>` when `answer` is.
 
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
@@ -314,7 +315,7 @@ class StubbedRun:
                               cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
-                     plan: str | None = None, answer: Path | None = None) -> list[str]:
+                     plan: str | None = "blueprint", answer: Path | None = None) -> list[str]:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
         extra += ["--plan", plan] if plan is not None else []
         extra += ["--answer", str(answer)] if answer is not None else []
@@ -348,7 +349,7 @@ class StubbedRun:
         (it has then logged that launch): the point from which a kill leaves the session open."""
         return (Path(f"{self.log}.slept") / step).exists()
 
-    def deliver_until(self, cut: Callable[[], bool], procedures: Path | None = None, *, plan: str | None = None,
+    def deliver_until(self, cut: Callable[[], bool], procedures: Path | None = None, *, plan: str | None = "blueprint",
                       wait: float = 120, poll: float = 0.05) -> None:
         """Start `engine deliver`, kill its process group with SIGKILL once `cut()` holds, and wait for it to end.
 

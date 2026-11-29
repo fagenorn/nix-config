@@ -77,8 +77,8 @@ class ProcedureScopeTest(unittest.TestCase):
             ("close-out", "deliver", "direct", "land", "land-attempt", "look", "setup", "verify"))
         self.assertEqual(
             reachable(PROCEDURES, "outline"),
-            ("close-out", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup",
-             "verify"))
+            ("close-out", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice",
+             "setup", "verify"))
         self.assertEqual(ENTRIES, ("deliver", "outline"))
         self.assertEqual(set(given), set(COVERAGE_MODULES))
         self.assertIn("verify", given[STUBBED_VERIFY])

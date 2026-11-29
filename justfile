@@ -246,6 +246,7 @@ agent-workflow-tests *args:
     tests/test_engine_outline_build.py \
     tests/test_engine_outline_slices.py \
     tests/test_engine_outline_refusal.py \
+    tests/test_engine_default_entry.py \
     tests/test_proof_run.py \
     tests/test_bound_issues.py \
     tests/test_engine_step_coverage.py \

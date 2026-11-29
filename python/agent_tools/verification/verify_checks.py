@@ -932,6 +932,7 @@ def engine_direct_past_implement(since: str, *, runs_root: Path | None = None, l
                                   now if now is not None else _utcnow())
 
 
+DIRECT_ENTRIES = ("deliver", "outline")  # the entry procedures a direct-lane delivery runs under: `--plan blueprint`, the default
 NOT_DIRECT_STOPS = ("standard-not-on-engine", "look-not-on-engine")
 
 
@@ -957,7 +958,7 @@ def past_setup_verdict(runs_root: Path, anchor: datetime, now: datetime) -> tupl
     whole_second = anchor.replace(microsecond=0)  # the ledger keeps a run's start to the second
     runs = engine_run_evidence.runs(runs_root, whole_second)
     for started, run_id, run_dir, document in runs:
-        if document.get("procedure") != "deliver" or "parent" in document or started < whole_second:
+        if document.get("procedure") not in DIRECT_ENTRIES or "parent" in document or started < whole_second:
             continue
         lane, stop = _root_lane_and_stop(run_dir)
         if lane == "standard" or stop in NOT_DIRECT_STOPS:
@@ -1048,7 +1049,7 @@ def delivered_verdict(runs_root: Path, anchor: datetime, now: datetime) -> tuple
             if document["issue"] not in newest or key > newest[document["issue"]][0]:
                 newest[document["issue"]] = (key, run)
     for _, (started, run_id, run_dir, document) in sorted(newest.values(), key=lambda pair: pair[1][:2]):
-        if document.get("procedure") != "deliver" or started < whole_second:
+        if document.get("procedure") not in DIRECT_ENTRIES or started < whole_second:
             continue
         done_at = _direct_done_at(run_dir)
         if done_at is not None and done_at <= end:

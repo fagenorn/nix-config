@@ -2,11 +2,15 @@
 
 The shell examples of the session text are every inline code span, every line of a fenced block (backtick or tilde
 fence) and every indented line, so an example in any of the three forms is judged the same way."""
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import unittest
+
+from agent_tools.delivery import engine
 
 TIER = "fast"
 
@@ -21,6 +25,8 @@ LIFECYCLE = re.compile(
     r"forge-claim (?:acquire|renew|land|status)|worktree|\bpush\b|\bmerge\b|gh pr (?:create|merge)")
 START = "engine deliver <n>"
 RELEASE = "forge-claim release --repo <slug> --issue <n> --holder <host>/<run>"
+GUIDE = REPO_ROOT / "docs/areas/delivery/CONTEXT.md"
+DEFAULT = re.compile(r"With no --plan, a small issue runs the small route and a planned issue (?:runs )?the outline route")
 PROGRAM_DIGEST = "7da6115f67b6bcf6a72e7dccf4d13524b118b3f3c79583882ffb1b0f1eaf2280"
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
@@ -155,6 +161,26 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case["id"]):
                 self.assertIn("**Delivery programs.**", examples(case["prompt"]))
+
+
+class DefaultEntryTextTest(unittest.TestCase):
+    """The help text, the delivery guide and the deliver-direct skill each say what `engine deliver` does with no --plan."""
+
+    def deliver_help(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            engine.build_parser().parse_args(["deliver", "--help"])
+        return normalized(out.getvalue())
+
+    def test_the_help_text_names_the_default(self):
+        self.assertRegex(self.deliver_help(), DEFAULT)
+        self.assertRegex(normalized(engine.__doc__), DEFAULT)
+
+    def test_the_delivery_guide_names_the_default(self):
+        self.assertRegex(normalized(GUIDE.read_text(encoding="utf-8")), DEFAULT)
+
+    def test_the_skill_session_names_the_default(self):
+        self.assertRegex(normalized(session(SKILL.read_text(encoding="utf-8"))), DEFAULT)
 
 
 if __name__ == "__main__":

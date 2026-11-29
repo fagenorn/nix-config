@@ -219,7 +219,8 @@ class EngineProject:
             "cwd": cwd or self.root, "env": self.env, "text": True, **kwargs}
 
     def deliver(self, procedures: Path, issue: int = 1512, cwd: Path | None = None,
-                plan: str | None = None):
+                plan: str | None = "blueprint"):
+        """`engine deliver`, on the blueprint entry unless a case names a plan (`None` leaves `--plan` out)."""
         plan_words = ("--plan", plan) if plan is not None else ()
         argv, options = self.command("deliver", str(issue), "--procedures", str(procedures),
                                      *plan_words, cwd=cwd)
@@ -274,7 +275,7 @@ def shape(events: list[dict]) -> list[tuple]:
 
 def start_deliver(test: unittest.TestCase, project: EngineProject,
                   procedures: Path) -> subprocess.Popen:
-    argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+    argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     process = subprocess.Popen(argv, **options)
     test.addCleanup(process.communicate)
@@ -475,7 +476,7 @@ class DeliverTest(unittest.TestCase):
         project = EngineProject(self)
         steps = [step("a", "standin-block", "b"), step("b", "standin-json", "done")]
         procedures = project.procedures(steps)
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.kill)
@@ -639,7 +640,7 @@ class BoundsTest(unittest.TestCase):
         procedures = self.sleeping(project, {"ok": "done", "failed": "needs-owner",
                                              "refused": "needs-owner",
                                              "out-of-bounds": "step-failed"})
-        argv, options = project.command("deliver", "1520", "--procedures", str(procedures))
+        argv, options = project.command("deliver", "1520", "--procedures", str(procedures), "--plan", "blueprint")
         engine = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   start_new_session=True, **options)
         pids: list[int] = []
@@ -908,7 +909,7 @@ class GuardDeliverTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = project.procedures([step("a", "standin-block", "b"),
                                          step("b", "standin-record", "done")])
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.communicate)
@@ -1271,7 +1272,7 @@ class LockTest(unittest.TestCase):
         _, options = project.command()
         process = subprocess.run(
             [sys.executable, "-c", LAUNCH, str(edited_path), "deliver", "1512",
-             "--procedures", str(procedures)], capture_output=True, timeout=120, **options)
+             "--plan", "blueprint", "--procedures", str(procedures)], capture_output=True, timeout=120, **options)
         self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
         self.assertEqual(process.stderr, "")
         self.assertIn({"defect": "unknown_command", "procedure": "deliver", "step": "b"},
@@ -1407,18 +1408,17 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(engine_ledger.read_run(runs[0])["procedure"], "outline")
 
-    def test_no_plan_and_plan_blueprint_both_run_deliver(self):
+    def test_no_plan_runs_the_outline_procedure_and_plan_blueprint_runs_deliver(self):
         project = EngineProject(self)
         procedures = self.two_entries(project)
         for issue, plan in ((1512, None), (1513, "blueprint")):
             done = project.deliver(procedures, issue=issue, plan=plan)
             self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(project.calls("a"), 2)
-        self.assertEqual(project.calls("b"), 0)
-        runs = project.runs()
-        self.assertEqual(len(runs), 2)
-        for run in runs:
-            self.assertEqual(engine_ledger.read_run(run)["procedure"], "deliver")
+        self.assertEqual(project.calls("b"), 1)
+        self.assertEqual(project.calls("a"), 1)
+        recorded = {engine_ledger.read_run(run)["issue"]: engine_ledger.read_run(run)["procedure"]
+                    for run in project.runs()}
+        self.assertEqual(recorded, {1512: "outline", 1513: "deliver"})
 
     def test_an_unknown_plan_is_a_usage_error_that_creates_no_run(self):
         project = EngineProject(self)
@@ -1445,7 +1445,7 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(stopped.returncode, 3, stopped.stdout + stopped.stderr)
         (project.tmp / "gate-open").write_text("open", encoding="utf-8")
         (project.runs()[0] / "procedure" / "deliver.json").unlink()
-        done = project.deliver(procedures)
+        done = project.deliver(procedures, plan=None)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         runs = project.runs()
