@@ -262,7 +262,7 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Four rows carry them, the first three kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>}
     sprint.read     {"sprint_id", "through": <int message id>}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
     sprint.nudged   {"sprint_id", "through": <int>, "covers"?: [<int message id>], "route": "relay" |
@@ -271,23 +271,21 @@ on `SprintState.messages`. Four rows carry them, the first three kept (`event_lo
                      "wake" | null, "ok": false, "reason": <str>, "listing_failed"?: <str>,
                      "permission"?: {"mode", "reason"}}
 
-A message's id is the `seq` of the row that made it. A `brief.approved` row that approves the open
-brief makes a `MESSAGE_APPROVED` message (`version` the brief's, no text); a `brief.replied` row
-that asks the open brief for changes makes a `MESSAGE_CHANGES` message (`version`, `text` the reply);
-a `sprint.messaged` row with a string `text` makes a `MESSAGE_TEXT` message (no version). A stale or
-repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool)
-`through` sets `read_at` (the row's `at`) on every message up to that id still unread and resets
-`failed_nudges`. `sprint.nudged` with a bool `ok` and an int `through` sets `last_nudge_at` and
-`last_nudge_ok`; `ok` true sets `delivered_at` on every message up to `through` without one and
-resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed messages
-instead: a message released after the nudge began, a look approval the console had held, was not told
-of), `ok` false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays`
-and sets `relayed_at` (the row's `at`) on the same messages (a message already relayed twice keeps
-both, so later traffic never moves its wake), and one whose `route` is `"wake"` sets
-`woken_at` on them (the latest row wins); a failed row, a null route or any other route changes
-none of the three. `sprint.answered` with an int `message` naming one
-of the sprint's messages and a string `reply` sets that message's `reply` and `reply_at` (the latest
-row wins). Every other such row changes nothing, and a withdrawn sprint keeps nothing.
+A message's id is the `seq` of the row that made it. A `brief.approved` row that approves the open brief makes a
+`MESSAGE_APPROVED` message (`version` the brief's, no text); a `brief.replied` row that asks the open brief for changes
+makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
+`MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`. A stale
+or repeated decision, which `_folded_brief` ignores, makes none. `sprint.read` with an int (not bool) `through` sets
+`read_at` (the row's `at`) on every message up to that id still unread and resets `failed_nudges`. `sprint.nudged` with a
+bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
+to `through` without one and resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed
+messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
+false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays` and sets `relayed_at` (the row's
+`at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
+whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); a failed row, a null route or any other route
+changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
+sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
+sprint keeps nothing.
 
 A `session.seen` row carries no sprint id: when its string `name` fully matches
 `<project> sprint <16 lowercase hex>` (`manager.session_name`), the sprint is open, the name's
@@ -1003,7 +1001,7 @@ RELAY_AGAIN, WAKE_UNREAD = "relay_again", "wake_unread"
 STILL_RUNNING_TEXT = "the manager's session did not stop for the wake"
 MESSAGE_APPROVED = "approved"
 MESSAGE_CHANGES = "changes"
-MESSAGE_TEXT = "text"
+MESSAGE_TEXT, MESSAGE_STEPS = "text", "steps"
 LOOK_MOVED, LOOK_POSTING, LOOK_POSTED, LOOK_FAILED = "moved", "posting", "posted", "failed"
 LOOK_FOUND_STATES = ("open", "closed", "merged")
 MESSAGE_ANSWER = "answer"
@@ -1143,6 +1141,7 @@ class Message:
     relays: int = 0
     relayed_at: str | None = None
     woken_at: str | None = None
+    check: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2525,8 +2524,7 @@ def notice_block(entries: Iterable[Mapping], sprint_id: str, now_ms: int) -> str
 def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
-    if message.by is not None:
-        entry["by"] = message.by
+    entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
     if message.kind == MESSAGE_ANSWER:
         words = (message.words if message.words is not None
                  else message.text if message.chosen is None else None)
@@ -2712,10 +2710,11 @@ def _nudged_message(message: Message, at: str, route: object) -> Message:
 def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
-        text = payload.get("text")
+        text, check = payload.get("text"), payload.get("check")
         if isinstance(text, str):
-            return _with_message(state, Message(event.seq, MESSAGE_TEXT, event.at, None, text,
-                                                by=actor_of(payload)))
+            steps = isinstance(check, str)
+            return _with_message(state, Message(event.seq, MESSAGE_STEPS if steps else MESSAGE_TEXT, event.at,
+                                                None, text, by=actor_of(payload), check=check if steps else None))
     elif event.kind == SPRINT_READ:
         through = payload.get("through")
         if _id(through):
