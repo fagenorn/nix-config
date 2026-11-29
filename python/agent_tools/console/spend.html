@@ -51,6 +51,7 @@ h1, h2, p, ul { margin: 0; padding: 0; }
 .top { position: sticky; top: 0; z-index: 10; background: var(--base); border-bottom: 1px solid var(--hair); }
 .top-in { max-width: 1360px; margin: 0 auto; padding: 8px 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; min-height: 56px; }
 .brand { font-weight: 600; color: var(--sub1); white-space: nowrap; letter-spacing: -.005em; }
+.top-who { color: var(--sub0); font-size: .8125rem; }
 .conn { color: var(--ov2); font-size: .8125rem; }
 .nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 24px; }
 .nav:hover { color: var(--text); }
@@ -90,7 +91,7 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><a class="nav" href="/">Desk</a><span class="conn" id="conn" role="status">Reconnecting…</span></div></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" href="/">Desk</a><span class="conn" id="conn" role="status">Reconnecting…</span></div></header>
 <main class="spend">
 <h1>Spend</h1>
 <div class="spans" id="spans" role="group" aria-label="Span"></div>
@@ -287,6 +288,9 @@ function showPressed() {
 }
 function render(view) {
   state.view = view;
+  const who = document.getElementById("top-who");
+  who.textContent = view.host || "";
+  who.hidden = !view.host;
   showPressed();
   const note = document.getElementById("note");
   const summary = document.getElementById("summary");

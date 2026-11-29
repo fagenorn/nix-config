@@ -299,9 +299,11 @@ agent-workflow-tests *args:
     tests/test_look_lint.py \
     tests/test_program_bridge.py \
     tests/test_look_gate_end_to_end.py \
+    tests/test_batch_intake_takeover_verdict.py \
     tests/test_forge_claim.py \
     tests/test_forge_claims_takeover.py \
     tests/test_claim_takeover_readings.py \
+    tests/test_claim_takeover_old_shape.py \
     tests/test_forge_issue.py \
     tests/test_forge_owner_action.py \
     tests/test_owner_actions.py \
@@ -375,6 +377,8 @@ agent-workflow-tests *args:
     tests/test_claude_account_routing.py \
     tests/test_branch_protection.py \
     tests/test_dotnet_solution_job.py \
+    tests/test_agent_platform_check.py \
+    tests/test_dotnet_sdk_check.py \
     tests/test_devenv_cache_ignored.py \
     tests/test_suite_part.py \
     tests/test_suite_runner.py \
@@ -394,6 +398,7 @@ agent-workflow-tests *args:
     tests/test_console_prompt_card.py \
     tests/test_console_prompt_card_service.py \
     tests/test_console_view.py \
+    tests/test_console_host.py \
     tests/test_console_view_action.py \
     tests/test_console_view_lock_place.py \
     tests/test_console_work_sentence.py \
@@ -455,6 +460,7 @@ agent-workflow-tests *args:
     tests/test_console_lock_bump_service.py \
     tests/test_console_lock_bump_observed.py \
     tests/test_console_serve_probe_check.py \
+    tests/test_console_absent_check.py \
     tests/test_console_run_line_check.py \
     tests/test_verify_engine_past_implement.py \
     tests/test_verify_engine_past_setup.py \
@@ -464,6 +470,7 @@ agent-workflow-tests *args:
     tests/test_pr_green.py \
     tests/test_console_page.py \
     tests/test_console_page_action.py \
+    tests/test_console_page_look_retry.py \
     tests/test_console_page_move.py \
     tests/test_console_page_work.py \
     tests/test_console_page_done_for_now.py \
@@ -471,6 +478,7 @@ agent-workflow-tests *args:
     tests/test_console_long_permission_card.py \
     tests/test_console_controls.py \
     tests/test_console_goal_box.py \
+    tests/test_console_action_command_lines.py \
     tests/test_console_service.py \
     tests/test_console_publish_hold.py \
     tests/test_console_close.py \
@@ -500,6 +508,7 @@ agent-workflow-tests *args:
     tests/test_console_screenshots.py \
     tests/test_console_screenshot_widths.py \
     tests/test_console_permission_shots.py \
+    tests/test_console_action_shots.py \
     tests/test_console_control_shots.py \
     tests/test_console_sprint_end_fold.py \
     tests/test_console_screenshot_clock.py \
@@ -574,7 +583,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 120 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
+# Shoot the console's sprint states against a fixture console, 124 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail

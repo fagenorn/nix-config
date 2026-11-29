@@ -1,21 +1,24 @@
-"""The required `.NET Solution` job of `.github/workflows/ci.yaml` and Nix Eval's cache restore.
+"""The `.NET Solution` job of `.github/workflows/ci.yaml` and Nix Eval's cache restore.
 
 Pins the job's steps as written (the package build, the tests check and the planted
 formatter proof that expects exit 1 and the verdict line), its attribute lines (hard
-timeout, runner, the schedule exclusion), that only a push saves the Nix store, that
-Nix Eval restores the same key and prefix and never saves, and that the job is the
-fourth required context.
+timeout, runner, the condition that runs it on every event but the schedule), that
+only a push saves the Nix store, that Nix Eval restores the same key and prefix and
+never saves, and that the job is the fourth required context.
 """
 
 import unittest
 
 from tests.test_branch_protection import (
     REQUIRED_CONTEXTS,
+    CONFORMANCE_WORKFLOW,
     WORKFLOW,
     job_blocks,
+    job_if_expression,
     required_contexts,
     required_jobs,
     step_blocks,
+    trigger_block,
     with_value,
 )
 
@@ -34,6 +37,7 @@ DOTNET_STEPS = [
     "Restore and save the Nix store",
     "Build the .NET package",
     "Run the .NET tests",
+    "Run the built executable",
     "Root the build outputs and inputs",
     "Prove the formatter fails an unformatted file",
 ]
@@ -70,6 +74,16 @@ DOTNET_RUNS = {
         "      - name: Run the .NET tests",
         "        run: nix build --no-link --print-build-logs "
         "'.#checks.x86_64-linux.agent-tools-dotnet-tests'",
+    ],
+    "Run the built executable": [
+        "      - name: Run the built executable",
+        "        run: |",
+        '          mkdir "$RUNNER_TEMP/dotnet-home"',
+        "          exe=\"$(nix build --no-link --print-out-paths "
+        "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+        '          HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
+        '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
+        '          grep -qx commands "$RUNNER_TEMP/commands.txt"',
     ],
     "Root the build outputs and inputs": [
         "      - name: Root the build outputs and inputs",
@@ -113,10 +127,11 @@ def owned(step):
     return lines
 
 
-def cache_problems(nix_restore, dotnet_cache):
-    """Why Nix Eval would not restore the .NET job's store, or the job would not save it, or []."""
+def cache_problems(nix_restore, dotnet_cache, consumer="nix-eval"):
+    """Why `consumer` (Nix Eval, or Conformance) would not restore the .NET job's store, or the
+    job would not save it, or []."""
     problems = []
-    for label, step in (("nix-eval", nix_restore), ("dotnet", dotnet_cache)):
+    for label, step in ((consumer, nix_restore), ("dotnet", dotnet_cache)):
         if with_value(step, "primary-key") != DOTNET_CACHE_KEY:
             problems.append(f"{label}: the primary key differs")
         if "        uses: nix-community/cache-nix-action@v7" not in step:
@@ -127,7 +142,7 @@ def cache_problems(nix_restore, dotnet_cache):
         if any(line.strip().startswith("restore:") for line in step):
             problems.append(f"{label}: the step sets restore")
     if with_value(nix_restore, "save") != "false":
-        problems.append("nix-eval saves")
+        problems.append(f"{consumer} saves")
     if with_value(dotnet_cache, "save") != "${{ github.event_name == 'push' }}":
         problems.append("the dotnet job does not save only on a push")
     return problems
@@ -164,6 +179,13 @@ class DotnetSolutionJobTest(unittest.TestCase):
         nix_eval = job_blocks(WORKFLOW)["nix-eval"]
         self.assertLess(nix_eval.index(NIX_RESTORE), nix_eval.index(NIX_EVALUATE))
 
+    def test_conformance_restores_the_dotnet_jobs_store_cache(self):
+        restore = step_blocks("conformance", CONFORMANCE_WORKFLOW)["Restore the .NET job's Nix store"]
+        dotnet_cache = step_blocks(DOTNET_JOB, WORKFLOW)["Restore and save the Nix store"]
+        self.assertEqual([], cache_problems(restore, dotnet_cache, "conformance"))
+        renamed = [line.replace("nix-dotnet-", "nix-dotnet2-") for line in dotnet_cache]
+        self.assertTrue(cache_problems(restore, renamed, "conformance"))
+
     def test_a_nix_eval_restore_that_does_not_restore_is_a_problem(self):
         nix_restore = step_blocks("nix-eval", WORKFLOW)["Restore the .NET job's Nix store"]
         dotnet_cache = step_blocks(DOTNET_JOB, WORKFLOW)["Restore and save the Nix store"]
@@ -194,6 +216,16 @@ class DotnetSolutionJobTest(unittest.TestCase):
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
         self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[-1])
+
+    def test_the_job_runs_on_pull_requests_and_pushes_but_not_the_schedule(self):
+        self.assertEqual("github.event_name != 'schedule'",
+                         job_if_expression(DOTNET_JOB, WORKFLOW))
+
+    def test_the_push_trigger_is_main_only_so_no_tag_push_runs_the_job(self):
+        self.assertEqual(
+            ["    branches:", "      - main"],
+            [line for line in trigger_block("push", WORKFLOW) if line.strip()],
+        )
 
 
 if __name__ == "__main__":

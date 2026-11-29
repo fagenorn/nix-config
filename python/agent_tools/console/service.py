@@ -1,8 +1,8 @@
 """The console's loopback service: the log-derived view and the desk page over HTTP.
 
-The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no
-parameter names a host. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`
-for the port actually bound, else the answer is `403` `text/plain` `loopback only`.
+The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no parameter names a bind address:
+`host_name` (default `signin_run.default_host()`) is only the name the owner's view shows as `host`. `Host` must be
+`127.0.0.1:<port>` or `localhost:<port>` for the bound port, else the answer is `403` `text/plain` `loopback only`.
 
 Before the `Host` check and before any interim `100 Continue`, on every route and method of the
 owner port, the lookup (`peer_reader`, default `peer.reader_for(sys.platform)`) must find a process
@@ -322,9 +322,8 @@ from the post is 502 with the plain reason recorded for it (`tracker_words`, or 
 exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry failed`; success is an empty `204`.
 
 Approving a look card (#1260, ADR-console-074). An answer that chooses the `look.approve` option of a question
-that carries a `look` and carries no words of the owner's (`text` absent: an option picked with words typed beside
-it is an ordinary answer that reaches the manager as it is, because those words may ask for a fix) is recorded by
-the console on the issue itself, in this order. The project's repository
+that carries a `look` and no `text` is recorded by the console on the issue itself, in this order (with `text` it is
+`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). The project's repository
 is `slug_of(root)`; none is `sprints.Refused(LOOK_NO_REPOSITORY)` with nothing read or appended. The slot
 `(sprint, round, index)` is reserved (a second approval or retry meanwhile is `LOOK_SENDING`), and the pull
 request is read through `look_reader` with `answer.with_retries`, outside the ingest lock and before anything
@@ -959,13 +958,13 @@ because the round it checks has its `file` members left out and `sprint ask` has
 `sprints.takes_questions`, `UNKNOWN_QUESTION` unless
 `(round_id, index)` is one of its questions, `ANSWERED_ALREADY` when it is answered, with a choice
 `NOT_AN_OPTION` unless it indexes an option, with text whatever `sprints.checked_message` refuses,
-and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`;
+and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`, and with the
+question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`;
 the answer is the option or the text exactly (the option when both are given), `chosen` the option
 or None, `differs` is `chosen` not being the recommendation. It appends exactly one
 `question.answered` row `{"sprint_id", "goal", "round", "index", "question", "answer", "chosen",
 "recommended", "differs"}`, plus `"words"` (the checked text) only when a choice and text were
-both given, folds,
-publishes, nudges the manager as `send_message` does and returns the row's `seq`, the message's id.
+both given, folds, publishes, nudges the manager as `send_message` does and returns the row's `seq`, the message's id.
 Every refusal appends and publishes nothing, and neither the secret nor the owner's text appears in a stderr line.
 
 Withdraw (#1099): `POST /api/withdraw-question` is a manager write dispatched like `/api/ask`, before
@@ -4592,11 +4591,11 @@ class ConsoleService(ActionPermit):
                  guest_peer_reader: peer.UnixPeerReader | None = peer.unix_reader_for(sys.platform),
                  guest_acl_reader: Callable[[str], bool] | None = guest.acl_reader_for(
                      sys.platform),
-                 engine_runs_root: Path | None = None):
+                 engine_runs_root: Path | None = None, host_name: str | None = None):
         if guest_socket is not None and not Path(guest_socket).is_absolute():
             raise GuestSocketError(str(guest_socket), OSError(
                 errno.EINVAL, "the guest socket path is not absolute"))
-        self.peer_reader = peer_reader
+        self.peer_reader, self._host_name = peer_reader, (signin_run.default_host() if host_name is None else host_name)
         self.peer_slots = threading.BoundedSemaphore(peer_lookups)
         self.owner_uid = os.geteuid() if owner_uid is None else owner_uid
         self.guest_peer_reader = guest_peer_reader
@@ -5225,7 +5224,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -9760,9 +9759,10 @@ class ConsoleService(ActionPermit):
                     raise sprints.Refused(sprints.WORDS_NEEDED)
             else:
                 chosen, said = None, sprints.checked_message(text)
-            extra = {} if words is None else {"words": words}
-            look = asked.look
-            plain = look is None or chosen != look.approve or words is not None
+            look, extra = asked.look, ({} if words is None else {"words": words})
+            if look is not None and chosen == look.approve and words is not None:
+                raise sprints.Refused(answer.LOOK_WORDS_REFUSED)
+            plain = look is None or chosen != look.approve
             if plain:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, chosen, said, **extra, **_by(by))])

@@ -125,7 +125,7 @@ summary { min-height: 24px; }
 .more { font-size: .8125rem; color: var(--ov2); }
 .card .more { display: block; margin-top: 4px; }
 .card .context { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--sub0); overflow-wrap: anywhere; }
-.action-command { margin: 6px 0 0; direction: ltr; unicode-bidi: bidi-override; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: .875rem; }
+.action-command { margin: 6px 0 0; padding-left: 2ch; text-indent: -2ch; overflow-x: auto; direction: ltr; unicode-bidi: bidi-override; white-space: pre-wrap; overflow-wrap: normal; font-family: ui-monospace, monospace; font-size: .875rem; } .action-word { white-space: nowrap; } /* Each run of non-spaces is one nowrap .action-word, so the exact command wraps only at a space; a continued line hangs 2ch in, and a word wider than the card scrolls (#1715). */
 .card .look-line, .card .action-line { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .card .opts { margin-top: 6px; padding-left: 18px; list-style: disc; color: var(--sub0); font-size: .84375rem; }
 .rest .opts, .done .opts { flex-basis: 100%; margin: 0; padding-left: 18px; list-style: disc; color: var(--sub0); font-size: .84375rem; }
@@ -3841,9 +3841,9 @@ function lookOf(item) {
   return isQuestion(item) && item.look !== null && typeof item.look === "object" ? item.look : null;
 }
 function lookLine(node, item) {
-  const look = lookOf(item), action = isQuestion(item) ? item.action : null;
+  const look = lookOf(item), action = isQuestion(item) ? item.action : null, words = (text) => text.split(/( +)/).reduce((pre, part) => (pre.appendChild(el("span", part.startsWith(" ") ? "" : "action-word", part)), pre), el("pre", "action-command"));
   if (look !== null && typeof look.line === "string") node.appendChild(el("p", "look-line", look.line));
-  if (action && typeof action.line === "string" && typeof action.command === "string") [el("p", "action-line", action.line), el("pre", "action-command", action.command)].forEach((part) => node.appendChild(part));
+  if (action && typeof action.line === "string" && typeof action.command === "string") [el("p", "action-line", action.line), words(action.command)].forEach((part) => node.appendChild(part));
 }
 function isLookCard(item) {
   return item.answered === true && lookOf(item) !== null;
@@ -4282,19 +4282,16 @@ function planBusy(item, state) {
   }
   return false;
 }
-function needsWords(question, index) {
-  return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index);
-}
+function needsWords(question, index) { return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index); }
 function startQuestion(item, state) {
   const words = draftOf(wordsKey(item)).value;
   const typed = words.trim() !== "";
   const pick = state.picks[0];
   const picked = typeof pick === "number";
   if (!picked && !typed) return false;
-  if (picked && !typed && needsWords(item.questions[0], pick)) {
-    state.notice = WORDS_NEEDED_NOTICE;
-    return true;
-  }
+  const refusal = picked && (typed ? (lookOf(item) || {}).approve_index === pick && LOOK_WORDS_NOTICE
+    : needsWords(item.questions[0], pick) && WORDS_NEEDED_NOTICE);
+  if (refusal) { state.notice = refusal; return true; }
   state.headline = item.headline;
   const answer = {};
   if (picked) answer.choice = pick;
@@ -4376,6 +4373,7 @@ function postPlanAnswer(body) {
 }
 const NO_REASON = "the console did not say why.";
 const WORDS_NEEDED_NOTICE = "Say what to change.";
+const LOOK_WORDS_NOTICE = "Nothing was sent: the approve option takes no words beside it. Clear the words to approve as shown, or choose the fix or changes option to send them.";
 function trackerAnswer(state) {
   return state.pending !== undefined && state.pending !== null
     && !state.pending.retry && !state.pending.plan;
@@ -4710,7 +4708,7 @@ function statusLine(act, state, item) {
       const look = lookOf(item);
       if (look === null || look.state !== "moved" || look.line !== state.reason) act.appendChild(el("span", "fail", "Could not send: " + state.reason));
       if (state.again === true && trackerAnswer(state)) {
-        act.appendChild(actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
+        act.appendChild(state.againButton = actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
       }
     }
     if (state.notice) act.appendChild(el("span", "", state.notice));
@@ -4802,6 +4800,8 @@ function noteBox(item, state, box) {
 function wordsBox(item, state, box, card) {
   const area = typedArea("words-text field-area", "Answer in your own words", "Answer in your own words");
   box.appendChild(draftField(area, wordsKey(item), () => {
+    // A retry resends the words the failed answer carried, so a changed draft withdraws it: the owner sends the new words with Send.
+    if (state.phase === "failed" && state.again === true) { state.again = false; state.againButton?.remove(); }
     if (card.send !== null) card.send.disabled = questionSendOff(item, state);
   }));
   area.disabled = !choosable(state);
@@ -6411,10 +6411,10 @@ function renderGoal() {
 // The register's fold keeps its own state per repository (registerMore), so the key-wide restore below leaves it out.
 const draftMoreKey = "draft-more";
 function render(view) {
-  if (guestDoor) {
-    renderGuest(view);
-    return;
-  }
+  if (guestDoor) return renderGuest(view);
+  const who = document.getElementById("top-who");
+  who.textContent = view.host || "";
+  who.hidden = !view.host;
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
     const wasOpen = new Set();

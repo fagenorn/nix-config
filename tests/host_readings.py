@@ -215,13 +215,14 @@ PARTS: dict[str, Part] = {
       tailscaleClient = if c.services.tailscale.enable then "${c.services.tailscale.package}/bin/tailscale" else null;
       profile = u.home.profileDirectory;
       user = u.home.username;
+      enabled = c.ownerServices.console;
       atBoot = c.ownerServices.atBoot;
       agentCommand = if c.launchd.user.agents ? agent-console then c.launchd.user.agents.agent-console.command else null;
       daemonCommand = if c.launchd.daemons ? agent-console then c.launchd.daemons.agent-console.command else null;
       inUserAgents = c.environment.userLaunchAgents ? "org.nixos.agent-console.plist";
       inDaemons = c.environment.launchDaemons ? "org.nixos.agent-console.plist";
       homeAgent = u.launchd.agents ? agent-console;
-      plist = (c.environment.userLaunchAgents // c.environment.launchDaemons)."org.nixos.agent-console.plist".text;
+      plist = let p = c.environment.userLaunchAgents // c.environment.launchDaemons; in if p ? "org.nixos.agent-console.plist" then p."org.nixos.agent-console.plist".text else null;
     }""", DARWIN_HOSTS),
     "user-launchd": Part("""c: u: {
           text = c.system.activationScripts.userLaunchd.text;

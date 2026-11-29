@@ -6,12 +6,12 @@
 # `agent_tools.delivery.engine_commands.PLATFORM_MODULES` mirrors the rows of the commands an
 # engine procedure may run, and tests/test_engine_commands.py pins the mirror to these rows.
 # The revision record is the flake revision a project's lock pins (adoption's lock entry).
-# The package also links the .NET solution's agent-tools executable at libexec/agent-platform/agent-tools,
-# on no PATH, so a later slice can point a command row at it.
+# The package carries no .NET executable: building it made every check that builds the package wait
+# for the .NET build. The first slice that points a command row at the executable puts it back
+# (the flake's `agent-tools-dotnet` package; lib/agent-platform-check.nix pins its absence).
 {
   pkgs,
   revision,
-  agentToolsDotnet,
 }:
 let
   inherit (pkgs) lib;
@@ -59,9 +59,10 @@ let
 
   # The .NET SDK the dotnet-format lint member runs. It is in no launcher's closure (the launchers export
   # only `tools`), so the platform package stays free of the SDK; the lint builds it by this passthru.
+  # It is the same prebuilt SDK the .NET package builds with.
   dotnetTools = pkgs.buildEnv {
     name = "agent-platform-dotnet-tools";
-    paths = [ pkgs.dotnet-sdk_10 ];
+    paths = [ pkgs.dotnetCorePackages.sdk_10_0-bin ];
     pathsToLink = [ "/bin" ];
   };
 
@@ -183,12 +184,10 @@ let
           launchers = lib.mapAttrs (name: _: "${package}/bin/${name}") commands;
           inherit python tools;
           dotnet-tools = dotnetTools;
-          agent-tools-dotnet = agentToolsDotnet;
         };
       }
       ''
-        mkdir -p "$out/bin" "$out/share/agent-platform" "$out/libexec/agent-platform"
-        ln -s ${agentToolsDotnet}/bin/agent-tools "$out/libexec/agent-platform/agent-tools"
+        mkdir -p "$out/bin" "$out/share/agent-platform"
         cp ${../home/common/agent-skills/platform-manifest.json} "$out/share/agent-platform/platform-manifest.json"
         cp ${revisionRecord} "$out/share/agent-platform/platform-revision.json"
         cp -R ${../home/common/agent-skills/standards} "$out/share/agent-platform/standards"
