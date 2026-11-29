@@ -44,6 +44,19 @@ for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob(
 sys.exit(done.returncode)
 '''
 
+# Runs the real Python entry, then rewrites each cache entry it wrote with CRLF line endings.
+CRLF_CACHE = '''\
+import os, subprocess, sys
+from pathlib import Path
+done = subprocess.run([sys.executable, "-m", "agent_tools.claims.owner_actions", *sys.argv[1:]],
+                      capture_output=True, text=True, input=sys.stdin.read())
+sys.stderr.write(done.stderr)
+sys.stdout.write(done.stdout)
+for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob("*.json"):
+    path.write_bytes(path.read_bytes().replace(b"\\n", b"\\r\\n"))
+sys.exit(done.returncode)
+'''
+
 
 def replay(*args: str) -> tuple[int, str]:
     done = subprocess.run([sys.executable, str(HARNESS), *args], capture_output=True, text=True, timeout=600)
@@ -120,6 +133,14 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual([line for line in rest if line.endswith(": same")], rest)
         self.assertTrue(all(line.startswith("owner-actions/refresh/") or line.startswith("owner-actions/fleet-refresh/")
                             for line in differing), out)
+
+    def test_a_cache_written_with_crlf_line_endings_differs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stand_in = Path(tmp) / "stand_in.py"
+            stand_in.write_text(CRLF_CACHE, encoding="utf-8")
+            code, out = replay("--only", "owner-actions/", "--owner-actions", f"{sys.executable} {stand_in}")
+        self.assertEqual(code, 1, out)
+        self.assertTrue([line for line in out.splitlines() if line.endswith(": differs (cache)")], out)
 
 
 if __name__ == "__main__":

@@ -156,9 +156,9 @@ def _arrange_owner_actions(arrange: dict, root: Path) -> None:
 
 
 def _cache_bytes(root: Path) -> dict[str, str]:
-    """The text of every cache entry under the sandbox state root, by `owner/name`."""
+    """The text of every cache entry under the sandbox state root, by `owner/name`, line endings as written."""
     base = root / "home" / ".agents" / "state" / "owner-actions"
-    return {str(path.relative_to(base))[: -len(".json")]: path.read_text(encoding="utf-8")
+    return {str(path.relative_to(base))[: -len(".json")]: path.read_bytes().decode("utf-8")
             for path in sorted(base.rglob("*.json"))} if base.is_dir() else {}
 
 

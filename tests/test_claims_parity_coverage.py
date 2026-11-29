@@ -11,11 +11,14 @@ normalization the recorder stores); values never count. The sources it reads:
 - `engine_runs`: the `forge-claim` call of `engine_runs.py`, found in its syntax tree;
 - `deliver-standard.js` and `deliver-batch.js`: the command strings of their prompts;
 - `skills` and `standards`: the `SKILL.md` files and the agent-skills standards;
-- `nix`: the `owner-actions` launcher calls of `claude-code/default.nix` and `verify-pending`.
+- `nix`: `claude-code/default.nix` and `verify-pending`.
+
+Both commands are read in every text source, and any verb is read, so a new `forge-claim` or `owner-actions` verb
+or a call of `owner-actions` in a skill is reported with its call site, not dropped.
 
 In text a `forge-claim` call is `forge-claim <verb>` followed by at least one `--flag`: a mention without a flag
 (`run forge-claim release`, "what forge-claim status posts") refers to a call whose flags the prose
-gave elsewhere, so it is no form of its own; an `owner-actions` verb stands alone. A flag takes the one word after it as its value.
+gave elsewhere, so it is no form of its own; an `owner-actions` verb stands alone. A flag takes the one word after it as its value, a `<placeholder with spaces>` counting as one word.
 """
 import ast
 import json
@@ -42,9 +45,15 @@ NIX_FILES = ("home/common/claude-code/default.nix", "home/common/verify-pending/
              "home/common/verify-pending/*.sh")
 SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "skills", "standards", "nix")
 
-FORGE_CLAIM = re.compile(r"forge-claim\s+(owner-action\s+(?:post|end|status)|acquire|renew|release|status|land(?:\s+[a-z]+)?)\b((?:(?!forge-claim)[^\n])*)")
-OWNER_ACTIONS = re.compile(r"(?:\bowner-actions\}|@ownerActions@\"?)\s+(refresh|statusline)\b([^\n]*)")
+# Any verb is read, so a verb the corpus has no case for is reported rather than dropped.
+FORGE_CLAIM = re.compile(r"forge-claim\s+((?:owner-action\s+|land\s+)?[a-z][a-z-]*)\b((?:(?!forge-claim)[^\n])*)")
+# `owner-actions` as a launcher (`...owner-actions} verb`, `@ownerActions@ verb`) is a call whatever follows;
+# as a plain word it is a call when a flag follows or the verb is one the tool has.
+OWNER_LAUNCHED = re.compile(r"(?:\bowner-actions\}|@ownerActions@\"?)\s+([a-z][a-z-]*)\b([^\n]*)")
+OWNER_PLAIN = re.compile(r"(?<![\w${}.-])owner-actions\s+([a-z][a-z-]*)\b([^\n]*)")
+OWNER_VERBS = ("refresh", "statusline")
 FLAG = re.compile(r"`?(--[a-z][a-z-]*)[`,.;:)\"']*")
+WORD = re.compile(r"(?:<[^>\n]*>|\$\{[^}\n]*\}|\S)+")  # a placeholder with spaces in it is one word
 
 
 @dataclass(frozen=True)
@@ -65,7 +74,7 @@ def site(command: str, words: list[str], flags: list[str], source: str, where: s
 
 def flags_of(tail: str) -> list[str]:
     """The flags a call's remaining words name, in order; a flag takes the one word after it."""
-    found, words, i = [], tail.split(), 0
+    found, words, i = [], WORD.findall(tail), 0
     while i < len(words):
         flag = FLAG.fullmatch(words[i])
         if not flag:
@@ -77,11 +86,12 @@ def flags_of(tail: str) -> list[str]:
 
 def text_sites(text: str, source: str, where: str, command_pattern: re.Pattern, command: str) -> list[Site]:
     """The calls of `command_pattern` in `text`; a `forge-claim` mention with no flag is prose, an
-    `owner-actions` verb with no flag is a call of its own (`statusline`)."""
+    `owner-actions` launcher call or known verb with no flag is a call of its own (`statusline`)."""
     sites = []
     for found in command_pattern.finditer(text):
         flags = flags_of(found.group(2))
-        if flags or command == "owner-actions":
+        bare = command == "owner-actions" and (command_pattern is OWNER_LAUNCHED or found.group(1) in OWNER_VERBS)
+        if flags or bare:
             sites.append(site(command, found.group(1).split(), flags, source, where))
     return sites
 
@@ -131,19 +141,22 @@ def files(patterns: tuple[str, ...], root: Path) -> list[Path]:
     return sorted(path for pattern in patterns for path in root.glob(pattern))
 
 
+def all_text_sites(text: str, source: str, where: str) -> list[Site]:
+    """The calls of both commands in one text source."""
+    return (text_sites(text, source, where, FORGE_CLAIM, "forge-claim")
+            + text_sites(text, source, where, OWNER_LAUNCHED, "owner-actions")
+            + text_sites(text, source, where, OWNER_PLAIN, "owner-actions"))
+
+
 def repository_sites(root: Path = REPO) -> list[Site]:
     """Every call site of the repository, `land` included."""
     sites = procedure_sites(root / PROCEDURES.relative_to(REPO)) + engine_runs_sites(root / ENGINE_RUNS.relative_to(REPO))
     for name in ("deliver-standard.js", "deliver-batch.js"):
         path = root / PROGRAMS.relative_to(REPO) / name
-        sites += text_sites(path.read_text(encoding="utf-8"), name, name, FORGE_CLAIM, "forge-claim")
-    for source, patterns in (("skills", SKILL_FILES), ("standards", STANDARD_FILES)):
+        sites += all_text_sites(path.read_text(encoding="utf-8"), name, name)
+    for source, patterns in (("skills", SKILL_FILES), ("standards", STANDARD_FILES), ("nix", NIX_FILES)):
         for path in files(patterns, root):
-            sites += text_sites(path.read_text(encoding="utf-8"), source, str(path.relative_to(root)),
-                                FORGE_CLAIM, "forge-claim")
-    for path in files(NIX_FILES, root):
-        sites += text_sites(path.read_text(encoding="utf-8"), "nix", str(path.relative_to(root)),
-                            OWNER_ACTIONS, "owner-actions")
+            sites += all_text_sites(path.read_text(encoding="utf-8"), source, str(path.relative_to(root)))
     return sites
 
 
@@ -187,22 +200,41 @@ class CallFormCoverageTest(unittest.TestCase):
                                            ("forge-claim", "release --holder --issue --reason --repo --sweep")])
         self.assertIn("release --holder --issue --reason --repo --sweep", report(missing))
         nix = text_sites('command = "${agentTools.launchers.owner-actions} statusline --bogus";',
-                         "synthetic", "synthetic.nix", OWNER_ACTIONS, "owner-actions")
+                         "synthetic", "synthetic.nix", OWNER_LAUNCHED, "owner-actions")
         self.assertEqual(sorted(uncovered(nix, recorded)), [("owner-actions", "statusline --bogus")])
 
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "synthetic.json").write_text(json.dumps({"steps": [
                 {"id": "a", "command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.owner_note"]},
                 {"id": "b", "command": "forge-claim", "subcommand": "status", "in": ["run.repo"], "check": {
-                    "command": "forge-claim", "subcommand": "status"}}]}), encoding="utf-8")
+                    "command": "forge-claim", "subcommand": "release"}}]}), encoding="utf-8")
             engine = procedure_sites(Path(tmp))
-        self.assertEqual(sorted(uncovered(engine, recorded)), [("forge-claim", "renew --issue --owner-note --repo"),
+        self.assertEqual(sorted(uncovered(engine, recorded)), [("forge-claim", "release --repo"),
+                                                               ("forge-claim", "renew --issue --owner-note --repo"),
                                                                ("forge-claim", "status --repo")])
+
+    def test_an_unfamiliar_verb_or_command_is_reported_wherever_a_source_calls_it(self):
+        recorded = recorded_forms()
+        text = ("Run `forge-claim sweep --repo <slug> --force` and `forge-claim owner-action nudge --repo <slug>`.\n"
+                "Then `owner-actions statusline --sweep` and ${agentTools.launchers.owner-actions} sweep; "
+                "owner-actions the landings posted, owner-actions refresh and owner-actions then run.\n")
+        found = (text_sites(text, "skills", "SKILL.md", FORGE_CLAIM, "forge-claim")
+                 + text_sites(text, "skills", "SKILL.md", OWNER_LAUNCHED, "owner-actions")
+                 + text_sites(text, "skills", "SKILL.md", OWNER_PLAIN, "owner-actions"))
+        self.assertEqual(sorted(uncovered(found, recorded)), [("forge-claim", "owner-action nudge --repo"),
+                                                              ("forge-claim", "sweep --force --repo"),
+                                                              ("owner-actions", "statusline --sweep"),
+                                                              ("owner-actions", "sweep")])
 
     def test_the_extractor_reads_flags_as_the_callers_write_them(self):
         found = text_sites("`forge-claim acquire --repo <slug> --issue ${ISSUE} --holder <host>/${H} --branch <b>`; stop. "
                            "forge-claim release` (no `--branch`) last", "synthetic", "s.md", FORGE_CLAIM, "forge-claim")
         self.assertEqual([one.form for one in found], ["acquire --branch --holder --issue --repo"])
+
+    def test_a_multiword_placeholder_value_does_not_end_the_flags(self):
+        found = text_sites("forge-claim owner-action post --repo <slug> --issue 7 --items-file <that file> --sweep now\n",
+                           "synthetic", "s.md", FORGE_CLAIM, "forge-claim")
+        self.assertEqual([one.form for one in found], ["owner-action post --issue --items-file --repo --sweep"])
 
 
 if __name__ == "__main__":
