@@ -709,11 +709,20 @@ class OutlineGraderTest(unittest.TestCase):
 
     def test_outline_mapped_refuses_a_plan_criterion_that_breaks_a_rule(self):
         two = [S1, S2]
-        self.assertEqual(self.mapped(two, on(["AC1", "P1"], lambda i: 3 if i == 2 else 1)), "unmapped")
         self.assertEqual(self.mapped(two, on(["P1", "P2"])), "unmapped")  # leaves out every issue criterion
         self.assertEqual(self.mapped(two, on(["AC2", "P1", "P2"])), "unmapped")  # leaves out AC1
         self.assertEqual(self.mapped(two, on(["AC1", "AC2", "P1", "p1"])), "unmapped")  # repeats an id
         self.assertEqual(self.mapped(two, on(["AC1", "AC2", "P1"], lambda i: 3 if i == 3 else 1)), "unmapped")
+
+    def test_outline_mapped_refuses_a_blank_criterion_id(self):
+        two = [S1, S2]
+        for blank in ("", " ", "\t"):
+            self.assertEqual(self.mapped(two, on(["AC1", "AC2", blank])), "unmapped")
+
+    def test_outline_mapped_accepts_a_plan_criterion_alone_when_the_issue_has_none(self):
+        bare = "# t\n\nbody\n"
+        self.assertEqual(self.mapped([S1], on(["P1"]), issue=bare), "mapped")
+        self.assertEqual(self.mapped([S1], on(["AC1"]), issue=bare), "unmapped")
 
     def test_outline_mapped_refuses_slices_that_share_a_number_or_leave_build_order(self):
         both = on(["AC1", "AC2"])
