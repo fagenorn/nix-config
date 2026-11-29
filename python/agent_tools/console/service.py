@@ -7645,7 +7645,7 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait or not ready is a line, never the owner's item (`view.is_waiting`, `inbox.is_not_ready`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
                    and not is_waiting(r.item) and not inbox.is_not_ready(r.item)]
