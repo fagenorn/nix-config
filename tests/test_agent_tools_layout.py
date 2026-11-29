@@ -438,6 +438,26 @@ class LightLaneRetirementTest(unittest.TestCase):
                             for t in node.targets)]
         self.assertNotIn("lane-triage", ast.literal_eval(floor))
 
+    def test_the_python_forge_issue_is_retired(self):
+        table = (REPO_ROOT / "lib/agent-tools.nix").read_text()
+        justfile = (REPO_ROOT / "justfile").read_text()
+        timings = json.loads((PACKAGE / "delivery/suite_timings.json").read_text())
+        self.assertEqual(sorted(PACKAGE.rglob("forge_issue.py")), [])
+        self.assertFalse((REPO_ROOT / "tests/test_forge_issue.py").exists())
+        self.assertFalse((REPO_ROOT / "tests/forge_issue_parity.py").exists())
+        self.assertNotIn("tests/test_forge_issue.py", justfile)
+        self.assertNotIn("tests/test_forge_issue.py", timings)
+        self.assertIn('"forge-issue" = "dotnet";', table)
+        self.assertNotIn("claims.forge_issue", table)
+
+    def test_the_launcher_floor_names_no_python_forge_issue(self):
+        tree = ast.parse((REPO_ROOT / "tests/test_agent_tools_launchers.py").read_text())
+        (floor,) = [node.value for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "LAUNCHER_FLOOR"
+                            for t in node.targets)]
+        self.assertNotIn("forge-issue", ast.literal_eval(floor))
+
     def test_only_the_resolver_names_the_light_lane_binding(self):
         named = []
         for path in PACKAGE.rglob("*"):

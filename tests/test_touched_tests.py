@@ -30,7 +30,7 @@ from agent_tools.delivery.touched_tests import (
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
-    DotnetSelection, dotnet_selection, exact_changed_paths)
+    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths)
 
 TIER = "integration"  # MainTest builds a git repository
 
@@ -465,6 +465,25 @@ class DotnetSelectionTest(unittest.TestCase):
                     dotnet_selection(changed, projects),
                     DotnetSelection(whole_because=whole, test_projects=tests))
 
+    def test_a_declared_input_selects_its_test_project(self):
+        s = SOLUTION_ROOT
+        claims_tests = f"{s}/Claims.Tests/Claims.Tests.csproj"
+        projects = [f"{s}/Claims/Claims.csproj", claims_tests, f"{s}/Other/Other.csproj"]
+        inputs = {"tests/fixtures/forge-*.json": [claims_tests], "docs/missing.md": [f"{s}/Gone.Tests/Gone.Tests.csproj"]}
+        rows = [
+            (["tests/fixtures/forge-issue-dependencies.json"], ((), (claims_tests,))),
+            (["tests/fixtures/forge-issue-dependencies.json", f"{s}/Claims/A.cs"], ((), (claims_tests,))),
+            (["tests/fixtures/other.json"], ((), ())),
+            (["docs/missing.md"], (("docs/missing.md",), ())),
+        ]
+        for changed, (whole, tests) in rows:
+            with self.subTest(changed=changed):
+                self.assertEqual(
+                    dotnet_selection(changed, projects, inputs),
+                    DotnetSelection(whole_because=whole, test_projects=tests))
+        self.assertTrue(dotnet_relevant("tests/fixtures/forge-issue-dependencies.json", inputs))
+        self.assertFalse(dotnet_relevant("tests/fixtures/forge-issue-dependencies.json"))
+
     def test_an_ambiguous_project_or_test_project_selects_the_whole_set(self):
         s = SOLUTION_ROOT
         rows = [
@@ -577,6 +596,28 @@ class DotnetMainTest(unittest.TestCase):
         self.assertEqual(self.calls, [(["/tools/bin/dotnet", "test",
                                         f"{s}/Planted.Tests/Planted.Tests.csproj"], self.root)])
         self.assertEqual(code, 0)
+
+    def test_a_changed_fixture_declared_as_an_input_runs_its_test_project(self):
+        s = SOLUTION_ROOT
+        self.write("tests/fixtures/planted.json", "{}\n")
+        self.commit("fixture")
+        self.change("tests/fixtures/planted.json")
+        flag = f"tests/fixtures/planted.json={s}/Planted.Tests/Planted.Tests.csproj"
+
+        code, out, _ = self.run_main("--dotnet-tests")
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertIn("no suite member is touched", out)
+
+        code, _, _ = self.run_main("--dotnet-tests", "--dotnet-input", flag)
+        self.assertEqual(self.calls, [(["/tools/bin/dotnet", "test", f"{s}/Planted.Tests/Planted.Tests.csproj"], self.root)])
+        self.assertEqual(code, 0)
+
+    def test_a_dotnet_input_without_a_target_is_a_usage_error(self):
+        for value in ("tests/fixtures/planted.json", "=x", "x="):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    self.run_main("--dotnet-tests", "--dotnet-input", value)
+                self.assertEqual(raised.exception.code, 2)
 
     def test_a_python_only_diff_never_lists_the_dotnet_projects(self):
         self.change("python/pkg/alpha.py")
@@ -743,6 +784,14 @@ class RecipeTest(unittest.TestCase):
     def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
         self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
 
+    def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
+        fixture = "tests/fixtures/forge-issue-dependencies.json"
+        project = "dotnet/Claims.Tests/Claims.Tests.csproj"
+        words = shlex.split(self.recipe.splitlines()[-1])
+        self.assertEqual(words[words.index("--dotnet-input") + 1], f"{fixture}={project}")
+        self.assertTrue((REPO_ROOT / fixture).is_file())
+        self.assertTrue((REPO_ROOT / project).is_file())
+
     def test_the_recipe_pairs_the_lifecycle_guard_with_its_adversarial_table(self):
         guard = "home/common/claude-code/lifecycle_guard.py"
         table = "tests/test_claude_permission_guard.py"
@@ -860,6 +909,35 @@ class RecipeTest(unittest.TestCase):
                     source_roots=values("--source-root"), pairs=pairs, covers=covers,
                     build_globs=values("--build-when"))
                 self.assertNotIn("tests/test_touched_tests.py", result["selected"])
+
+    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+        words = shlex.split(self.recipe.splitlines()[-1])
+        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
+        pairs, covers = {}, {}
+        for flag, table in (("--pair", pairs), ("--cover", covers)):
+            for value in values(flag):
+                source, member = value.split("=", 1)
+                table.setdefault(source, []).append(member)
+        return selection(
+            changed, suite_members(self.justfile),
+            lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
+            source_roots=values("--source-root"), pairs=pairs, covers=covers,
+            build_globs=values("--build-when"))["selected"]
+
+    def test_a_change_to_a_step_coverage_member_or_a_procedure_selects_the_check_that_every_step_is_judged(self):
+        judged = "tests/test_step_coverage_judged.py"
+        for changed in ("tests/test_engine_" + "land_conflict_review.py", "tests/engine_step_coverage.py",
+                        f"{DELIVERY}/procedures/land-attempt.json"):
+            with self.subTest(changed=changed):
+                self.assertIn(judged, self.selected_by_the_recipe([changed]))
+
+    def test_a_change_to_the_recorded_times_selects_the_test_that_reads_them(self):
+        self.assertIn("tests/test_suite_runner_split.py",
+                      self.selected_by_the_recipe([f"{DELIVERY}/suite_timings.json"]))
+
+    def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
+        self.assertIn("tests/test_stubbed_run_guard.py",
+                      self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
 
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile))
