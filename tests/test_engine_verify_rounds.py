@@ -1,8 +1,8 @@
 """Scenario tests for the fix rounds of the shipped `verify` procedure: the one rerun of an id failing outside the diff,
 the fix, the narrowed rerun and each stop, each run as a whole stubbed `engine deliver` on the fixture project
-(`tests/engine_stubbed_world.py`), plus the shape of `verify.json` read as data. The module checks the coverage of the
-`verify` steps it judges (`JUDGED`) from its own runs; the retest and fix-review modules judge the rest, and the
-module's runs take their fixtures from its own `FIXTURES`."""
+(`tests/engine_stubbed_world.py`), plus the shape of `verify.json` and the test rules of the fix prompts read as data.
+The module checks the coverage of the `verify` steps it judges (`JUDGED`) from its own runs; the retest and fix-review
+modules judge the rest, and the module's runs take their fixtures from its own `FIXTURES`."""
 
 from __future__ import annotations
 
@@ -56,6 +56,83 @@ VERIFY_STEPS = ("round", "fix", "fixed", "ws-check", "fix-review", "narrowing", 
 
 BOUNDS = (("checks", 3), ("round", 3), ("fix", 2), ("fixed", 2), ("ws-check", 2), ("fix-review", 4),
           ("narrowing", 4), ("fix-review-again", 4), ("narrowing-again", 2), ("rerun", 2))
+
+
+RUN_EVERYTHING = "run in full every test file among or covering the files you changed"
+NO_GUARDS = "no declared verification"
+
+_GUARDS_LANDING = (
+    "Then run each cheap guard the project declares, a command it declares to run before a commit, else before a "
+    "pull request, that runs no set of tests (a lint or a conformance check, for example), each with its declared "
+    "argv and working directory; the project's own instructions say where its commands are declared, and when they "
+    "declare none or you cannot tell whether a command runs tests, run none of it and say so in notes, because the "
+    "pull request's checks run every guard after the push.")
+_NEVER_LANDING = (
+    "Never run the whole touched set, a whole suite, every test covering the files you changed or a declared command "
+    "that runs a set of tests: the pull request's checks rerun everything after the push.")
+_NO_REPORT = "A fix report with no test command is not pushed."
+_PUSHES_NEXT = "The program pushes this fix to the open pull request next, so before committing "
+
+FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
+    "verify-fix.md": (
+        "Before returning, run only the members that failed and the cheap guards.",
+        "For each problem with status fail, run only the members its summary names as failed: each failing test file "
+        "in full and on its own, and each failed member of a guard, lint or check (one rule or one check of it) "
+        "alone, never its id's whole command when that command runs several members; an id whose command is one "
+        "check is its own member.",
+        "When a summary names no failed member of an id whose command runs several members, identify the member from "
+        "the failure it shows; when you cannot, run nothing of that id and say so in notes with the summary lines "
+        "you read, because the engine's checks rerun every id after your fix.",
+        "For each problem with status finding, run the test files its file and failing_input name and the regression "
+        "test you add for it.",
+        "Also run each test file the fix itself created or edited.",
+        "Then run each declared cheap guard of {{round.guards}} (run each argv with its cwd as the working "
+        "directory) whose id has no problem with status fail, except a guard that runs a set of tests, such as a "
+        "touched set or a whole suite: the engine's checks run that one.",
+        "Never run the whole touched set, a whole suite or every test covering the files you changed: the engine's "
+        "checks rerun everything after the fix.",
+        "Return tests: each command you ran and its result.",
+    ),
+    "land-ci-fix.md": (
+        _PUSHES_NEXT + "run only the members the failed jobs' logs name as failed: each failing test file in full and "
+        "on its own, and each failed member of a guard, lint or check (one rule or one check of it) alone, never the "
+        "whole job or its whole command when that command runs several members.",
+        "When a failed job's log names no failed member, identify the member from that log's failure output; when you "
+        "cannot, run nothing of that job and say so in notes with the log lines you read, because the pull "
+        "request's checks rerun every job after the push.",
+        _GUARDS_LANDING,
+        "Also run the regression test you added and each test file the fix itself created or edited, and return "
+        "tests: each command you ran.",
+        _NO_REPORT,
+        _NEVER_LANDING,
+    ),
+    "look-fix.md": (
+        _PUSHES_NEXT + "run each test file, test and check member the owner's words name (a test file in full, a "
+        "check member alone), even when the fix edits a different test file.",
+        "When the owner's words name a failing suite or check but no member of it, identify the member from the "
+        "failure they quote; when you cannot, run nothing of that suite or check and say so in notes, because the "
+        "pull request's checks rerun it after the push.",
+        _GUARDS_LANDING,
+        "Also run the regression test you added and each test file the fix itself created or edited; when the words "
+        "name no test and the fix created or edited none, run the one test file that directly tests a file the fix "
+        "changed.",
+        "Return tests: each command you ran.",
+        _NO_REPORT,
+        _NEVER_LANDING,
+    ),
+    "land-sync-fix.md": (
+        _PUSHES_NEXT + "run each test file the findings name in their file or failing_input, in full, and each check "
+        "member they name alone.",
+        "When a finding names a failing suite or check but no member of it, identify the member from the failure it "
+        "quotes; when you cannot, run nothing of that suite or check and say so in notes, because the pull "
+        "request's checks rerun it after the push.",
+        _GUARDS_LANDING,
+        "Also run the regression test you added for each finding you fixed and each test file the fix itself "
+        "created or edited, and return tests: each command you ran.",
+        _NO_REPORT,
+        _NEVER_LANDING,
+    ),
+}
 
 
 def procedure(name: str) -> dict:
@@ -157,6 +234,20 @@ class ShapeTest(unittest.TestCase):
         for name in others:
             with self.subTest(procedure=name):
                 self.assertEqual(set(VERIFY_STEPS) & set(steps_of(name)), set())
+
+    def test_each_fix_prompt_states_what_its_fixer_runs_for_its_input(self):
+        for name, rules in FIX_PROMPT_RULES.items():
+            text = " ".join((PROCEDURES / name).read_text("utf-8").split())
+            for index, rule in enumerate(rules, 1):
+                with self.subTest(prompt=name, rule=index):
+                    self.assertIn(rule, text)
+
+    def test_no_fix_prompt_asks_for_every_test_covering_the_files_it_changed(self):
+        for name in FIX_PROMPT_RULES:
+            text = " ".join((PROCEDURES / name).read_text("utf-8").split())
+            with self.subTest(prompt=name):
+                self.assertNotIn(RUN_EVERYTHING, text)
+                self.assertNotIn(NO_GUARDS, text)
 
     def test_no_verify_prompt_names_a_lifecycle_or_claim_command(self):
         for name in ("verify-fix.md", "verify-fix-review.md", "verify-retest.md"):
