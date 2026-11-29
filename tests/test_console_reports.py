@@ -177,10 +177,12 @@ class ReportRouteTest(Case):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         secret = self.secret(sid)
-        got = self.report(svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z"})
+        got = self.report(svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z",
+                                             "wait_reason": "the daily verification workflow"})
         self.assertEqual(got[0], 200)
         report = json.loads(support.log_rows(self.store)[-1][4])["report"]
-        self.assertEqual(report, {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00"})
+        self.assertEqual(report, {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00",
+                                  "wait_reason": "the daily verification workflow"})
         folded = svc._sprints[sid].report
         self.assertEqual((folded.wait_until, folded.paused),
                          ("2027-01-15T10:00:00+00:00", None))
@@ -198,17 +200,36 @@ class ReportRouteTest(Case):
         return self.assert_unchanged(
             svc, lambda: support.post_page(svc.address, REPORT_PATH, JSON, body))
 
+    def test_a_wait_until_without_a_wait_reason_is_refused_and_one_with_it_is_stored(self):
+        svc = self.open(clock=lambda: NOW)
+        sid = self.started(svc)
+        secret = self.secret(sid)
+        self.refused(svc, lambda: self.report(
+            svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z"}),
+            409, sprints.WAIT_NO_REASON.encode())
+        got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T10:00:00Z"})
+        self.assertEqual((got[0], got[2]), (409, sprints.WAIT_NO_REASON.encode() + b"\n"))
+        got = self.report(svc, sid, secret, {
+            **REPORT, "wait_until": "2027-01-15T10:00:00Z",
+            "wait_reason": "  the daily verification workflow  "})
+        self.assertEqual(got[0], 200)
+        report = json.loads(support.log_rows(self.store)[-1][4])["report"]
+        self.assertEqual(report, {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00",
+                                  "wait_reason": "the daily verification workflow"})
+        self.assertEqual(svc._sprints[sid].report.wait_reason, "the daily verification workflow")
+
     def test_a_wait_until_in_the_past_unparseable_or_beyond_the_limit_is_refused_with_the_report(self):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         secret = self.secret(sid)
         member = "the report has no valid {}"
+        why = {"wait_reason": "the daily verification workflow"}
         table = [
-            ({"wait_until": "2027-01-15T07:59:59Z"}, sprints.WAIT_PAST),
-            ({"wait_until": "2027-01-15T08:00:00Z"}, sprints.WAIT_PAST),
-            ({"wait_until": "2027-01-16T08:00:01Z"}, sprints.WAIT_TOO_FAR),
-            ({"wait_until": "2027-01-16T08:00:00.000500Z"}, sprints.WAIT_TOO_FAR),
-            ({"wait_until": "2027-01-16T08:00:00.0000001Z"}, sprints.WAIT_TOO_FAR),
+            ({"wait_until": "2027-01-15T07:59:59Z", **why}, sprints.WAIT_PAST),
+            ({"wait_until": "2027-01-15T08:00:00Z", **why}, sprints.WAIT_PAST),
+            ({"wait_until": "2027-01-16T08:00:01Z", **why}, sprints.WAIT_TOO_FAR),
+            ({"wait_until": "2027-01-16T08:00:00.000500Z", **why}, sprints.WAIT_TOO_FAR),
+            ({"wait_until": "2027-01-16T08:00:00.0000001Z", **why}, sprints.WAIT_TOO_FAR),
             ({"wait_until": "tomorrow"}, member.format("wait_until")),
             ({"wait_until": "2027-01-15T10:00:00"}, member.format("wait_until")),
             ({"wait_until": "2027-01-15T12:00:00+02:00"}, member.format("wait_until")),
@@ -223,6 +244,15 @@ class ReportRouteTest(Case):
             ({"paused": "#12 waits"}, sprints.PAUSED_NUMBER),
             ({"wait_until": "2027-01-15T10:00:00Z", "paused": "the lead asked"},
              sprints.WAIT_AND_PAUSE),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": ""}, member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": "a\nb"},
+             member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": "x" * 501},
+             member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": 7}, member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": "#12 lands first"},
+             sprints.WAIT_REASON_NUMBER),
+            ({"wait_reason": "the daily workflow"}, sprints.WAIT_REASON_ALONE),
         ]
         for extra, reason in table:
             with self.subTest(route="send", extra=extra):
@@ -234,7 +264,7 @@ class ReportRouteTest(Case):
                 self.assertEqual((got[0], got[2]), (409, reason.encode() + b"\n"))
         for edge in ("2027-01-16T08:00:00Z", "2027-01-15T08:00:00.000500Z"):
             with self.subTest(edge=edge):
-                got = self.dry(svc, sid, secret, {"wait_until": edge})
+                got = self.dry(svc, sid, secret, {"wait_until": edge, **why})
                 self.assertEqual((got[0], got[2]), (200, b'{"checked":true}'))
 
     def test_a_wait_until_inside_the_clocks_own_millisecond_is_judged_against_the_exact_clock(self):
@@ -243,21 +273,23 @@ class ReportRouteTest(Case):
         secret = self.secret(sid)
         for route in ("send", "dry run"):
             with self.subTest(route=route, past=True):
-                extra = {"wait_until": "2027-01-15T08:00:00.000500Z"}
+                extra = {"wait_until": "2027-01-15T08:00:00.000500Z", "wait_reason": "a build"}
                 if route == "send":
                     self.refused(svc, lambda: self.report(svc, sid, secret, {**REPORT, **extra}),
                                  409, sprints.WAIT_PAST.encode())
                 else:
                     got = self.dry(svc, sid, secret, extra)
                     self.assertEqual((got[0], got[2]), (409, sprints.WAIT_PAST.encode() + b"\n"))
-        got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T08:00:00.001Z"})
+        got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T08:00:00.001Z",
+                                          "wait_reason": "a build"})
         self.assertEqual((got[0], got[2]), (200, b'{"checked":true}'))
 
     def test_a_wait_until_finer_than_a_microsecond_is_kept_by_rounding_up(self):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         got = self.report(svc, sid, self.secret(sid),
-                          {**REPORT, "wait_until": "2027-01-15T10:00:00.0000001Z"})
+                          {**REPORT, "wait_until": "2027-01-15T10:00:00.0000001Z",
+                           "wait_reason": "a build"})
         self.assertEqual(got[0], 200)
         self.assertEqual(svc._sprints[sid].report.wait_until, "2027-01-15T10:00:00.000001+00:00")
 
@@ -279,6 +311,17 @@ class ReportRouteTest(Case):
             with self.subTest(given=given), self.assertRaises(sprints.Refused):
                 sprints.checked_report({**REPORT, "wait_until": given})
 
+    def test_the_fold_keeps_a_wait_stated_without_a_reason_and_refuses_a_reason_alone(self):
+        stated = {**REPORT, "wait_until": "2027-01-15T10:00:00Z"}
+        self.assertEqual(sprints.checked_report(stated),
+                         {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00"})
+        with self.assertRaises(sprints.Refused) as raised:
+            sprints.checked_report(stated, now_ms=NOW * 1000)
+        self.assertEqual(str(raised.exception), sprints.WAIT_NO_REASON)
+        with self.assertRaises(sprints.Refused) as raised:
+            sprints.checked_report({**REPORT, "wait_reason": "x"})
+        self.assertEqual(str(raised.exception), sprints.WAIT_REASON_ALONE)
+
     def test_the_fold_keeps_a_wait_until_whose_time_has_passed(self):
         self.assertEqual(sprints.checked_report({**REPORT, "wait_until": "2000-01-01T00:00:00Z"}),
                          {**CHECKED, "wait_until": "2000-01-01T00:00:00+00:00"})
@@ -289,7 +332,7 @@ class ReportRouteTest(Case):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         got = self.report(svc, sid, self.secret(sid),
-                          {**REPORT, "wait_until": "2027-01-15T10:00:00Z"})
+                          {**REPORT, "wait_until": "2027-01-15T10:00:00Z", "wait_reason": "a build"})
         self.assertEqual(got[0], 200)
         svc.close()
         second = self.start(clock=lambda: NOW + 3 * 3600)

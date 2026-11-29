@@ -531,7 +531,7 @@ class IdleServiceTest(IdleCase):
     def test_a_wait_until_two_hours_ahead_holds_every_idle_nudge_and_the_card_until_that_time(self):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
-        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 60 + 7200)})
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 60 + 7200), "wait_reason": "a build"})
         for seconds in (300, 900, 1500, 2100, 2700, 3600, 5400, 7259.999):
             self.poll(svc, seconds)
         self.assertEqual(self.continues(), [])
@@ -543,7 +543,7 @@ class IdleServiceTest(IdleCase):
     def test_a_wait_until_with_a_fractional_millisecond_holds_through_its_last_tick(self):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
-        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 7260, 500)})
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 7260, 500), "wait_reason": "a build"})
         self.poll(svc, 7260)
         self.assertEqual(self.continues(), [])
         self.poll(svc, 7261)
@@ -553,7 +553,8 @@ class IdleServiceTest(IdleCase):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
         svc.send_report(sid, self.secret(sid),
-                        {**REPORT, "wait_until": at(T0 + 7260).replace("+00:00", ".0000001Z")})
+                        {**REPORT, "wait_until": at(T0 + 7260).replace("+00:00", ".0000001Z"),
+                         "wait_reason": "a build"})
         self.poll(svc, 7260)
         self.assertEqual(self.continues(), [])
         self.poll(svc, 7261)
@@ -573,7 +574,7 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(len(self.continues()), 1)
 
     def test_a_message_or_an_answer_reaches_a_waiting_or_paused_manager_at_once(self):
-        for extra in ({"wait_until": at(T0 + 60 + 7200)}, {"paused": "the lead freed the account"}):
+        for extra in ({"wait_until": at(T0 + 60 + 7200), "wait_reason": "a build"}, {"paused": "the lead freed the account"}):
             with self.subTest(extra=sorted(extra)):
                 self.setUp()
                 svc, sid = self.idle_service()
@@ -593,7 +594,7 @@ class IdleServiceTest(IdleCase):
                 self.assertEqual([n.route for n in self.nudges], ["relay"])
 
     def test_a_message_or_an_answer_sent_while_an_idle_nudge_is_queued_reaches_a_holding_manager_at_once(self):
-        for extra in ({"wait_until": at(T0 + 300 + 7200)}, {"paused": "the lead freed the account"}):
+        for extra in ({"wait_until": at(T0 + 300 + 7200), "wait_reason": "a build"}, {"paused": "the lead freed the account"}):
             for send in ("message", "answer"):
                 with self.subTest(extra=sorted(extra), send=send):
                     self.setUp()

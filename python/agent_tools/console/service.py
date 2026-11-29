@@ -920,7 +920,7 @@ nothing, publishes nothing and marks nothing read. It answers 200 `application/j
 "approved" or "changes"), "reply" (the owner's words, or null), "parts"}` of the latest version;
 `report` is null until a report is sent, else the last report `{"at", "status", "phase",
 "milestone", "tracker_url", "issues": [{"issue", "stage"}, ...], "inbox", "next"}` and the
-`wait_until` and `paused` the report states, only when it states them (#1380), which a newer
+`wait_until`, `wait_reason` and `paused` the report states, only when it states them (#1380), which a newer
 brief does not remove; `live_faults` is `[sprints.fault_entry(f) for f in sprints.open_faults(sprint)]`,
 the sprint's standing live-fault declarations in id order; `unread` is the number of the owner's messages not yet read.
 
@@ -1201,10 +1201,10 @@ Success is 200 `application/json` `{"at":"<the row's at>"}`. Every refusal is `t
 line, closes the connection, appends nothing and publishes nothing. The secret appears in no stderr
 line or answer.
 
-A report may also state a `wait_until` time or a `paused` reason (#1380, ADR-console-020):
+A report may also state a `wait_until` time with its `wait_reason`, or a `paused` reason (#1380, ADR-console-020):
 `_checked_report` passes `sprints.checked_report` the service's clock in milliseconds as an exact `Fraction`
 (never truncated, so a deadline within the clock's own millisecond is judged as it stands), so a time that is
-not after now or is more than 24 hours ahead, a pause that names an issue number and a report that
+not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number, #1270; a reason with no wait is refused too), a pause that names an issue number and a report that
 states both are each 409 with the reason, on the send and on a dry run alike (a malformed member is
 409 `the report has no valid <member>`; any other key is 400 `bad report`). The row's `report`
 carries them only when stated. The fold judges nothing against a clock, so a stored wait whose time
@@ -9394,8 +9394,8 @@ class ConsoleService(ActionPermit):
                     "milestone": report.milestone, "tracker_url": report.tracker_url,
                     "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
                     "inbox": list(report.inbox), "next": report.next_step,
-                    **({} if report.wait_until is None else {"wait_until": report.wait_until}),
-                    **({} if report.paused is None else {"paused": report.paused})},
+                    **{key: value for key, value in (("wait_until", report.wait_until), (
+                        "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
                 "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
                 "unread": len(sprints.unread(sprint))}
 
