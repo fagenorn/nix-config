@@ -22,14 +22,14 @@ A loopback pass-through from Claude Code to the Anthropic API. It forwards reque
 _Avoid_: gateway, relay
 
 **Command table**:
-The list in the agent-tools Nix library that maps each launcher name on the path to the Python module it runs, or to `dotnet` for a subcommand of the platform's .NET `agent-tools`. The build import-checks every module in it.
+The list in the agent-tools Nix library that maps each launcher name on the path to the Python module it runs, or to `dotnet` for a .NET `agent-tools` subcommand. The build import-checks every module in it.
 
 **Keepalive ping**:
 A replay of an idle subagent conversation's last request with one output token, sent by the cache proxy to refresh its prompt cache entry before it expires.
 _Avoid_: heartbeat
 
 **Launcher**:
-A small store-built executable on the path that runs one agent-tools command in the pinned Python environment, or through the platform's .NET `agent-tools` with the runtime's code-loading variables cleared.
+A small store-built executable on the path that runs one agent-tools command in the pinned Python environment, or through the .NET `agent-tools` with its code-loading variables cleared.
 _Avoid_: wrapper
 
 **Limit sensing**:

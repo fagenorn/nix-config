@@ -16,7 +16,7 @@ Python: the top level holds only `__init__`, `instruction_load`, `skill_lint` an
 
 ### P12. Dependencies follow one reviewed table
 
-Python: a module imports another area's module only when `ALLOWED_IMPORTS` in `tests/test_agent_tools_layout.py` lists that edge; adding an edge is a reviewed change to that table, never a relative import or a subprocess workaround. .NET: a project references another only along an edge of the record's reference graph, every project sets `DisableTransitiveProjectReferences`, and one architecture test holds the table; adding an edge changes the record and that test, never a `Process.Start` of the tool's own binary. Only System's `ProcessRunner` starts a process (the `gh` child), and an architecture test in `dotnet/Hosts.Tests/Architecture/` holds that. ([ADR-system-007](../areas/system/adr/007-agent-tools-moves-to-dotnet-under-one-reference-graph.md))
+Python: a module imports another area's module only when `ALLOWED_IMPORTS` in `tests/test_agent_tools_layout.py` lists that edge; adding an edge is a reviewed change to that table, never a relative import or a subprocess workaround. .NET: a project references another only along an edge of the record's reference graph, every project sets `DisableTransitiveProjectReferences`, and one architecture test holds the table; adding an edge changes the record and that test, never a `Process.Start` of the tool's own binary. Only `ProcessRunner` starts one. ([ADR-system-007](../areas/system/adr/007-agent-tools-moves-to-dotnet-under-one-reference-graph.md))
 
 ### P13. A module serving two areas is split
 
