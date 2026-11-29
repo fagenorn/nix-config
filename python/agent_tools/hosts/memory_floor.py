@@ -142,7 +142,10 @@ VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
 # The shells a session runs its Bash tool through: what runs below one is the session's agent work.
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
 # The programs a shell pipes a command's output through: beside the command, never work of their own.
-PIPE_FILTERS = ("tail", "head", "tee", "cat", "grep", "egrep", "fgrep", "sed", "awk", "cut", "sort", "uniq", "wc", "tr")
+PIPE_FILTERS = (
+    "tail", "head", "tee", "cat", "grep", "egrep", "fgrep", "sed", "awk", "cut", "sort", "uniq", "wc", "tr",
+    "rg", "ugrep", "ag", "jq", "yq", "less", "more", "bat", "column", "fold", "nl", "tac", "rev", "xxd",
+)
 HOLDER_READ_BYTES = 65536
 # A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
 LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")

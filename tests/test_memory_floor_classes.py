@@ -505,6 +505,13 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(termed(daemon)[:2], [743, 742])
         self.assertEqual({e["reason"] for e in daemon.record["recent"]}, {"run_bound"})
 
+    def test_the_filters_an_agent_pipes_verify_output_through_do_not_hold_the_runs(self):
+        for command in ("rg -i fail", "/opt/homebrew/bin/rg fail", "jq .", "less", "ugrep fail", "bat -p", "column -t", "nl"):
+            with self.subTest(command=command):
+                daemon = daemon_of([5], self.piped(12, 10, command), holders={742, 842})
+                daemon.sample(3)
+                self.assertEqual(termed(daemon)[:2], [743, 742])
+
     def test_a_program_that_is_no_filter_beside_just_still_holds_the_runs(self):
         daemon = daemon_of([5], self.piped(12, 10, "node vitest run"), holders={742, 842})
         daemon.sample(3)
