@@ -516,6 +516,7 @@ agent-workflow-tests *args:
     tests/test_console_sprint_command.py \
     tests/test_console_manager_contract_held.py \
     tests/test_console_sprint_action.py \
+    tests/test_console_sprint_wait.py \
     tests/test_console_sprint_warnings.py \
     tests/test_console_pictures.py \
     tests/test_console_manager.py \

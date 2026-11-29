@@ -359,7 +359,9 @@ REPORT_HELP = """the report's members, all required:
 
 optional:
   wait_until:  an ISO 8601 UTC time, "2027-01-15T10:00:00Z": after now and at most 24 hours
-               ahead; the console sends no idle nudge until then
+               ahead; send wait_reason with it; until then the console sends no idle nudge and
+               brings nothing back, and the page reads: waiting until <time>: <reason>
+  wait_reason: one line, what the sprint waits for, no issue number; only with wait_until
   paused:      one line, why the lead paused the sprint, no issue number; it stands until a
                report without it. Send wait_until or paused, never both
   pictures:    at most 8, [{"file": "<path to a PNG>", "line": "<one line, at most 140
