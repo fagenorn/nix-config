@@ -221,8 +221,7 @@ class EngineProject:
             "cwd": cwd or self.root, "env": self.env, "text": True, **kwargs}
 
     def deliver(self, procedures: Path, issue: int = 1512, cwd: Path | None = None,
-                plan: str | None = "blueprint"):
-        """`engine deliver`, on the blueprint entry unless a case names a plan (`None` leaves `--plan` out)."""
+                plan: str | None = "blueprint"):  # `None` leaves `--plan` out, so the default entry runs
         plan_words = ("--plan", plan) if plan is not None else ()
         argv, options = self.command("deliver", str(issue), "--procedures", str(procedures),
                                      *plan_words, cwd=cwd)
@@ -1423,8 +1422,7 @@ class PlanOptionTest(unittest.TestCase):
 
     def test_no_plan_without_a_default_file_is_refused(self):
         project = EngineProject(self)
-        procedures = project.procedures([step("a", "count-a", "done")], outline=[step("b", "count-b", "done")])
-        done = project.deliver(procedures, plan=None)
+        done = project.deliver(project.procedures([step("a", "count-a", "done")], outline=[step("b", "count-b", "done")]), plan=None)
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("no default.json", done.stderr)
         self.assertEqual(project.runs(), [])

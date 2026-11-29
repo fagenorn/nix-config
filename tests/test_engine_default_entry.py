@@ -9,11 +9,12 @@ import sys
 import unittest
 
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_scenario import OutlineScenario, procedure_of
+from tests.engine_outline_fixtures import CARRIES_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNMAPPED, UNSTATED
+from tests.engine_outline_scenario import OutlineScenario, procedure_document, procedure_of
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import Scenario
+from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
 from tests.engine_stubbed_world import CLEAN_LITE, DEFAULT_BODY, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -21,7 +22,13 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("default.lane", "default.route", "default.direct-lane")
+JUDGED = ("default.start", "default.issue", "default.lane", "default.plan-preflight", "default.outline",
+          "default.outline-mapped", "default.outline-proven", "default.outline-fix", "default.fix-mapped",
+          "default.fix-proven", "default.outline-read", "default.design-review", "default.design-graded",
+          "default.outline-revise", "default.revise-mapped", "default.revise-proven", "default.outline-reread",
+          "default.design-rereview", "default.design-regraded", "default.outline-note",
+          "default.outline-revised-note", "default.route", "default.direct-lane", "default.build",
+          "default.verification", "default.look-gate", "default.looking", "default.landing", "default.closing")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
 
 UNNAMED_REVIEW = dict(CLEAN_LITE, verdict="findings", findings=[
@@ -124,6 +131,50 @@ class DefaultEntryTest(OutlineScenario):
 
     def test_an_owner_answer_continues_a_planned_issue_stopped_at_direct_review(self):
         self.answered(self.outlined({"lite-review": UNNAMED_REVIEW}, reads=True), "direct-review")
+
+    def test_an_outline_the_engine_refuses_is_fixed_once_and_the_planned_issue_goes_on(self):
+        run = self.outlined({"outline": UNMAPPED, "outline-fix": OUTLINE}, reads=True)
+
+        done = run.deliver(plan=None)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        edges = run.transitions(run.runs()[0])
+        self.assertIn(("outline-mapped", "unmapped"), edges)
+        self.assertIn(("fix-proven", "proven"), edges)
+
+    def test_a_design_review_with_findings_sends_the_outline_to_its_revise_and_rereview(self):
+        run = self.outlined({"outline": UNSTATED, "design-review": CARRIES_FINDINGS, "outline-revise": STATED,
+                             "design-rereview": DESIGN_PASS})
+
+        done = run.deliver(plan=None)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        edges = run.transitions(run.runs()[0])
+        self.assertIn(("design-review", "findings"), edges)
+        self.assertIn(("outline-revised-note", "posted"), edges)
+
+    def test_with_no_plan_a_marked_issue_stops_at_awaiting_look_with_the_pull_request_open(self):
+        run = self.outlined(body=LOOK_BODY)
+
+        self.stopped(run, run.deliver(plan=None), "awaiting-look", "owner-look")
+
+        root = run.runs()[0]
+        self.assertIn(("look-gate", "marked"), run.transitions(root))
+        self.assertEqual(self.entered(run, root)[-1], "looking")
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["OPEN"])
+
+
+class DefaultShapeTest(unittest.TestCase):
+    def test_the_default_entry_judges_the_lane_and_retries_an_unreadable_issue_and_outline_plans_every_issue(self):
+        default = procedure_document("default")
+        step = {item["id"]: item for item in default["steps"]}
+        self.assertEqual(step["issue"]["on"], {"read": "lane", "error": "no-lane", "refused": "no-lane"})
+        self.assertEqual(default["stops"]["no-lane"], {"need": "retry", "reenter": "issue"})
+        self.assertEqual(step["lane"]["on"], {"direct": "route", "standard": "plan-preflight"})
+        self.assertEqual(step["route"]["on"], {"direct": "direct-lane", "standard": "build"})
+        outline = procedure_document("outline")
+        self.assertEqual({item["id"]: item for item in outline["steps"]}["issue"]["on"]["read"], "plan-preflight")
+        self.assertNotIn("lane", [item["id"] for item in outline["steps"]])
 
 
 if __name__ == "__main__":
