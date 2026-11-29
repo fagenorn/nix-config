@@ -729,6 +729,58 @@ def read_holder(run_dir: Path) -> dict | None:
     return {"pid": pid, "started": started}
 
 
+def lock_holder(run_dir: Path) -> dict | None:
+    """The `{"pid", "started"}` of the process holding `run_dir/lock`, or None (never creates it)."""
+    try:
+        descriptor = os.open(Path(run_dir) / HOLDER_FILE, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:  # a holder that wrote no document (a housekeeping sweep) is no deliver process
+                with os.fdopen(os.dup(descriptor), encoding="utf-8") as handle:
+                    document = json.load(handle)
+                return {"pid": document["pid"], "started": document["started"]}
+            except (ValueError, KeyError, TypeError):
+                return None
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def take_run_lock(run_dir: Path, at: str) -> int:
+    descriptor = os.open(run_dir / HOLDER_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, json.dumps({"pid": os.getpid(), "started": at},
+                                        sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        os.fsync(descriptor)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def lock_creation(issue: int) -> int:
+    root = runs_root()
+    make_root(root)
+    descriptor = os.open(creation_lock_path(root, issue), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def release(held: list[int]) -> None:
+    while held:
+        os.close(held.pop())
+
+
 @dataclass(frozen=True)
 class RunState:
     """What a run's recorded events say it is doing; the console reads it too."""

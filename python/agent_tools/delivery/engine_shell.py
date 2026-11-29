@@ -205,9 +205,8 @@ from agent_tools.delivery import (
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
-from agent_tools.delivery.engine_ledger import creation_lock_path
-from agent_tools.delivery.engine_locks import (
-    LOCK_NAME, lock_creation as _lock_creation, lock_holder, release as _release, take_run_lock as _take_run_lock,
+from agent_tools.delivery.engine_ledger import (
+    creation_lock_path, lock_creation as _lock_creation, lock_holder, release as _release, take_run_lock as _take_run_lock,
 )
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -219,6 +218,7 @@ EXIT_STOP = 3
 EXIT_RUNNING = 4
 KEEP_ALIVE_SECONDS = 1200
 API_RETRY_SECONDS = 30
+LOCK_NAME = "lock"
 ENTRY = "deliver"
 STARTER_ENV = "CLAUDE_CODE_SESSION_ID"
 SUPPLIED_INPUTS = ("holder", "issue", "repo", "repo_root")
