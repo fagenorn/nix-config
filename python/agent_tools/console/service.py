@@ -10463,9 +10463,7 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items()
-                       if is_waiting(record.item)
-                       or (not record.item.get("answered") and not_ready.is_not_ready(record.item))}
+            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and not_ready.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return
