@@ -889,7 +889,7 @@ nothing, publishes nothing and marks nothing read. It answers 200 `application/j
 "approved" or "changes"), "reply" (the owner's words, or null), "parts"}` of the latest version;
 `report` is null until a report is sent, else the last report `{"at", "status", "phase",
 "milestone", "tracker_url", "issues": [{"issue", "stage"}, ...], "inbox", "next"}` and the
-`wait_until` and `paused` the report states, only when it states them (#1380), which a newer
+`wait_until`, `wait_reason` and `paused` the report states, only when it states them (#1380), which a newer
 brief does not remove; `live_faults` is `[sprints.fault_entry(f) for f in sprints.open_faults(sprint)]`,
 the sprint's standing live-fault declarations in id order; `unread` is the number of the owner's messages not yet read.
 
@@ -1170,10 +1170,10 @@ Success is 200 `application/json` `{"at":"<the row's at>"}`. Every refusal is `t
 line, closes the connection, appends nothing and publishes nothing. The secret appears in no stderr
 line or answer.
 
-A report may also state a `wait_until` time or a `paused` reason (#1380, ADR-console-020):
+A report may also state a `wait_until` time with its `wait_reason`, or a `paused` reason (#1380, ADR-console-020):
 `_checked_report` passes `sprints.checked_report` the service's clock in milliseconds as an exact `Fraction`
 (never truncated, so a deadline within the clock's own millisecond is judged as it stands), so a time that is
-not after now or is more than 24 hours ahead, a pause that names an issue number and a report that
+not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number; a reason with no wait is refused too), a pause that names an issue number and a report that
 states both are each 409 with the reason, on the send and on a dry run alike (a malformed member is
 409 `the report has no valid <member>`; any other key is 400 `bad report`). The row's `report`
 carries them only when stated. The fold judges nothing against a clock, so a stored wait whose time
@@ -1701,7 +1701,7 @@ construction, so a restarted console waits two minutes first), `now`, whether th
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
 decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The
@@ -1719,7 +1719,7 @@ raises ends the reservation and appends nothing), then launches only while the s
 neither the fresh listing nor the folded sessions show the manager and `_revive_step` is still a
 takeover; a release because only the fresh listing shows the manager appends `manager.held {sprint_id, goal, reason}` and prints
 `console: takeover_held <sprint_id> <reason>` once per run of releases (`_unmatched`, cleared when the folded sessions list the manager), any other release appends nothing. A takeover the bring-back reserves because the manager's
-account is out (`_quota_target`: out, and the step would otherwise be a wake) carries the profile it
+account is out (`_quota_target`: out, and the step would otherwise be a wake or, during a stated wait, a takeover) carries the profile it
 chose as `target` on its `_TakeoverReservation`. The launch is prepared on that profile without
 choosing again, and with the account identity (its sign-in account and its counted reading's account
 id) and the owner's pin as they were when it was reserved. When it is prepared, and again after the
@@ -8811,10 +8811,10 @@ class ConsoleService(ActionPermit):
     def _quota_target(self, sprint: sprints.SprintState, now: int) -> str | None:
         """Under the ingest lock: the profile a takeover moves to because the manager's account is out, else None."""
         if (self._quota_wait(sprint) is not None
-                and revive.next_step(sprint, self._waiting(sprint),
-                                     self._last_listed.get(sprint.sprint_id,
-                                                           self._revive_since_ms),
-                                     now, self._nudger is not None) == sprints.WAKE):
+                and revive.quota_move(sprint, self._waiting(sprint),
+                                      self._last_listed.get(sprint.sprint_id,
+                                                            self._revive_since_ms),
+                                      now, self._nudger is not None)):
             return self._move_target(sprint)
         return None
 
@@ -9378,8 +9378,8 @@ class ConsoleService(ActionPermit):
                     "milestone": report.milestone, "tracker_url": report.tracker_url,
                     "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
                     "inbox": list(report.inbox), "next": report.next_step,
-                    **({} if report.wait_until is None else {"wait_until": report.wait_until}),
-                    **({} if report.paused is None else {"paused": report.paused})},
+                    **{key: value for key, value in (("wait_until", report.wait_until), (
+                        "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
                 "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
                 "unread": len(sprints.unread(sprint))}
 

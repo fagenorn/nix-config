@@ -104,6 +104,25 @@ class HeldSprintViewTest(unittest.TestCase):
             self.assertEqual(
                 len(self.cards(line(with_report(wait_until=iso(R + 30 * MIN)), now))), 1)
 
+    def test_a_stated_wait_reads_its_time_and_reason_raises_no_card_and_counts_nothing_until_its_time(self):
+        until = iso(R + 120 * MIN)
+        case = dataclasses.replace(self.held, report=dataclasses.replace(
+            self.held.report, wait_until=until, wait_reason="the daily verification workflow"))
+        shown = line(case, R + 61 * MIN)
+        got = entry(shown)
+        self.assertEqual((got["now_text"], got["now_until"], got["now_reason"]),
+                         ("waiting until", until, "the daily verification workflow"))
+        self.assertEqual(got["ball"], "waiting")
+        self.assertEqual(self.cards(shown), [])
+        self.assertEqual(shown["statement"]["inbox_items"], 0)
+        with self.subTest("after its time"):
+            shown = line(case, R + 121 * MIN)
+            self.assertIsNone(entry(shown)["now_reason"])
+            self.assertEqual(len(self.cards(shown)), 1)
+            self.assertEqual(shown["statement"]["inbox_items"], 1)
+        with self.subTest("quota outranks it"):
+            self.assertIsNone(entry(line(case, R + 61 * MIN, capacity=out()))["now_reason"])
+
     def test_a_stopped_engine_run_is_the_one_thing_that_needs_the_owner(self):
         shown = line(self.held, R + 61 * MIN, engine_runs=[engine_state("stopped.jsonl", LIVE, issue=12)])
         self.assertEqual(self.cards(shown), [])

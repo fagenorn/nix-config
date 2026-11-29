@@ -523,7 +523,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "state_text": "<text>",
                       "ball": "manager" | "owner" | "nobody" | "waiting" | "paused" | null,
                       "ball_text": "<text>" | null, "held_since": "<ISO time>" | null, "now_text": "<sentence>" | null,
-                      "now_until": "<time>" | null,
+                      "now_until": "<time>" | null, "now_reason": "<text>" | null,
                       "stated_at", "started_by": "<login>" | null, "age_text",
                       "manager_text": <text> | null,
                       "manager_state": "none" | "started" | "missing" | "failed" | "waiting"
@@ -697,7 +697,7 @@ one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
 `NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; a stated
 pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead (or with no clock),
-`NOW_WAIT_TEXT`, with `now_until` its time (and no `last seen` prefix); an unread message the console delivered
+`NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one; no `last seen` prefix); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; with no merge refusal shown, a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -1924,6 +1924,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
+    stated = hold is not None and hold[0] == WAIT_UNTIL and now_text == NOW_WAIT_TEXT
     return {
         "type": "sprint",
         "sprint_id": state.sprint_id,
@@ -1935,9 +1936,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "ball_text": None if ball is None else BALL_TEXT[ball],
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
-        "now_until": (hold[1] if hold is not None and hold[0] == WAIT_UNTIL
-                      and now_text == NOW_WAIT_TEXT
-                      else engine.later_until if now_text == engine.later else None),
+        "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
+        "now_reason": report.wait_reason if stated else None,
         "stated_at": state.stated_at,
         "started_by": state.started_by,
         "age_text": age_text(elapsed),
