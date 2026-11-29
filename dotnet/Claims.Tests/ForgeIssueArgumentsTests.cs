@@ -217,6 +217,64 @@ public sealed class ForgeIssueArgumentsTests : IDisposable
     }
 
     [Fact]
+    public void ADirectoryWhoseOnlySearchBitsAreOtherClassesIsPermissionDeniedToItsOwner()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return; // a privileged process searches every directory
+        }
+
+        var closed = Path.Combine(world.Folder, "gx");
+        Directory.CreateDirectory(closed);
+        // the kernel applies the owner's bits to the owner: group and other may search, the owner may not
+        File.SetUnixFileMode(
+            closed,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+        try
+        {
+            var path = $"{world.Folder}/gx/../body.md";
+
+            Assert.Equal(
+                $"cannot read --body-file {path}: [Errno 13] Permission denied: '{path}'",
+                Refusal(Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void ASymbolicLinkChainIsFollowedUpToTheHostKernelsLimit(int over, bool read)
+    {
+        var limit = OperatingSystem.IsMacOS() ? 32 : 40; // the kernel's MAXSYMLINKS
+        var folder = KernelPath.Resolve(world.Folder); // the kernel counts a link in the folder's own path too
+        var previous = "body.md";
+        for (var i = 1; i <= limit + over; i++)
+        {
+            File.CreateSymbolicLink(Path.Combine(folder, $"c{i}"), previous);
+            previous = $"c{i}";
+        }
+
+        var path = $"{folder}/{previous}";
+        var parsed = Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path);
+
+        if (read)
+        {
+            Assert.Equal(ForgeIssueWorld.Body, Assert.IsType<CreateRequest>(Assert.IsType<RequestParsed>(parsed).Request).Body);
+        }
+        else
+        {
+            var errno = OperatingSystem.IsMacOS() ? 62 : 40;
+            Assert.Equal(
+                $"cannot read --body-file {path}: [Errno {errno}] Too many levels of symbolic links: '{path}'",
+                Refusal(parsed));
+        }
+    }
+
+    [Fact]
     public void ADotDotAfterASymbolicLinkLeavesThroughTheLinksTarget()
     {
         var deep = Directory.CreateDirectory(Path.Combine(world.Folder, "other", "deep")).FullName;
