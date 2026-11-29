@@ -1,5 +1,5 @@
 """Tests for the suite runner's job count when neither `--jobs` nor `SUITE_RUNNER_JOBS` gives it:
-the host declaration's `suite_jobs`, else the derived default (issue 2075). The subprocess cases
+the host declaration's `suite_jobs`, else the derived default. The subprocess cases
 point `HOME` at a temporary directory that does or does not hold
 `.agents/share/host-declaration.json`.
 """
