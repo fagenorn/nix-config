@@ -110,6 +110,23 @@ runs no fetch and reads M, the newest first-parent merge commit of `HEAD`: `none
 ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
 `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
 
+`fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h>` is `probe` for the
+lock-time reading: `clean` and `conflicted` as `probe` answers them. For a branch that is behind it compares what
+the change touched with what `origin/<i>` moved, each selected with the touched-tests rules the delivery's
+verification recorded (`land_tally.selection_rules`, `touched_tests.compare`), and answers `behind` when the two
+share anything (`overlap`, a side being full included). With nothing shared, or no rules recorded (nothing is
+compared then), it reads the
+pull request's `mergeStateStatus`: `BEHIND` is `forced` (the rule `required_status_checks.strict`, branch
+protection makes the branch sync), `CLEAN`, `UNSTABLE` or `HAS_HOOKS` is `disjoint` (the checks already green
+stand for the merge, but never with no rules recorded), any other state is `behind`. Each carries `files`, `overlap` and `moved` (the paths
+`origin/<i>` changed); a side that cannot be read is `error` `compare_failed`.
+
+`forced-wait --holder <h>` reads the delivery's attempt ledgers (`land_tally.forced_waits`): each `fresh` result
+graded `forced` is paired with the first `CHECK_STEPS` result graded `green` stored after it. `forced` carries
+`waits` (`rule`, `minutes` to one decimal, `since` and `until`, the two stored times) and a `report` sentence that
+names branch protection's up-to-date rule, the minutes waited and a merge queue as the proposed replacement, a
+decision for the project lead and owner; `none` has no `waits`. A ledger that cannot be read is `error`.
+
 `fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
@@ -145,7 +162,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import issue_branch, land_tally, look_approval
+from agent_tools.delivery import dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
@@ -160,6 +177,9 @@ UNSETTLED_STATES = ("PENDING", "EXPECTED")
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 LOCK_HELD = ("already_held", "moved")
+# `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
+DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
+FORCED_RULE = land_tally.FORCED_RULE
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
@@ -642,7 +662,7 @@ def checks(args: argparse.Namespace) -> dict:
         if verdict == "red":
             return {"verdict": "red", "failing": failing}
         if verdict == "green":
-            return {"verdict": "green"}
+            return {"verdict": "green", "head": args.head}
         if monotonic() - started >= CHECK_BOUND_SECONDS:
             return {"verdict": "pending"}
         sleep(CHECK_POLL_SECONDS)
@@ -694,15 +714,62 @@ def head(args: argparse.Namespace) -> dict:
 
 def probe(args: argparse.Namespace) -> dict:
     _git(args.worktree_path, "fetch", "origin")
-    status, out = _git_exit(args.worktree_path, "merge-tree", "--write-tree", "--name-only", "--no-messages",
-                            "HEAD", f"origin/{args.integration_branch}")
+    return _probe_reading(args.worktree_path, args.integration_branch)
+
+
+def _probe_reading(worktree: str, integration_branch: str) -> dict:
+    """`probe`'s verdict and `files` of the worktree against the `origin/<i>` already fetched."""
+    status, out = _git_exit(worktree, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                            "HEAD", f"origin/{integration_branch}")
     if status == 0:
-        return {"verdict": "clean" if _is_ancestor(args.worktree_path, args.integration_branch) else "behind",
-                "files": []}
+        return {"verdict": "clean" if _is_ancestor(worktree, integration_branch) else "behind", "files": []}
     lines = out.splitlines() if status == 1 else []
     if lines and TREE_ID.match(lines[0]):
         return {"verdict": "conflicted", "files": [line for line in lines[1:] if line]}
     raise Failure("probe_failed", f"merge-tree answered exit {status}: {out}")
+
+
+def _compare(worktree: str, integration_branch: str, rules: Mapping) -> dict:
+    """`touched_tests.compare` of the worktree against `origin/<i>`; a failure to read a side is a `Failure`."""
+    try:
+        with _own_repository():
+            return touched_tests.compare(Path(worktree), f"origin/{integration_branch}", rules)
+    except (touched_tests.GitError, OSError, KeyError, TypeError, ValueError,
+            dotnet_format_lint.Refusal) as error:
+        raise Failure("compare_failed", str(getattr(error, "reason", error))) from None
+
+
+def fresh(args: argparse.Namespace) -> dict:
+    """`probe`, then, for a branch that is behind, what `main` moved against what the change touched."""
+    reading = probe(args)
+    if reading["verdict"] != "behind":
+        return reading
+    rules = _tally(land_tally.selection_rules, args.holder)
+    if rules:
+        compared = _compare(args.worktree_path, args.integration_branch, rules)
+        shown = {"files": [], "overlap": compared["overlap"], "moved": compared["moved"]["changed"]}
+        if compared["overlap"] or compared["full"]:
+            return {"verdict": "behind", **shown}
+    else:
+        shown = {"files": [], "overlap": [], "moved": []}
+    state = merge_state(args)["state"]
+    if not rules:
+        return {"verdict": "forced", "rule": FORCED_RULE, **shown} if state == "BEHIND" else {"verdict": "behind", **shown}
+    if state == "BEHIND":
+        return {"verdict": "forced", "rule": FORCED_RULE, **shown}
+    return {"verdict": "disjoint" if state in DISJOINT_STATES else "behind", **shown}
+
+
+def forced_wait(args: argparse.Namespace) -> dict:
+    waits = _tally(land_tally.forced_waits, args.holder)
+    if not waits:
+        return {"verdict": "none", "waits": []}
+    total = round(sum(wait["minutes"] for wait in waits), 1)
+    rules = ", ".join(sorted({wait["rule"] for wait in waits}))
+    return {"verdict": "forced", "waits": waits,
+            "report": f"Branch protection's up-to-date rule ({rules}) made this landing wait {total} minutes for "
+                      f"a second green check after main moved; a merge queue "
+                      f"would replace that wait, a decision for the project lead and owner."}
 
 
 def merge_of(args: argparse.Namespace) -> dict:
@@ -824,6 +891,14 @@ def build_parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name)
         sub.add_argument("--worktree-path", required=True)
         sub.add_argument("--integration-branch", required=True)
+    sub = commands.add_parser("fresh")
+    sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--holder", required=True)
+    sub = commands.add_parser("forced-wait")
+    sub.add_argument("--holder", required=True)
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
         sub.add_argument(f"--{name}", required=True)
@@ -850,7 +925,8 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
-            "head": head, "probe": probe, "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
+            "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
+            "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head}
 
 

@@ -67,7 +67,8 @@ class LockTest(Landing):
 
         self.finish(run, "done")
 
-        self.assert_in_order(self.walk(run), ("recheck", "retaken"), ("retake", "green"), ("recheck", "held"))
+        self.assert_in_order(self.walk(run), ("recheck", "retaken"), ("retake", "green"), ("fresh", "clean"),
+                             ("recheck", "held"))
 
     def test_a_second_retake_stops_land_contended(self):
         run = self.stubbed(forge_events=("drop-lock-at-head", "drop-lock-at-head"))

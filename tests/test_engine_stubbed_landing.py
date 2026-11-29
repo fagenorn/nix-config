@@ -34,7 +34,7 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Scenario)
 
 
-JUDGED = ("attempt", "release")
+JUDGED = ("attempt", "waited", "release")
 STEPS = StepCoverage(PROCEDURES, ("land",), only=JUDGED)
 
 
