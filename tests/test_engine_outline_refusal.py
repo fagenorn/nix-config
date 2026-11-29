@@ -1,0 +1,135 @@
+"""Scenario tests for the refusals of the shipped outline route: an outline the engine refuses before or after its
+design review and the shape of the outline procedures. Each case runs the engine as a child process against a built
+fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The module's coverage judges
+the steps of the outline procedures it judges (`JUDGED`)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+
+from agent_tools.delivery import engine_session, issue_setup
+from tests.engine_fixture import AdoptedFixtures
+from tests.engine_outline_fixtures import NO_CARRIES, OUTLINE, TWO_CRITERIA_BODY, UNMAPPED, UNPROVEN
+from tests.engine_outline_scenario import OutlineScenario, procedure_document
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Scenario
+from tests.engine_stubbed_world import StubbedRun
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_plan_facts import PLAN_MEMBERS
+
+TIER = "integration"  # every case builds a repository and runs the engine as a child process
+
+FIXTURES = AdoptedFixtures()
+
+JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
+          "outline.outline-proven", "outline.outline-fix", "outline.fix-mapped", "outline.fix-proven",
+          "outline.outline-read", "outline.design-review", "outline.design-graded", "outline.outline-note")
+STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice"), only=JUDGED)
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Scenario)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Scenario)
+
+
+class OutlineRefusalTest(OutlineScenario):
+    def refused(self, replies: dict, **members) -> StubbedRun:
+        run = self.outlined(replies, **members)
+        self.finish(run, "plan-refused", "owner-decision")
+        self.assertEqual(self.launched(run, "design-review"), [])
+        return run
+
+    def test_an_outline_over_the_comment_limit_is_reviewed_and_refused_only_at_publication(self):
+        text = "x" * (issue_setup.PLAN_LIMIT + 1)
+        run = self.outlined({"outline": dict(OUTLINE, approach=text)})
+
+        self.finish(run, "plan-not-posted", "retry")
+
+        reviews = self.launched(run, "design-review")
+        self.assertEqual(len(reviews), 1)
+        self.assertIn(text, reviews[0]["prompt"])
+        self.assertEqual(self.launched(run, "build"), [])
+
+    def test_a_criterion_with_no_slice_is_refused_before_the_design_review(self):
+        self.refused({"outline": UNMAPPED, "outline-fix": UNMAPPED})
+
+    def test_an_issue_criterion_missing_from_the_outline_is_refused_before_the_design_review(self):
+        run = self.refused({"outline": OUTLINE, "outline-fix": OUTLINE}, body=TWO_CRITERIA_BODY)
+
+        self.assertIn(("outline-mapped", "unmapped"), run.transitions(run.runs()[0]))
+
+    def test_a_slice_with_no_proving_test_is_refused_before_the_design_review(self):
+        run = self.refused({"outline": UNPROVEN, "outline-fix": UNPROVEN})
+
+        self.assertIn(("outline-proven", "unproven"), run.transitions(run.runs()[0]))
+
+    def test_the_outline_reply_has_exactly_the_ruled_members(self):
+        schema = json.loads((PROCEDURES / "outline.reply.json").read_text("utf-8"))
+        properties = schema["properties"]
+        self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions"})
+        self.assertEqual(properties["status"], {"enum": ["planned", "blocked"]})
+        slice_schema = properties["slices"]["items"]
+        self.assertEqual(set(slice_schema["properties"]), {"n", "change", "files", "test", "assertion", "carries"})
+        self.assertEqual(slice_schema["properties"]["carries"], {"type": "string"})
+        self.assertEqual(slice_schema["properties"]["files"], {"type": "array", "items": {"type": "string"}})
+        criterion = properties["criteria"]["items"]
+        self.assertEqual(set(criterion["properties"]), {"id", "text", "kind", "slice"})
+        self.assertEqual(criterion["properties"]["kind"], {"enum": ["code", "evidence", "human", "note"]})
+        for node in (schema, slice_schema, criterion):
+            self.assertIs(node["additionalProperties"], False)
+            self.assertEqual(set(node["required"]), set(node["properties"]))
+        self.assertEqual(properties["risks"], {"type": "array", "items": {"type": "string"}})
+        self.assertEqual(properties["questions"], {"type": "array", "items": {"type": "string"}})
+
+    def test_an_outline_reply_without_carries_on_a_slice_is_refused_before_the_design_review(self):
+        run = self.outlined({"outline": NO_CARRIES})
+
+        self.finish(run, "plan-failed", "retry")
+
+        self.assertIn(("outline", "no-reply"), run.transitions(run.runs()[0]))
+        self.assertEqual(self.launched(run, "design-review"), [])
+        self.assertEqual(self.launched(run, "build"), [])
+
+    def test_an_outline_session_at_its_role_bound_ends_at_plan_failed(self):
+        run = self.outlined({"outline": {"reply": OUTLINE, "result": "max-budget"}})
+
+        self.finish(run, "plan-failed", "retry")
+
+        self.assertIn(("outline", "out-of-bounds"), run.transitions(run.runs()[0]))
+        launches = self.launched(run, "outline")
+        self.assertEqual(len(launches), 1)
+        argv = launches[0]["argv"]
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], f"{engine_session.ROLE_BOUNDS['planner'].spend_usd:.2f}")
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "15.00")
+
+    def test_no_agent_step_of_the_outline_procedures_carries_a_per_step_value(self):
+        for name in ("outline", "outline-build", "outline-slice"):
+            allowed = PLAN_MEMBERS | {"worktree"} | ({"max_visits"} if name == "outline-build" else set())
+            for step in procedure_document(name)["steps"]:
+                if step["kind"] == "agent":
+                    self.assertLessEqual(set(step), allowed, f"{name}.{step['id']}")
+
+    def test_no_command_step_of_the_outline_route_is_given_outline_or_setup_text(self):
+        seen = 0
+        for name in ("outline", "outline-build", "outline-slice"):
+            for step in procedure_document(name)["steps"]:
+                if step["kind"] == "command" and str(step.get("subcommand", "")).startswith("outline-"):
+                    seen += 1
+                    for path in step["in"]:
+                        self.assertTrue(path.startswith("run.") or path.endswith(".digest"), f"{name}.{step['id']}: {path}")
+        self.assertEqual(seen, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
