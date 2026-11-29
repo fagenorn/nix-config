@@ -133,13 +133,13 @@ command, any other outcome stands for it, its document stored as the visit's res
 check as before any visit of the step. A `run_continued` carries no `head`; a `result_stored` carries the visit's graded
 `outcome` and, for a command step that holds `head`, the repository head only when it is the same before and after the
 step's process. None are open: a new run is created. A copy the active commands refuse (`ProcedureRefused`) is migrated
-first (`engine_migrate`, ADR-delivery-027): from `procedures_dir` for a root run, from the parent's current copy for a
-named child run. A migration that is `Moved` (the source does not continue the ledger) ends a root run at the engine's
-own stop `procedure-moved` (need `owner-decision`, exit 3) at its last entered step, its copy untouched and every later
-continue trying again; a child's raises `EngineStop`, so each calling level records it. The command outcomes and code
-are never pinned, they are the running process's; the copy is pinned until a migration records `procedure_migrated`. A walk that ends at `engine-updated` (an installed file
-changed under the process, `engine_reloading`) is continued by `engine deliver` itself: it replaces its process by the active `engine`
-on PATH (`engine._reload`), which takes a fingerprint of its own and continues the run; with none on PATH the stop stands.
+first (`engine_migrate`, ADR-delivery-027; a swap a kill cut is finished before the copy is read): from `procedures_dir`
+for a root run, from the parent's current copy for a child. A migration that is `Moved` (the source does not continue the
+ledger) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
+last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`. The command
+outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
+file changed since the process started, `engine_reloading`) is continued by `engine deliver`, which execs the active
+`engine` on PATH (`engine._reload`); with none on PATH the stop stands.
 
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
@@ -195,7 +195,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping
@@ -392,8 +392,8 @@ def check_project_commands() -> tuple[str, ...]:
     return CommandTable.from_snapshot(snapshot).project_ids()
 
 
-def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY) -> dict:
-    """The `entry` procedure of `directory`, checked and runnable, or `Refused`; `caps` adds the size caps."""
+def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
+    """The `entry` procedure of `directory`, checked and runnable, or `Refused`; `caps` adds the size caps, `supplied` inputs."""
     absent = (None if (directory / f"{entry}.json").is_file()
               else Refused(f"no {entry}.json in the procedures directory {directory}"))
     try:
@@ -415,7 +415,7 @@ def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: s
         procedure = _load(directory / f"{entry}.json")
     except (ValueError, OSError) as error:
         raise Refused(str(error)) from error
-    _refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS + engine_rounds.LEDGER_INPUTS, entry)
+    _refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS + engine_rounds.LEDGER_INPUTS + supplied, entry)
     return procedure
 
 
@@ -491,6 +491,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             answer: str | None = None, reader: Callable[[int], engine_housekeeping.IssueReading] | None = None,
             ) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
+    installed = installed_fingerprint()  # before anything is read: a file replaced later is a change the walk sees
     snapshot, table = _resolve()
     project = snapshot["project"]["id"]
     clock = clock or (lambda: datetime.now(timezone.utc))
@@ -574,14 +575,14 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
                 held.append(_take_run_lock(run_dir, holder["started"]))
+                engine_migrate.finish(run_dir)  # a swap cut by a kill: `procedure/` may be absent or old
                 try:
-                    procedure = _validate(run_dir / "procedure", table, entry=recorded["procedure"])
+                    _validate(run_dir / "procedure", table, entry=recorded["procedure"])
                 except ProcedureRefused:
-                    moved = engine_migrate.migrate(run_dir, procedures_dir, table)
-                    if not isinstance(moved, (engine_migrate.Moved, engine_migrate.Migrated)):
+                    moved = engine_migrate.migrate(run_dir, procedures_dir, table)  # the copy it records is checked
+                    if isinstance(moved, engine_migrate.Kept):
                         raise
-                    if isinstance(moved, engine_migrate.Migrated):
-                        procedure, moved = _validate(run_dir / "procedure", table, entry=recorded["procedure"]), None
+                    moved = moved if isinstance(moved, engine_migrate.Moved) else None
                 inputs = recorded["inputs"]
                 continued = True
             else:
@@ -613,13 +614,15 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if moved is not None:
-            return _stop(run_dir, _last_entered(run_dir), procedure_terms.PROCEDURE_MOVED,
-                         procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved), lambda: False)
+            code, line = _stop(run_dir, _last_entered(run_dir), procedure_terms.PROCEDURE_MOVED,
+                               procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved), lambda: False)
+            engine_housekeeping.record_history(run_dir, clock)
+            return code, line
         if continued:
             _continue(run_dir, table, inputs, answer)
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
-        return _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots), clock)
+        return _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock)
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
@@ -753,20 +756,17 @@ class _Scope:
     root: Path
     holder: Mapping[str, object]
     slots: int
-    installed: Mapping[str, str | None] = field(default_factory=lambda: installed_fingerprint())
+    installed: Mapping[str, str | None]
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
-
-
-INSTALLED_FILES = ("platform-revision.json", "host-declaration.json")
 
 
 def installed_fingerprint() -> dict[str, str | None]:
     """The sha256 of each installed file the process depends on (`$HOME/.agents/share/<name>`), None for a missing one."""
     share = Path(os.environ.get("HOME", "")) / ".agents/share"
     return {name: hashlib.sha256((share / name).read_bytes()).hexdigest() if (share / name).is_file() else None
-            for name in INSTALLED_FILES}
+            for name in ("platform-revision.json", "host-declaration.json")}
 
 
 def _forced(action, steps: dict[str, dict], first: bool):

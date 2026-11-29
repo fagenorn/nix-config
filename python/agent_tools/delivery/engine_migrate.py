@@ -1,22 +1,21 @@
 """Migrate a run's procedure copy to its source when the active commands refuse the copy (#2056).
 
 `migrate(run_dir, source, table)` returns `Kept` (the copy checks; nothing is written), `Migrated` or `Moved` (nothing is
-changed: the ledger reaches another pending action through the source, or raises `CoreError`); a source that does not check,
-caps included, is `Refused`. A migration appends `procedure_migrated {from, to, changed}` (the sha256 of each `SHA256SUMS`;
-the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/` and the staged `.procedure-next/` to
-`procedure/`; `finish`, which `migrate` runs first, completes a swap cut after its event."""
+changed: the source lacks the run's procedure or the ledger reaches another pending action through it); a source that
+is not a runnable set, as a new run's is judged, is refused. A migration appends `procedure_migrated {from, to, changed}`
+(the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/`
+and the staged `.procedure-next/` to `procedure/`; `finish` completes a swap cut after its event or between its renames."""
 
 from __future__ import annotations
 
 import hashlib
 import shutil
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_rounds
 from agent_tools.delivery.engine_commands import CommandTable
-from agent_tools.delivery.engine_runs import Refused, load
+from agent_tools.delivery.engine_runs import load
 
 STAGED = ".procedure-next"
 
@@ -70,30 +69,33 @@ def finish(run_dir: Path) -> None:
 
 
 def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated | Moved:
+    from agent_tools.delivery import engine_shell  # engine_shell imports this module
     finish(run_dir)
-    if not engine_check.verdict(run_dir / "procedure", table.project_ids(), caps=False)[1].get("refusals"):
+    run, copy, staged = engine_ledger.read_run(run_dir), run_dir / "procedure", run_dir / STAGED
+    name = run["procedure"]
+    if not engine_check.verdict(copy, table.project_ids(), caps=False)[1].get("refusals"):
         return Kept()
-    checked = engine_check.verdict(source, table.project_ids(), caps=True)[1]
-    if checked.get("refusals") or checked.get("breaches"):
-        raise Refused(str((checked.get("refusals", []) + checked.get("breaches", []))[0]))
-    run, staged = engine_ledger.read_run(run_dir), run_dir / STAGED
     try:
-        load(run_dir / "procedure" / f"{run['procedure']}.json")
+        load(copy / f"{name}.json")
     except ValueError:  # a copy that does not parse is not migrated: nothing is written and the caller's refusal stands
         return Kept()
+    if source.is_dir() and any(source.glob("*.json")) and not (source / f"{name}.json").is_file():
+        return Moved(f"the active procedures have no {name} procedure")
     shutil.rmtree(staged, ignore_errors=True)  # a staging a cut left before its event was appended
-    engine_ledger.copy_procedures(source, staged)
     try:
-        if _pending(run_dir, run_dir / "procedure", run) != _pending(run_dir, staged, run):
+        engine_ledger.copy_procedures(source, staged)
+        engine_shell._validate(staged, table, caps=True, entry=name, supplied=tuple(run["inputs"]))  # as a new run's set is
+        if _pending(run_dir, copy, run) != _pending(run_dir, staged, run):
             raise engine_core.CoreError("the ledger reaches another pending action through the source")
-    except engine_core.CoreError as error:
-        shutil.rmtree(staged)
-        return Moved(str(error))
-    old, new = _on(run_dir / "procedure"), _on(staged)
-    changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
-    result = Migrated(digest(run_dir / "procedure"), digest(staged), tuple(changed))
-    engine_ledger.append_event(run_dir, {
-        "event": "procedure_migrated", "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "from": result.source, "to": result.target, "changed": changed})
+    except BaseException as error:
+        shutil.rmtree(staged, ignore_errors=True)
+        if isinstance(error, engine_core.CoreError):
+            return Moved(str(error))
+        raise
+    old, new = _on(copy), _on(staged)
+    changed = sorted(step for step in old.keys() | new.keys() if old.get(step) != new.get(step))
+    result = Migrated(digest(copy), digest(staged), tuple(changed))
+    engine_ledger.append_event(run_dir, {"event": "procedure_migrated", "at": engine_shell._now(),
+                                         "from": result.source, "to": result.target, "changed": changed})
     _swap(run_dir, result.source)
     return result

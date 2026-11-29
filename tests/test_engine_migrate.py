@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_ledger, engine_migrate
+from agent_tools.delivery import engine_ledger, engine_migrate, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -23,6 +25,7 @@ TIER = "integration"  # every case runs the procedure check as a process
 setUpModule = install_platform_manifest_in_environ
 
 PROCEDURES = Path(__file__).resolve().parents[1] / "python/agent_tools/delivery/procedures"
+ROLES = Path(__file__).resolve().parents[1] / "home/common/claude-code/agents"
 INPUTS = {"holder": "host/run", "issue": 7, "repo": "owner/repo", "repo_root": "/work"}
 
 
@@ -43,6 +46,13 @@ class MigrateTest(unittest.TestCase):
         self.base = Path(tempfile.mkdtemp(prefix="engine-migrate-"))
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.table = CommandTable({}, {}, str(self.base))
+        home = self.base / "home"  # the roles a run's agent steps read
+        (home / ".claude/agents").mkdir(parents=True)
+        for role in ("planner", "implementer", "reviewer", "reviewer-lite"):
+            shutil.copy(ROLES / f"{role}.md", home / ".claude/agents" / f"{role}.md")
+        patched = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def procedures(self, name: str, edit=None) -> Path:
         directory = self.base / name
@@ -103,12 +113,12 @@ class MigrateTest(unittest.TestCase):
 
     def test_a_source_whose_walk_reaches_another_action_is_moved_and_nothing_is_changed(self):
         def read_another_input(directory: Path) -> None:
-            document = json.loads((directory / "toy.json").read_text(encoding="utf-8"))
-            document["steps"][0]["in"] = ["run.repo"]
-            (directory / "toy.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+            document = json.loads((directory / "close-out.json").read_text(encoding="utf-8"))
+            document["steps"][0]["in"] = ["run.repo_root", "run.issue"]
+            (directory / "close-out.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         run = engine_ledger.create_run(
-            project="project", issue=7, procedure="toy", procedures_dir=self.older(),
-            platform_revision="revision", host="host", inputs={**INPUTS, "range": "main..HEAD"},
+            project="project", issue=7, procedure="close-out", procedures_dir=self.older(),
+            platform_revision="revision", host="host", inputs=INPUTS,
             now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="abcd", root=self.base / "runs")
         before = snapshot(run)
 
@@ -135,6 +145,56 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest(),
                          sums_digest(source))
         self.assertEqual(snapshot(run / f"procedure-{from_digest}"), before)
+        self.assertFalse((run / ".procedure-next").exists())
+
+
+    def test_a_source_the_engine_cannot_run_is_refused_and_nothing_is_written(self):
+        def declare_an_unsupplied_input(directory: Path) -> None:
+            document = json.loads((directory / "deliver.json").read_text(encoding="utf-8"))
+            document["inputs"] = [*document["inputs"], "unsupplied"]
+            (directory / "deliver.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        run = self.run_of(self.older())
+        before = snapshot(run)
+
+        with self.assertRaises(engine_shell.Refused) as refused:
+            engine_migrate.migrate(run, self.procedures("source", declare_an_unsupplied_input), self.table)
+
+        self.assertIn("unsupplied", str(refused.exception))
+        self.assertEqual(snapshot(run), before)
+        self.assertEqual(sorted(path.name for path in run.iterdir()), sorted(
+            ["events.jsonl", "procedure", "results", "run.json"]))
+
+    def test_a_source_that_does_not_check_is_refused_with_its_verdict_document(self):
+        older = self.older()
+        run = self.run_of(older)
+        before = snapshot(run)
+
+        with self.assertRaises(engine_shell.ProcedureRefused) as refused:
+            engine_migrate.migrate(run, older, self.table)
+
+        self.assertTrue(refused.exception.document["refusals"])
+        self.assertEqual(snapshot(run), before)
+
+    def test_an_empty_or_missing_source_is_a_refusal_never_a_check_error(self):
+        run = self.run_of(self.older())
+        (self.base / "empty").mkdir()
+        before = snapshot(run)
+
+        for source in (self.base / "empty", self.base / "missing"):
+            with self.subTest(source=source.name), self.assertRaises((engine_shell.Refused, OSError)):
+                engine_migrate.migrate(run, source, self.table)
+
+        self.assertEqual(snapshot(run), before)
+        self.assertFalse((run / ".procedure-next").exists())
+
+    def test_a_source_without_the_runs_procedure_is_moved_and_nothing_is_changed(self):
+        run = self.run_of(self.older())
+        before = snapshot(run)
+
+        result = engine_migrate.migrate(run, self.procedures("source", lambda d: (d / "deliver.json").unlink()), self.table)
+
+        self.assertIsInstance(result, engine_migrate.Moved)
+        self.assertEqual(snapshot(run), before)
         self.assertFalse((run / ".procedure-next").exists())
 
 

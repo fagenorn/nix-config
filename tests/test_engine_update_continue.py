@@ -15,7 +15,9 @@ import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
+from agent_tools.delivery import engine, engine_ledger, engine_shell
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_older import older_engine
 from tests.engine_procedure_copies import PROCEDURES
@@ -111,6 +113,29 @@ class EngineUpdateContinueTest(Scenario):
         self.assertEqual({str(path.relative_to(root)): path.read_bytes() for path in sorted((root / "procedure").iterdir())},
                          copy)
         self.assertEqual(sorted(path.name for path in root.iterdir() if path.name.startswith(("procedure-", ".procedure"))), [])
+        history = [json.loads(line) for line in (run.world.home / ".agents/state/engine/history.jsonl").read_text("utf-8").splitlines()]
+        self.assertEqual([(line["run"], line["end"], line["need"]) for line in history][-1],
+                         (root.name, "procedure-moved", "owner-decision"))
+
+    def test_a_continue_finds_a_swap_cut_between_its_two_renames_and_finishes_it(self):
+        run = self.stubbed(lock_release_fails=True)
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        root = run.runs()[0]
+        started_on = sums_digest(root / "procedure")
+        engine_ledger.copy_procedures(PROCEDURES, root / ".procedure-next")
+        engine_ledger.append_event(root, {"event": "procedure_migrated", "at": "2026-11-29T00:00:00Z", "from": started_on,
+                                          "to": source_digest(PROCEDURES), "changed": ["land-attempt/find-pull"]})
+        (root / "procedure").rename(root / f"procedure-{started_on}")  # the kill came here: no `procedure/` at all
+        run.forge.ref_store(run.fixture.slug, run.forge.refs())
+
+        done = run.deliver()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual(sums_digest(root / "procedure"), source_digest(PROCEDURES))
+        self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)
+        self.assertFalse((root / ".procedure-next").exists())
+        self.assertEqual(len([e for e in run.events(root) if e["event"] == "procedure_migrated"]), 1)
 
     def test_an_installed_file_changed_mid_run_stops_engine_updated_before_the_next_step(self):
         run = self.stubbed()
@@ -196,6 +221,41 @@ class EngineUpdateContinueTest(Scenario):
         writer.start()
         self.addCleanup(writer.join)
         self.addCleanup(stopped.set)
+
+
+class StartedProcessTest(unittest.TestCase):
+    def test_the_installed_files_are_fingerprinted_before_the_issue_is_read(self):
+        order: list[str] = []
+
+        def fingerprint() -> dict:
+            order.append("fingerprint")
+            return {}
+
+        def read(*_: object) -> None:
+            order.append("read")
+
+        snapshot = {"project": {"id": "p", "root": "/r"}, "bindings": {"tracker": {"repo_slug": "o/r"}}}
+        with (mock.patch.object(engine_shell, "installed_fingerprint", fingerprint),
+              mock.patch.object(engine_shell, "_resolve", return_value=(snapshot, mock.Mock())),
+              mock.patch.object(engine_shell, "_guard", return_value=object()),
+              mock.patch.object(engine_shell.engine_housekeeping, "tracker_identity", return_value="id"),
+              mock.patch.object(engine_shell.engine_runs, "read_issue", read),
+              mock.patch.object(engine_shell, "_admitted", side_effect=KeyboardInterrupt)):
+            with self.assertRaises(KeyboardInterrupt):
+                engine_shell.deliver(7, Path("/procedures"))
+
+        self.assertEqual(order, ["fingerprint", "read"])
+
+    def test_a_reload_names_the_procedures_only_when_the_caller_did(self):
+        self.assertIsNone(engine.build_parser().parse_args(["deliver", "7"]).procedures)
+        explicit = engine.build_parser().parse_args(["deliver", "7", "--procedures", str(engine.PROCEDURES_DIR)])
+        self.assertEqual(explicit.procedures, engine.PROCEDURES_DIR)
+        with mock.patch.object(engine.shutil, "which", return_value="/bin/engine"), mock.patch.object(engine.os, "execv") as execv:
+            engine._reload(7, None, "outline")
+            engine._reload(7, explicit.procedures, "outline")
+        self.assertEqual([call.args[1] for call in execv.call_args_list], [
+            ["/bin/engine", "deliver", "7", "--plan", "outline"],
+            ["/bin/engine", "deliver", "7", "--plan", "outline", "--procedures", str(engine.PROCEDURES_DIR)]])
 
 
 if __name__ == "__main__":

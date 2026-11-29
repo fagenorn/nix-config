@@ -62,8 +62,7 @@ one faults; `engine status` reads the root run, never a child:
   `engine check`'s refused line instead, a new run's before any run directory is created.
 
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
-PATH, which `engine deliver` execs with `--plan` and the explicit `--procedures`, never `--answer`; with none the stop
-stands.
+PATH, which `engine deliver` execs with `--plan` and an explicit `--procedures`, never `--answer`; with none it stands.
 
 `--answer <file>` continues a run stopped at `direct-review` or `direct-fix` with the owner's binding answer, the file's
 UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps read
@@ -138,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
         "deliver",
         help="run a procedure of command, agent, decide, group and call steps to done or a stop")
     deliver_parser.add_argument("issue", type=_issue_number)
-    deliver_parser.add_argument("--procedures", type=Path, default=PROCEDURES_DIR)
+    deliver_parser.add_argument("--procedures", type=Path)  # absent: the package's, which a reload leaves to the new engine
     deliver_parser.add_argument("--plan", choices=tuple(PLAN_ENTRIES), default="blueprint")
     deliver_parser.add_argument("--answer", type=Path)
     return parser
@@ -194,7 +193,7 @@ def _stop_run(issue: int, project: str | None) -> int:
     return 1
 
 
-def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None) -> int:
+def _deliver(issue: int, procedures: Path | None, plan: str, answer: Path | None = None) -> int:
     text = None
     if answer is not None:
         try:
@@ -204,7 +203,7 @@ def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None
         if not text.strip():
             return _usage(f"the answer file {answer} is blank")
     try:
-        code, line = engine_shell.deliver(issue, procedures, entry=PLAN_ENTRIES[plan], answer=text)
+        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=PLAN_ENTRIES[plan], answer=text)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -219,11 +218,11 @@ def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None
     return code
 
 
-def _reload(issue: int, procedures: Path, plan: str) -> None:
+def _reload(issue: int, procedures: Path | None, plan: str) -> None:
     """Replace this process by the active `engine` on PATH: `deliver <issue>`, `--plan`, the explicit `--procedures`, never
     `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
     target = shutil.which("engine")
-    explicit = ["--procedures", str(procedures)] if procedures != PROCEDURES_DIR else []
+    explicit = ["--procedures", str(procedures)] if procedures is not None else []
     try:
         if target is not None:
             os.execv(target, [target, "deliver", str(issue), "--plan", plan, *explicit])
