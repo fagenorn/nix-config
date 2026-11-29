@@ -8,14 +8,14 @@ Header. A procedure is an object with these members: `format` (the integer 1, th
 names matching `^[a-z][a-z0-9_]*$`), `stops` (stop name -> object with `need`, one of `NEEDS`, and `reenter`, a step
 id, optional `pinned`, a bool: a continue re-enters a pinned stop's `reenter` step without rewinding to an earlier
 stale result, and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
-a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`, optional (a procedure with none runs no keep-alive): an
-object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the one
-keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop
-is never named `done`, `exhausted`, `out-of-bounds`, `quota-wait`, `tool-denied`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved:
-no stop, declared verdict or reply enum value carries either. `quota-wait` is the engine's own stop, taken when every account
-is out of usage (`engine_shell`); `tool-denied` is the engine's own stop, taken when a session was denied
-a tool call (`engine_shell`); `superseded` is the engine's own stop for a continued run whose procedure
-copy is in a format the engine does not read (`engine_shell`).
+a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`,
+optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
+one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop is never named `done`, `exhausted`,
+`out-of-bounds`, `quota-wait`, `tool-denied`, `procedure-moved`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved: no stop, declared verdict or
+reply enum value carries either. `quota-wait` is the engine's own stop, taken when every account is out of usage (`engine_shell`); `tool-denied` is the engine's own stop,
+taken when a session was denied a tool call (`engine_shell`); `procedure-moved` is the engine's own stop, taken when a continued run's copy is refused and the active
+procedures do not continue its ledger (`engine_migrate`); `superseded` is the engine's own stop for a continued run whose procedure copy is in a format the engine does
+not read (`engine_shell`).
 
 Step. Common members: `id` (never `run` or `done`), `stage` (one of `STAGES`),
 `kind` (one of `KINDS`), `holds` (one of `HOLDS`, required: how long the step's
@@ -140,8 +140,8 @@ from agent_tools.delivery import engine_graders, size_caps
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.delivery.engine_reply import schema_problem
 from agent_tools.delivery.procedure_terms import (
-    CLAIM_LOST, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, QUOTA_WAIT,
-    REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
+    CLAIM_LOST, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
+    QUOTA_WAIT, REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
     readable_format)
 
 ENGINE_DIR = Path(importlib.resources.files("agent_tools.delivery"))
@@ -311,10 +311,10 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
     for name, stop in stops.items():
         if not NAME_RE.fullmatch(name):
             found.add("invalid_field", f"stop name {name!r} must match {NAME_RE.pattern}.")
-        elif name in ("done", EXHAUSTED, OUT_OF_BOUNDS, QUOTA_WAIT, TOOL_DENIED, SUPERSEDED) or name in ids:
+        elif name in ("done", EXHAUSTED, OUT_OF_BOUNDS, QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, SUPERSEDED) or name in ids:
             found.add("invalid_field",
                       f"stop name {name!r} is `done`, `{EXHAUSTED}`, `{OUT_OF_BOUNDS}`, `{QUOTA_WAIT}`, `{TOOL_DENIED}`, "
-                      f"`{SUPERSEDED}` or a step id.")
+                      f"`{PROCEDURE_MOVED}`, `{SUPERSEDED}` or a step id.")
         if not isinstance(stop, dict):
             found.add("invalid_field", f"stop {name!r} must be an object.")
             continue

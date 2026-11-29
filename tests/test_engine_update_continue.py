@@ -7,6 +7,8 @@ launcher (`tests/engine_stubbed_world.py`); the older engine is a copy of `pytho
 from __future__ import annotations
 
 import hashlib
+import json
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -45,6 +47,23 @@ def source_digest(directory: Path) -> str:
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
 
 
+def without_landing_step(tmp: Path) -> Path:
+    """A copy of the shipped procedures whose `deliver` has no `landing` step: it is `land-out` there."""
+    source = tmp / "procedures-without-landing"
+    shutil.copytree(PROCEDURES, source)
+    path = source / "deliver.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for step in document["steps"]:
+        if step["id"] == "landing":
+            step["id"] = "land-out"
+        step["on"] = {outcome: "land-out" if target == "landing" else target for outcome, target in step["on"].items()}
+    for stop in document["stops"].values():
+        if stop.get("reenter") == "landing":
+            stop["reenter"] = "land-out"
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return source
+
+
 class EngineUpdateContinueTest(Scenario):
     def test_a_run_stopped_mid_landing_before_an_outcome_was_added_continues_to_a_merge_and_records_its_migration(self):
         run = self.stubbed(lock_release_fails=True)
@@ -68,6 +87,26 @@ class EngineUpdateContinueTest(Scenario):
                                                   "look/find-pull", "look/opened"])
         self.assertEqual(sums_digest(root / "procedure"), migrated[0]["to"])
         self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)
+
+    def test_a_continue_whose_stop_step_is_gone_from_the_active_procedures_stops_procedure_moved(self):
+        run = self.stubbed(lock_release_fails=True)
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        root = run.runs()[0]
+        copy = {str(path.relative_to(root)): path.read_bytes() for path in sorted((root / "procedure").iterdir())}
+        before = len(run.events(root))
+
+        moved = run.deliver(without_landing_step(run.tmp))
+
+        line = self.stopped(run, moved, "procedure-moved", "owner-decision")
+        self.assertEqual(line["run"], root.name)
+        events = run.events(root)
+        self.assertEqual(len(events), before + 1)
+        self.assertEqual({key: events[-1][key] for key in ("event", "step", "stop", "need")},
+                         {"event": "stop_reached", "step": "landing", "stop": "procedure-moved",
+                          "need": "owner-decision"})
+        self.assertEqual({str(path.relative_to(root)): path.read_bytes() for path in sorted((root / "procedure").iterdir())},
+                         copy)
+        self.assertEqual(sorted(path.name for path in root.iterdir() if path.name.startswith(("procedure-", ".procedure"))), [])
 
 
 if __name__ == "__main__":

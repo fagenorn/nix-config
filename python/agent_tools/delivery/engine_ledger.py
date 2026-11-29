@@ -24,46 +24,43 @@ Layout, under `~/.agents/state/engine/runs/<run id>/` (mode 0700):
                         are a continued run's launch under attempt `n`, 2 or more),
                         created with the first one stored
 
-The run id is `<issue>-<UTC start as %Y%m%dT%H%M%SZ>-<four [a-z0-9]>`. It orders only to the second, so
-`run.json` also carries `sequence`: one above the greatest `sequence` among the issue's earlier runs, the
-order `find_runs` returns. The caller serialises the creation of an issue's runs. `sequence` counts every run
-of the issue, child runs included, but `find_runs` and `find_run` return root runs only (a run whose
-`run.json` has no `parent`). A run is assembled in `<root>/.<run id>.tmp` and renamed into place, so a run
-directory is either complete or absent.
+The run id is `<issue>-<UTC start as %Y%m%dT%H%M%SZ>-<four [a-z0-9]>`. It orders only to the second, so `run.json` also
+carries `sequence`: one above the greatest `sequence` among the issue's earlier runs, the order `find_runs` returns. The
+caller serialises the creation of an issue's runs. `sequence` counts every run of the issue, child runs included, but
+`find_runs` and `find_run` return root runs only (a run whose `run.json` has no `parent`). A run is assembled in
+`<root>/.<run id>.tmp` and renamed into place, so a run directory is either complete or absent.
 
-Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the
-other members it always carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the
-visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries
-`dropped` when its step's grader dropped findings: the `<step>:<place>` of each and the criteria it named.
-`transition_taken` and `stop_reached` carry `named` when the transition's grader named restated findings (a
-re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`,
-and a stop reached through a call carries those of its child runs' stops. `review_round` records the `findings` (a list of objects) of the round
-stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
-a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
-read, but `append_event` writes none without a `step`. It carries `answer`, a non-empty string, when the owner's
-`engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated` (`engine_migrate`) is a swap's intent. `issue_read` records the `state` (open or closed) and the
-`digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that
-created a root run read them; it is that run's first event, appended to the staged directory before the run is published,
-and a root run created while the issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for item `index`
-of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
-answer, is launched again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or
-more) and `session_answered` the account the launcher answered for a launch whose process started. A
-continued run resumes an interrupted visit's recorded session in the same visit, so that visit holds one
-`step_entered` and one `session_starting` however many launches it took, and its `session_resuming`
-attempts count on from the earlier ones.
+Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the other members it always
+carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the visit's graded `outcome` and, for a
+step that reports one, the worktree `head`. `transition_taken` carries `dropped` when its step's grader dropped findings: the
+`<step>:<place>` of each and the criteria it named. `transition_taken` and `stop_reached` carry `named` when the transition's
+grader named restated findings (a re-review finding that restates an earlier one, `engine_graders.restated`): each is
+`{finding, restates, file, summary}`, and a stop reached through a call carries those of its child runs' stops.
+`review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
+(`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
+to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
+non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated`
+(`engine_migrate`) is a swap's intent. `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex
+characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that created a root run read them;
+it is that run's first event, appended to the staged directory before the run is published, and a root run created while the
+issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for
+item `index` of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid answer, is launched
+again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or more) and `session_answered` the
+account the launcher answered for a launch whose process started. A continued run resumes an interrupted visit's recorded
+session in the same visit, so that visit holds one `step_entered` and one `session_starting` however many launches it took,
+and its `session_resuming` attempts count on from the earlier ones.
 
-Order rule: the `result_stored` event is first staged (written to a temporary file, fsynced, and renamed over
-any staged event a cut left), then a result file is written to a writer-owned temporary file (fsynced), then
-linked into place, which refuses a result that exists, before the event is appended; `append_event` refuses
-that event while the file is absent. A crash between the two leaves a result with no event, never an
-event naming no result. A writer holds an exclusive `flock` on `results/` from its check that the result is
-absent until the result is linked, so two writers of one visit never interleave: the staged event is always
-the event of the writer whose result file was published. An append first cuts a write that was cut short
-back to the last newline, so a torn tail never joins the next event; the cut and the write run under an
-exclusive `flock` on `events.jsonl`.
+Order rule: the `result_stored` event is first staged (written to a temporary file, fsynced, and renamed over any staged
+event a cut left), then a result file is written to a writer-owned temporary file (fsynced), then linked into place, which
+refuses a result that exists, before the event is appended; `append_event` refuses that event while the file is absent. A
+crash between the two leaves a result with no event, never an event naming no result. A writer holds an exclusive `flock` on
+`results/` from its check that the result is absent until the result is linked, so two writers of one visit never interleave:
+the staged event is always the event of the writer whose result file was published. An append first cuts a write that was cut
+short back to the last newline, so a torn tail never joins the next event; the cut and the write run under an exclusive
+`flock` on `events.jsonl`.
 
-The ledger holds no credential: `run.json` carries only the inputs its caller passes, plus the starting
-session id the shell reads from `CLAUDE_CODE_SESSION_ID`.
+The ledger holds no credential: `run.json` carries only the inputs its caller passes, plus the starting session id the shell
+reads from `CLAUDE_CODE_SESSION_ID`.
 """
 
 from __future__ import annotations

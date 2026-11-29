@@ -77,6 +77,10 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
     if checked.get("refusals") or checked.get("breaches"):
         raise Refused(str((checked.get("refusals", []) + checked.get("breaches", []))[0]))
     run, staged = engine_ledger.read_run(run_dir), run_dir / STAGED
+    try:
+        load(run_dir / "procedure" / f"{run['procedure']}.json")
+    except ValueError:  # a copy that does not parse is not migrated: nothing is written and the caller's refusal stands
+        return Kept()
     shutil.rmtree(staged, ignore_errors=True)  # a staging a cut left before its event was appended
     engine_ledger.copy_procedures(source, staged)
     try:
