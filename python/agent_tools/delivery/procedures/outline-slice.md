@@ -33,6 +33,6 @@ Test first:
 Return:
 - status and notes.
 - start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit); commit equals start_head when you committed nothing. Both are full shas.
-- acceptance: every criterion of the issue (the outline lists them), each with id, text, kind and result (its tests and what the removal check showed). For a criterion a later slice satisfies, the result says it is not built yet.
+- acceptance: every criterion of the outline, the issue's and the plan's own (the outline lists them, the plan's own as P1, P2 and so on), each with id, text, kind and result (its tests and what the removal check showed). For a criterion a later slice satisfies, the result says it is not built yet.
 - sensitive: true when the whole diff so far (the earlier slices and this one) touches authentication or authorization, permission or command guards, secrets or credentials, CI/CD or deploy config, or data migrations.
 - ineligible: false. tests: the tests you ran.
