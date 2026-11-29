@@ -38,8 +38,7 @@ A procedure that declares no ledger input replays on its `run.json` inputs alone
 Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
 `transition_taken.named`, and the stop it reaches records them as `stop_reached.named` and ends its detail with
 `named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each
-child run that call visit started (`stop_names`), so the line printed at the root names the finding.
-"""
+child run that call visit started (`stop_names`), so the line printed at the root names the finding."""
 
 from __future__ import annotations
 

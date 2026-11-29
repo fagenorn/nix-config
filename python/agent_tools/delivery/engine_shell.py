@@ -176,8 +176,7 @@ resume. A request is published (`request_stop`) under one lock with the engine's
 (`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a
 request that was accepted is honored and none outlives the run.
 
-Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdout.
-"""
+Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdout."""
 
 from __future__ import annotations
 
@@ -265,8 +264,7 @@ def _refuse_unrunnable(procedure: dict, directory: Path, supplied: tuple[str, ..
     """Refuse what the engine cannot run in `procedure` and in every child it calls.
 
     A child already validated with the same supplied inputs is not validated again, so a procedure
-    reached by many call paths is read once; the cycle check runs before that skip.
-    """
+    reached by many call paths is read once; the cycle check runs before that skip."""
     validated = set() if validated is None else validated
     for item in procedure["steps"]:
         if item["kind"] not in RUNNABLE_KINDS:
@@ -315,8 +313,7 @@ def core_events(run_dir: Path, ledger: list[dict],
                 computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
 
-    An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped.
-    """
+    An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped."""
     heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
     stored = {key: e["result"] for key, e in heads.items()}
     events: list[dict] = []
@@ -348,8 +345,7 @@ def child_visits(run: str) -> dict[str, int]:
 def read_head(root: str) -> str | None:
     """The full commit id `HEAD` names in `root`, or None when it cannot be read.
 
-    The repository is the one `root` is in: a variable that selects another is not passed on.
-    """
+    The repository is the one `root` is in: a variable that selects another is not passed on."""
     environ = {key: value for key, value in os.environ.items() if key not in REPOSITORY_ENV}
     try:
         done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=root, env=environ,
@@ -962,8 +958,7 @@ def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool 
     recorded, because `core_events` reads it from `outcome_graded`, and then faults when `on`
     does not map it, with no `transition_taken`. A group member's grade (`member=True`) is its outcome
     alone, which the group's `pass` entries judge; the group takes the transition. `graded` and `moved`
-    name the event a kill left, which a continue does not write again.
-    """
+    name the event a kill left, which a continue does not write again."""
     name = step["id"]
     if member:
         if outcome == engine_core.EXHAUSTED:

@@ -61,8 +61,7 @@ short back to the last newline, so a torn tail never joins the next event; the c
 `flock` on `events.jsonl`.
 
 The ledger holds no credential: `run.json` carries only the inputs its caller passes, plus the starting session id the shell
-reads from `CLAUDE_CODE_SESSION_ID`.
-"""
+reads from `CLAUDE_CODE_SESSION_ID`."""
 
 from __future__ import annotations
 
@@ -681,8 +680,7 @@ def replay(events_path: Path) -> list[dict]:
     """The validated events of an event file, in order.
 
     A last segment with no newline is a write cut short and is dropped whatever it holds. A
-    kept line that is not strict JSON or not a valid event is a `LedgerError` naming its line.
-    """
+    kept line that is not strict JSON or not a valid event is a `LedgerError` naming its line."""
     events_path = Path(events_path)
     try:
         data = events_path.read_bytes()
@@ -714,8 +712,7 @@ def read_holder(run_dir: Path) -> dict | None:
     """The `{"pid","started"}` the deliver process wrote in the run's `lock`, read with no flock.
 
     None when the file is absent, unreadable, not strict JSON or not that shape (a housekeeping
-    holder leaves it empty).
-    """
+    holder leaves it empty)."""
     try:
         loaded = json.loads((Path(run_dir) / HOLDER_FILE).read_bytes().decode("utf-8"),
                             object_pairs_hook=reject_duplicate_keys,

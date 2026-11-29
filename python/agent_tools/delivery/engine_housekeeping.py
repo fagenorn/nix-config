@@ -36,8 +36,7 @@ budget (`SWEEP_SECONDS`) starts after the run directories are listed and read. A
 it is removed, so a removal that fails is finished by the next sweep. Two removals of the same directory at once both
 succeed: a path the other already removed counts as removed, and each goes on until the directory is gone.
 `.sweep-cursor.json` remembers the last issue asked per project so that a sweep cut short by its time budget resumes after
-it.
-"""
+it."""
 
 from __future__ import annotations
 

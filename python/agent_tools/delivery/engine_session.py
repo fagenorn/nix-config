@@ -75,8 +75,7 @@ fires.
 client only on `$HOME/.claude/settings.json`, the file `engine deliver` checked. It also drops `CLAUDE_CODE_SIMPLE`
 (`BARE_SWITCH`), the client's bare-mode switch, which would skip the hooks.
 
-This module imports no `engine_core`.
-"""
+This module imports no `engine_core`."""
 
 from __future__ import annotations
 
@@ -523,8 +522,7 @@ def read_result(stdout: bytes) -> Reading:
 
 def is_miss(reading: Reading) -> bool:
     """True when a reading with no usable reply is one the session is asked again about: a result whose
-    subtype is in `MISS_SUBTYPES`, a `success` flagging `is_error` being a client error and no miss.
-    """
+    subtype is in `MISS_SUBTYPES`, a `success` flagging `is_error` being a client error and no miss."""
     if not reading.is_result or reading.subtype not in MISS_SUBTYPES:
         return False
     return not reading.is_error or reading.subtype == STRUCTURED_OUTPUT_EXHAUSTED
@@ -534,8 +532,7 @@ def launch_argv(role: Role, schema: Mapping, session: str, system_prompt: Path, 
                 resume: bool = False) -> tuple[str, ...]:
     """The launcher argv of one session; no word of it is a prompt.
 
-    With `resume`, `--resume <session>` takes the place of `--session-id <session>`.
-    """
+    With `resume`, `--resume <session>` takes the place of `--session-id <session>`."""
     refuse_value(role.name, "model", role.model)
     refuse_value(role.name, "effort", role.effort)
     for field, names in (("tools", role.tools), ("disallowedTools", role.disallowed)):
@@ -593,8 +590,7 @@ def _sigterm_taken() -> bool:
     """True once the interpreter has taken a SIGTERM that `_terminate` has not yet run for.
 
     The interpreter writes each signal number it takes to the wakeup descriptor `reaping`
-    installs, from any thread; the caller holds `_registry`.
-    """
+    installs, from any thread; the caller holds `_registry`."""
     if _wakeup_read is None:
         return False
     try:
@@ -635,8 +631,7 @@ def reaping():
     """Turn SIGTERM into `SystemExit` while the main thread waits, and reap every live session.
 
     A stop that is not an `Exception` leaving the block in the main thread closes the registry and
-    kills every session's process group before it propagates; the replaced handler is restored.
-    """
+    kills every session's process group before it propagates; the replaced handler is restored."""
     global _wakeup_read
     try:
         previous = signal.signal(signal.SIGTERM, _terminate)
@@ -679,8 +674,7 @@ def own_worktree(path: object, branch: object, root: str) -> str | None:
     """The real path of `path` when it is a linked worktree of the project at `root` on `branch`, else None.
 
     The session's working directory is trusted only when the project's own worktree list names it with
-    that branch: a sibling issue's worktree, a subdirectory, the project root or another repository is not.
-    """
+    that branch: a sibling issue's worktree, a subdirectory, the project root or another repository is not."""
     if not (isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)
             and isinstance(branch, str) and branch):
         return None
@@ -764,8 +758,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
     With a `timeout` the session is ended at `started + timeout` (see the module docstring)
     and the result has `timed_out` set.
     A `stop` that is true before the launcher starts, or turns true while it runs or by the time
-    it ended, raises `Stopped` (after the group is killed, once it started).
-    """
+    it ended, raises `Stopped` (after the group is killed, once it started)."""
     started = time.monotonic()
     deferred: list[int] = []
     try:  # before the spawn: the session's own group exists from the spawn on

@@ -2,8 +2,7 @@
 
 The format's contract stays `procedure_check`'s docstring; this module holds only the names,
 patterns and declaration loader both sides read, so the engine takes them without importing the
-validator.
-"""
+validator."""
 
 from __future__ import annotations
 

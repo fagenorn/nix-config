@@ -25,8 +25,7 @@ continued as a run of its own (with its own procedure copy) and walked again und
 ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did.
 A call visit whose result file a killed engine published before it appended `result_stored` records that file
 as its result and runs no child. A call's result also carries the members its `returns` names, read from its done
-child run's final replay state (`returned`), so a rewound child never yields a discarded visit's value.
-"""
+child run's final replay state (`returned`), so a rewound child never yields a discarded visit's value."""
 
 from __future__ import annotations
 

@@ -79,8 +79,7 @@ one line of compact sorted-key JSON. The running `engine deliver` ends its curre
 - exit 0: `{"detail", "issue", "process": {"pid", "started"}, "requested": true, "run"}`;
 - exit 1: `{"detail", "issue", "process": null, "requested": false, "run": <newest run or null>}`,
   no run of the issue is running; nothing is written;
-- exit 2, stdout empty and one stderr line: a usage error, or the ledger errors `status` gives.
-"""
+- exit 2, stdout empty and one stderr line: a usage error, or the ledger errors `status` gives."""
 
 from __future__ import annotations
 

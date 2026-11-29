@@ -7,8 +7,7 @@ in a format the engine does not read. `moved` tells whether a run's issue has be
 run read it (`landed` is its part; `release_claim` ends the claim of a run it replaced, `family` lists the runs whose
 processes the replacement ends): the run's first event is the `issue_read` its
 creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
-of its own copy re-enters is never moved. This module does not import the shell.
-"""
+of its own copy re-enters is never moved. This module does not import the shell."""
 
 from __future__ import annotations
 

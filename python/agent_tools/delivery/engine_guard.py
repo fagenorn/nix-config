@@ -23,8 +23,7 @@ command the guard refuses in a Claude Code session is refused here too.
       caller's stdout or stderr: both guard pipes are captured and stdout is
       never read.
 
-The guard program itself is never imported; it is only run.
-"""
+The guard program itself is never imported; it is only run."""
 
 from __future__ import annotations
 
@@ -68,8 +67,7 @@ def settings_path(environ: Mapping[str, str]) -> Path | Unavailable:
     """`$HOME/.claude/settings.json`, or `Unavailable` unless HOME is an absolute path.
 
     A relative or empty HOME would resolve against the invocation directory, so the
-    checkout could supply the settings that select its own authorizing executable.
-    """
+    checkout could supply the settings that select its own authorizing executable."""
     home = environ.get("HOME", "")
     if not home or not os.path.isabs(home):
         return Unavailable("The settings cannot be located: HOME is not an absolute path.")

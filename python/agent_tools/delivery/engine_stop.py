@@ -1,20 +1,18 @@
 """The stop request of `engine stop` and the polled wait that obeys it (#1524).
 
-A stop request is the file `stop-request` in a run directory, a strict JSON object holding the
-`pid` and `started` of the lock holder it names (`engine_shell.lock_holder`) and the time it was
-written. `requested` answers true only for that holder, so a request left by an earlier engine
-never ends a later one. `write_request` publishes it atomically with mode 0600; `clear` removes it.
+A stop request is the file `stop-request` in a run directory, a strict JSON object holding the `pid` and `started` of
+the lock holder it names (`engine_shell.lock_holder`) and the time it was written. `requested` answers true only for
+that holder, so a request left by an earlier engine never ends a later one. `write_request` publishes it atomically
+with mode 0600; `clear` removes it.
 
-`communicate` is `Popen.communicate` that, given a `stop` predicate, waits in `POLL_SECONDS` slices
-and raises `Stopped` once `stop()` is true, also when the process ended inside the first slice: a
-request made before the process ended is never graded past. It kills nothing: the caller's handler
-calls `end_group`. The input goes to the child's stdin from a daemon thread that closes it
-after the last byte, never through a retried `communicate`: before Python 3.13 a retry that
-carries input is refused and one that carries none stops writing, so a prompt larger than the
-pipe would never be delivered. `pause` is `time.sleep` that polls `stop` the same way, in slices
-of at most `POLL_SECONDS`.
-Given `drain`, `communicate` also returns once the process has exited and the pipes held nothing
-more for `drain` seconds, so a descendant holding a pipe never holds the caller (the agent slot of #1522).
+`communicate` is `Popen.communicate` that, given a `stop` predicate, waits in `POLL_SECONDS` slices and raises `Stopped`
+once `stop()` is true, also when the process ended inside the first slice: a request made before the process ended is
+never graded past. It kills nothing: the caller's handler calls `end_group`. The input goes to the child's stdin from a
+daemon thread that closes it after the last byte, never through a retried `communicate`: before Python 3.13 a retry
+that carries input is refused and one that carries none stops writing, so a prompt larger than the pipe would never be
+delivered. `pause` is `time.sleep` that polls `stop` the same way, in slices of at most `POLL_SECONDS`.
+Given `drain`, `communicate` also returns once the process has exited and the pipes held nothing more for `drain`
+seconds, so a descendant holding a pipe never holds the caller (the agent slot of #1522).
 `requested` treats only a missing file as no request; any other read error propagates.
 
 `publication` is the exclusive flock on the run directory that orders a request's publication
@@ -28,8 +26,7 @@ time that cannot be read is no match, and a process that does not match is never
 sends SIGTERM to the group, waits up to `LEFTOVER_GRACE_SECONDS` for it to be gone, then SIGKILL and waits up
 to the same bound again, and returns; a group left only as zombies (`PermissionError` on macOS) counts as gone.
 
-The module imports no other engine module, so `engine_commands` and `engine_session` can use it.
-"""
+The module imports no other engine module, so `engine_commands` and `engine_session` can use it."""
 
 from __future__ import annotations
 
@@ -144,8 +141,7 @@ def sigterm_exits() -> Iterator[None]:
 def end_group(process: subprocess.Popen) -> None:
     """Kill `process`'s whole group, reap its leader and close its pipes, waiting for no EOF.
 
-    A descendant that left the group may still hold a pipe's far end; closing ours frees the caller.
-    """
+    A descendant that left the group may still hold a pipe's far end; closing ours frees the caller."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):  # gone, or a leader left unreaped as a zombie (macOS)
@@ -217,8 +213,7 @@ def communicate(process: subprocess.Popen, data: bytes | None, *,
 
     With `drain`, the process's exit ends the wait too, not only the end of its pipes: a slice that
     finds the process ended gives the pipes `drain` seconds more, then closes them and returns what
-    was read, so a descendant that outlives the process and holds a pipe cannot hold the caller.
-    """
+    was read, so a descendant that outlives the process and holds a pipe cannot hold the caller."""
     if stop is None and drain is None:
         return process.communicate(data, timeout=timeout)
     if data and process.stdin is not None:

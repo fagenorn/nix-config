@@ -105,8 +105,7 @@ without one entry per item; a group member that is a `call` step; a `continued` 
 procedure or no step at all, naming an arrival the current walk lacks, or with no visit while a step is pending;
 `reentry` on a run that reached `done`.
 
-Later slices: waits.
-"""
+Later slices: waits."""
 
 from __future__ import annotations
 
@@ -123,8 +122,7 @@ CORE_KINDS = ("command", "agent", "decide", "group", "call")
 class CoreError(ValueError):
     """The procedure, inputs and events do not describe a walk of the core.
 
-    `graded` holds the group grades the walk reached before it raised, so the shell can still record them.
-    """
+    `graded` holds the group grades the walk reached before it raised, so the shell can still record them."""
 
     graded: tuple["Graded", ...] = ()
 
