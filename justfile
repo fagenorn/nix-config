@@ -107,7 +107,7 @@ test:
 
 # Run the suite members this branch touches, or the whole suite when a build input changes (the `test-touched` command).
 test-touched:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover 'python/agent_tools/delivery/engine*.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/host_admission.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_check.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_terms.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/size_caps.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/lane_rule.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/acceptance_criteria.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/rule_reader.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_engine_*.py' --cover 'tests/engine_*.py=tests/test_engine_*.py' --cover 'tests/fixtures/engine-*=tests/test_engine_*.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --dotnet-tests
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover 'python/agent_tools/delivery/engine*.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/host_admission.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_check.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedure_terms.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/size_caps.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/lane_rule.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/acceptance_criteria.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/rule_reader.py=tests/test_engine_*.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_engine_*.py' --cover 'tests/engine_*.py=tests/test_engine_*.py' --cover 'tests/fixtures/engine-*=tests/test_engine_*.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'python/agent_tools/delivery/suite_timings.json=tests/test_suite_runner_split.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --dotnet-tests
 
 # Run Conformance over every rule as the required CI check does (the conformance command).
 conformance:
@@ -229,10 +229,12 @@ agent-workflow-tests *args:
     tests/test_engine_stubbed_review_stops.py \
     tests/test_engine_stubbed_verify.py \
     tests/test_engine_stubbed_verify_selection.py \
+    tests/test_engine_stubbed_verify_continue.py \
     tests/test_engine_stubbed_landing.py \
     tests/test_engine_stubbed_landing_stops.py \
     tests/test_engine_stubbed_close_out.py \
     tests/test_engine_stubbed_close_out_checks.py \
+    tests/test_engine_stubbed_close_out_continue.py \
     tests/test_engine_stubbed_guard.py \
     tests/test_engine_stubbed_findings.py \
     tests/test_engine_stubbed_world.py \
@@ -245,6 +247,7 @@ agent-workflow-tests *args:
     tests/test_bound_issues.py \
     tests/test_engine_step_coverage.py \
     tests/test_step_coverage_judged.py \
+    tests/test_stubbed_run_guard.py \
     tests/test_independent_review.py \
     tests/test_issue_setup.py \
     tests/test_outline_prompts.py \

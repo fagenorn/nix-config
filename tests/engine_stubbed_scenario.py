@@ -8,6 +8,7 @@ its fixtures from the module of the test's own class, so each module defines `FI
 
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 import sys
@@ -45,6 +46,26 @@ def committing(path: str, text: str, **reply) -> dict:
     """A fix reply that commits `text` to `path`: the stub reports the commit it made."""
     return {"reply": {"status": "done", "notes": "n", "tests": [], "declines": [], **reply},
             "commit": {"path": path, "text": text}}
+
+
+SCENARIO_FILE = "tests/engine_stubbed_scenario.py"
+
+
+def direct_stubbed_runs(source: str, path: str) -> list[int]:
+    """The lines of `source` (the file at repository-relative `path`) that build a `StubbedRun` by hand.
+
+    The one place that may is `Scenario.stubbed` of `SCENARIO_FILE`; a method of another name or class, and one of the
+    same name in any other file, builds a run that skips the shared fixture and the recording of the visited steps."""
+    tree = ast.parse(source)
+    allowed: set[int] = set()
+    if path == SCENARIO_FILE:
+        for scenario in (node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == "Scenario"):
+            for function in (node for node in scenario.body if isinstance(node, ast.FunctionDef)
+                             and node.name == "stubbed"):
+                allowed |= {id(node) for node in ast.walk(function)}
+    return [call.lineno for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "StubbedRun"
+            and id(call) not in allowed]
 
 
 def model_of(launch: dict) -> str:

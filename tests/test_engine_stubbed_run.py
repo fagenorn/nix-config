@@ -8,7 +8,6 @@ the delivery is the scenario modules' `tests/test_engine_stubbed_*.py`.
 
 from __future__ import annotations
 
-import ast
 import importlib
 import io
 import json
@@ -26,7 +25,7 @@ from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage, test_ids
-from tests.engine_stubbed_scenario import Scenario, model_of
+from tests.engine_stubbed_scenario import Scenario, direct_stubbed_runs, model_of
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 
@@ -343,13 +342,8 @@ class StepCoverageTest(Scenario):
         files = [Path(module.__file__) for module in stubbed_modules()] + [root / path for path in SCENARIO_SUPPORT]
         direct = []
         for file in files:
-            tree = ast.parse(file.read_text("utf-8"))
-            allowed = {id(call) for function in ast.walk(tree)
-                       if isinstance(function, ast.FunctionDef) and function.name == "stubbed"
-                       for call in ast.walk(function)}
-            direct += [f"{file.resolve().relative_to(root)}:{call.lineno}" for call in ast.walk(tree)
-                       if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                       and call.func.id == "StubbedRun" and id(call) not in allowed]
+            relative = file.resolve().relative_to(root).as_posix()
+            direct += [f"{relative}:{line}" for line in direct_stubbed_runs(file.read_text("utf-8"), relative)]
 
         self.assertEqual(direct, [], "build a run with self.stubbed so it adopts the shared fixture and records its steps")
 

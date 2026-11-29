@@ -93,15 +93,15 @@ class CoverageWiringTest(Scenario):
         module = sys.modules[__name__]
         scope = {procedure for procedure, _ in module.STEPS.declared()}
         self.assertEqual(scope, {"land-attempt"})
-        coverage = StepCoverage(PROCEDURES, tuple(sorted(scope)))
+        coverage = StepCoverage(PROCEDURES, tuple(sorted(scope)), only=module.JUDGED)
         for test_id in test_ids(module, Scenario):
             coverage.select(test_id)
-        coverage.record(coverage.declared() - {("land-attempt", "merge-rereview")})
+        coverage.record(coverage.declared() - {("land-attempt", "lock-sync")})
 
         with mock.patch.object(module, "STEPS", coverage), self.assertRaises(AssertionError) as raised:
             module.tearDownModule()
 
-        self.assertIn("land-attempt.merge-rereview", str(raised.exception))
+        self.assertIn("land-attempt.lock-sync", str(raised.exception))
 
     def test_a_land_recovery_run_records_its_steps_and_takes_its_fixture_from_this_module(self):
         module = sys.modules[__name__]

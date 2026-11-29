@@ -59,8 +59,12 @@ class JudgedStepsTest(unittest.TestCase):
         procedure = json.loads(path.read_text("utf-8"))
         procedure["steps"].append({**copy.deepcopy(procedure["steps"][0]), "id": "unjudged"})
         path.write_text(json.dumps(procedure, indent=2) + "\n", "utf-8")
+        judging = [StepCoverage(procedures, coverage.names,
+                                only=[f"{name}.{step}" for name, step in coverage.declared()])
+                   for coverage in coverages().values()]
+        self.assertIsNone(check_judged(PROCEDURES, judging))
         with self.assertRaises(AssertionError) as raised:
-            check_judged(procedures, coverages().values())
+            check_judged(procedures, judging)
         self.assertIn("steps no coverage module judges: ['land-attempt.unjudged']", str(raised.exception))
 
 
