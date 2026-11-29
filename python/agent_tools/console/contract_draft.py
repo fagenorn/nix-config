@@ -136,7 +136,7 @@ missing fact reading as `none`, and every other one is supported), `projections`
 only when it is not `none`. It has no `project`, `platform` or constant member: the platform derives them.
 
 Refusals. `refused_field(error)` maps an `adopt.draft.invalid` error to the field its first matching violation
-names (the longest matching pointer wins) and the one wording `The plan refused the <label>: <message>`;
+names (the longest matching pointer wins) and the one wording `The plan refused your answer to “<label>”: <message>`;
 `mark_refused` opens that field's card with it as the reason. No text here carries a pointer or a repair id.
 """
 
@@ -1261,7 +1261,7 @@ def refused_field(error: Mapping) -> tuple[str, str] | None:
                     best, size = field, len(candidate)
         if best is not None:
             message = " ".join(str(violation.get("message", "")).split())
-            return best, f"The plan refused the {LABELS[best]}: {message}"
+            return best, f"The plan refused your answer to “{LABELS[best]}”: {message}"
     return None
 
 

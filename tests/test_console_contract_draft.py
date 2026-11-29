@@ -509,7 +509,7 @@ class ContractDraftTest(unittest.TestCase):
         self.assertEqual(reading["environments"], [])
 
     def test_a_refusal_of_the_commit_environment_reopens_its_field(self):
-        wanted = ("commit-environment", "The plan refused the changes are saved in its development shell: m")
+        wanted = ("commit-environment", "The plan refused your answer to “changes are saved in its development shell”: m")
         for pointer in ("/bindings/commands/commit-environment/argv/0",
                         "/bindings/vcs/commit/environment"):
             error = {"repair_id": "adopt.draft.invalid",
@@ -518,6 +518,24 @@ class ContractDraftTest(unittest.TestCase):
         error = {"repair_id": "adopt.draft.invalid",
                  "violations": [{"pointer": "/bindings/vcs/integration_branch", "message": "m"}]}
         self.assertEqual(cd.refused_field(error)[0], "integration-branch")
+
+    def test_a_refusal_of_the_branch_finished_work_merges_into_reads_as_a_whole_sentence(self):
+        error = {"repair_id": "adopt.draft.invalid",
+                 "violations": [{"pointer": "/bindings/vcs/integration_branch", "message": "m"}]}
+        self.assertEqual(cd.refused_field(error),
+                         ("integration-branch",
+                          "The plan refused your answer to “finished work merges into”: m"))
+        for field in (*cd.FIELDS, *cd.PROPOSED):
+            for pointer in cd.POINTERS[field]:
+                error = {"repair_id": "adopt.draft.invalid",
+                         "violations": [{"pointer": pointer, "message": "m"}]}
+                refused = cd.refused_field(error)
+                if refused is None:
+                    continue
+                self.assertTrue(
+                    refused[1].startswith(
+                        f"The plan refused your answer to “{cd.LABELS[refused[0]]}”: "),
+                    refused)
 
     def test_choices_and_typed_values_are_checked_before_the_contract(self):
         root, fields = self.remote_fields()
@@ -546,11 +564,11 @@ class ContractDraftTest(unittest.TestCase):
         error = {"code": "adopt_failure", "repair_id": "adopt.draft.invalid",
                  "violations": [{"pointer": "/bindings/commands/lint/argv", "message": message}]}
         refused = cd.refused_field(error)
-        text = f"The plan refused the house-rule checks command: {message}"
+        text = f"The plan refused your answer to “house-rule checks command”: {message}"
         self.assertEqual(refused, ("lint-command", text))
         wider = {"repair_id": "adopt.draft.invalid",
                  "violations": [{"pointer": "/production/none", "message": "m  x"}]}
-        self.assertEqual(cd.refused_field(wider), ("production", "The plan refused the production rules: m x"))
+        self.assertEqual(cd.refused_field(wider), ("production", "The plan refused your answer to “production rules”: m x"))
         self.assertIsNone(cd.refused_field({"repair_id": "adopt.draft.invalid", "violations": [
             {"pointer": "/schema_version", "message": "x"}]}))
         for pointer in ("/project/id", "/platform", "/bindings/vcs/merge/required_checks"):
@@ -583,7 +601,9 @@ class ContractDraftTest(unittest.TestCase):
     def test_the_branch_label_names_no_version_and_the_replan_sentence_follows_it(self):
         self.assertEqual(cd.LABELS["integration-branch"], "finished work merges into")
         self.assertNotIn("main version", cd.PLAN_AGAIN)
-        self.assertIn(f"choose what {cd.LABELS['integration-branch']} to go on.", cd.PLAN_AGAIN)
+        self.assertEqual(cd.PLAN_AGAIN,
+                         "The console now drafts fewer settings, so the plan is made again: "
+                         "choose what finished work merges into to go on.")
 
     def test_every_settled_value_is_shown_with_its_source(self):
         root, fields = self.remote_fields()
