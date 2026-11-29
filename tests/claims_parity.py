@@ -2,12 +2,13 @@
 
 `python3 tests/claims_parity.py` replays every case of `tests/fixtures/claims-parity/*.json` against
 the implementation named on its command line and prints `<case>: same` or `<case>: differs (<what>)`
-per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `gh calls`), then
+per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `gh calls`, `cache`), then
 `parity: <n> cases, <d> differ`. It exits 0 only when `d` is 0 and `n` is above 0.
 
-`--forge-claim "<argv prefix>"` names the implementation of `forge-claim` (the default is the
-Python source entry, `python -m agent_tools.claims.forge_claim`). The case's argv is appended to the
-prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
+`--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
+`forge-claim` and `owner-actions` (the defaults are the Python source entries,
+`python -m agent_tools.claims.forge_claim` and `python -m agent_tools.claims.owner_actions`). The
+case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
 two runs differ, and writes the corpus: it is the one way the corpus changes, and the Python
 changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`, so
 it keeps replaying once the Python is deleted.
@@ -19,6 +20,13 @@ alone, `COLUMNS=80`, `LC_ALL=C.UTF-8`, `TZ=UTC`, a harness `GITHUB_TOKEN` that m
 and `CLAUDE_CODE_SESSION_ID` and `CONSOLE_SPRINT_ID` only as the case sets them. The sandbox root
 reads `<ROOT>` in every recorded argv, stdout and `gh` call.
 
+An `owner-actions` case arranges the state root under `HOME`: a fleet registry naming sandbox
+checkouts (`<ROOT>/checkouts/<name>`), each with a `.git/config` carrying its `origin`, and cache
+entries whose `oldest` and file mtime are given as seconds before now and resolved against the clock
+when the case runs, so no absolute time is stored and a fresh entry never spawns a detached refresh.
+A case that sets `record_cache` also records the bytes of every cache entry the run left.
+The search query `gh` is asked is the harness's own `QUERY`, shown as `<QUERY>` in the corpus.
+
 A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s), so the corpus holds
 non-transient errors only; the retry path stays with the unit tests.
 """
@@ -26,9 +34,12 @@ import argparse
 import hashlib
 import json
 import shlex
+import os
 import subprocess
 import sys
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -37,10 +48,12 @@ from forge_world import ForgeWorld  # noqa: E402 -- after the path line
 
 CORPUS = HERE / "fixtures" / "claims-parity"
 SOURCE_ROOT = HERE.parent / "python"
-SOURCE_ENTRY = {"forge-claim": [sys.executable, "-m", "agent_tools.claims.forge_claim"]}
+SOURCE_ENTRY = {"forge-claim": [sys.executable, "-m", "agent_tools.claims.forge_claim"],
+                "owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
 TOKEN = "harness-token"
 TIMEOUT = 120
 ROOT = "<ROOT>"
+QUERY_MARK = "<QUERY>"
 SLUG, ISSUE = "octo/widgets", 7
 SERVER_DATE = "Fri, 06 Nov 2026 10:00:00 GMT"
 CLOCK = "2026-11-06T10:00:00Z"  # the same instant, for a comment the fake forge writes
@@ -52,6 +65,24 @@ NOW = ["api", "--include", "rate_limit"]
 LIST = ["api", "--paginate", "--slurp", f"repos/{SLUG}/issues/{ISSUE}/comments?per_page=100"]
 PUSH = ["api", f"repos/{SLUG}/activity?ref=refs/heads/topic&activity_type=push&per_page=1"]
 PRS = ["api", f"repos/{SLUG}/pulls?state=all&head=octo:topic&per_page=100"]
+# The search `owner-actions refresh` asks of GitHub, byte for byte: a changed query is a changed call.
+QUERY = """query($owner: String!, $name: String!, $search: String!, $after: String) {
+  repository(owner: $owner, name: $name) { label(name: "owner-action") { name } }
+  search(query: $search, type: ISSUE, first: 100, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on Issue {
+        labels(first: 100) { totalCount nodes { name } }
+        timelineItems(itemTypes: [LABELED_EVENT], last: 100) { totalCount nodes { ... on LabeledEvent { createdAt label { name } } } }
+      }
+      ... on PullRequest {
+        labels(first: 100) { totalCount nodes { name } }
+        timelineItems(itemTypes: [LABELED_EVENT], last: 100) { totalCount nodes { ... on LabeledEvent { createdAt label { name } } } }
+      }
+    }
+  }
+}"""
 FORBIDDEN = {"exit": 1, "stderr": "gh: Forbidden (HTTP 403)"}
 LABEL_ROUTES = [
     ["api", "-X", "POST", f"repos/{SLUG}/labels", "-f", "name=in-progress", "-f", "color=FBCA04"],
@@ -73,15 +104,62 @@ class _Sandbox(unittest.TestCase):
         raise AssertionError("not a test")
 
 
-def _normalized(value, root: str):
-    """`value` with the sandbox root replaced by `<ROOT>`, through lists and dicts."""
+def _replaced(value, old: str, new: str):
+    """`value` with `old` replaced by `new` in every string, through lists and dicts."""
     if isinstance(value, str):
-        return value.replace(root, ROOT)
+        return value.replace(old, new)
     if isinstance(value, list):
-        return [_normalized(item, root) for item in value]
+        return [_replaced(item, old, new) for item in value]
     if isinstance(value, dict):
-        return {key: _normalized(item, root) for key, item in value.items()}
+        return {key: _replaced(item, old, new) for key, item in value.items()}
     return value
+
+
+def _normalized(value, root: str):
+    """`value` with the sandbox root replaced by `<ROOT>` and the search query by `<QUERY>`."""
+    return _replaced(_replaced(value, root, ROOT), QUERY, QUERY_MARK)
+
+
+def _iso(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _arrange_owner_actions(arrange: dict, root: Path) -> None:
+    """The fleet registry, the checkouts and the cache entries of an `owner-actions` case."""
+    state = root / "home" / ".agents" / "state"
+    for name, origin in arrange.get("checkouts", {}).items():
+        (root / "checkouts" / name / ".git").mkdir(parents=True)
+        if origin is not None:
+            (root / "checkouts" / name / ".git" / "config").write_text(
+                f'[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = {origin}\n', encoding="utf-8")
+    for sub in arrange.get("subdirectories", []):
+        (root / "checkouts" / sub).mkdir(parents=True, exist_ok=True)
+    registry = state / "fleet" / "registry.json"
+    if "registry_text" in arrange:
+        registry.parent.mkdir(parents=True)
+        registry.write_text(arrange["registry_text"], encoding="utf-8")
+    elif "fleet" in arrange:
+        registry.parent.mkdir(parents=True)
+        projects = [{"project_id": name, "root": str(root / "checkouts" / name)} for name in arrange["fleet"]]
+        registry.write_text(json.dumps({"schema_version": 1, "projects": projects}), encoding="utf-8")
+    now = time.time()
+    for entry in arrange.get("cache", []):
+        owner, name = entry["repo"].split("/", 1)
+        path = state / "owner-actions" / owner / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        oldest = entry["oldest_ago"]
+        written = {"schema_version": 2, "repo": entry["repo"], "count": entry["count"],
+                   "oldest": None if oldest is None else _iso(datetime.fromtimestamp(now - oldest, timezone.utc)),
+                   "answered": entry["answered"]}
+        path.write_text(json.dumps(written, sort_keys=True) + "\n", encoding="utf-8")
+        os.utime(path, (now - entry["age"], now - entry["age"]))
+
+
+def _cache_bytes(root: Path) -> dict[str, str]:
+    """The text of every cache entry under the sandbox state root, by `owner/name`."""
+    base = root / "home" / ".agents" / "state" / "owner-actions"
+    return {str(path.relative_to(base))[: -len(".json")]: path.read_text(encoding="utf-8")
+            for path in sorted(base.rglob("*.json"))} if base.is_dir() else {}
 
 
 def _arrange(world: ForgeWorld, arrange: dict) -> None:
@@ -95,7 +173,7 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
         world.comment_store(slug, issue, comments, next_id=arrange.get("next_id", 40),
                             clock=arrange.get("clock", CLOCK))
     for response in arrange.get("gh", []):
-        world.respond("gh", response["argv"], exit=response.get("exit", 0),
+        world.respond("gh", _replaced(response["argv"], QUERY_MARK, QUERY), exit=response.get("exit", 0),
                       stdout=response.get("stdout", ""), stderr=response.get("stderr", ""))
 
 
@@ -107,6 +185,7 @@ def run_case(case: dict, prefix: list[str]) -> dict:
         root = str(world.state.parent)
         (world.state.parent / "home").mkdir()
         _arrange(world, case["arrange"])
+        _arrange_owner_actions(case["arrange"], world.state.parent)
         files = case["arrange"].get("files", {})
         (world.state.parent / "files").mkdir()
         for name, text in files.items():
@@ -116,17 +195,20 @@ def run_case(case: dict, prefix: list[str]) -> dict:
                "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1",
                **{key: value.replace(ROOT, root) for key, value in case.get("env", {}).items()}}
         argv = [arg.replace(ROOT, root) for arg in case["argv"]]
-        done = subprocess.run([*prefix, *argv], input=case.get("stdin") or "", capture_output=True, text=True,
-                              env=env, cwd=world.checkout, timeout=TIMEOUT)
+        done = subprocess.run([*prefix, *argv], input=(case.get("stdin") or "").replace(ROOT, root),
+                              capture_output=True, text=True, env=env, cwd=world.checkout, timeout=TIMEOUT)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
-        return _normalized({"exit": done.returncode, "stdout": done.stdout, "gh": calls}, root)
+        result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
+        if case["arrange"].get("record_cache"):
+            result["cache"] = _cache_bytes(world.state.parent)
+        return _normalized(result, root)
     finally:
         sandbox.doCleanups()
 
 
 def differences(recorded: dict, got: dict) -> list[str]:
-    parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"))
-    return [name for name, key in parts if recorded[key] != got[key]]
+    parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"))
+    return [name for name, key in parts if recorded.get(key) != got.get(key)]
 
 
 def load_corpus(directory: Path) -> list[tuple[str, dict]]:
@@ -464,8 +546,169 @@ def owner_action_cases() -> list[tuple[str, dict]]:
              ("end", ["owner-action", "end", "-h"]), ("status", ["owner-action", "status", "-h"])]
     return cases + [case(f"owner-action/help/{name}", argv) for name, argv in helps]
 
+DAY, HOUR = 86400, 3600
+FRESH = 60  # seconds old: inside the 15 minute freshness, so no statusline starts a refresh
+CREATE_LABEL = ["api", "-X", "POST", f"repos/{SLUG}/labels", "-f", "name=owner-action", "-f", "color=D93F0B"]
 
-CASES = forge_cases() + owner_action_cases()
+
+def search_argv(slug: str, after: str | None = None) -> list[str]:
+    owner, name = slug.split("/", 1)
+    return ["api", "graphql", "-f", f"query={QUERY_MARK}", "-f", f"owner={owner}", "-f", f"name={name}",
+            "-f", f"search=repo:{slug} is:open label:owner-action,agent:human-required,owner-answered",
+            *(["-f", f"after={after}"] if after else [])]
+
+
+def node(labels, events=(), label_total=None, event_total=None) -> dict:
+    """A search node: its labels and its (label, createdAt) label events."""
+    return {"labels": {"totalCount": len(labels) if label_total is None else label_total,
+                       "nodes": [{"name": n} for n in labels]},
+            "timelineItems": {"totalCount": len(events) if event_total is None else event_total,
+                              "nodes": [{"createdAt": at, "label": {"name": n}} for n, at in events]}}
+
+
+def answer(nodes, label_exists: bool = True, next_cursor: str | None = None, total: int | None = None) -> dict:
+    return {"data": {"repository": {"label": {"name": "owner-action"} if label_exists else None},
+                     "search": {"issueCount": len(nodes) if total is None else total,
+                                "pageInfo": {"hasNextPage": next_cursor is not None, "endCursor": next_cursor},
+                                "nodes": nodes}}}
+
+
+def reply(slug: str, payload: dict, after: str | None = None) -> dict:
+    return {"argv": search_argv(slug, after), "stdout": json.dumps(payload)}
+
+
+def failing(slug: str) -> dict:
+    return {"argv": search_argv(slug), **FORBIDDEN}
+
+
+def oa_case(name: str, argv: list[str], stdin: str | None = None, **arrange) -> tuple[str, dict]:
+    """One `owner-actions` case; `arrange` holds `checkouts`, `fleet`, `cache`, `gh` and the like."""
+    full = {"store": False, "labels": False, "gh": [], **arrange}
+    return "owner-actions", {"name": f"owner-actions/{name}", "argv": argv, "stdin": stdin, "env": {},
+                             "arrange": full}
+
+
+def entry(repo: str, count: int, answered: int, days: int | None, age: int = FRESH) -> dict:
+    """A cache entry whose oldest label is `days` whole days (and an hour) old and whose file is `age` old."""
+    return {"repo": repo, "count": count, "answered": answered, "age": age,
+            "oldest_ago": None if days is None else days * DAY + HOUR}
+
+
+def owner_actions_cases() -> list[tuple[str, dict]]:
+    other = "octo/gadgets"
+    t1, t2, t3 = "2026-10-20T00:00:00Z", "2026-11-01T00:00:00Z", "2026-11-03T08:30:00+02:00"
+    needs = node(["owner-action"], [("owner-action", t2)])
+    older = node(["agent:human-required"], [("agent:human-required", t1)])
+    waiting = node(["owner-answered"])
+    refresh = lambda *flags: ["refresh", "--repo", SLUG, *flags]  # noqa: E731
+    keep = {"record_cache": True}
+    cases = [
+        oa_case("refresh/needs-you-with-the-oldest-label-time", refresh(), **keep,
+                gh=[reply(SLUG, answer([needs, older, waiting, node(["unrelated"])]))]),
+        oa_case("refresh/a-label-time-with-an-offset", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-action"], [("owner-action", t3)])]))]),
+        oa_case("refresh/the-latest-event-of-each-label-counts", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-action"], [("owner-action", t1), ("owner-action", t2)])]))]),
+        oa_case("refresh/answered-alone", refresh(), **keep,
+                gh=[reply(SLUG, answer([waiting, node(["owner-answered", "in-progress"])]))]),
+        oa_case("refresh/an-item-with-both-labels-needs-you", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-answered", "owner-action"], [("owner-action", t2)])]))]),
+        oa_case("refresh/nothing-waits", refresh(), **keep, gh=[reply(SLUG, answer([]))]),
+        oa_case("refresh/a-count-with-no-label-time", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-action"])]))]),
+        oa_case("refresh/two-pages", refresh(), **keep,
+                gh=[reply(SLUG, answer([needs], next_cursor="cursor-1", total=2)),
+                    reply(SLUG, answer([older], total=2), after="cursor-1")]),
+        oa_case("refresh/creates-the-missing-owner-action-label", refresh(), **keep,
+                gh=[reply(SLUG, answer([needs], label_exists=False)), {"argv": CREATE_LABEL}]),
+        oa_case("refresh/rewrites-an-existing-entry", refresh(), **keep, cache=[entry(SLUG, 9, 9, None, age=DAY)],
+                gh=[reply(SLUG, answer([needs]))]),
+        oa_case("refresh/forge-error", refresh(), **keep, gh=[failing(SLUG)]),
+        oa_case("refresh/forge-error-leaves-the-old-entry", refresh(), **keep,
+                cache=[entry(SLUG, 9, 9, None, age=DAY)], gh=[failing(SLUG)]),
+        oa_case("refresh/truncated-labels-write-nothing", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-action"], [("owner-action", t2)], label_total=101)]))]),
+        oa_case("refresh/truncated-label-events-write-nothing", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-action"], [], event_total=3)]))]),
+        oa_case("refresh/fewer-nodes-than-the-search-count-write-nothing", refresh(), **keep,
+                gh=[reply(SLUG, answer([needs], total=5))]),
+        oa_case("refresh/an-unexpected-payload-writes-nothing", refresh(), **keep,
+                gh=[{"argv": search_argv(SLUG), "stdout": "{}"}]),
+        oa_case("refresh/a-malformed-label-time-writes-nothing", refresh(), **keep,
+                gh=[reply(SLUG, answer([node(["owner-action"], [("owner-action", "yesterday")])]))]),
+    ]
+    both = {"checkouts": {"widgets": f"git@github.com:{SLUG}.git", "gadgets": f"https://github.com/{other}"},
+            "fleet": ["widgets", "gadgets"]}
+    cases += [
+        oa_case("fleet-refresh/every-registered-repository", ["refresh"], **keep, **both,
+                gh=[reply(SLUG, answer([needs, waiting])), reply(other, answer([older]))]),
+        oa_case("fleet-refresh/one-failure-does-not-stop-the-rest", ["refresh"], **keep, **both,
+                gh=[reply(SLUG, answer([needs])), failing(other)]),
+        oa_case("fleet-refresh/every-repository-fails", ["refresh"], **keep, **both,
+                gh=[failing(SLUG), failing(other)]),
+        oa_case("fleet-refresh/a-project-without-a-github-origin-is-skipped", ["refresh"], **keep,
+                checkouts={"widgets": f"git@github.com:{SLUG}.git", "plain": None,
+                           "elsewhere": "https://example.com/octo/other.git"},
+                fleet=["widgets", "plain", "elsewhere"], gh=[reply(SLUG, answer([needs]))]),
+        oa_case("fleet-refresh/two-projects-one-repository", ["refresh"], **keep,
+                checkouts={"a": f"git@github.com:{SLUG}.git", "b": f"https://github.com/{SLUG}"},
+                fleet=["a", "b"], gh=[reply(SLUG, answer([needs]))]),
+        oa_case("fleet-refresh/an-empty-fleet", ["refresh"], **keep),
+        oa_case("fleet-refresh/an-empty-registry", ["refresh"], **keep, fleet=[]),
+        oa_case("fleet-refresh/an-unreadable-registry", ["refresh"], **keep, registry_text="{not json"),
+        oa_case("fleet-refresh/a-registry-of-the-wrong-shape", ["refresh"], **keep,
+                registry_text=json.dumps({"schema_version": 1, "projects": "none"})),
+    ]
+    at = lambda sub="widgets": f"{ROOT}/checkouts/{sub}"  # noqa: E731
+    line = lambda cwd: json.dumps({"cwd": cwd})  # noqa: E731
+    mine = {"checkouts": {"widgets": f"git@github.com:{SLUG}.git", "gadgets": f"https://github.com/{other}"},
+            "fleet": ["widgets"], "subdirectories": ["widgets/src/deep"]}
+    shown = lambda *entries: {**mine, "cache": list(entries)}  # noqa: E731
+    cases += [
+        oa_case("statusline/count-with-age", ["statusline"], line(at()), **shown(entry(SLUG, 3, 0, 3))),
+        oa_case("statusline/count-with-age-under-a-day", ["statusline"], line(at()), **shown(entry(SLUG, 1, 0, 0))),
+        oa_case("statusline/count-alone", ["statusline"], line(at()), **shown(entry(SLUG, 3, 0, None))),
+        oa_case("statusline/count-age-and-answered", ["statusline"], line(at()), **shown(entry(SLUG, 2, 1, 1))),
+        oa_case("statusline/count-and-answered-without-an-age", ["statusline"], line(at()),
+                **shown(entry(SLUG, 2, 4, None))),
+        oa_case("statusline/answered", ["statusline"], line(at()), **shown(entry(SLUG, 0, 2, None))),
+        oa_case("statusline/answered-ignores-the-age", ["statusline"], line(at()), **shown(entry(SLUG, 0, 2, 5))),
+        oa_case("statusline/nothing", ["statusline"], line(at()), **shown(entry(SLUG, 0, 0, None))),
+        oa_case("statusline/an-age-in-the-future-is-zero-days", ["statusline"], line(at()),
+                **shown({**entry(SLUG, 1, 0, 0), "oldest_ago": -3 * HOUR})),
+        oa_case("statusline/a-subdirectory-of-the-checkout", ["statusline"], line(at("widgets/src/deep")),
+                **shown(entry(SLUG, 3, 0, 3))),
+        oa_case("statusline/the-workspace-directory", ["statusline"],
+                json.dumps({"workspace": {"current_dir": at()}}), **shown(entry(SLUG, 3, 0, 3))),
+        oa_case("statusline/cwd-wins-over-the-workspace-directory", ["statusline"],
+                json.dumps({"cwd": at(), "workspace": {"current_dir": at("gadgets")}}),
+                **shown(entry(SLUG, 3, 0, 3), entry(other, 8, 0, 8))),
+        oa_case("statusline/a-repository-outside-the-fleet", ["statusline"], line(at("gadgets")),
+                **shown(entry(SLUG, 3, 0, 3), entry(other, 8, 0, 8))),
+        oa_case("statusline/an-empty-fleet", ["statusline"], line(at()),
+                checkouts=mine["checkouts"], cache=[entry(SLUG, 3, 0, 3)]),
+        oa_case("statusline/a-checkout-without-a-github-origin", ["statusline"], line(at("plain")),
+                checkouts={"plain": None}, fleet=["plain"]),
+        oa_case("statusline/a-directory-outside-any-checkout", ["statusline"], line(f"{ROOT}/files"), **mine),
+        oa_case("statusline/input-that-is-not-json", ["statusline"], "not json", **mine),
+        oa_case("statusline/empty-input", ["statusline"], None, **mine),
+        oa_case("statusline/input-that-is-not-an-object", ["statusline"], json.dumps([at()]), **mine),
+        oa_case("statusline/no-directory", ["statusline"], json.dumps({"model": "x"}), **mine),
+        oa_case("statusline/a-directory-that-is-not-a-string", ["statusline"], json.dumps({"cwd": 7}), **mine),
+        oa_case("statusline/a-corrupt-registry-prints-nothing-and-fails", ["statusline"], line(at()),
+                checkouts=mine["checkouts"], registry_text="{not json"),
+    ]
+    usage = [("no-command", []), ("unknown-command", ["sync"]), ("refresh-repo-outside-the-slug-grammar",
+             ["refresh", "--repo", "no-slash"]), ("refresh-repo-dot-dot", ["refresh", "--repo", "octo/.."]),
+             ("refresh-repo-without-a-value", ["refresh", "--repo"]), ("refresh-unknown-flag", ["refresh", "--bogus"]),
+             ("statusline-takes-no-flag", ["statusline", "--repo", SLUG])]
+    cases += [oa_case(f"usage/{name}", argv) for name, argv in usage]
+    helps = [("top-level", ["-h"]), ("top-level-long", ["--help"]), ("refresh", ["refresh", "-h"]),
+             ("statusline", ["statusline", "-h"])]
+    return cases + [oa_case(f"help/{name}", argv) for name, argv in helps]
+
+
+CASES = forge_cases() + owner_action_cases() + owner_actions_cases()
 
 
 def prefix_of(option: str | None, command: str) -> list[str]:
@@ -478,8 +721,10 @@ def main() -> int:
     parser.add_argument("--corpus", type=Path, default=CORPUS, help="the corpus directory")
     parser.add_argument("--only", default="", help="replay only the cases whose name starts with this")
     parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
+    parser.add_argument("--owner-actions", help="the owner-actions implementation's argv prefix, one string")
     args = parser.parse_args()
-    prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim")}
+    prefixes = {"forge-claim": prefix_of(args.forge_claim, "forge-claim"),
+                "owner-actions": prefix_of(args.owner_actions, "owner-actions")}
     if args.record:
         return record(args.corpus, prefixes)
     if not any(args.corpus.glob("*.json")):

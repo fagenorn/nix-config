@@ -29,6 +29,21 @@ sys.stdout.write("a different line\\n" + done.stdout)
 sys.exit(done.returncode)
 '''
 
+# Runs the real Python entry, then rewrites each cache entry it wrote with another count.
+DIFFERENT_CACHE = '''\
+import json, os, subprocess, sys
+from pathlib import Path
+done = subprocess.run([sys.executable, "-m", "agent_tools.claims.owner_actions", *sys.argv[1:]],
+                      capture_output=True, text=True, input=sys.stdin.read())
+sys.stderr.write(done.stderr)
+sys.stdout.write(done.stdout)
+for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob("*.json"):
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    entry["count"] += 1
+    path.write_text(json.dumps(entry, sort_keys=True) + "\\n", encoding="utf-8")
+sys.exit(done.returncode)
+'''
+
 
 def replay(*args: str) -> tuple[int, str]:
     done = subprocess.run([sys.executable, str(HARNESS), *args], capture_output=True, text=True, timeout=600)
@@ -56,9 +71,13 @@ class ClaimsParityTest(unittest.TestCase):
             stand_in.write_text(DIFFERENT, encoding="utf-8")
             code, out = replay("--forge-claim", f"{sys.executable} {stand_in}")
         lines = out.splitlines()
+        forge = [line for line in lines[:-1] if not line.startswith("owner-actions/")]
         self.assertEqual(code, 1, out)
-        self.assertEqual(lines[-1], f"parity: {count} cases, {count} differ")
-        self.assertEqual([line for line in lines[:-1] if line.endswith(": differs (stdout)")], lines[:-1])
+        self.assertEqual(lines[-1], f"parity: {count} cases, {len(forge)} differ")
+        self.assertTrue(forge, out)
+        self.assertEqual([line for line in forge if line.endswith(": differs (stdout)")], forge)
+        self.assertEqual([line for line in lines[:-1] if line not in forge and line.endswith(": same")],
+                         [line for line in lines[:-1] if line not in forge])
         self.assertEqual(len(lines) - 1, count)
 
     def test_owner_action_replays_same_on_python(self):
@@ -72,6 +91,35 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual(len(lines) - 1, count)
         self.assertEqual([line for line in lines[:-1] if line.startswith("owner-action/") and line.endswith(": same")],
                          lines[:-1])
+
+    def test_owner_actions_replays_same_on_python(self):
+        self.assertTrue((CORPUS / "owner-actions.json").is_file(), "the recorded corpus is missing")
+        code, out = replay("--only", "owner-actions/")
+        lines = out.splitlines()
+        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
+        self.assertIsNotNone(summary, out)
+        count = int(summary.group(1))
+        self.assertGreater(count, 0, "the corpus holds no owner-actions case")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(lines) - 1, count)
+        self.assertEqual([line for line in lines[:-1] if line.endswith(": same")], lines[:-1])
+        for form in ("refresh/", "fleet-refresh/", "statusline/"):
+            self.assertTrue(any(line.startswith(f"owner-actions/{form}") for line in lines),
+                            f"no {form} case in {out}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stand_in = Path(tmp) / "stand_in.py"
+            stand_in.write_text(DIFFERENT_CACHE, encoding="utf-8")
+            code, out = replay("--only", "owner-actions/", "--owner-actions", f"{sys.executable} {stand_in}")
+        lines = out.splitlines()
+        self.assertEqual(code, 1, out)
+        differing = [line for line in lines[:-1] if line.endswith(": differs (cache)")]
+        self.assertTrue(differing, out)
+        self.assertEqual(lines[-1], f"parity: {count} cases, {len(differing)} differ")
+        rest = [line for line in lines[:-1] if line not in differing]
+        self.assertEqual([line for line in rest if line.endswith(": same")], rest)
+        self.assertTrue(all(line.startswith("owner-actions/refresh/") or line.startswith("owner-actions/fleet-refresh/")
+                            for line in differing), out)
 
 
 if __name__ == "__main__":

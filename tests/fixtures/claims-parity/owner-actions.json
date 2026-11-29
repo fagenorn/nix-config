@@ -1,0 +1,2544 @@
+{
+ "command": "owner-actions",
+ "cases": [
+  {
+   "name": "owner-actions/refresh/needs-you-with-the-oldest-label-time",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 4, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}, {\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"agent:human-required\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-10-20T00:00:00Z\", \"label\": {\"name\": \"agent:human-required\"}}]}}, {\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-answered\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}, {\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"unrelated\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 1, \"count\": 2, \"oldest\": \"2026-10-20T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/a-label-time-with-an-offset",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-03T08:30:00+02:00\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-03T08:30:00+02:00\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/the-latest-event-of-each-label-counts",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 2, \"nodes\": [{\"createdAt\": \"2026-10-20T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}, {\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/answered-alone",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 2, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-answered\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}, {\"labels\": {\"totalCount\": 2, \"nodes\": [{\"name\": \"owner-answered\"}, {\"name\": \"in-progress\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 2, \"count\": 0, \"oldest\": null, \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/an-item-with-both-labels-needs-you",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 2, \"nodes\": [{\"name\": \"owner-answered\"}, {\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/nothing-waits",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 0, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": []}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 0, \"oldest\": null, \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/a-count-with-no-label-time",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": null, \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/two-pages",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 2, \"pageInfo\": {\"hasNextPage\": true, \"endCursor\": \"cursor-1\"}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered",
+       "-f",
+       "after=cursor-1"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 2, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"agent:human-required\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-10-20T00:00:00Z\", \"label\": {\"name\": \"agent:human-required\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered",
+       "-f",
+       "after=cursor-1"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 2, \"oldest\": \"2026-10-20T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/creates-the-missing-owner-action-label",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": null}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ]
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/labels",
+       "-f",
+       "name=owner-action",
+       "-f",
+       "color=D93F0B"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/rewrites-an-existing-entry",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true,
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 9,
+      "answered": 9,
+      "age": 86400,
+      "oldest_ago": null
+     }
+    ]
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/forge-error",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"gh_failed\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/refresh/forge-error-leaves-the-old-entry",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ],
+    "record_cache": true,
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 9,
+      "answered": 9,
+      "age": 86400,
+      "oldest_ago": null
+     }
+    ]
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"gh_failed\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 9, \"count\": 9, \"oldest\": null, \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/refresh/truncated-labels-write-nothing",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 101, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"payload_incomplete\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/refresh/truncated-label-events-write-nothing",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 3, \"nodes\": []}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"payload_incomplete\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/refresh/fewer-nodes-than-the-search-count-write-nothing",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 5, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"payload_incomplete\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/refresh/an-unexpected-payload-writes-nothing",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"payload_invalid\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/refresh/a-malformed-label-time-writes-nothing",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"yesterday\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"payload_invalid\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/every-registered-repository",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 2, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}, {\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-answered\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}]}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=gadgets",
+       "-f",
+       "search=repo:octo/gadgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"agent:human-required\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-10-20T00:00:00Z\", \"label\": {\"name\": \"agent:human-required\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true,
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets",
+     "gadgets"
+    ]
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/gadgets\", \"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=gadgets",
+       "-f",
+       "search=repo:octo/gadgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/gadgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-10-20T00:00:00Z\", \"repo\": \"octo/gadgets\", \"schema_version\": 2}\n",
+     "octo/widgets": "{\"answered\": 1, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/one-failure-does-not-stop-the-rest",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=gadgets",
+       "-f",
+       "search=repo:octo/gadgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ],
+    "record_cache": true,
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets",
+     "gadgets"
+    ]
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"gh_failed\", \"repo\": \"octo/gadgets\"}], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=gadgets",
+       "-f",
+       "search=repo:octo/gadgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/every-repository-fails",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=gadgets",
+       "-f",
+       "search=repo:octo/gadgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ],
+    "record_cache": true,
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets",
+     "gadgets"
+    ]
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"gh_failed\", \"repo\": \"octo/gadgets\"}, {\"error\": \"gh_failed\", \"repo\": \"octo/widgets\"}], \"refreshed\": []}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=gadgets",
+       "-f",
+       "search=repo:octo/gadgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/a-project-without-a-github-origin-is-skipped",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true,
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "plain": null,
+     "elsewhere": "https://example.com/octo/other.git"
+    },
+    "fleet": [
+     "widgets",
+     "plain",
+     "elsewhere"
+    ]
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/two-projects-one-repository",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": 1, \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 1, \"nodes\": [{\"createdAt\": \"2026-11-01T00:00:00Z\", \"label\": {\"name\": \"owner-action\"}}]}}]}}}"
+     }
+    ],
+    "record_cache": true,
+    "checkouts": {
+     "a": "git@github.com:octo/widgets.git",
+     "b": "https://github.com/octo/widgets"
+    },
+    "fleet": [
+     "a",
+     "b"
+    ]
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": [\"octo/widgets\"]}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=<QUERY>",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-f",
+       "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"
+      ],
+      "stdin": ""
+     }
+    ],
+    "cache": {
+     "octo/widgets": "{\"answered\": 0, \"count\": 1, \"oldest\": \"2026-11-01T00:00:00Z\", \"repo\": \"octo/widgets\", \"schema_version\": 2}\n"
+    }
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/an-empty-fleet",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "record_cache": true
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": []}\n",
+    "gh": [],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/an-empty-registry",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "record_cache": true,
+    "fleet": []
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"failed\": [], \"refreshed\": []}\n",
+    "gh": [],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/an-unreadable-registry",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "record_cache": true,
+    "registry_text": "{not json"
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"registry\", \"repo\": null}], \"refreshed\": []}\n",
+    "gh": [],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/fleet-refresh/a-registry-of-the-wrong-shape",
+   "argv": [
+    "refresh"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "record_cache": true,
+    "registry_text": "{\"schema_version\": 1, \"projects\": \"none\"}"
+   },
+   "form": "refresh",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"failed\": [{\"error\": \"registry\", \"repo\": null}], \"refreshed\": []}\n",
+    "gh": [],
+    "cache": {}
+   }
+  },
+  {
+   "name": "owner-actions/statusline/count-with-age",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 262800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 3 (oldest 3d)\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/count-with-age-under-a-day",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 1,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 3600
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 1 (oldest 0d)\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/count-alone",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": null
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 3\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/count-age-and-answered",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 2,
+      "answered": 1,
+      "age": 60,
+      "oldest_ago": 90000
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 2 (oldest 1d), answered 1\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/count-and-answered-without-an-age",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 2,
+      "answered": 4,
+      "age": 60,
+      "oldest_ago": null
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 2, answered 4\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/answered",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 0,
+      "answered": 2,
+      "age": 60,
+      "oldest_ago": null
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "answered 2\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/answered-ignores-the-age",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 0,
+      "answered": 2,
+      "age": 60,
+      "oldest_ago": 435600
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "answered 2\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/nothing",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 0,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": null
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/an-age-in-the-future-is-zero-days",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 1,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": -10800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 1 (oldest 0d)\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/a-subdirectory-of-the-checkout",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets/src/deep\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 262800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 3 (oldest 3d)\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/the-workspace-directory",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"workspace\": {\"current_dir\": \"<ROOT>/checkouts/widgets\"}}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 262800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 3 (oldest 3d)\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/cwd-wins-over-the-workspace-directory",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\", \"workspace\": {\"current_dir\": \"<ROOT>/checkouts/gadgets\"}}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 262800
+     },
+     {
+      "repo": "octo/gadgets",
+      "count": 8,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 694800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "owner 3 (oldest 3d)\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/a-repository-outside-the-fleet",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/gadgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ],
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 262800
+     },
+     {
+      "repo": "octo/gadgets",
+      "count": 8,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 694800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/an-empty-fleet",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "cache": [
+     {
+      "repo": "octo/widgets",
+      "count": 3,
+      "answered": 0,
+      "age": 60,
+      "oldest_ago": 262800
+     }
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/a-checkout-without-a-github-origin",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/plain\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "plain": null
+    },
+    "fleet": [
+     "plain"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/a-directory-outside-any-checkout",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/files\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/input-that-is-not-json",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "not json",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/empty-input",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/input-that-is-not-an-object",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "[\"<ROOT>/checkouts/widgets\"]",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/no-directory",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"model\": \"x\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/a-directory-that-is-not-a-string",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": 7}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "fleet": [
+     "widgets"
+    ],
+    "subdirectories": [
+     "widgets/src/deep"
+    ]
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 0,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/statusline/a-corrupt-registry-prints-nothing-and-fails",
+   "argv": [
+    "statusline"
+   ],
+   "stdin": "{\"cwd\": \"<ROOT>/checkouts/widgets\"}",
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": [],
+    "checkouts": {
+     "widgets": "git@github.com:octo/widgets.git",
+     "gadgets": "https://github.com/octo/gadgets"
+    },
+    "registry_text": "{not json"
+   },
+   "form": "statusline",
+   "result": {
+    "exit": 1,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/no-command",
+   "argv": [],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/unknown-command",
+   "argv": [
+    "sync"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "sync",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/refresh-repo-outside-the-slug-grammar",
+   "argv": [
+    "refresh",
+    "--repo",
+    "no-slash"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/refresh-repo-dot-dot",
+   "argv": [
+    "refresh",
+    "--repo",
+    "octo/.."
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/refresh-repo-without-a-value",
+   "argv": [
+    "refresh",
+    "--repo"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "refresh --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/refresh-unknown-flag",
+   "argv": [
+    "refresh",
+    "--bogus"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "refresh --bogus",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/usage/statusline-takes-no-flag",
+   "argv": [
+    "statusline",
+    "--repo",
+    "octo/widgets"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "statusline --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/help/top-level",
+   "argv": [
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "-h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: owner-actions [-h] {refresh,statusline} ...\n\npositional arguments:\n  {refresh,statusline}\n    refresh             refresh the cached owner-action counts\n    statusline          print the cwd repository's owner actions from the\n                        cache\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/help/top-level-long",
+   "argv": [
+    "--help"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "--help",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: owner-actions [-h] {refresh,statusline} ...\n\npositional arguments:\n  {refresh,statusline}\n    refresh             refresh the cached owner-action counts\n    statusline          print the cwd repository's owner actions from the\n                        cache\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/help/refresh",
+   "argv": [
+    "refresh",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "refresh -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: owner-actions refresh [-h] [--repo REPO]\n\noptions:\n  -h, --help   show this help message and exit\n  --repo REPO  one owner/name slug; default is the fleet\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "owner-actions/help/statusline",
+   "argv": [
+    "statusline",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "store": false,
+    "labels": false,
+    "gh": []
+   },
+   "form": "statusline -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: owner-actions statusline [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+    "gh": []
+   }
+  }
+ ]
+}
