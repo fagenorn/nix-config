@@ -452,6 +452,39 @@ class WrapperTest(unittest.TestCase):
         daemon.sample(3)
         self.assertEqual(daemon.fake.signals, [])
 
+    def two_sessions_each_started_a_verify(self, first_gib, second_gib):
+        """Two sessions, each in its own worktree, each with its own shell, `just` and verify-slot holder."""
+
+        def chain(base, root, gib):
+            return [
+                proc(base, 1, 501, root, 0.5, f"claude --session-id s{base}"),
+                proc(base + 1, base, 501, root, 0.01, "/bin/zsh -c just verify"),
+                proc(base + 4, base + 1, 501, root, 0.01, "just verify"),
+                proc(base + 2, base + 4, 501, root, 0.1, VERIFY),
+                proc(base + 3, base + 2, 501, root, gib, "node vitest"),
+            ]
+
+        return table_of(*chain(740, W1, first_gib), *chain(840, W4, second_gib))
+
+    def test_a_wrapper_does_not_hold_the_run_of_another_session_under_the_floor(self):
+        daemon = daemon_of([5], self.two_sessions_each_started_a_verify(12, 10), holders={742, 842})
+        daemon.sample(3)
+        self.assertEqual(termed(daemon)[:2], [743, 742])
+        self.assertEqual({e["class"] for e in daemon.record["recent"]}, {"verify_run"})
+
+    def test_a_wrapper_does_not_hold_the_run_of_another_session_that_is_over_the_run_bound(self):
+        daemon = daemon_of([10], self.two_sessions_each_started_a_verify(30, 30), holders={742, 842})
+        daemon.sample(1)
+        self.assertEqual(termed(daemon)[:2], [743, 742])
+        self.assertEqual({e["reason"] for e in daemon.record["recent"]}, {"run_bound"})
+
+    def test_a_wrapper_with_work_of_its_own_beside_the_run_still_holds_the_run_of_another_session(self):
+        table = self.two_sessions_each_started_a_verify(12, 10)
+        table[790] = proc(790, 741, 501, W1, 0.1, "node vitest run")
+        daemon = daemon_of([5], table, holders={742, 842})
+        daemon.sample(3)
+        self.assertEqual([pid for pid in termed(daemon) if pid in (842, 843)], [])
+
 
 class SwapIo(ClassIo):
     """A table whose two trees swap sizes once the first one is signalled."""

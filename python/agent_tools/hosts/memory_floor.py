@@ -693,9 +693,30 @@ def _encloses(table: dict[int, Proc], outer: Workload, inner: Workload) -> bool:
     return False
 
 
-def _holds(table: dict[int, Proc], earlier: Workload, later: Workload) -> bool:
-    """Whether `earlier` keeps `later` from being ended: an earlier class that does not enclose it."""
-    return CLASSES.index(earlier.cls) < CLASSES.index(later.cls) and not _encloses(table, earlier, later)
+def _plumbing(table: dict[int, Proc], earlier: Workload, among: list[Workload]) -> bool:
+    """Whether every process of `earlier` sits above a tree of a later class: a shell above a run."""
+    rank = CLASSES.index(earlier.cls)
+    above: set[int] = set()
+    for w in among:
+        if CLASSES.index(w.cls) <= rank:
+            continue
+        for pid in w.pids:
+            seen = {pid}
+            parent = table[pid].ppid
+            while parent in table and parent not in seen:
+                above.add(parent)
+                seen.add(parent)
+                parent = table[parent].ppid
+    return set(earlier.pids) <= above
+
+
+def _holds(table: dict[int, Proc], earlier: Workload, later: Workload, among: list[Workload]) -> bool:
+    """Whether `earlier` keeps `later` from being ended: an earlier class, not enclosing it, not plumbing."""
+    return (
+        CLASSES.index(earlier.cls) < CLASSES.index(later.cls)
+        and not _encloses(table, earlier, later)
+        and not _plumbing(table, earlier, among)
+    )
 
 
 def enforce_once(
@@ -767,7 +788,10 @@ def enforce_once(
             (
                 w for w in current[0]
                 if w.size > limits.run_bound_bytes and w.root_pid not in attempted
-                and not (available < limits.floor_bytes and any(_holds(current.table, x, w) for x in current[0]))
+                and not (
+                    available < limits.floor_bytes
+                    and any(_holds(current.table, x, w, current[0]) for x in current[0])
+                )
             ),
             None,
         )
@@ -786,7 +810,7 @@ def enforce_once(
         candidates = [
             w for w in again[0]
             if w.size >= limits.min_tree_bytes and w.root_pid not in attempted
-            and not any(_holds(again.table, x, w) for x in small)
+            and not any(_holds(again.table, x, w, again[0]) for x in small)
         ]
         if not candidates or available + sum(w.size for w in candidates) < limits.floor_bytes:
             # The candidates together are the most the floor can free, so when they cannot help nothing can.
@@ -797,7 +821,7 @@ def enforce_once(
             break
         chosen = candidates[0]
         # A tree of an earlier class still in the table, one already signalled or a small one, holds this one back.
-        if any(_holds(again.table, w, chosen) for w in again[0]):
+        if any(_holds(again.table, w, chosen, again[0]) for w in again[0]):
             break
         unreadable = not end(chosen, "floor", again)
     if first is not None:
