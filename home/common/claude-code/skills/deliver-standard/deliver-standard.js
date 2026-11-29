@@ -3172,7 +3172,8 @@ const carriedTo = head => ({ head, clean: true, results: verify.results.map(r =>
 // is clean merges of the integration branch past the owner's head, so a commit nobody here reviewed never reads as a
 // reviewed one.
 const carryLook = async (pr, H, since = ownerHead, how = 'the landing', outside = false) => {
-  // A merge this delivery resolved and reviewed counts as a merge; with it, or earlier pictures (a shared stylesheet can change the look), H is verified afresh, no untouched skip.
+  // A merge this delivery resolved and reviewed counts as a merge; with it, or earlier pictures (a shared stylesheet
+  // can change the look), H is verified afresh, no untouched skip.
   const S = ownerHead, fresh = reviewedMerges.length > 0 || picturesOf(verify).length > 0
   // The results carry from the head they were verified at, so the untouched diff starts there.
   const from = verify && SHA_RE.test(verify.head) ? verify.head : since

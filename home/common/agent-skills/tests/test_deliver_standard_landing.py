@@ -545,7 +545,8 @@ class LookCarryLandingTest(unittest.TestCase):
 
     def test_an_untouched_resync_never_carries_the_earlier_head_s_pictures(self):
         """Sync D touched a pull request file and was verified with pictures; sync F changes only a shared file, so it
-        reads as untouched. The pictures of D were never taken at F: F is verified afresh and its own pictures are compared."""
+        reads as untouched. The pictures of D were never taken at F: F is verified afresh and its own pictures are
+        compared."""
         stale = {"merged": False, "behind": True, "notes": "Head branch is not up to date with the base branch", "renew": {"verdict": "renewed"},
                  "lock": {"verdict": "already_held", "lock_sha": D}}
         fresh = {"head": F, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.LATER}
