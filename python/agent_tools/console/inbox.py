@@ -198,7 +198,8 @@ from agent_tools.canonical import telemetry_digest
 from agent_tools.delivery import look_marker
 from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria
 from agent_tools.console import pictures
-from agent_tools.console.sprints import MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, cut
+from agent_tools.console.sprints import (
+    MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, SprintState, cut, ended_at, sprint_title)
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_answer, verify_wait
 
@@ -999,6 +1000,38 @@ DONE_SENTENCE = "{working}; we'll put anything that needs you here."
 DONE_NONE_TEXT = "No sprint is working"
 DONE_ONE_TEXT = "1 sprint is working"
 DONE_MANY_TEXT = "{n} sprints are working"
+NOT_READY_SPRINT_TEXT = "Not ready yet; the {title} sprint will tell you."
+NOT_READY_ISSUE_TEXT = "Not ready yet; #{issue} comes first."
+
+
+def open_blockers(item: Mapping) -> list[int]:
+    """The open issues that block `item`, ascending; `[]` when `blocked_by` is missing or malformed, so a
+    malformed read never hides a card."""
+    found = item.get("blocked_by")
+    if not isinstance(found, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in found):
+        return []
+    return sorted(set(found))
+
+
+def is_not_ready(item: Mapping) -> bool:
+    """Whether `item` has open blockers: it waits on nobody and the view lists it in `coming_up`."""
+    return bool(open_blockers(item))
+
+
+def split_not_ready(records: Iterable) -> tuple[list, list]:
+    """`records` (inbox records) split in order into the ready ones and the not-ready ones."""
+    records = list(records)
+    return ([r for r in records if not is_not_ready(r.item)], [r for r in records if is_not_ready(r.item)])
+
+
+def not_ready_reason(item: Mapping, drafted: Iterable[SprintState], named: Callable[[SprintState], set]) -> dict:
+    """The not-ready line of `item`: the first live sprint of `drafted` whose `named` issues hold a blocker is the
+    one that will tell the owner, else the smallest blocker comes first."""
+    found = open_blockers(item)
+    sprint = next((s for s in drafted if ended_at(s) is None and not named(s).isdisjoint(found)), None)
+    text = (NOT_READY_SPRINT_TEXT.format(title=sprint_title(sprint)) if sprint is not None
+            else NOT_READY_ISSUE_TEXT.format(issue=found[0]))
+    return {"text": text, "issues": found}
 
 
 def _sprints(projects: Iterable[Mapping]) -> list[Mapping]:

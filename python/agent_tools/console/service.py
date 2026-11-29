@@ -1966,7 +1966,7 @@ from urllib.parse import parse_qsl
 from agent_tools.claims import owner_actions
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
-    folder_trust, guest, manager, movement, not_ready, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.event_log import (
@@ -7645,10 +7645,10 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait or not ready is a line, never the owner's item (`view.is_waiting`, `not_ready`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`view.is_waiting`, `inbox.is_not_ready`)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item) and not not_ready.is_not_ready(r.item)]
+                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item)]
         return sprint_waiting(sprint, records)
 
     def _waiting_logins(self) -> frozenset[str]:
@@ -10463,7 +10463,7 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and not_ready.is_not_ready(record.item))}
+            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return

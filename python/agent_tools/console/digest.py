@@ -189,7 +189,7 @@ from agent_tools.console.sessions import (
 from agent_tools.console.sprints import (
     BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
     sprint_states, sprint_title)
-from agent_tools.console.not_ready import is_not_ready
+from agent_tools.console.inbox import is_not_ready
 from agent_tools.console.view import (
     INBOX_CHANGED, INBOX_SEEN, InboxRecord, inbox_records, is_waiting, item_headline, repo_name,
     sprint_ball, sprint_state, sprint_waiting)
