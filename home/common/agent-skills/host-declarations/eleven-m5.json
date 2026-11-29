@@ -2,6 +2,7 @@
   "schema_version": 1,
   "verify_slots": 4,
   "verify_budget_seconds": 600,
+  "suite_jobs": 16,
   "verify_repository_slots": {
     "fagenorn/nix-config": 4,
     "elevenyellow/jarbird": 1

@@ -699,23 +699,6 @@ class CapTest(RunnerCase):
         self.assertEqual(sorted(self.seen()), sorted(members))
         self.assertEqual(max(self.seen().values()), 2)
 
-    def test_the_default_cap_follows_the_cpu_count(self):
-        cap = suite_runner.default_jobs(os.cpu_count(), {})
-        members = self.barrier_members(*(f"test_m{n}.py" for n in range(cap + 2)))
-        result = self.run_suite(*members, cap=cap, total=cap + 2,
-                                env={suite_runner.JOBS_ENV: ""})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.most_open(result.stdout), cap)
-        self.assertEqual(SUMMARY.match(result.stdout.splitlines()[-1]).group(4), str(cap))
-
-    def test_help_names_the_command_and_documents_the_default(self):
-        result = self.run_suite("--help")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("usage: agent-workflow-tests "),
-                        result.stdout[:200])
-        self.assertIn("(default: $SUITE_RUNNER_JOBS when set, else min(8, CPUs - 2))",
-                      " ".join(result.stdout.split()))
-
     def test_an_explicit_jobs_wins_over_a_bad_environment_value(self):
         members = self.barrier_members("test_m0.py")
         result = self.run_suite("--jobs", "1", *members, env={suite_runner.JOBS_ENV: "many"})

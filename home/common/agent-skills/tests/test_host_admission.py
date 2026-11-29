@@ -34,6 +34,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.verify_slots(committed), 1)
         self.assertIsNone(host_admission.verify_budget_seconds(committed))
         self.assertNotIn("verify_repository_slots", committed)
+        self.assertIsNone(host_admission.suite_jobs(committed))
         self.assertEqual(host_admission.route_slots(committed, host_admission.ENGINE_ROUTE), 8)
 
     def test_the_eleven_m5_declaration_has_four_verify_slots_and_lets_nix_config_hold_four_and_jarbird_one(self):
@@ -42,6 +43,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.validate_declaration(eleven), eleven)
         self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
+        self.assertEqual(host_admission.suite_jobs(eleven), 16)
         self.assertEqual(eleven["verify_repository_slots"],
                          {"fagenorn/nix-config": 4, "elevenyellow/jarbird": 1})
         self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 4)
@@ -50,10 +52,23 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in eleven.items()
                           if k not in ("verify_slots", "verify_budget_seconds",
                                        "verify_repository_slots", "verify_short_lane",
-                                       "verify_memory")}, shared)
+                                       "verify_memory", "suite_jobs")}, shared)
         self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
                          (Path("/var/db/memory-watch/floor.json"), 9))
         self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
+
+    def test_suite_jobs_is_an_optional_plain_int_of_at_least_one(self):
+        base = declaration(**{"claude-code": {"support": "supported", "agent_slots": 7}})
+        for n in (1, 16):
+            valid = host_admission.validate_declaration({**base, "suite_jobs": n})
+            self.assertEqual(host_admission.suite_jobs(valid), n)
+        self.assertIsNone(host_admission.suite_jobs(base))
+        for bad in (0, -1, True, 1.5, "16", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(host_admission.DeclarationError) as raised:
+                    host_admission.validate_declaration({**base, "suite_jobs": bad})
+                self.assertEqual(raised.exception.reason_code, "declaration_invalid")
+                self.assertEqual(str(raised.exception), "suite_jobs")
 
     def test_verify_memory_is_validated_exactly(self):
         supported = {"claude-code": {"support": "supported", "agent_slots": 7}}
