@@ -38,8 +38,18 @@ class OutlinePromptTest(unittest.TestCase):
     def test_the_fix_prompt_states_the_criterion_id_set_the_grader_requires(self):
         text = prompt("outline-fix.md")
         self.assertIn("each id AC<i> of the issue exactly once", text)
-        self.assertIn("no id the issue does not have", text)
+        self.assertIn("no id of the AC<n> shape that the issue does not have", text)
         self.assertIn("no criterion repeated", text)
+
+    def test_the_fix_prompt_keeps_the_criteria_of_the_plans_own_the_grader_allows(self):
+        text = prompt("outline-fix.md")
+        self.assertIn("Criteria of the plan's own", text)
+        self.assertIn("keep each one that is valid", text)
+        self.assertNotIn("no criterion at all when the issue has no acceptance criteria", text)
+
+    def test_the_slice_prompt_asks_for_the_plans_own_criteria_beside_the_issue_ones(self):
+        text = prompt("outline-slice.md")
+        self.assertIn("every criterion of the outline, the issue's and the plan's own", text)
 
     def test_the_first_prompt_does_not_tell_the_planner_to_drop_a_criterion_the_grader_requires(self):
         text = prompt("outline.md")
