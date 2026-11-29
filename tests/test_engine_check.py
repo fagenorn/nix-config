@@ -42,7 +42,7 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 
 
@@ -1390,7 +1390,7 @@ class ShippedProcedureTest(unittest.TestCase):
         worktree = step(setup, "worktree")["on"]
         self.assertEqual((worktree["dirty"], worktree["mismatch"], worktree["error"]),
                          ("dirty", "setup", "claim"))
-        self.assertEqual(step(setup, "look")["on"]["marked"], "look-not-on-engine")
+        self.assertEqual(step(setup, "look")["on"]["marked"], "done")
         self.assertEqual(step(setup, "review")["on"]["blocked"], "review-blocked")
 
     def test_the_lane_outcomes_and_the_setup_stops_map_to_their_deliver_stops(self):
@@ -1409,7 +1409,7 @@ class ShippedProcedureTest(unittest.TestCase):
             for name in [n for n, s in load(PROCEDURES, procedure)["stops"].items() if "round" not in s]:
                 self.assertEqual(mapped[name], name)
         self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
-        self.assertEqual(step(deliver, "verification")["on"]["done"], "landing")
+        self.assertEqual(step(deliver, "verification")["on"]["done"], "look-gate")
         for name in ("ineligible", "task", "direct-review", "direct-fix", "codex-unavailable", "verify"):
             self.assertIn(name, deliver["stops"])
         self.assertNotIn("needs-design", deliver["stops"])

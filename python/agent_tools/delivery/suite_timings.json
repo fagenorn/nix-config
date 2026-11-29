@@ -43,6 +43,7 @@
  "tests/test_console_screenshots.py": 22.6,
  "tests/test_engine_stop.py": 22.3,
  "tests/test_look_approval.py": 21.8,
+ "tests/test_look_approval_judge.py": 1.0,
  "tests/test_console_revive_check.py": 21.8,
  "tests/test_console_manager_service.py": 21.6,
  "tests/test_omlx_memory_watch.py": 20.2,
