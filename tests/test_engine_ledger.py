@@ -85,6 +85,9 @@ EXAMPLES = {
     "keep_alive_ran": {"event": "keep_alive_ran", "at": AT, "step": "draft", "visit": 1,
                        "attempt": 1, "verdict": "renewed"},
     "run_continued": {"event": "run_continued", "at": AT},
+    "review_round": {"event": "review_round", "at": AT, "stop": "again",
+                     "findings": [{"severity": "major", "summary": "a gap"}]},
+    "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -229,6 +232,13 @@ class ChildRunTest(unittest.TestCase):
 
 
 class EventShapeTest(unittest.TestCase):
+    def test_a_continue_may_carry_an_answer(self):
+        event = {**EXAMPLES["run_continued"], "step": "draft", "answer": "x"}
+        self.assertEqual(engine_ledger.validate_event(dict(event)), event)
+        for bad in ("", 3):
+            with self.subTest(answer=bad), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**event, "answer": bad})
+
     def test_each_event_type_round_trips_and_a_wrong_shape_is_refused(self):
         self.assertEqual(set(EVENT_MEMBERS), set(EXAMPLES))
         for kind, example in EXAMPLES.items():
@@ -261,6 +271,35 @@ class EventShapeTest(unittest.TestCase):
                 engine_ledger.validate_event(variant)
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "until": None})
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "wait": "checks"})
+
+    def test_a_review_round_holds_a_list_of_findings(self):
+        round_ = EXAMPLES["review_round"]
+        self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),
+                         {**round_, "findings": []})
+        for findings in ("x", [1], {"a": 1}):
+            with self.subTest(findings=findings), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**round_, "findings": findings})
+
+    def test_an_issue_read_holds_an_open_or_closed_state_and_a_sixteen_hex_digest(self):
+        read = EXAMPLES["issue_read"]
+        self.assertEqual(engine_ledger.validate_event({**read, "state": "closed"}), {**read, "state": "closed"})
+        for variant in ({**read, "state": "merged"}, {**read, "digest": "XYZ"}, {**read, "digest": "0123456789ABCDEF"},
+                        {**read, "digest": "0" * 17}, {**read, "state": None}):
+            with self.subTest(variant=variant), self.assertRaises(LedgerError):
+                engine_ledger.validate_event(variant)
+
+    def test_a_transition_and_a_stop_may_name_restated_findings(self):
+        one = {"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}
+        for kind in ("transition_taken", "stop_reached"):
+            event = EXAMPLES[kind]
+            with self.subTest(kind=kind):
+                self.assertEqual(engine_ledger.validate_event({**event, "named": [one]}), {**event, "named": [one]})
+                for refused in ([], [{k: v for k, v in one.items() if k != "file"}], [{**one, "finding": "x"}],
+                                [{**one, "restates": "Round-1:1"}], [{**one, "summary": 1}], [{**one, "extra": 1}], "x"):
+                    with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                        engine_ledger.validate_event({**event, "named": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "named": [one]})
 
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event

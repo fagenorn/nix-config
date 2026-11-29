@@ -211,6 +211,7 @@ agent-workflow-tests *args:
     tests/test_engine_reaping.py \
     tests/test_engine_keep_alive.py \
     tests/test_engine_continue.py \
+    tests/test_engine_rounds.py \
     tests/test_engine_cut_continue.py \
     tests/test_engine_cut_sweep.py \
     tests/test_engine_resume.py \
@@ -224,6 +225,7 @@ agent-workflow-tests *args:
     tests/test_engine_stubbed_run.py \
     tests/test_engine_stubbed_guard.py \
     tests/test_engine_stubbed_findings.py \
+    tests/test_engine_stubbed_rounds.py \
     tests/test_engine_stubbed_world.py \
     tests/test_engine_plan_facts.py \
     tests/test_engine_outline.py \
@@ -516,6 +518,7 @@ agent-workflow-tests *args:
     tests/test_console_sprint_command.py \
     tests/test_console_manager_contract_held.py \
     tests/test_console_sprint_action.py \
+    tests/test_console_sprint_wait.py \
     tests/test_console_sprint_warnings.py \
     tests/test_console_pictures.py \
     tests/test_console_manager.py \
