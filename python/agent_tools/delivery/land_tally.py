@@ -31,7 +31,8 @@ Rules, each with the program line it ports:
 - `forced_waits(holder)`: for each `fresh` result graded `forced`, or `merge-state` result graded `behind` (the merge
   refused by the up-to-date rule after a fresh read that let it through), across the delivery's attempt runs, the first
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
-  two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired.
+  two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
+  nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
 - Per-delivery counts (`entered` over `attempts`): one red-check fix and one sync-review fix a delivery.
 """
 
@@ -282,6 +283,7 @@ def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
 
 FRESH = "fresh"
 MERGE_STATE = "merge-state"
+EXPECT = "expect"
 FORCED_RULE = "required_status_checks.strict"
 
 
@@ -293,17 +295,28 @@ def _stored_results(run_dir: Path) -> list[tuple[str, int, str, str]]:
             if event["event"] == "result_stored" and (event["step"], event["visit"]) in graded]
 
 
+def _head_of(run_dir: Path, step: str, visit: int) -> str | None:
+    head = stored(run_dir, step, visit).get("head")
+    return head if isinstance(head, str) else None
+
+
 def forced_waits(holder: str, root: Path | None = None) -> list[dict]:
     """The waits branch protection's up-to-date rule forced: each `forced` fresh result with the next green check."""
     waits: list[dict] = []
-    since: tuple[str, str] | None = None  # (rule, at) of the forced result still waiting for its green check
+    since: tuple[str, str, str | None] | None = None  # (rule, at, head) of the forced result awaiting a green check
+    head: str | None = None  # the head of the latest `expect` result, the head the checks last read
     for run in attempts(holder, root):
         for step, visit, outcome, at in _stored_results(run):
-            if ((step == FRESH and outcome == "forced") or (step == MERGE_STATE and outcome == "behind")) \
+            if step == EXPECT:
+                head = _head_of(run, step, visit) or head
+            elif ((step == FRESH and outcome == "forced") or (step == MERGE_STATE and outcome == "behind")) \
                     and since is None:
                 rule = stored(run, step, visit).get("rule")
-                since = (rule if isinstance(rule, str) else FORCED_RULE, at)
+                since = (rule if isinstance(rule, str) else FORCED_RULE, at, head)
             elif step in CHECK_STEPS and outcome == "green" and since is not None:
+                green = _head_of(run, step, visit)
+                if green is not None and green == since[2]:
+                    continue  # the green of the head the forced result was read at: no sync was pushed
                 try:
                     seconds = (parse_rfc3339_utc(at) - parse_rfc3339_utc(since[1])).total_seconds()
                 except ValueError as error:

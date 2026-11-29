@@ -861,6 +861,60 @@ class CompareTest(unittest.TestCase):
         self.assertIn("tests/test_caller.py", result["overlap"])
         self.assertIn("python/pkg/caller.py", result["overlap"])
 
+    def register(self, *members):
+        """Make `members` the suite on `main`, then branch off it again as `branch` with no change yet."""
+        self.git("checkout", "-q", "main")
+        listing = " \\\n".join(f"    {m}" for m in members)
+        self.write("justfile", f"agent-workflow-tests *args:\n  runner {{{{args}}}} \\\n{listing}\n")
+
+    def test_a_branch_changed_test_and_a_moved_helper_outside_the_source_roots_it_imports_overlap(self):
+        self.register("tests/test_foo.py")
+        self.write("tests/test_foo.py", "from tests.helper_world import X\nassert X == 1\n")
+        self.write("tests/helper_world.py", "X = 1\n")
+        self.commit("a test and its helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("tests/test_foo.py", "from tests.helper_world import X\nassert X == 1, 'one'\n")
+        self.commit("branch changes the test")
+        self.git("checkout", "-q", "main")
+        self.write("tests/helper_world.py", "X = 2\n")
+        self.commit("main moves the helper")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["moved"]["dependents"], ["tests/test_foo.py"])
+        self.assertIn("tests/test_foo.py", result["overlap"])
+
+    def test_a_branch_changed_caller_and_a_helper_main_deleted_overlap(self):
+        self.register("tests/test_caller.py", "tests/test_helper.py")
+        self.write("python/pkg/helper.py", "HELP = 1\n")
+        self.write("python/pkg/caller.py", "from pkg import helper\n")
+        self.write("tests/test_caller.py", "from pkg import caller\n")
+        self.write("tests/test_helper.py", "import json\n")
+        self.commit("caller and helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/caller.py", "from pkg import helper\nCALL = 2\n")
+        self.commit("branch changes the caller")
+        self.git("checkout", "-q", "main")
+        self.git("rm", "-q", "python/pkg/helper.py")
+        self.commit("main deletes the helper")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertIn("tests/test_caller.py", result["overlap"])
+
+    def test_a_test_the_branch_selects_that_main_rewrote_to_drop_the_import_that_selected_it_overlaps(self):
+        self.git("checkout", "-q", "main")
+        self.write("tests/test_beta.py", "from pkg import alpha\n")
+        self.commit("beta imports alpha")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/alpha.py", "VALUE = 3\n")
+        self.commit("branch changes alpha")
+        self.git("checkout", "-q", "main")
+        self.write("tests/test_beta.py", "import json\n")
+        self.commit("main drops the import")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertIn("tests/test_beta.py", result["overlap"])
+
 
 class CompareDotnetTest(unittest.TestCase):
     RULES = {"build_when": [], "covers": {}, "dotnet_tests": True, "pairs": {},
@@ -910,6 +964,19 @@ class CompareDotnetTest(unittest.TestCase):
         self.assertEqual(result["branch"]["dotnet"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
         self.assertEqual(result["moved"]["dotnet"], [f"{SOLUTION_ROOT}/AgentTools.slnx"])
         self.assertEqual(result["overlap"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
+
+    def test_a_solution_the_branch_selected_and_main_edited_overlap(self):
+        s = SOLUTION_ROOT
+        self.git("checkout", "-q", "branch")
+        self.write(f"{s}/Directory.Build.props", "<Project />\n")
+        self.commit("branch changes the shared build props")
+        self.git("checkout", "-q", "main")
+        self.write(f"{s}/AgentTools.slnx", "<Solution />\n")
+        self.commit("main edits the solution")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["dotnet"], [f"{s}/AgentTools.slnx"])
+        self.assertIn(f"{s}/AgentTools.slnx", result["overlap"])
 
 
 class RecipeTest(unittest.TestCase):

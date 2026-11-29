@@ -558,7 +558,7 @@ def checks(args: argparse.Namespace) -> dict:
         if verdict == "red":
             return {"verdict": "red", "failing": failing}
         if verdict == "green":
-            return {"verdict": "green"}
+            return {"verdict": "green", "head": args.head}
         if monotonic() - started >= CHECK_BOUND_SECONDS:
             return {"verdict": "pending"}
         sleep(CHECK_POLL_SECONDS)

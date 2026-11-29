@@ -88,11 +88,13 @@ target is selected.
 Comparison: `compare(root, base, rules)` selects `base...HEAD` (the branch) and `HEAD...base`
 (what `base` moved) with the same recorded `rules`. The suite file, the members and every text read
 are those of the tree `git merge-tree --write-tree HEAD <base>` writes, so a test `base` added or
-rewrote is selected as it would run after the merge. Each side's `dependents` are the members
-importing, however indirectly (through the source roots' modules), a source module the side changed.
+rewrote is selected as it would run after the merge, and each side also selects on the member texts of
+its own tip (HEAD, or `base`), so a rewrite that drops an import does not drop a test. Each side's
+`dependents` are the members importing, however indirectly, a module the side changed, deleted or
+moved: a source root's module by its name there, any other `.py` by its path from the root.
 It returns `branch`, `moved`, `overlap` and `full`. `overlap` lists the paths both sides changed, the
-members and .NET projects both select (a solution stands for the projects it lists, so a solution
-and one of its test projects overlap), the paths one side changed that the other selects, the source
+members and .NET projects both select (a solution stands for the projects it lists and keeps its own path, so a solution
+and one of its test projects overlap, as do a solution and an edit to it), the paths one side changed that the other selects, the source
 paths one side changed that a module the other changed reaches through imports, and the paths that made
 either side full; either side being full is an overlap, and an empty `overlap` means the two sides
 share nothing the rules see.
@@ -228,6 +230,19 @@ def module_name(path: str, source_roots: Sequence[str]) -> str | None:
         if parts:
             return ".".join(parts)
     return None
+
+
+def module_names(path: str, source_roots: Sequence[str]) -> list[str]:
+    """The module a `.py` path is imported as: through its source root, else from the repository root."""
+    named = module_name(path, source_roots)
+    if named:
+        return [named]
+    if not path.endswith(".py"):
+        return []
+    parts = path[:-len(".py")].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return [".".join(parts)] if parts else []
 
 
 def imports_module(text: str, module: str) -> bool:
@@ -372,8 +387,8 @@ def _imported(text: str) -> set[str]:
 
 def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
              source_roots: Sequence[str]) -> set[str]:
-    """The source modules that are changed, or import, however indirectly, a changed one."""
-    affected = {m for m in (module_name(p, source_roots) for p in changed) if m in source_texts}
+    """The modules that are changed (even deleted ones), or import, however indirectly, a changed one."""
+    affected = {m for p in changed for m in module_names(p, source_roots)}
     graph = {module: _imported(text) for module, text in source_texts.items()}
     growing = True
     while growing:
@@ -403,32 +418,40 @@ def covered_projects(root: Path, targets: Sequence[str]) -> list[str]:
 def compare(root: Path, base: str, rules: Mapping) -> dict:
     """What the branch changed against what `base` moved, both selected with the same `rules`.
 
-    Each side is selected on the tree merging `base` into HEAD and lists in `dependents` the members
-    importing a module it changed; `overlap` lists what both sides changed, select or make full.
+    Each side is selected on the tree merging `base` into HEAD and on its own tip (HEAD for the branch,
+    `base` for the moved side), and lists in `dependents` the members importing a module it changed;
+    `overlap` lists what both sides changed, select or make full.
     Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
     tree = merged_tree(root, base)
     texts = tree_texts(root, tree, [rules["suite_file"]])
     members = suite_members(texts[rules["suite_file"]])
-    source_paths = {p: m for p in tree_paths(root, tree)
-                    if (m := module_name(p, rules["source_roots"]))}
-    texts.update(tree_texts(root, tree, [*members, *source_paths]))
+    module_paths = {p: names[0] for p in tree_paths(root, tree)
+                    if (names := module_names(p, rules["source_roots"]))}
+    texts.update(tree_texts(root, tree, [*members, *module_paths]))
+    tips = {"branch": tree_texts(root, "HEAD", members), "moved": tree_texts(root, base, members)}
 
-    def read(path: str) -> str:
+    def merged(path: str) -> str:
         return texts.get(path, "")
 
-    modules_text = {module: read(path) for path, module in source_paths.items()}
-    path_of = {module: path for path, module in source_paths.items()}
+    modules_text = {module: merged(path) for path, module in module_paths.items()}
+    path_of = {module: path for path, module in module_paths.items()}
     sides = {}
     reach: dict[str, list[str]] = {}
     for name, moved in (("branch", False), ("moved", True)):
         changed = exact_changed_paths(root, base, moved=moved)
-        chosen = selection(changed, members, read, source_roots=rules["source_roots"],
+        own = tips[name]
+        chosen = selection(changed, members, merged, source_roots=rules["source_roots"],
                            pairs=rules["pairs"], covers=rules["covers"],
                            build_globs=rules["build_when"])
+        tip_chosen = selection(changed, members, lambda path: own.get(path, ""),
+                               source_roots=rules["source_roots"], pairs=rules["pairs"],
+                               covers=rules["covers"], build_globs=rules["build_when"])
+        chosen = {**chosen, "selected": [*chosen["selected"],
+                                         *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
         reached = reaching(changed, modules_text, rules["source_roots"])
-        reach[name] = [path_of[module] for module in reached]
+        reach[name] = [path_of[module] for module in reached if module in path_of]
         through = [m for m in members if m not in chosen["selected"]
-                   and any(imports_module(read(m), module) for module in reached)]
+                   and (_imported(merged(m)) | _imported(own.get(m, ""))) & reached]
         chosen = {**chosen, "dependents": through}
         if rules["dotnet_tests"]:
             targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved))
@@ -436,7 +459,8 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
                 chosen = {**chosen, "dotnet": targets}
         sides[name] = chosen
     branch, moved = sides["branch"], sides["moved"]
-    picked = {side: [*s["selected"], *s["dependents"], *covered_projects(root, s.get("dotnet", []))]
+    picked = {side: [*s["selected"], *s["dependents"], *s.get("dotnet", []),
+                     *covered_projects(root, s.get("dotnet", []))]
               for side, s in sides.items()}
     overlap: list[str] = []
     for path in (*(p for p in branch["changed"] if p in moved["changed"]),

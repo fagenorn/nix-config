@@ -80,6 +80,8 @@ class MovedMainTest(Scenario):
         walk = run.transitions(self.attempt(run))
         self.assertIn(("fresh", "behind"), walk)
         self.assertIn(("lock-sync", "done"), walk)
+        self.assertIn(("gate", "green"), walk[walk.index(("lock-sync", "done")):])
+        self.assertLess(walk.index(("lock-sync", "done")), walk.index(("merge-pr", "ok")))
         self.assertEqual(len(self.rollup_heads(run)), 2)
 
     def stamped(self, run: StubbedRun, attempt: Path, step: str, outcome: str) -> list[str]:
@@ -99,6 +101,7 @@ class MovedMainTest(Scenario):
         walk = run.transitions(attempt)
         self.assertIn(("fresh", "forced"), walk)
         self.assertLess(walk.index(("fresh", "forced")), walk.index(("lock-sync", "done")))
+        self.assertIn(("gate", "green"), walk[walk.index(("lock-sync", "done")):])
         self.assertEqual(len(self.rollup_heads(run)), 2)
         since = self.stamped(run, attempt, "fresh", "forced")[0]
         until = [at for at in self.stamped(run, attempt, "gate", "green") if at > since][0]

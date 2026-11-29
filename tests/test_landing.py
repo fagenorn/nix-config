@@ -255,6 +255,12 @@ class ChecksTest(unittest.TestCase):
                 if failing is not None:
                     self.assertEqual(answer["failing"], failing)
 
+    def test_a_green_answer_names_the_head_it_read(self):
+        land = self.world()
+        self.read(land, [check_run("Fixture Checks")])
+        status, answer = self.checks(land)
+        self.assertEqual((status, answer), (0, {"verdict": "green", "head": SHA}))
+
     def test_checks_with_no_declared_check_need_every_entry_green(self):
         land = self.world(NoDeclaredChecks)
         with mock.patch.dict(os.environ, land.env):
@@ -737,6 +743,21 @@ class ForcedWaitTest(LedgerMaker, unittest.TestCase):
         for part in ("up-to-date rule", "required_status_checks.strict", "3.5 minutes", "merge queue",
                      "project lead and owner"):
             self.assertIn(part, got["report"])
+
+    def test_a_green_check_of_the_head_the_forced_result_was_read_at_does_not_close_the_wait(self):
+        land, holder, first = self.world()
+        second = self.attempts[1]
+        self.stamp(first, "expect", 1, "clean", "2026-11-24T09:00:00Z", {"verdict": "clean", "head": "a" * 40})
+        self.stamp(first, "fresh", 1, "forced", "2026-11-24T09:01:00Z",
+                   {"verdict": "forced", "rule": "required_status_checks.strict"})
+        self.stamp(second, "expect", 1, "clean", "2026-11-24T09:02:00Z", {"verdict": "clean", "head": "a" * 40})
+        self.stamp(second, "gate", 1, "green", "2026-11-24T09:03:00Z", {"verdict": "green", "head": "a" * 40})
+        self.stamp(second, "expect", 2, "clean", "2026-11-24T09:08:00Z", {"verdict": "clean", "head": "b" * 40})
+        self.stamp(second, "gate", 2, "green", "2026-11-24T09:10:00Z", {"verdict": "green", "head": "b" * 40})
+        status, got = land.call("forced-wait", "--holder", holder)
+        self.assertEqual((status, got["verdict"]), (0, "forced"), got)
+        self.assertEqual(got["waits"], [{"rule": "required_status_checks.strict", "minutes": 9.0,
+                                         "since": "2026-11-24T09:01:00Z", "until": "2026-11-24T09:10:00Z"}])
 
     def test_a_merge_refused_for_being_behind_after_a_fresh_that_let_it_through_is_a_forced_wait(self):
         land, holder, first = self.world()
