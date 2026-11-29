@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
         "deliver",
         help="run a procedure of command, agent, decide, group and call steps to done or a stop")
     deliver_parser.add_argument("issue", type=_issue_number)
-    deliver_parser.add_argument("--procedures", type=Path)  # absent: the package's, which a reload leaves to the new engine
+    deliver_parser.add_argument("--procedures", type=Path)  # absent: the package's (a reload: the new engine's)
     deliver_parser.add_argument("--plan", choices=tuple(PLAN_ENTRIES), default="blueprint")
     deliver_parser.add_argument("--answer", type=Path)
     return parser
@@ -219,7 +219,7 @@ def _deliver(issue: int, procedures: Path | None, plan: str, answer: Path | None
 
 
 def _reload(issue: int, procedures: Path | None, plan: str) -> None:
-    """Replace this process by the active `engine` on PATH: `deliver <issue>`, `--plan`, the explicit `--procedures`, never
+    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan`, the explicit `--procedures`, never
     `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
     target = shutil.which("engine")
     explicit = ["--procedures", str(procedures)] if procedures is not None else []

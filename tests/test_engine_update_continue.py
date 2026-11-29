@@ -144,7 +144,7 @@ class EngineUpdateContinueTest(Scenario):
         now = json.dumps({**json.loads(was), "schema_version": 1, "routes": {
             **json.loads(was)["routes"], "engine": {"support": "supported", "agent_slots": 9}}}, indent=2) + "\n"
         run.answer("implement#1", {**IMPLEMENTED, "install": {"path": ".agents/share/host-declaration.json", "text": now}})
-        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})  # the continued call walks a new child
+        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})  # the continued call walks one more
 
         first = run.deliver()
 
@@ -184,7 +184,7 @@ class EngineUpdateContinueTest(Scenario):
         now = json.dumps({**json.loads(installed.read_text(encoding="utf-8")), "verify_memory": {
             "floor_record": str(record), "default_run_gib": 1, "repository_run_gib": {}}}, indent=2) + "\n"
         run.answer("implement#1", {**IMPLEMENTED, "install": {"path": ".agents/share/host-declaration.json", "text": now}})
-        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})  # the reloaded call walks a new child
+        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})  # the reloaded call walks one more
 
         done = run.deliver(engine=older_engine(run.tmp))
 

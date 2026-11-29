@@ -393,7 +393,7 @@ def check_project_commands() -> tuple[str, ...]:
 
 
 def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
-    """The `entry` procedure of `directory`, checked and runnable, or `Refused`; `caps` adds the size caps, `supplied` inputs."""
+    """`directory`'s `entry` procedure, checked and runnable or `Refused`; `caps` adds size caps, `supplied` inputs."""
     absent = (None if (directory / f"{entry}.json").is_file()
               else Refused(f"no {entry}.json in the procedures directory {directory}"))
     try:
@@ -711,7 +711,7 @@ class _Scope:
 
 
 def installed_fingerprint() -> dict[str, str | None]:
-    """The sha256 of each installed file the process depends on (`$HOME/.agents/share/<name>`), None for a missing one."""
+    """The sha256 of each installed file the process depends on (`$HOME/.agents/share/<name>`), None if missing."""
     share = Path(os.environ.get("HOME", "")) / ".agents/share"
     return {name: hashlib.sha256((share / name).read_bytes()).hexdigest() if (share / name).is_file() else None
             for name in ("platform-revision.json", "host-declaration.json")}

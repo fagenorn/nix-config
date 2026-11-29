@@ -84,7 +84,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
     shutil.rmtree(staged, ignore_errors=True)  # a staging a cut left before its event was appended
     try:
         engine_ledger.copy_procedures(source, staged)
-        engine_shell._validate(staged, table, caps=True, entry=name, supplied=tuple(run["inputs"]))  # as a new run's set is
+        engine_shell._validate(staged, table, caps=True, entry=name, supplied=tuple(run["inputs"]))  # as a new run's is
         if _pending(run_dir, copy, run) != _pending(run_dir, staged, run):
             raise engine_core.CoreError("the ledger reaches another pending action through the source")
     except BaseException as error:

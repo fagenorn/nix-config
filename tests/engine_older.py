@@ -29,7 +29,7 @@ def older_engine(tmp: Path) -> Path:
     document = json.loads(verdicts.read_text(encoding="utf-8"))
     document["landing"]["subcommands"]["pull"].remove("closed")
     verdicts.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-    for path in sorted((tree / DELIVERY / "procedures").glob("*.json")):  # the check refuses a mapping the step cannot produce
+    for path in sorted((tree / DELIVERY / "procedures").glob("*.json")):  # the check refuses a mapping no step produces
         procedure = json.loads(path.read_text(encoding="utf-8"))
         pulls = [step for step in procedure.get("steps", ())
                  if step.get("command") == "landing" and step.get("subcommand") == "pull"]
