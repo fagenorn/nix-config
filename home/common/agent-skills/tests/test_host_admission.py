@@ -326,6 +326,20 @@ class HostAdmissionTest(unittest.TestCase):
             target.write_text(COMMITTED_DECLARATION.read_text(encoding="utf-8"), encoding="utf-8")
             self.assertEqual(host_admission.load_declaration(), committed)
 
+    def test_load_optional_is_none_when_missing_and_raises_when_invalid(self):
+        with tempfile.TemporaryDirectory() as raw, \
+                mock.patch.dict(os.environ, {"HOME": raw}):
+            target = Path(raw) / ".agents/share/host-declaration.json"
+            self.assertIsNone(host_admission.load_optional_declaration())
+            target.parent.mkdir(parents=True)
+            target.write_text("{", encoding="utf-8")
+            with self.assertRaises(host_admission.DeclarationError) as invalid:
+                host_admission.load_optional_declaration()
+            self.assertEqual(invalid.exception.reason_code, "declaration_invalid")
+            committed = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
+            target.write_text(COMMITTED_DECLARATION.read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(host_admission.load_optional_declaration(), committed)
+
     def test_load_names_a_declaration_it_cannot_inspect_invalid_not_missing(self):
         with tempfile.TemporaryDirectory() as raw, \
                 mock.patch.dict(os.environ, {"HOME": raw}):

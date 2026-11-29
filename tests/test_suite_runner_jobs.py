@@ -81,9 +81,12 @@ class DeclaredCapTest(RunnerCase):
         target.parent.mkdir(parents=True)
         shutil.copyfile(
             REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json", target)
-        members = [self.member(f"test_p{n}.py", PLAIN_MEMBER) for n in range(17)]
-        result = self.run_suite(*members, env={suite_runner.JOBS_ENV: "", "HOME": str(home)})
+        members = self.barrier_members(*(f"test_p{n}.py" for n in range(17)))
+        result = self.run_suite(*members, cap=16, total=17,
+                                env={suite_runner.JOBS_ENV: "", "HOME": str(home)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.most_open(result.stdout), 16)
+        self.assertEqual(max(self.seen().values()), 16)
         self.assertEqual(SUMMARY.match(result.stdout.splitlines()[-1]).group(4), "16")
 
     def test_a_declared_suite_jobs_caps_how_many_members_run_at_once(self):

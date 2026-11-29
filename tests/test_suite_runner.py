@@ -985,7 +985,9 @@ class UsageTest(RunnerCase):
         }
         for name, args in cases.items():
             with self.subTest(name):
-                result = self.run_suite(*args)
+                # `--jobs 1` keeps an invalid installed host declaration from being the cause.
+                given = args if "--jobs" in args else ("--jobs", "1", *args)
+                result = self.run_suite(*given)
                 self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
                 self.assertIn("agent-workflow-tests: error:", result.stderr)
                 self.assertTrue(self.nothing_started())

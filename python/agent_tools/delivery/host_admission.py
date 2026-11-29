@@ -309,6 +309,20 @@ def load_declaration() -> dict:
     return copy.deepcopy(validate_declaration(value))
 
 
+def load_optional_declaration() -> dict | None:
+    """`load_declaration()`, or `None` when no declaration is installed.
+
+    Any other `DeclarationError` (an invalid declaration) propagates, so every
+    caller treats a missing declaration as optional and an invalid one as an error.
+    """
+    try:
+        return load_declaration()
+    except DeclarationError as error:
+        if error.reason_code == "declaration_missing":
+            return None
+        raise
+
+
 def suite_jobs(declaration: dict) -> int | None:
     """The declared `suite_jobs`, or `None` when the declaration has none.
 

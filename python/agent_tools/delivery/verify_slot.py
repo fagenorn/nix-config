@@ -249,10 +249,8 @@ class SlotError(Exception):
 def _declaration() -> dict | None:
     """The validated host declaration, None when the file is absent; an invalid one is a `SlotError`."""
     try:
-        return host_admission.load_declaration()
+        return host_admission.load_optional_declaration()
     except host_admission.DeclarationError as error:
-        if error.reason_code == "declaration_missing":
-            return None
         raise SlotError(f"the host declaration is invalid: {error}") from None
 
 
@@ -855,12 +853,8 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
 
 def report_command(hours: int) -> int:
     """Print each repository's hold and wait figures for the last `hours` hours."""
-    try:
-        budget = host_admission.verify_budget_seconds(host_admission.load_declaration())
-    except host_admission.DeclarationError as error:
-        if error.reason_code != "declaration_missing":
-            raise SlotError(f"the host declaration is invalid: {error}") from None
-        budget = None
+    declaration = _declaration()
+    budget = None if declaration is None else host_admission.verify_budget_seconds(declaration)
     path = verify_history.history_path(slot_dir())
     try:
         records, skipped = verify_history.read(path)

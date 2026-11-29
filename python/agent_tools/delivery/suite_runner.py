@@ -263,12 +263,10 @@ def declared_suite_jobs() -> int | None:
     """The installed host declaration's `suite_jobs`, or `None` when the host declares
     none or has no declaration. An invalid declaration raises `UsageError`."""
     try:
-        declaration = host_admission.load_declaration()
+        declaration = host_admission.load_optional_declaration()
     except host_admission.DeclarationError as error:
-        if error.reason_code == "declaration_missing":
-            return None
         raise UsageError(f"the host declaration is invalid: {error}") from None
-    return host_admission.suite_jobs(declaration)
+    return None if declaration is None else host_admission.suite_jobs(declaration)
 
 
 def default_jobs(cpu_count: int | None, environ: Mapping[str, str],
