@@ -101,7 +101,8 @@ cannot be derived and its value is then the words naming why. `facts(root, readi
 plan and no field's card reopens.
 
 Earlier drafts. `refresh(root, fields)` gives a saved draft today's label, option labels, card question and
-refusal wording (`current_reason`, by `LEGACY_REASONS`).
+refusal wording (`current_reason`: a refusal by its leading words, by `LEGACY_REFUSALS`; a replan notice whole,
+by `LEGACY_REPLANS`).
 An amendment (a reconcile proposal) keeps its records. Any other saved draft is carried onto `FIELDS`
 (`integration-branch` from its saved value, else the earlier default branch; a test command unless it was
 `none`; the release; the production) and the saved facts; every other record of an earlier table
