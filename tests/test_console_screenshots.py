@@ -1066,8 +1066,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_three_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 63)
+    def test_the_set_is_sixty_four_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 64)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
