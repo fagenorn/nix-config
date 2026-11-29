@@ -3342,8 +3342,8 @@ if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.an
   if (row) return row
 } else if (MARKED && approvedHead === null && !LOOK_ANSWER && lookAt && !lookAt.from) {
   // A resume that holds no approved head and no answer reads the approval the owner recorded for this pull request
-  // (look-approval latest, one read). An approval at a full sha of that pull request takes the path an approve answer at
-  // that head takes, so the carry rules are the answer's; any other reply leaves the look stop as it was.
+  // (look-approval latest, one read). An approval at a full sha of that pull request takes the path an approve
+  // answer at that head takes, so the carry rules are the answer's; any other reply leaves the look stop as it was.
   const latest = await call(`${CTX}
 Read the newest look approval recorded for issue #${ISSUE} of ${SLUG} and PR #${lookAt.pr}; post nothing. Run alone and exactly: look-approval latest --repo ${SLUG} --issue ${ISSUE} --pr ${lookAt.pr}
 It prints one JSON line. Return its verdict, pr, head, comment_id and any detail. Run nothing else.
