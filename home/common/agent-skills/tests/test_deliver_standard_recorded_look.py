@@ -13,7 +13,7 @@ TIER = "integration"
 
 
 class RecordedLookResumeTest(unittest.TestCase):
-    """The record names the pull request and no approved head; the forge's latest read names an approval at an earlier head."""
+    """The record names the pull request and no approved head; the latest read names an approval at an earlier head."""
 
     APPROVED = {"verdict": "approved", "head": B, "comment_id": 7, "pr": 42}
     CARRIED = {"verdict": "carried", "from": B, "reason": None, "rule": "pictures", "comment_id": 501}
@@ -50,7 +50,7 @@ class RecordedLookStopTest(unittest.TestCase):
     LOOK = " ".join(("the approval of", B, "does not carry to", D))
 
     def stops(self, replies, reason, head=D):
-        """A resume whose latest read names B: it stops at awaiting-look with no merge, and `reason` leads the stop's reason."""
+        """A resume whose latest read names B stops at awaiting-look with no merge; `reason` leads the stop's reason."""
         result, calls = RecordedLookResumeTest().resume(replies)
         got = labels(calls)
         self.assertEqual(result["stage"], "awaiting-look", got)

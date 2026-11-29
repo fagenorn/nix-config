@@ -3239,12 +3239,12 @@ ${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: 
   if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) return null
   return { row: stop('look-carry', { pr: pr, head: H, result: reply }) }
 }
-// The owner's approve answer (or, with none, the approval the console recorded) is always validated here, never from a cached approval: the answer clears it, the pull
-// request head is read, and the approval is read back (look-approval status; this program never posts one) for the head
-// the owner saw. When that is not the verified head it is verified first (look-verify) and recorded only when it gained
-// nothing but clean merges of the integration branch and its verification passes. A head that moved outside the
-// delivery is verified and carried under the landing's carry rules. Anything else merges nothing and stops naming the
-// approved head and the head found.
+// The owner's approve answer (or, with none, the approval the console recorded) is always validated here, never from a
+// cached approval: the answer clears it, the pull request head is read, and the approval is read back (look-approval
+// status; this program never posts one) for the head the owner saw. When that is not the verified head it is verified
+// first (look-verify) and recorded only when it gained nothing but clean merges of the integration branch and its
+// verification passes. A head that moved outside the delivery is verified and carried under the landing's carry rules.
+// Anything else merges nothing and stops naming the approved head and the head found.
 const settleApproval = async (A, answer, pictures) => {
   const V0 = verify.head
   const P = lookAt.pr
