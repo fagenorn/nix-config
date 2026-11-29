@@ -126,6 +126,19 @@ class PastSetupVerdictTest(unittest.TestCase):
         self.assertEqual(report["at"], stamp(2 * HOUR))
         self.assertEqual(report["anchor"], stamp(timedelta(0)))
 
+    def test_a_direct_child_of_the_default_entry_is_met(self):
+        write_run(self.root, "r", HOUR, direct_root_events(), "default")
+        write_run(self.root, "d", HOUR, [entry(2 * HOUR)], "direct", parent="r")
+        code, report = self.verdict(3 * HOUR)
+        self.assertEqual((code, report["verdict"], report["run"], report["child"]), (0, "met", rid("r"), rid("d")))
+
+    def test_an_outline_plan_run_that_graded_no_lane_does_not_mask_a_later_direct_delivery(self):
+        write_run(self.root, "o", HOUR, [entry(HOUR, step="start")], "outline")
+        write_run(self.root, "r", 2 * HOUR, direct_root_events(2 * HOUR), "default")
+        write_run(self.root, "d", 2 * HOUR, [entry(3 * HOUR)], "direct", parent="r")
+        code, report = self.verdict(4 * HOUR)
+        self.assertEqual((code, report["verdict"], report["run"]), (0, "met", rid("r")))
+
     def test_the_lane_grade_is_the_transition_the_engine_writes_for_a_decide_step(self):
         write_run(self.root, "r", HOUR, direct_root_events(), "deliver")
         write_run(self.root, "d", HOUR, [entry(2 * HOUR)], "direct", parent="r")

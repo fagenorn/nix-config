@@ -126,7 +126,7 @@ class SlotWaitTest(unittest.TestCase):
         procedures = write_procedures(project, [
             step("a", "standin-block", "b"), step("b", "standin-json", "draft"),
             agent_step("draft", "implementer", {"drafted": "done", "stuck": "needs-owner"})])
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.communicate)  # cleanups run last-in first: kill, then reap
@@ -196,7 +196,7 @@ class SlotCountTest(unittest.TestCase):
         procedures = write_procedures(project, [
             step("a", "standin-block", "b"), step("b", "standin-json", "draft"),
             agent_step("draft", "implementer", {"drafted": "done", "stuck": "needs-owner"})])
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.communicate)  # cleanups run last-in first: kill, then reap

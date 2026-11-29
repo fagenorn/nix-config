@@ -29,9 +29,12 @@ nothing and creates no directory:
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
   an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/deliver.json`, or
-`<dir>/outline.json` with `--plan outline`, the entry procedure a new run records in its `run.json`
-(`--plan` absent or `blueprint` is `deliver`; any other value is a usage error); an open run
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/default.json`,
+`<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
+run records in its `run.json` (`--plan` absent is `default`; any other value is a usage error). With no --plan, a small
+issue runs the small route and a planned issue the outline route: the default entry's lane step sends a small issue to
+the `direct` procedure and a planned one to the outline planning and build. `--plan outline` plans every issue,
+small or not, and `--plan blueprint` runs the blueprint route; an open run
 continues on the procedure its `run.json` records, whatever `--plan` says (a procedure of
 `command`, `agent`, `decide`, `group` and `call` steps; an agent step runs as one headless session through the
 account launcher, graded by its structured reply unless a bound fires, its files kept under the
@@ -94,6 +97,7 @@ from agent_tools.delivery import engine_check, engine_ledger, engine_shell, proc
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
+DEFAULT_ENTRY = "default"
 
 
 def compact(value: object) -> str:
@@ -138,7 +142,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a procedure of command, agent, decide, group and call steps to done or a stop")
     deliver_parser.add_argument("issue", type=_issue_number)
     deliver_parser.add_argument("--procedures", type=Path, default=PROCEDURES_DIR)
-    deliver_parser.add_argument("--plan", choices=tuple(PLAN_ENTRIES), default="blueprint")
+    deliver_parser.add_argument(
+        "--plan", choices=tuple(PLAN_ENTRIES),
+        help="the route of a new run. With no --plan, a small issue runs the small route and a planned issue "
+             "the outline route; blueprint runs the blueprint route")
     deliver_parser.add_argument("--answer", type=Path)
     return parser
 
@@ -193,7 +200,7 @@ def _stop_run(issue: int, project: str | None) -> int:
     return 1
 
 
-def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None) -> int:
+def _deliver(issue: int, procedures: Path, plan: str | None, answer: Path | None = None) -> int:
     text = None
     if answer is not None:
         try:
@@ -203,7 +210,8 @@ def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None
         if not text.strip():
             return _usage(f"the answer file {answer} is blank")
     try:
-        code, line = engine_shell.deliver(issue, procedures, entry=PLAN_ENTRIES[plan], answer=text)
+        entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
+        code, line = engine_shell.deliver(issue, procedures, entry=entry, answer=text)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
