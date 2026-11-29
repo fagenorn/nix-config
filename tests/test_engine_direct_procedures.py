@@ -193,6 +193,17 @@ class DirectProcedureTest(unittest.TestCase):
                 texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(review, "REVIEW"))
             self.assertEqual(len(texts), 1, kind)
 
+    def test_every_re_review_prompt_matches_a_brought_back_defect_against_every_earlier_finding_not_the_last_round(self):
+        for route in ("lite", "escalated", "full"):
+            text = (PROCEDURES / f"direct-rereview-{route}.md").read_text(encoding="utf-8")
+            with self.subTest(route=route):
+                self.assertIn("A defect the fix brought back from any earlier round, or from the three sources above, "
+                              "is not new even when its round is not the last: it names in restates the earlier "
+                              "finding it is.", text)
+                self.assertIn("a defect that is none of the earlier findings leaves restates out", text)
+                self.assertNotIn("a new defect leaves restates out", text)
+                self.assertLess(len(text.encode("utf-8")), 8192)
+
     def test_every_re_review_prompt_carries_the_sentence_that_other_criteria_are_graded_never_findings(self):
         sentence = ("A code criterion that is not met, or has no evidence, is an Important finding; "
                     "criteria of other kinds are graded (give what you observed), never findings.")
@@ -298,6 +309,22 @@ class DirectProcedureTest(unittest.TestCase):
         with self.subTest("forward reference before its round"):
             replay = replayed(start + rereview([dict(G, restates="round-1:1")]))
             self.assertEqual(replay.action, Stop("lite-round", "nothing", "lite-fix"))
+
+    def test_a_decision_never_sees_a_round_its_own_continue_had_not_recorded_yet(self):
+        evidence = {"id": "AC2", "text": "t", "kind": "evidence", "result": "r"}
+        implemented = {**IMPLEMENTED, "acceptance": [*IMPLEMENTED["acceptance"], evidence]}
+        plain = dict(NAMED[0], summary="AC2 has no evidence")
+        code = dict(G, restates="round-1:1")  # a reference to a round that is not recorded when it is graded
+        events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+                  + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix(1))
+                  + rereview([plain, code]) + [{"type": "continued", "step": "lite-fix", "visit": 1}])
+        recorded = {"round": 1, "findings": [plain, code], "from": 1, "until": None}
+
+        replay = replayed(events, rounds=[recorded])
+
+        self.assertEqual((type(replay.action), replay.action.step), (engine_core.StartSession, "lite-fix"))
+        self.assertIn(("run.rounds", [{"round": 1, "findings": [plain, code]}]), replay.action.args)
+        self.assertEqual(replayed(events[:-1], rounds=[recorded]).action, Stop("lite-round", "nothing", "lite-fix"))
 
     def test_every_route_loops_through_its_own_round_stop(self):
         for name in ("direct", "outline-build"):

@@ -133,6 +133,19 @@ def _own(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[str
     return named if all(kinds[cid] in NON_CODE_KINDS for cid in named) else []
 
 
+def visible_rounds(rounds: object, continues: int) -> object:
+    """The `run.rounds` a decision sees once `continues` `continued` events have been walked: the entries with a
+    `from` (the ordinal of the continue that recorded the round) at or below `continues` and no `until` (the ordinal
+    of the continue that rewound past it) at or below it, as `{"round", "findings"}`. An entry with neither member
+    is always visible; anything but a list is returned as it is."""
+    if not isinstance(rounds, list):
+        return rounds
+    seen = [r for r in rounds if not isinstance(r, Mapping) or (
+        r.get("from", 0) <= continues and (r.get("until") is None or continues < r["until"]))]
+    return [{"round": r["round"], "findings": r["findings"]} if isinstance(r, Mapping) and "from" in r else r
+            for r in seen]
+
+
 def _earlier(results: Mapping[str, object], step: str, place: int) -> object:
     """The finding `<step>:<place>` names, `None` when no recorded one: `round-<k>` is the `run.rounds` entry
     numbered `k`, any other step reads `<step>.findings`; a round number too long to be one is not known."""

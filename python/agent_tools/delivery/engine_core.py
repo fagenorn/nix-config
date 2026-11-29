@@ -50,7 +50,8 @@ Visits
     `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step grades
     `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]`
     and follows the returned outcome; the transition carries the findings the grader's `drops` lists
-    (`Transition.dropped`) and its `names` lists (`Transition.named`); no event is involved.
+    (`Transition.dropped`) and its `names` lists (`Transition.named`); no event is involved. A decide step reads
+    `run.rounds` as `engine_graders.visible_rounds` shows it after the `continued` events walked so far.
 
 Groups
     Entering a group counts a visit of the group and of every member (each member visit number is
@@ -108,20 +109,16 @@ Calls
     is not `done`, in list order. The result may carry other members beside
     `items` (those the call's `returns` names), readable as `<call>.<member>`.
 
-`CoreError` is raised for: an event that is not a dict or whose type is not in
-`EVENT_TYPES`, at any position; an `entered` naming a step but the pending one
-(for a pending group: the group itself, then a waiting member), or a second
-`entered` for the same visit; an `outcome` naming a step but the pending one,
-or before its `entered`; an `outcome` naming a pending group; any event once the
-run ended in a stop or `done`; an `outcome` reporting `exhausted`; any outcome
-(reported, graded or `exhausted`) the step's `on` does not map; a member outcome
-that is not a string; a `result` that is not a dict; an `in` path with no value
-when the walk reaches the step (a decide's read of a group member's result excepted); entry `max_visits + 2` of a step (a loop through
-`exhausted`); an `each` that is not a list or holds an item that is not a string
-or an integer; a call outcome that disagrees with its ends or a call result
-without one entry per item; a group member that is a `call` step; a `continued`
-after `done`, naming no step of the procedure or no step at all, naming an
-arrival the current walk lacks, or with no visit while a step is pending;
+`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; an
+`entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
+`entered` for the same visit; an `outcome` naming a step but the pending one, or before its `entered`; an `outcome`
+naming a pending group; any event once the run ended in a stop or `done`; an `outcome` reporting `exhausted`; any
+outcome (reported, graded or `exhausted`) the step's `on` does not map; a member outcome that is not a string; a
+`result` that is not a dict; an `in` path with no value when the walk reaches the step (a decide's read of a group
+member's result excepted); entry `max_visits + 2` of a step (a loop through `exhausted`); an `each` that is not a list
+or holds an item that is not a string or an integer; a call outcome that disagrees with its ends or a call result
+without one entry per item; a group member that is a `call` step; a `continued` after `done`, naming no step of the
+procedure or no step at all, naming an arrival the current walk lacks, or with no visit while a step is pending;
 `reentry` on a run that reached `done`.
 
 Later slices: waits.
@@ -298,7 +295,8 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
     owed: dict[tuple[str, str], int] = {}
     transitions: list[Transition] = []
     arrivals: list[_Arrival] = []
-    members = {member["step"] for item in procedure["steps"] if item["kind"] == "group"
+    continues: list[Mapping] = []  # the `continued` events walked so far
+    members ={member["step"] for item in procedure["steps"] if item["kind"] == "group"
                for member in item["members"]}
 
     def value(path: str) -> object:
@@ -306,7 +304,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         table = inputs if source == "run" else results.get(source, {})
         if member not in table:
             raise CoreError(f"no value for {path!r}")
-        return table[member]
+        return engine_graders.visible_rounds(table[member], len(continues)) if path == "run.rounds" else table[member]
 
     def absent_ok(path: str) -> object:
         source, _, member = path.partition(".")
@@ -483,6 +481,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             kind = event.get("type") if isinstance(event, Mapping) else event
             raise CoreError(f"unknown event type {kind!r}")
         if event["type"] == "continued":
+            continues.append(event)
             position, pending = continue_at(event, position, pending)
             continue
         if pending is None:

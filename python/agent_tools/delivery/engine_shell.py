@@ -165,7 +165,7 @@ An `answer` (`engine deliver --answer`) continues a run stopped at `engine_round
 `run_continued` that continue appends, so a kill leaves the answer and the continue or neither, and a second answer
 is refused once one is recorded (the run is no longer at the stop). `engine_rounds.refuse_answer` refuses, under the
 creation lock and before anything is written, a call with no open run, one whose open run's last event is not such a
-stop, one that replaces the open run, and one whose procedure copy declares no `answers` input. A continue given an
+stop, one that replaces the open run, and one whose copy of the procedure the stop re-enters declares no `answers`. A continue given an
 answer that appends no `run_continued` is a `Fault`.
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets
@@ -175,7 +175,7 @@ line printed is the new run's. A superseded run is never open, so it is never co
 only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does not parse as a JSON
 object is refused as before, with nothing written. The issue is read once per call, before the creation lock
 (a failed read is no reading), and a new root run's first event is the `issue_read` of it, written to its staged
-directory. An open run whose issue `engine_runs.moved` is superseded the same way, unless it entered its landing.
+directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`, nothing written).
 
 A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder
 (`pid` and `started`). While a step's process runs (a command, an agent session or the keep-alive),
@@ -536,10 +536,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             # unreadable-format run it replaces is ended.
             old = _take_run_lock(replaced, holder["started"])
             try:
-                _end_leftover(replaced)
-                _supersede(replaced, clock)
-                if edited:  # the claim it took ends, so the new run's own holder acquires it afresh
+                for one in engine_runs.family(replaced):  # a killed engine's child run may have a fix still running
+                    _end_leftover(one)
+                if edited:  # its claim ends first (a failure refuses, nothing written), so the new run acquires its own
                     engine_runs.release_claim(table, guard, replaced, supplied["repo"], issue)
+                _supersede(replaced, clock)
             finally:
                 os.close(old)
 
@@ -567,7 +568,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if len(open_runs) > 1:
                 raise Refused(f"runs {', '.join(run.name for run in open_runs)} of issue "
                               f"{issue} are all open; the engine continues one run only")
-            replaced, edited = engine_runs.replacement(open_runs, reading)
+            replaced, edited = engine_runs.replacement(open_runs, reading, identity)
             if answer is not None:
                 engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:

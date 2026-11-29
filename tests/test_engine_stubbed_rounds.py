@@ -8,10 +8,13 @@ their fixtures from its own `FIXTURES`.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from agent_tools.delivery import engine_stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
@@ -105,6 +108,21 @@ class RoundsTest(Scenario):
 
                 self.assertEqual(len(self.rounds_of(run, self.child(run, "direct"))), 1)
                 self.assertEqual(self.stops_named(run, "direct-review"), [])
+
+    def test_a_replaced_runs_child_processes_are_ended_before_the_new_run_starts(self):
+        run = self.two_rounds(CLEAN_REREVIEW, **{"lite-fix.2": dict(
+            committing("fixture/third.py", "THIRD = 3\n"), sleep=120)})
+        run.deliver_until(lambda: self.second_fix_open(run))
+        with mock.patch.dict(os.environ, {"PATH": run.env["PATH"]}):  # the fake forge leaves `ps` off this PATH
+            started = [(e["pid"], e["started"]) for path in run.run_dirs() for e in run.events(path)
+                       if e["event"] == "process_started" and engine_stop.same_process(e["pid"], e["started"])]
+            self.assertTrue(started)
+            run.edit_issue(body=DEFAULT_BODY + "\nA later note.\n")
+            run.answer("lite-rereview.1", CLEAN_REREVIEW)
+
+            run.deliver()
+
+            self.assertEqual([pid for pid, at in started if engine_stop.same_process(pid, at)], [])
 
     def second_fix_open(self, run: StubbedRun) -> bool:
         """Whether the direct child has entered `lite-fix` a second time and the stand-in's second fix is open."""
@@ -202,6 +220,29 @@ class IssueMovedTest(Scenario):
         self.assertIn(("acquire", "acquired"), run.transitions(children[0]))
         self.assertIn(("lane", "direct"), run.transitions(new))
         self.assertEqual(claimed.fields["holder"], holders[0])
+        self.assertEqual(run.claims(), [])
+
+    def test_a_claim_release_that_fails_leaves_the_open_run_and_its_claim_for_the_next_deliver_to_retry(self):
+        run = self.stubbed(body=OVER_THE_RULE, replies=REFUSED_REPLIES)
+        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
+        (claimed,) = run.claims()
+        before = [(path.name, run.events(path)) for path in run.run_dirs()]
+        run.edit_issue(body=DEFAULT_BODY)
+        path = run.forge.state / "store.json"
+        store = json.loads(path.read_text("utf-8"))
+        store["fail_once"] = ["post"] * 3  # every try of the release's end marker fails
+        path.write_text(json.dumps(store), encoding="utf-8")
+
+        refused = run.deliver()
+
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertEqual([(p.name, run.events(p)) for p in run.run_dirs()], before)
+        self.assertEqual([c.fields["holder"] for c in run.claims()], [claimed.fields["holder"]])
+
+        self.finish(run, "done")  # the failure was one-shot: the retry ends the claim and the new run takes its own
+
+        self.assertEqual(len(run.runs()), 2)
+        self.superseded_once(run)
         self.assertEqual(run.claims(), [])
 
     def test_a_held_run_of_a_closed_issue_continues_its_closing(self):

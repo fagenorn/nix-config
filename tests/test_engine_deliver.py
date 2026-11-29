@@ -863,8 +863,9 @@ class GuardDeliverTest(unittest.TestCase):
         self.assertEqual(judged, {"cwd": judged["cwd"], "hook_event_name": "PreToolUse",
                                   "tool_input": {"command": "git branch -d issue-7-topic"},
                                   "tool_name": "Bash"})
-        self.assertEqual(payloads(project.tmp / "tools.log"),
-                         [{"argv": ["branch", "-d", "issue-7-topic"]}])
+        self.assertEqual(payloads(project.tmp / "tools.log"),  # the issue read every deliver makes, then the delete
+                         [{"argv": ["api", "repos/example/engine/issues/1512"]},
+                          {"argv": ["branch", "-d", "issue-7-topic"]}])
         self.assertEqual(project.git("rev-parse", "--verify", "--quiet",
                                      "refs/heads/issue-7-topic", check=False).returncode, 1)
 

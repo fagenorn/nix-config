@@ -400,6 +400,10 @@ class LedgerContractTest(unittest.TestCase):
         bad_values = (0, -1, 1.5, True, "", "x", "Bad", None, [], {}, float("nan"), float("inf"),
                       {"input": 1}, {**tokens, "output": -1}, "results/other.1.json", "a" * 39, rid("c"))
         samples = [(kind, {"event": kind, "at": at, **members}) for kind, members in valid.items()]
+        named = [{"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}]
+        samples += [(kind, {"event": kind, "at": at, **valid[kind], **extra}) for kind, extra in (
+            ("run_continued", {"answer": "A"}), ("stop_reached", {"named": named}),
+            ("transition_taken", {"named": named}), ("review_round", {"findings": [{"summary": "s"}]}))]
         samples += [("call", {"event": "call", "at": at, **valid["call"], "index": 1}),
                     ("run_continued", {"event": "run_continued", "at": at, "visit": 1}),
                     ("wait_started", {"event": "wait_started", "at": at, "wait": "lock", "until": None})]

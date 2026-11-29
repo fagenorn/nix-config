@@ -17,17 +17,21 @@ Ledger inputs. `LEDGER_INPUTS` are the inputs the engine supplies to any procedu
 declares them. They are derived from the run's ledger on every replay (`run_inputs`) and are never written
 to `run.json` or given to a child run:
 
-- `rounds`: `[{"round": k, "findings": [...]}]`, one per `review_round` of the run in order, counting
-  only a round a later `run_continued` follows (the visible-rounds rule). The decision that opened round
-  k is then re-graded, on a replay, on exactly the rounds it saw at its first visit, both after a kill
-  between the two appends and in the steady state.
+- `rounds`: `[{"round": k, "findings": [...], "from": a, "until": b}]`, one per `review_round` of the run in order,
+  counting only a round a later `run_continued` follows (the visible-rounds rule). `from` is the ordinal of that
+  continue among the run's `run_continued` events and `until` the ordinal of the first later one that rewinds to a
+  step entered before the round's re-entry (a rewind past the loop discards its rounds), else `None`. The core shows
+  a decision `engine_graders.visible_rounds` of the continues walked so far (`from` at or below, `until` above),
+  as `{"round", "findings"}`, so the decision that opened round k is re-graded, on a replay, on exactly the rounds
+  it saw at its first visit, and a walk that restarts before the loop numbers its rounds from 1 again.
 - `answers`: `[{"stop", "text", "named"}]`, one per `run_continued` that carries an `answer`, oldest first, taken
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` of `ANSWERABLE_STOPS`, and
 `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written): no open run, a run
-this call replaces, a run not at such a stop and a run whose procedure copy declares no `answers` input.
+this call replaces, a run not at such a stop and a run whose copy of the procedure the stop re-enters (the run's own, or the one a
+`call` step it re-enters runs) declares no `answers` input.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
@@ -54,9 +58,34 @@ def _now() -> str:
 
 
 def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
-    last = max((i for i, e in enumerate(ledger) if e["event"] == "run_continued"), default=-1)
-    held = [e for e in ledger[:last] if e["event"] == "review_round"]
-    return [{"round": k, "findings": e["findings"]} for k, e in enumerate(held, 1)]
+    """Every round whose continue is recorded, as `{"round", "findings", "from", "until"}` (see the module docstring).
+
+    `from` is the ordinal, among the run's `run_continued` events, of the first one after the round; `until` is the
+    ordinal of the first later one that rewinds to a step entered before the round's own re-entry (the arrival its
+    continue rewound to), `None` while none has. `round` numbers a round among those still standing when it was
+    recorded, so a walk that restarts before the loop numbers its rounds from 1 again."""
+    entered: dict[tuple, int] = {}
+    for at, event in enumerate(ledger):
+        if event["event"] == "step_entered":
+            entered.setdefault((event["step"], event["visit"]), at)
+    found: list[dict] = []
+    waiting: list[Mapping] = []  # the rounds recorded since the last continue
+    ordinal = 0
+    for event in ledger:
+        if event["event"] == "review_round":
+            waiting.append(event)
+        elif event["event"] == "run_continued":
+            ordinal += 1
+            target = entered.get((event.get("step"), event.get("visit")))
+            for one in found:
+                if one["until"] is None and target is not None and one["arrival"] is not None \
+                        and target < one["arrival"]:
+                    one["until"] = ordinal
+            for held in waiting:
+                found.append({"round": 1 + sum(one["until"] is None for one in found), "findings": held["findings"],
+                              "from": ordinal, "until": None, "arrival": target})
+            waiting = []
+    return [{key: value for key, value in one.items() if key != "arrival"} for one in found]
 
 
 def _root_ledger(run_dir: Path) -> list[dict]:
@@ -86,7 +115,8 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
 
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
-    it, its last event is a `stop_reached` of `ANSWERABLE_STOPS`, and a procedure of its copy declares `answers`."""
+    it, its last event is a `stop_reached` of `ANSWERABLE_STOPS`, and the procedure that stop re-enters declares
+    `answers`."""
     if not open_runs:
         raise engine_runs.Refused("--answer has no open run of the issue to continue")
     run_dir = open_runs[0]
@@ -96,13 +126,23 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     if not ledger or ledger[-1]["event"] != "stop_reached" or ledger[-1]["stop"] not in ANSWERABLE_STOPS:
         raise engine_runs.Refused(f"--answer needs a run stopped at {' or '.join(ANSWERABLE_STOPS)}, and "
                                   f"{run_dir.name} is not")
-    for path in sorted((run_dir / "procedure").glob("*.json")):
-        try:
-            if "answers" in engine_runs.load(path).get("inputs", []):
-                return
-        except (OSError, ValueError):
-            continue
-    raise engine_runs.Refused(f"--answer would be dropped: no procedure of {run_dir.name} declares the input answers")
+    if not _consumes_answers(run_dir, ledger[-1]["stop"]):
+        raise engine_runs.Refused(f"--answer would be dropped: the procedure of {run_dir.name} that the stop "
+                                  f"{ledger[-1]['stop']} re-enters does not declare the input answers")
+
+
+def _consumes_answers(run_dir: Path, stop: str) -> bool:
+    """Whether the procedure the answered stop re-enters declares `answers`: the run's own procedure, or the one a
+    `call` step it re-enters runs (a sibling copy that declares the input, and is not on that path, gives nothing)."""
+    try:
+        directory = run_dir / "procedure"
+        procedure = engine_runs.load(directory / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
+        reentered = next(s for s in procedure["steps"] if s["id"] == procedure["stops"][stop]["reenter"])
+        if reentered["kind"] == "call":
+            procedure = engine_runs.load(directory / f"{reentered['procedure']}.json")
+        return "answers" in procedure.get("inputs", [])
+    except (OSError, ValueError, KeyError, StopIteration, TypeError, AttributeError, engine_ledger.LedgerError):
+        return False
 
 
 def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:

@@ -10,12 +10,14 @@ import json
 import os
 import signal
 import subprocess
+import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_rounds, engine_runs, engine_shell
+from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_ledger, engine_rounds, engine_runs,
+                                  engine_shell)
 from agent_tools.system import forge_api
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject, run_continued, step
@@ -273,8 +275,19 @@ class AnswerTest(unittest.TestCase):
             self.stopped(project, procedures)
             return procedures, self.write(project, ANSWER)
 
+        def sibling_declares_it(project: EngineProject) -> tuple[Path, Path]:
+            procedures = project.procedures(
+                answer_steps(False), inputs=("issue",), stops=answer_stops(),
+                children={"sibling": {"steps": answer_steps(), "inputs": ("issue", "answers"),
+                                      "stops": answer_stops()}})
+            (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, OK]), encoding="utf-8")
+            (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+            self.stopped(project, procedures)
+            return procedures, self.write(project, ANSWER)
+
         for name, setup in (("no run yet", no_run), ("another stop", other_stop), ("an empty file", blank),
-                            ("a missing file", missing), ("a copy without the input", no_answers_input)):
+                            ("a missing file", missing), ("a copy without the input", no_answers_input),
+                            ("an unused sibling that declares the input", sibling_declares_it)):
             with self.subTest(name):
                 project = EngineProject(self)
                 procedures, path = setup(project)
@@ -344,7 +357,57 @@ class AnswerTest(unittest.TestCase):
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
 
 
-TRACKER = {"number": 101, "repository_url": "https://api.github.com/repos/example/engine", "state": "open",
+AT = "2026-11-28T00:00:00Z"
+
+
+class VisibleRoundsTest(unittest.TestCase):
+    """What a decision sees of `rounds` depends on where the walk is: the continues recorded so far."""
+
+    def rounds_after(self, *events: dict) -> list[dict]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        run = Path(directory.name)
+        (run / "events.jsonl").touch()
+        for event in events:
+            engine_ledger.append_event(run, {"at": AT, **event})
+        return engine_rounds.run_inputs(run, {"inputs": ["rounds"]}, {})["rounds"]
+
+    @staticmethod
+    def entered(step: str, visit: int) -> dict:
+        return {"event": "step_entered", "step": step, "visit": visit, "stage": "setup"}
+
+    @staticmethod
+    def round_(*findings: dict) -> dict:
+        return {"event": "review_round", "stop": "again", "findings": list(findings)}
+
+    @staticmethod
+    def continued(step: str, visit: int) -> dict:
+        return {"event": "run_continued", "step": step, "visit": visit}
+
+    def test_a_rewind_to_a_step_before_the_loop_ends_the_rounds_it_discards_and_only_for_what_follows(self):
+        rounds = self.rounds_after(
+            self.entered("preflight", 1), self.entered("fix", 1), self.round_(F1), self.continued("fix", 1),
+            self.entered("fix", 2), self.round_(F2), self.continued("fix", 2), self.entered("fix", 3),
+            self.continued("preflight", 1), self.entered("preflight", 2), self.entered("fix", 4),
+            self.round_(F1), self.continued("fix", 4), self.entered("fix", 5), self.round_(F2))
+        seen = [engine_graders.visible_rounds(rounds, continues) for continues in range(6)]
+        first, second = {"round": 1, "findings": [F1]}, {"round": 2, "findings": [F2]}
+
+        self.assertEqual(seen[:5], [[], [first], [first, second], [], [first]])
+        self.assertEqual(seen[5], [first])  # the round of the last, unrecorded continue is not one
+
+    def test_a_continue_to_a_step_inside_the_loop_keeps_its_rounds(self):
+        rounds = self.rounds_after(
+            self.entered("preflight", 1), self.entered("fix", 1), self.round_(F1), self.continued("fix", 1),
+            self.entered("fix", 2), self.continued("fix", 2), self.entered("fix", 3), self.continued("preflight", 1))
+        self.assertEqual([engine_graders.visible_rounds(rounds, n) for n in (2, 3)],
+                         [[{"round": 1, "findings": [F1]}], []])
+        kept = self.rounds_after(self.entered("fix", 1), self.round_(F1), self.continued("fix", 1),
+                                 self.entered("fix", 2), self.continued("fix", 2))
+        self.assertEqual(engine_graders.visible_rounds(kept, 2), [{"round": 1, "findings": [F1]}])
+
+
+TRACKER = {"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
            "title": "t", "body": None}
 ZEROS = "0" * 16
 
@@ -429,6 +492,19 @@ class MovedRuleTest(unittest.TestCase):
                 self.assertEqual(engine_runs.moved(run, now), expected)
                 self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("open", ZEROS)))
                 self.assertFalse(engine_runs.moved(run, None))
+
+    def test_a_run_of_another_tracker_is_never_moved(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-says-failed", "done")])
+        self.deliver(project, procedures, engine_housekeeping.IssueReading("open", ZEROS))
+        (run,) = project.runs()
+        recorded = engine_ledger.read_run(run)["tracker"]
+        now = engine_housekeeping.IssueReading("closed", "1" * 16)
+
+        self.assertTrue(engine_runs.moved(run, now, recorded))
+        self.assertFalse(engine_runs.moved(run, now, "github:another/repository"))
+        self.assertEqual(engine_runs.replacement([run], now, recorded), (run, True))
+        self.assertEqual(engine_runs.replacement([run], now, "github:another/repository"), (None, False))
 
     def test_a_run_with_no_issue_reading_is_never_moved(self):
         project = EngineProject(self)
