@@ -12,6 +12,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
     look-approval marked --repo <owner/name> --issue <n>
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> [--before <path>] [--after <path>] [--picture <path> ...]
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> --own-files
+    look-approval latest --repo <owner/name> --issue <n> --pr <n>
     look-approval judge            (no options; reads stdin; no network)
 
 1. `post` writes `look_marker.approval_body(...)` with `forge_markers.post`, then reads the issue's
@@ -64,6 +65,16 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    `status`: an issue object with no `body` key is a forge error. The delivery programs (issue
    1139) use it to decide whether a delivery stops at awaiting look. Output keys: `repo`, `issue`,
    `verdict`, `covers`, `acs`.
+3a. `latest` (issue 1918) reads the issue body and comments and names the approval a resume may carry
+   from: the newest trusted live `look` marker naming this issue and pull request, whatever its head,
+   when its answer is `approved` and its head is 40 lowercase hex (`look_marker.latest_approval`). A
+   marker for another pull request is never named. `verdict` is `unmarked` (the body carries no look
+   marker), `approved` (that marker; adds `head` and `comment_id`), `none` (no such marker, or the
+   newest one is a `changes`, `fix` or answerless marker, so a later changes answer outranks an earlier
+   approval) or `error` (a `forge_api.ForgeError`, with `error` the code and `detail`; exit 1). Exit 0
+   otherwise. Output keys: `command`, `action`, `repo`, `issue`, `pr`, `verdict`, then `head` and
+   `comment_id` for `approved`. It writes nothing and reads no pull request or compare: carrying the
+   approval is `carry`'s decision.
 4. `judge` reads `{"pr": <positive int>, "head": <40 lowercase hex or null>, "issues":
    [{"number": <positive int>, "body": <string or null>, "comments": [<REST issue comment>, ...]}]}`
    from stdin and prints `verdict` `admit` (exit 0) with `marked` (the numbers of the marked issues
@@ -194,7 +205,7 @@ from agent_tools.delivery import look_marker as lm
 from agent_tools.system import forge_api
 
 COMMAND = "look-approval"
-VERBS = ("post", "status", "tick", "marked", "carry", "judge")
+VERBS = ("post", "status", "tick", "marked", "carry", "latest", "judge")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 NUMBER = re.compile(r"[0-9]+")
 USAGE = 2
@@ -239,6 +250,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = verbs.add_parser("marked")
     sub.add_argument("--repo", required=True, type=_repo)
     sub.add_argument("--issue", required=True, type=_number)
+    sub = verbs.add_parser("latest")
+    sub.add_argument("--repo", required=True, type=_repo)
+    sub.add_argument("--issue", required=True, type=_number)
+    sub.add_argument("--pr", required=True, type=_number)
     sub = verbs.add_parser("carry")
     sub.add_argument("--repo", required=True, type=_repo)
     sub.add_argument("--issue", required=True, type=_number)
@@ -307,6 +322,22 @@ def marked(args: argparse.Namespace) -> int:
     emit({"command": COMMAND, "action": "marked", "repo": args.repo, "issue": args.issue,
           "verdict": "marked" if look.marked else "unmarked", "covers": list(look.covers),
           "acs": _look_acs(body)})
+    return 0
+
+
+def latest(args: argparse.Namespace) -> int:
+    """Name the approval a resume may carry from (issue 1918): the newest trusted live look marker, if approved."""
+    body = _issue_body(args)
+    out: dict[str, Any] = {"command": COMMAND, "action": "latest", "repo": args.repo, "issue": args.issue,
+                           "pr": args.pr}
+    if not lm.read_look(body).marked:
+        emit({**out, "verdict": "unmarked"})
+        return 0
+    found = lm.latest_approval(forge_markers.list_comments(args.repo, args.issue), args.issue, args.pr)
+    if found is None:
+        emit({**out, "verdict": "none"})
+    else:
+        emit({**out, "verdict": "approved", "head": found.fields["head"], "comment_id": found.comment_id})
     return 0
 
 
@@ -665,7 +696,8 @@ def main(argv: list[str] | None = None) -> int:
     except (UsageError, ValueError) as error:
         return usage_out(argv[0] if argv and argv[0] in VERBS else None, str(error))
     try:
-        return {"post": post, "status": status, "tick": tick, "marked": marked, "carry": carry}[args.action](args)
+        return {"post": post, "status": status, "tick": tick, "marked": marked, "carry": carry,
+                "latest": latest}[args.action](args)
     except forge_api.ForgeError as error:
         return forge_out(args, error)
 

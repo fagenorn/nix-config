@@ -673,6 +673,15 @@ def _look_markers(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) ->
             and m.fields.get("issue") == str(issue) and m.fields.get("pr") == str(pr)]
 
 
+def latest_approval(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) -> forge_markers.Marker | None:
+    """The newest trusted live look marker of this issue and pull request when it is an approval at a full sha, else None."""
+    named = _look_markers(comments, issue, pr)
+    latest = max(named, key=lambda m: m.comment_id, default=None)
+    if latest is None or latest.fields.get("answer") != "approved" or not _sha(latest.fields.get("head")):
+        return None
+    return latest
+
+
 def carry_candidate(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, head: str) -> Candidate | None:
     """The earlier approval that may carry to `head`, or None."""
     comments = list(comments)
