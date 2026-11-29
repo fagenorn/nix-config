@@ -68,11 +68,11 @@ Contract:
   does not keep it, `NEEDS_WORDS_KEPT`), while a page with neither shows no question card at all, which
   fails; `action-question` is two owner-only action questions with long commands, `owner/web`'s as the lead card and `owner/api`'s as an inbox row (`console_screenshot_actions`); `look-card` is a look card on an approved `owner/web`
   sprint, open, with its three options and the before and after pictures every look card carries (#1260); `look-moved` is that card after an approval found
-  the pull request at another head, so its line says nothing was recorded and that the manager will send the new
-  pictures,
-  the options still there; `look-failed` is that card answered with the approval and its
-  tracker post failed, so the card holds the headline, the reason and a Retry button and no
-  options; `accounts-panel` is the accounts panel opened over
+  the pull request at another head, so its line says nothing was recorded and that the manager will send the new pictures, the options still there;
+  `look-failed` is that card answered with the approval and its tracker post failed, so the card holds the headline, the reason and a Retry button and no options;
+  `look-words-refused` is `look-card` with Approve this head picked, `LOOK_WORDS` typed in the words box and the one send clicked
+  (`LOOK_REFUSED_CARD`: the picked option, the words kept, the send enabled and the card's own refusal); on a console without the refusal
+  the card sends, which is the before picture, and nothing is read; `accounts-panel` is the accounts panel opened over
   two signed-in profiles, `work-main` and `work-spare`, each with one capacity reading;
   `ask-box` is `owner/web`'s Ask box opened over one answered question (its answer, Read and Ran
   lines) and one question still working, each its own thread, the Questions fold and both
@@ -224,8 +224,8 @@ Contract:
   and exact spend line, Make it a goal and, for the offer, the estimate holding the deeper row's figures), a None
   reading failing on a page that has the panel; or when a `questions-open` shot reads neither `OPEN_THREAD` (the fold
   opened, the follow-up's Read line shown, a follow-up button visible) nor `BASE_THREAD` (a page without the fold that
-  still lists the follow-up and its answer, the before picture), or when a `question-words` or `question-refused`
-  shot's reading is not its `WORDS_CARD` or `REFUSED_CARD`; or when an `ask-goal` shot's reading is not `FILLED_GOAL`
+  still lists the follow-up and its answer, the before picture), or when a `question-words`, `question-refused` or `look-words-refused`
+  shot's reading is not its `WORDS_CARD`, `REFUSED_CARD` or `LOOK_REFUSED_CARD`; or when an `ask-goal` shot's reading is not `FILLED_GOAL`
   (the box closed, the wrong text or project, or the field clipping the filled text); or when any shot has a visible
   project line whose Ask a question button sits on another row than its Give it a goal button (their vertical centres
   differ by more than 4 px, `ACTS_ROW`); or when any shot is not taken from the top of the page (`window.scrollY` is
@@ -282,7 +282,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent_tools.console import account_add, approve, capacity, contract_draft, event_log, manager, pictures, register, sessions, signin, view
+from agent_tools.console import account_add, answer, approve, capacity, contract_draft, event_log, manager, pictures, register, sessions, signin, view
 from agent_tools.console.activation import Activation
 from agent_tools.console.answer import FORGE_DOWN
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
@@ -307,7 +307,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "owner-check", "spend-page", "notices-fold",
           "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
-          "look-failed", "accounts-panel", "ask-box", "questions-closed", "questions-open",
+          "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
@@ -499,10 +499,9 @@ LOOK_QUESTION = "Does the new line read right?"
 LOOK_OPTIONS = ["Approve", "Approve with one fix", "Ask for changes"]
 LOOK_WORDS = "Make the first line shorter and keep the second one as it is."
 WORDS_BOX = "textarea.words-text"
-LOOK_OPTION = ".lead ul.opts li:nth-child(3) button.opt"
+LOOK_APPROVE_OPTION, LOOK_OPTION = (f".lead ul.opts li:nth-child({n}) button.opt" for n in (1, 3))
 CARD_SEND = ".lead button.send"
-# The raised card's picked option, the words box's text, whether its one send is enabled and the
-# refusal line beside the send (None when the card shows none).
+# The raised card's picked option, the words box's text, whether its one send is enabled and the refusal line beside it.
 CARD_READING = """(() => {
   const card = document.querySelector('.lead');
   if (!card) return [null, null, null, null];
@@ -510,12 +509,13 @@ CARD_READING = """(() => {
   const words = card.querySelector('textarea.words-text');
   const send = card.querySelector('button.send');
   const notice = Array.from(card.querySelectorAll('.act span')).map(
-    (span) => span.textContent.trim()).filter((text) => text.startsWith('Say what'));
+    (span) => span.textContent.trim()).filter((text) => text.startsWith('Say what') || text.startsWith('Nothing was sent'));
   return [pick ? pick.textContent.trim() : null, words ? words.value : null,
           Boolean(send && !send.disabled), notice.length ? notice[0] : null];
 })()"""
 WORDS_CARD = ("Ask for changes", LOOK_WORDS, True, None)
 REFUSED_CARD = ("Ask for changes", "", True, "Say what to change.")
+LOOK_REFUSED_CARD = (LOOK_APPROVE, LOOK_WORDS, True, getattr(answer, "LOOK_WORDS_REFUSED", None))
 # A service whose questions have no `needs_words` rejects the key and discards the question, so the
 # look-check question is seeded with it only where the service keeps it (the base commit's is not).
 NEEDS_WORDS_KEPT = "needs_words" in {field.name for field in fields(Question)}
@@ -2534,7 +2534,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed.check(web, 11, 3 * MINUTE)
         seed.sprint(api, "Keep the importer fast", started=60 * MINUTE, report=45 * MINUTE,
                     asks=True)
-    elif state in ("look-card", "look-moved", "look-failed"):
+    elif state in ("look-card", "look-moved", "look-failed", "look-words-refused"):
         sid, goal = seed.sprint(web, "Fix the settings page", started=30 * MINUTE, report=6 * MINUTE)
         seed.look(web, sid, goal, moved=state == "look-moved", failed=state == "look-failed")
     elif state in ("question-words", "question-refused"):
@@ -3415,15 +3415,15 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                     page.click(selector)
             thread = tuple(page.evaluate(THREAD_READING))
         card = None
-        if state in ("question-words", "question-refused"):
+        if state in ("question-words", "question-refused", "look-words-refused"):
             if page.query_selector(WORDS_BOX):
-                page.click(LOOK_OPTION)
-                if state == "question-words":
+                page.click(LOOK_APPROVE_OPTION if state == "look-words-refused" else LOOK_OPTION)
+                if state != "question-refused":
                     page.fill(WORDS_BOX, LOOK_WORDS)
-                else:
+                if state != "question-words":
                     page.click(CARD_SEND)
-                card = tuple(page.evaluate(CARD_READING))
-            elif not page.query_selector(LOOK_OPTION):
+                card = tuple(page.evaluate(CARD_READING)) if state != "look-words-refused" or LOOK_REFUSED_CARD[3] else None
+            elif state == "look-words-refused" and LOOK_REFUSED_CARD[3] or not page.query_selector(LOOK_OPTION):
                 card = (None, None, None, None)
         reading = None
         if state == "question-read":
@@ -3647,12 +3647,12 @@ def main(argv: list[str] | None = None) -> int:
     for shot in proposals:
         print(f"console-screenshots: {shot.path.name} does not show the proposed commit "
               "environment on the Apply card or as a changeable draft line")
-    expected = {"question-words": WORDS_CARD, "question-refused": REFUSED_CARD}
-    uncarded = [shot for shot in taken
-                if shot.state in expected and shot.card not in (None, expected[shot.state])]
+    expected = {"question-words": WORDS_CARD, "question-refused": REFUSED_CARD, "look-words-refused": LOOK_REFUSED_CARD}
+    uncarded = [shot for shot in taken if shot.state in expected and shot.card not in (
+        (expected[shot.state],) if shot.state == "look-words-refused" and LOOK_REFUSED_CARD[3] else (None, expected[shot.state]))]
     for shot in uncarded:
         print(f"console-screenshots: {shot.path.name} does not show the question card "
-              f"{'with its words typed' if shot.state == 'question-words' else 'refused without words'}")
+              f"{'with its words typed' if shot.state == 'question-words' else 'refused without words' if shot.state == 'question-refused' else 'refusing words beside its approve option'}")
     offrow = [shot for shot in taken if shot.acts]
     for shot in offrow:
         print(f"console-screenshots: {shot.path.name} puts Ask a question on another row than "

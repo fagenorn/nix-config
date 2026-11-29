@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from agent_tools.console import account_add, approve, event_log, pictures, register, service, sprints
+from agent_tools.console import account_add, answer, approve, event_log, pictures, register, service, sprints
 
 from . import accounts_sandbox
 from . import console_screenshots as shots
@@ -1026,8 +1026,8 @@ def uncovered(moved, rows) -> list[str]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_one_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 61)
+    def test_the_set_is_sixty_two_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 62)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1038,8 +1038,6 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertIn("guest-steer", shots.SHARING_STATES)
         self.assertEqual(shots.STATES.index("manager-cannot-hear"),
                          shots.STATES.index("waiting-its-turn") + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:3],
-                         ("permission-stale", "permission-card", "permission-long"))
         self.assertEqual(shots.STATES[shots.STATES.index("inbox-card"):][:3],
                          ("inbox-card", "question-words", "question-refused"))
         self.assertEqual(shots.STATES.index("waiting-its-turn"),
@@ -1053,18 +1051,15 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-35:-8], ("goal-open", "goal-near", "goal-over", "inbox-card",
+        self.assertEqual(shots.STATES[-36:-8], ("goal-open", "goal-near", "goal-over", "inbox-card",
                                               "question-words", "question-refused", "action-question",
-                                              "look-card", "look-moved", "look-failed",
+                                              "look-card", "look-moved", "look-failed", "look-words-refused",
                                               "accounts-panel", "ask-box", "questions-closed",
                                               "questions-open", "ask-goal", "question-read",
                                               "deeper-offer", "deeper-answer",
-                                              "activation-tooling", "activation-host",
-                                              "register-apply", "register-draft",
-                                              "register-reconcile-apply",
-                                              "register-reconcile-draft",
-                                              "adoption-merge", "adoption-moved",
-                                              "adoption-failed"))
+                                              "activation-tooling", "activation-host", "register-apply",
+                                              "register-draft", "register-reconcile-apply", "register-reconcile-draft",
+                                              "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
 
@@ -1592,8 +1587,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 self.assertIn(phrase, text)
         for thread in (shots.OPEN_THREAD, shots.BASE_THREAD, None):
             with self.subTest(thread=thread):
-                code, text = run(lambda path: shots.Shot("questions-open", 480, path, 480,
-                                                         thread=thread))
+                code, text = run(lambda path: shots.Shot("questions-open", 480, path, 480, thread=thread))
                 self.assertEqual(code, 0)
                 self.assertNotIn(phrase, text)
 
@@ -1606,8 +1600,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         for name, present, clicks, thread in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 browser, page = fake_browser(present)
-                shot = shots._shoot(browser, "http://console.test/", "questions-open", 480,
-                                    Path(tmp))
+                shot = shots._shoot(browser, "http://console.test/", "questions-open", 480, Path(tmp))
                 self.assertEqual(page.clicks, clicks)
                 self.assertEqual(shot.thread, thread)
                 self.assertEqual(page.reads, 1)
@@ -1618,8 +1611,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertIsNone(shot.thread)
             self.assertEqual(shot.acts, ())
 
-    def test_a_question_card_shot_without_its_pick_and_words_or_its_refusal_fails_the_command(
-            self) -> None:
+    def test_a_question_card_shot_without_its_pick_and_words_or_its_refusal_fails_the_command(self) -> None:
         def run(shot):
             out = StringIO()
             with tempfile.TemporaryDirectory() as tmp, \
@@ -1629,48 +1621,56 @@ class ScreenshotFixtureTest(unittest.TestCase):
             return code, out.getvalue()
 
         phrase = "does not show the question card"
-        wrong = {"question-words": ((None, shots.LOOK_WORDS, True, None),
-                                    ("Ask for changes", "", True, None),
+        wrong = {"question-words": ((None, shots.LOOK_WORDS, True, None), ("Ask for changes", "", True, None),
                                     ("Ask for changes", shots.LOOK_WORDS, False, None),
                                     ("Ask for changes", shots.LOOK_WORDS, True, "Say what to change."),
                                     (None, None, None, None)),
-                 "question-refused": (("Ask for changes", "", True, None),
-                                      (None, "", True, "Say what to change."),
+                 "question-refused": (("Ask for changes", "", True, None), (None, "", True, "Say what to change."),
                                       ("Ask for changes", shots.LOOK_WORDS, True, "Say what to change."),
-                                      (None, None, None, None))}
+                                      (None, None, None, None)),
+                 "look-words-refused": ((shots.LOOK_APPROVE, shots.LOOK_WORDS, True, None), (None, None, None, None),
+                                        (shots.LOOK_APPROVE, "", True, answer.LOOK_WORDS_REFUSED), None)}
         right = {"question-words": ("Ask for changes", shots.LOOK_WORDS, True, None),
-                 "question-refused": ("Ask for changes", "", True, "Say what to change.")}
+                 "question-refused": ("Ask for changes", "", True, "Say what to change."),
+                 "look-words-refused": (shots.LOOK_APPROVE, shots.LOOK_WORDS, True, answer.LOOK_WORDS_REFUSED)}
         for state, readings in wrong.items():
             for card in readings:
                 with self.subTest(state=state, card=card):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
                     self.assertEqual(code, 1)
                     self.assertIn(phrase, text)
-            for card in (right[state], None):
+            for card in ((right[state],) if state == "look-words-refused" else (right[state], None)):
                 with self.subTest(state=state, card=card):
                     code, text = run(lambda path: shots.Shot(state, 480, path, 480, card=card))
                     self.assertEqual(code, 0)
                     self.assertNotIn(phrase, text)
-        self.assertEqual((shots.WORDS_CARD, shots.REFUSED_CARD), (right["question-words"],
-                                                                  right["question-refused"]))
+        with mock.patch.object(shots, "LOOK_REFUSED_CARD", (*shots.LOOK_REFUSED_CARD[:3], None)):
+            for card in (None, shots.LOOK_REFUSED_CARD):
+                self.assertEqual(run(lambda path: shots.Shot("look-words-refused", 480, path, 480, card=card))[0], 0)
+        self.assertEqual((shots.WORDS_CARD, shots.REFUSED_CARD, shots.LOOK_REFUSED_CARD), tuple(right.values()))
+        self.assertIn(f"startsWith('{answer.LOOK_WORDS_REFUSED[:16]}')", shots.CARD_READING)
 
-    def test_the_question_card_shots_pick_ask_for_changes_and_type_or_send_only_on_a_page_with_the_words_box(
-            self) -> None:
+    def test_the_question_card_shots_type_or_send_only_on_a_page_with_the_words_box(self) -> None:
         empty = (None, None, None, None)
-        third = ".lead ul.opts li:nth-child(3) button.opt"
-        cases = (("question-words", {shots.WORDS_BOX}, [third], [(shots.WORDS_BOX, shots.LOOK_WORDS)],
-                  shots.WORDS_CARD),
-                 ("question-refused", {shots.WORDS_BOX}, [third, ".lead button.send"], [],
-                  shots.REFUSED_CARD),
+        first, third = (f".lead ul.opts li:nth-child({n}) button.opt" for n in (1, 3))
+        typed, send = [(shots.WORDS_BOX, shots.LOOK_WORDS)], ".lead button.send"
+        cases = (("question-words", {shots.WORDS_BOX}, [third], typed, shots.WORDS_CARD),
+                 ("question-refused", {shots.WORDS_BOX}, [third, send], [], shots.REFUSED_CARD),
                  ("question-words", {shots.LOOK_OPTION}, [], [], None),
                  ("question-refused", {shots.LOOK_OPTION}, [], [], None),
                  ("question-words", set(), [], [], empty),
                  ("question-refused", set(), [], [], empty),
-                 ("inbox-card", {shots.WORDS_BOX}, [], [], None))
-        for state, present, clicks, fills, card in cases:
+                 ("inbox-card", {shots.WORDS_BOX}, [], [], None),
+                 ("look-words-refused", {shots.WORDS_BOX}, [first, send], typed, shots.LOOK_REFUSED_CARD),
+                 ("look-words-refused", {shots.WORDS_BOX}, [first, send], typed, None, True),
+                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], None, True),
+                 ("look-words-refused", {shots.LOOK_OPTION}, [], [], empty),
+                 ("look-words-refused", set(), [], [], empty))
+        for state, present, clicks, fills, card, *base in cases:
+            refusal = (*shots.LOOK_REFUSED_CARD[:3], None) if base else shots.LOOK_REFUSED_CARD
             for width in shots.WIDTHS:
                 with self.subTest(state=state, present=bool(present), width=width), \
-                        tempfile.TemporaryDirectory() as tmp:
+                        tempfile.TemporaryDirectory() as tmp, mock.patch.object(shots, "LOOK_REFUSED_CARD", refusal):
                     browser, page = fake_browser(present)
                     page.card = card or ()
                     shot = shots._shoot(browser, "http://console.test/", state, width, Path(tmp))
@@ -2620,7 +2620,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertEqual([d["total"]["dollars"] for d in days if d["total"]["dollars"]], [])
 
     def test_each_look_state_carries_a_before_and_an_after_picture_the_console_serves(self) -> None:
-        for state in ("look-card", "look-moved", "look-failed"):
+        for state in ("look-card", "look-moved", "look-failed", "look-words-refused"):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
                 now_s = time.time()
                 fixture = shots.build_fixture(Path(tmp), state, now_s)
