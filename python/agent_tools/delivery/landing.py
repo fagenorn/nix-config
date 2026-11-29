@@ -590,8 +590,10 @@ def _probe_reading(worktree: str, integration_branch: str) -> dict:
 def _compare(worktree: str, integration_branch: str, rules: Mapping) -> dict:
     """`touched_tests.compare` of the worktree against `origin/<i>`; a failure to read a side is a `Failure`."""
     try:
-        return touched_tests.compare(Path(worktree), f"origin/{integration_branch}", rules)
-    except (touched_tests.GitError, OSError, KeyError, TypeError, dotnet_format_lint.Refusal) as error:
+        with _own_repository():
+            return touched_tests.compare(Path(worktree), f"origin/{integration_branch}", rules)
+    except (touched_tests.GitError, OSError, KeyError, TypeError, ValueError,
+            dotnet_format_lint.Refusal) as error:
         raise Failure("compare_failed", str(getattr(error, "reason", error))) from None
 
 
@@ -621,7 +623,7 @@ def forced_wait(args: argparse.Namespace) -> dict:
     rules = ", ".join(sorted({wait["rule"] for wait in waits}))
     return {"verdict": "forced", "waits": waits,
             "report": f"Branch protection's up-to-date rule ({rules}) made this landing wait {total} minutes for "
-                      f"a second green check after main moved files the change does not touch; a merge queue "
+                      f"a second green check after main moved; a merge queue "
                       f"would replace that wait, a decision for the project lead and owner."}
 
 

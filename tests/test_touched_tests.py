@@ -816,6 +816,101 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(result["full"])
         self.assertEqual(result["overlap"], ["tests/test_alpha.py", "flake.nix"])
 
+    def test_a_non_ascii_nix_path_main_moved_still_makes_that_side_full(self):
+        rules = {**self.RULES, "build_when": ["*.nix"]}
+        self.main_moves("hôtes/café.nix", "{ }\n")
+        result = compare(self.root, "main", rules)
+        self.assertTrue(result["full"])
+        self.assertIn("hôtes/café.nix", result["overlap"])
+
+    def test_a_test_main_added_that_imports_a_module_the_branch_changed_overlaps(self):
+        self.main_moves("tests/test_alpha_new.py", "from pkg import alpha\n")
+        self.git("checkout", "-q", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_alpha_new.py \\\n"
+                               "    tests/test_beta.py\n")
+        self.commit("register the new test")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertIn("tests/test_alpha_new.py", result["overlap"])
+
+    def test_a_test_main_rewrote_to_import_a_module_the_branch_changed_overlaps(self):
+        self.main_moves("tests/test_beta.py", "from pkg import alpha\n")
+        result = compare(self.root, "main", self.RULES)
+        self.assertIn("tests/test_beta.py", result["overlap"])
+
+    def test_a_branch_changed_caller_and_a_main_changed_helper_it_imports_overlap_though_their_tests_differ(self):
+        self.git("checkout", "-q", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_caller.py \\\n    tests/test_helper.py\n")
+        self.write("python/pkg/helper.py", "HELP = 1\n")
+        self.write("python/pkg/caller.py", "from pkg import helper\n")
+        self.write("tests/test_caller.py", "from pkg import caller\n")
+        self.write("tests/test_helper.py", "from pkg import helper\n")
+        self.commit("caller and helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/caller.py", "from pkg import helper\nCALL = 2\n")
+        self.commit("branch changes the caller")
+        self.git("checkout", "-q", "main")
+        self.write("python/pkg/helper.py", "HELP = 2\n")
+        self.commit("main changes the helper")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_caller.py"])
+        self.assertEqual(result["moved"]["selected"], ["tests/test_helper.py"])
+        self.assertIn("tests/test_caller.py", result["overlap"])
+        self.assertIn("python/pkg/caller.py", result["overlap"])
+
+
+class CompareDotnetTest(unittest.TestCase):
+    RULES = {"build_when": [], "covers": {}, "dotnet_tests": True, "pairs": {},
+             "source_roots": ["python"], "suite_file": "justfile"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        patcher = mock.patch.dict(os.environ, hermetic_env(os.environ), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        s = SOLUTION_ROOT
+        self.git("init", "-q", "-b", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_beta.py\n")
+        self.write("tests/test_beta.py", "import json\n")
+        for name in ("Hosts/Hosts.csproj", "Hosts/Program.cs", "Hosts.Tests/Hosts.Tests.csproj"):
+            self.write(f"{s}/{name}", "x\n")
+        listing = "".join(f'  <Project Path="{p}" />\n'
+                          for p in ("Hosts/Hosts.csproj", "Hosts.Tests/Hosts.Tests.csproj"))
+        self.write(f"{s}/AgentTools.slnx", f"<Solution>\n{listing}</Solution>\n")
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "branch")
+        self.write(f"{s}/Hosts/Program.cs", "changed\n")
+        self.commit("branch change")
+        self.git("checkout", "-q", "main")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                       capture_output=True, text=True)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+
+    def test_a_solution_and_a_test_project_it_lists_overlap(self):
+        self.write(f"{SOLUTION_ROOT}/Directory.Build.props", "<Project />\n")
+        self.commit("main changes the shared build props")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["dotnet"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
+        self.assertEqual(result["moved"]["dotnet"], [f"{SOLUTION_ROOT}/AgentTools.slnx"])
+        self.assertEqual(result["overlap"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
+
 
 class RecipeTest(unittest.TestCase):
     def setUp(self):

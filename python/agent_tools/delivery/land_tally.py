@@ -28,7 +28,8 @@ Rules, each with the program line it ports:
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
 - `selection_rules(holder)`: the `rules` of the touched-tests selection the latest stored result across the
   delivery's runs carries in one of its `results` entries (the verification's check results), or None.
-- `forced_waits(holder)`: for each `fresh` result graded `forced` across the delivery's attempt runs, the first
+- `forced_waits(holder)`: for each `fresh` result graded `forced`, or `merge-state` result graded `behind` (the merge
+  refused by the up-to-date rule after a fresh read that let it through), across the delivery's attempt runs, the first
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired.
 - Per-delivery counts (`entered` over `attempts`): one red-check fix and one sync-review fix a delivery.
@@ -280,6 +281,7 @@ def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
 
 
 FRESH = "fresh"
+MERGE_STATE = "merge-state"
 FORCED_RULE = "required_status_checks.strict"
 
 
@@ -297,7 +299,8 @@ def forced_waits(holder: str, root: Path | None = None) -> list[dict]:
     since: tuple[str, str] | None = None  # (rule, at) of the forced result still waiting for its green check
     for run in attempts(holder, root):
         for step, visit, outcome, at in _stored_results(run):
-            if step == FRESH and outcome == "forced" and since is None:
+            if ((step == FRESH and outcome == "forced") or (step == MERGE_STATE and outcome == "behind")) \
+                    and since is None:
                 rule = stored(run, step, visit).get("rule")
                 since = (rule if isinstance(rule, str) else FORCED_RULE, at)
             elif step in CHECK_STEPS and outcome == "green" and since is not None:

@@ -681,6 +681,22 @@ class FreshTest(LedgerMaker, unittest.TestCase):
         status, answer = self.fresh(land, worktree, holder)
         self.assertEqual((status, answer["verdict"], answer["overlap"]), (0, "behind", ["checks/check_greet.py"]), answer)
 
+    def test_a_caller_git_dir_does_not_redirect_the_comparison_to_another_repository(self):
+        land, worktree, holder = self.world(self.RULES)
+        publish(land, "checks/check_greet.py", "import unittest\n")
+        land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": "CLEAN"})
+        other = land.world.tmp / "other-repository"
+        land.world.git(land.world.tmp, "init", "--quiet", str(other))
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            status, answer = self.fresh(land, worktree, holder)
+        self.assertEqual((status, answer["verdict"], answer["overlap"]), (0, "behind", ["checks/check_greet.py"]), answer)
+
+    def test_a_suite_file_that_cannot_be_read_is_a_compare_failed_error(self):
+        land, worktree, holder = self.world({**self.RULES, "suite_file": "absent.just"})
+        publish(land, "notes.txt", "x\n")
+        status, answer = self.fresh(land, worktree, holder)
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "compare_failed"), answer)
+
     def test_a_merge_state_that_is_not_a_string_is_an_error(self):
         land, worktree, holder = self.world(self.RULES)
         publish(land, "notes.txt", "x\n")
@@ -721,6 +737,16 @@ class ForcedWaitTest(LedgerMaker, unittest.TestCase):
         for part in ("up-to-date rule", "required_status_checks.strict", "3.5 minutes", "merge queue",
                      "project lead and owner"):
             self.assertIn(part, got["report"])
+
+    def test_a_merge_refused_for_being_behind_after_a_fresh_that_let_it_through_is_a_forced_wait(self):
+        land, holder, first = self.world()
+        self.stamp(first, "fresh", 1, "disjoint", "2026-11-24T09:00:00Z")
+        self.stamp(first, "merge-state", 1, "behind", "2026-11-24T09:01:00Z", {"verdict": "behind", "state": "BEHIND"})
+        self.stamp(first, "gate", 2, "green", "2026-11-24T09:06:00Z")
+        status, got = land.call("forced-wait", "--holder", holder)
+        self.assertEqual((status, got["verdict"]), (0, "forced"), got)
+        self.assertEqual(got["waits"], [{"rule": "required_status_checks.strict", "minutes": 5.0,
+                                         "since": "2026-11-24T09:01:00Z", "until": "2026-11-24T09:06:00Z"}])
 
     def test_no_forced_result_or_one_with_no_green_check_after_it_is_none(self):
         land, holder, first = self.world()
