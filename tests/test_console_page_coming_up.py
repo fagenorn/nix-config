@@ -80,6 +80,14 @@ class PageComingUpTest(unittest.TestCase):
         (shown,) = lines(opened)
         self.assertIn("Waits until 10:00.", [n["text"] for c in shown["children"] if c["tag"] != "summary" for n in visible(c)])
 
+    def test_a_check_that_also_waits_offers_no_answer_in_its_row(self) -> None:
+        waits = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "wait": "Waits until 10:00."}}
+        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [waits]}}
+        (opened,) = render([START, {"frame": view}, {"open": KEY}, {"snapshot": True}])
+        (shown,) = lines(opened)
+        self.assertEqual([n for n in nodes(shown) if n["tag"] in ("button", "input", "textarea", "select")], [],
+                         "a waiting check is answered by nobody until it is due, blocked or not")
+
 
 if __name__ == "__main__":
     unittest.main()

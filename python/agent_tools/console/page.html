@@ -553,7 +553,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .desk-grid { padding: 24px 16px 48px; }
   .statement h1 { font-size: 2rem; }
   .top-in { flex-wrap: wrap; }
-  .cap { margin-left: 0; } .done-item.coming summary { flex-wrap: wrap; } .done-item.coming summary > * { flex: 1 0 100%; white-space: normal; }
+  .cap { margin-left: 0; } .done-item.coming summary { flex-wrap: wrap; } .done-item.coming summary > * { flex: 1 0 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .sprint-check { display: flex; align-items: flex-start; min-height: 44px; }
   .sprint-checks .wait { min-height: 44px; }
   .sprint-checks .live-fault { min-height: 44px; }
@@ -5157,7 +5157,7 @@ function answeredLine(item) {
 }
 // A card not ready (#1805) is one quiet line: its reason and answers show once it opens; a guest gets no tracker link.
 const comingUp = (view) => view.inbox.coming_up || [];
-const controlsOf = (node) => (node.children || []).flatMap((c) => ["BUTTON", "INPUT", "TEXTAREA", "SELECT"].includes(c.tagName) ? [c] : controlsOf(c));
+const controlsOf = (node) => [...(node.children || [])].flatMap((c) => ["BUTTON", "INPUT", "TEXTAREA", "SELECT"].includes(c.tagName) ? [c] : controlsOf(c));
 // A redraw rebuilds a row's controls, so the one focused is found again by its row and place (else the row's summary), and Enter never falls to the ready card.
 function heldComing(active) {
   let fold = active;
@@ -5172,7 +5172,8 @@ function comingLines(into, items, guest) {
   const list = el("ul", "done");
   for (const item of items) {
     const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
-    const state = answerable(item) ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
+    // A check that also waits keeps its wait-only line: nobody answers it until it is due, blocked or not.
+    const state = answerable(item) && item.not_ready.wait === undefined ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
     if (item.not_ready.wait) fold.appendChild(el("p", "wait", item.not_ready.wait));
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);

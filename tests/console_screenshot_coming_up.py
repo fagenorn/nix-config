@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
 COMING_UP_STATE = "coming-up"
 COMING_UP_ROW = "#inbox details.coming > summary"
+CLOSED_PROBE = "details.done-item.coming[data-style-probe]"
 BLOCKER = 40
 _PHONE_TEST = ("tests/test_console_page_coming_up.py::PageComingUpTest::"
                "test_at_a_phone_width_the_question_shows_first_and_the_reason_wraps_instead_of_being_cut")
@@ -26,7 +27,16 @@ COMING_UP_MOVED = (
     (_PHONE_TEST, COMING_UP_ROW + " > *", "white-space", (1440, 480), "coming-up-text-white-space"),
     (_PHONE_TEST, COMING_UP_ROW + " > *", "text-overflow", (1440, 480), "coming-up-text-text-overflow"),
     (_PHONE_TEST, COMING_UP_ROW + " > *", "overflow-x", (1440, 480), "coming-up-text-overflow-x"),
+    (_PHONE_TEST, CLOSED_PROBE + " > summary > *", "overflow-wrap", (480,), "coming-up-closed-overflow-wrap"),
+    (_PHONE_TEST, CLOSED_PROBE + " > summary > *", "overflow-x", (480,), "coming-up-closed-overflow-x"),
+    (_PHONE_TEST, CLOSED_PROBE + " > summary > *", "text-overflow", (480,), "coming-up-closed-text-overflow"),
 )
+
+
+# The probe markup of a closed row whose title is one unbroken word, placed beside the opened row the rows above read:
+# at a phone width it must break inside the word instead of being clipped.
+_CLOSED_MARKUP = ('<details class="done-item coming" data-style-probe><summary><b>Coming up: ' + "W" * 60 + "</b><span>Not ready yet; the "
+                  + "W" * 60 + " sprint will tell you.</span></summary></details>")
 
 
 def coming_up_style_checks(row, group) -> tuple:
@@ -39,7 +49,11 @@ def coming_up_style_checks(row, group) -> tuple:
             row("coming-up-phone-wrap", COMING_UP_STATE, COMING_UP_ROW, "flex-wrap", "equals", "wrap", "nowrap",
                 widths=(480,)),
             row("coming-up-phone-line", COMING_UP_STATE, every, "flex-basis", "equals", "100%", "auto",
-                widths=(480,), every=True))
+                widths=(480,), every=True),
+            *group("coming-up-closed", COMING_UP_STATE, CLOSED_PROBE + " > summary > *",
+                   (("overflow-wrap", "equals", "anywhere", "normal"), ("overflow-x", "equals", "visible", "hidden"),
+                    ("text-overflow", "equals", "clip", "ellipsis")),
+                   widths=(480,), probe=_CLOSED_MARKUP, every=True))
 
 
 def seed_coming_up(seed: _Seed, web: str) -> None:
