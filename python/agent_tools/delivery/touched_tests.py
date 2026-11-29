@@ -531,7 +531,8 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
                         | _imported(own.get(m, ""), package_of(m, roots))) & reached]
         chosen = {**chosen, "dependents": through}
         if rules["dotnet_tests"]:
-            targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved))
+            targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved),
+                                         rules.get("dotnet_inputs") or {})
             if targets:
                 chosen = {**chosen, "dotnet": targets}
         sides[name] = chosen
@@ -685,6 +686,7 @@ def main(argv: Sequence[str] | None = None, *,
     target = os.environ.get(SELECTION_ENV)
     if target:
         rules = {"build_when": args.build_when, "covers": covers,
+                 "dotnet_inputs": dotnet_inputs,
                  "dotnet_tests": args.dotnet_tests, "pairs": pairs,
                  "source_roots": args.source_root, "suite_file": args.suite_file}
         document = json.dumps({"base": args.base, **chosen, "rules": rules}, sort_keys=True,

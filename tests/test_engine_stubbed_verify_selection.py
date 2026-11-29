@@ -55,7 +55,8 @@ class VerifyTest(Scenario):
                          {"base": "origin/main", "changed": ["fixture/greet.py"], "full": False,
                           "full_because": [], "selected": ["checks/check_greet.py"],
                           "rules": {"build_when": [], "covers": {"fixture/greet.py": ["checks/check_greet.py"]},
-                                    "dotnet_tests": False, "pairs": {}, "source_roots": [],
+                                    "dotnet_inputs": {}, "dotnet_tests": False, "pairs": {},
+                                    "source_roots": [],
                                     "suite_file": "suite.just"}})
         for result in checks["results"]:
             for member in ("waited_seconds", "held_seconds"):

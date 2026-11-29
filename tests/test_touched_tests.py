@@ -252,8 +252,8 @@ class MainTest(unittest.TestCase):
         self.assertEqual(json.loads(out.read_text()),
                          {"base": "HEAD~1", "changed": ["hosts/m.nix", "python/pkg/alpha.py"],
                           "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
-                          "rules": {"build_when": [], "covers": {}, "dotnet_tests": False,
-                                    "pairs": {}, "source_roots": ["python"],
+                          "rules": {"build_when": [], "covers": {}, "dotnet_inputs": {},
+                                    "dotnet_tests": False, "pairs": {}, "source_roots": ["python"],
                                     "suite_file": "justfile"}})
 
     def test_the_selection_file_carries_the_rules_exactly_as_the_flags_gave_them(self):
@@ -263,9 +263,10 @@ class MainTest(unittest.TestCase):
                           "--pair", "a.py=tests/test_a.py", "--pair", "a.py=tests/test_b.py",
                           "--cover", "src/*=tests/test_*.py", "--build-when", "*.nix",
                           "--build-command", "just build", "--suite-file", "justfile",
-                          "--dotnet-tests")
+                          "--dotnet-tests", "--dotnet-input", "fx/*.json=dotnet/A.Tests/A.Tests.csproj")
         self.assertEqual(json.loads(out.read_text())["rules"],
                          {"build_when": ["*.nix"], "covers": {"src/*": ["tests/test_*.py"]},
+                          "dotnet_inputs": {"fx/*.json": ["dotnet/A.Tests/A.Tests.csproj"]},
                           "dotnet_tests": True,
                           "pairs": {"a.py": ["tests/test_a.py", "tests/test_b.py"]},
                           "source_roots": ["python", "lib"], "suite_file": "justfile"})
@@ -1066,6 +1067,27 @@ class CompareDotnetTest(unittest.TestCase):
         self.assertEqual(result["branch"]["dotnet"], [f"{s}/App.Tests/App.Tests.csproj"])
         self.assertEqual(result["moved"]["dotnet"], [f"{s}/Core.Tests/Core.Tests.csproj"])
         self.assertIn(f"{s}/Core/Core.csproj", result["overlap"])
+
+    def test_a_fixture_one_side_changes_and_code_the_other_changes_overlap_through_the_recorded_inputs(self):
+        s = SOLUTION_ROOT
+        fixture = "tests/fixtures/greeting.json"
+        tests = f"{s}/Hosts.Tests/Hosts.Tests.csproj"
+        rules = {**self.RULES, "dotnet_inputs": {fixture: [tests]}}
+        self.write(fixture, "{}\n")
+        self.commit("main adds the fixture")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write(f"{s}/Hosts/Program.cs", "changed\n")
+        self.commit("branch changes the hosts code")
+        self.git("checkout", "-q", "main")
+        self.write(fixture, '{"a": 1}\n')
+        self.commit("main changes the fixture")
+        self.git("checkout", "-q", "branch")
+        bare = compare(self.root, "main", self.RULES)
+        self.assertNotIn("dotnet", bare["moved"])
+        result = compare(self.root, "main", rules)
+        self.assertEqual(result["moved"]["dotnet"], [tests])
+        self.assertEqual(result["branch"]["dotnet"], [tests])
+        self.assertEqual(result["overlap"], [tests])
 
 
 class RecipeTest(unittest.TestCase):
