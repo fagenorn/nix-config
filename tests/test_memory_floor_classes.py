@@ -486,6 +486,38 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual([pid for pid in termed(daemon) if pid in (842, 843)], [])
 
 
+    def piped(self, first_gib, second_gib, command="tail -n 50"):
+        """The two-session table with `just verify 2>&1 | <command>`: the filter is a sibling of `just`."""
+        table = self.two_sessions_each_started_a_verify(first_gib, second_gib)
+        table[745] = proc(745, 741, 501, W1, 0.001, command)
+        table[845] = proc(845, 841, 501, W4, 0.001, command)
+        return table
+
+    def test_a_pipe_filter_beside_just_does_not_make_the_wrapper_hold_the_runs_under_the_floor(self):
+        daemon = daemon_of([5], self.piped(12, 10), holders={742, 842})
+        daemon.sample(3)
+        self.assertEqual(termed(daemon)[:2], [743, 742])
+        self.assertEqual({e["class"] for e in daemon.record["recent"]}, {"verify_run"})
+
+    def test_a_pipe_filter_beside_just_does_not_make_the_wrapper_hold_the_runs_over_the_run_bound(self):
+        daemon = daemon_of([10], self.piped(30, 30), holders={742, 842})
+        daemon.sample(1)
+        self.assertEqual(termed(daemon)[:2], [743, 742])
+        self.assertEqual({e["reason"] for e in daemon.record["recent"]}, {"run_bound"})
+
+    def test_a_program_that_is_no_filter_beside_just_still_holds_the_runs(self):
+        daemon = daemon_of([5], self.piped(12, 10, "node vitest run"), holders={742, 842})
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+
+    def test_a_filter_with_a_child_of_its_own_still_holds_the_runs(self):
+        table = self.piped(12, 10)
+        table[746] = proc(746, 745, 501, W1, 0.1, "node vitest run")
+        daemon = daemon_of([5], table, holders={742, 842})
+        daemon.sample(3)
+        self.assertEqual([pid for pid in termed(daemon) if pid in (842, 843)], [])
+
+
 class SessionHelperTest(unittest.TestCase):
     """A program a session itself starts, not through its shell, is the session's, never an unslotted run."""
 

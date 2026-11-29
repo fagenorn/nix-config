@@ -141,6 +141,8 @@ CLASSES = ("agent_run", "verify_run", "agent_session", "ci_job")
 VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
 # The shells a session runs its Bash tool through: what runs below one is the session's agent work.
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
+# The programs a shell pipes a command's output through: beside the command, never work of their own.
+PIPE_FILTERS = ("tail", "head", "tee", "cat", "grep", "egrep", "fgrep", "sed", "awk", "cut", "sort", "uniq", "wc", "tr")
 HOLDER_READ_BYTES = 65536
 # A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
 LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
@@ -705,7 +707,11 @@ def _encloses(table: dict[int, Proc], outer: Workload, inner: Workload) -> bool:
 
 
 def _plumbing(table: dict[int, Proc], earlier: Workload, among: list[Workload]) -> bool:
-    """Whether every process of `earlier` sits above a tree of a later class: a shell above a run."""
+    """Whether every process of `earlier` sits above a tree of a later class: a shell above a run.
+
+    A stream filter that ends the shell's pipeline (`just verify | tail`) is beside the run, not above it,
+    and is plumbing too: it is a childless filter program whose parent is a shell above a run.
+    """
     rank = CLASSES.index(earlier.cls)
     above: set[int] = set()
     for w in among:
@@ -718,6 +724,14 @@ def _plumbing(table: dict[int, Proc], earlier: Workload, among: list[Workload]) 
                 above.add(parent)
                 seen.add(parent)
                 parent = table[parent].ppid
+    beside = [
+        pid for pid in earlier.pids
+        if pid not in above and _is_program(table[pid], PIPE_FILTERS)
+        and table[pid].ppid in above and _is_program(table[table[pid].ppid], SHELLS)
+    ]
+    if beside:
+        parents = {proc.ppid for proc in table.values()}
+        above |= {pid for pid in beside if pid not in parents}
     return set(earlier.pids) <= above
 
 
