@@ -392,6 +392,7 @@ class OwnerCheckPictureTest(Case):
     def test_a_review_item_carries_the_pictures_its_criterion_names(self):
         node = {"__typename": "Issue", "number": 5, "issueDependenciesSummary": {"blocking": 0},
                 "blocking": {"totalCount": 0, "nodes": []},
+                "blockedBy": {"totalCount": 0, "nodes": []},
                 "authorAssociation": "OWNER", "labels": {"nodes": [{"name": "needs-verification"}]},
                 "comments": {"totalCount": 0, "nodes": []},
                 "body": "## Acceptance criteria\n\n- [ ] [human] The card looks right in shots/before.png and shots/after.png\n"}

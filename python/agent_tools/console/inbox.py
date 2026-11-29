@@ -143,7 +143,9 @@ holds `1 + blocking` work, a `PullRequest` holds 1, any other node is refused.
 An `Issue` must also carry its `blocking` connection (at most 100 nodes read; `totalCount` above the
 nodes read is `payload_incomplete`, a malformed one `payload_invalid`), and `blocking` lists,
 ascending and without repeats, the open issues of the same repository (the slug compared
-case-insensitively) that the issue blocks; a pull request's is `[]`.
+case-insensitively) that the issue blocks; a pull request's is `[]`. It carries its `blockedBy`
+connection the same way (at most 100 nodes, the same refusals), and `blocked_by` lists, ascending and
+without repeats, the open issues of the same repository that block it; a pull request's is `[]`.
 
 `read_items` makes at most `MAX_CALLS` calls for each of its two searches and asks `cancelled()` before
 each one (`ForgeError` `cancelled`, no call made). In the owner search a search still paging after the last
@@ -163,7 +165,7 @@ is sorted by `key` and holds only JSON-native values; every item is
     {"key": "<slug>#<issue>/<comment id>", "project_id", "repo", "issue", "comment_id", "url",
      "reason", "kind", "question", "detail", "questions": [{"question", "options", "chosen", "recommended"}]
      (decision only), "items": [str] (conflict and needs-label only), "answers": [str], "paid": bool,
-     "confirm", "answered", "held_work", "blocking": [int]} and, for a verification prompt or a review item, "version", "check_id"
+     "confirm", "answered", "held_work", "blocking": [int], "blocked_by": [int]} and, for a verification prompt or a review item, "version", "check_id"
      and "reading" (and, for a review item only, "criterion"; its "comment_id" is None)
 (and, once `attach_pictures` has run, "pictures" and "missing_pictures")
 
@@ -224,6 +226,7 @@ QUERY = """query($search: String!, $after: String) {
         labels(first: 100) { nodes { name } }
         issueDependenciesSummary { blocking }
         blocking(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
+        blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
         comments(last: 100) { totalCount nodes { fullDatabaseId body authorAssociation createdAt updatedAt } }
       }
       ... on PullRequest {
@@ -283,25 +286,35 @@ def _held_work(node: dict) -> int:
     raise _invalid(f"search node type {kind!r}")
 
 
-def _blocking(node: dict, slug: str) -> list[int]:
-    """The open issues of `slug` that this issue blocks, ascending."""
+def _open_issues(node: dict, slug: str, field: str) -> list[int]:
+    """The open issues of `slug` in the `field` connection of an issue node, ascending and without repeats."""
     if node.get("__typename") == "PullRequest":
         return []
-    connection = node.get("blocking")
+    connection = node.get(field)
     if not isinstance(connection, dict) or not isinstance(connection.get("nodes"), list):
-        raise _invalid("issue blocking is not a connection")
+        raise _invalid(f"issue {field} is not a connection")
     nodes = connection["nodes"]
-    if _count(connection.get("totalCount"), "blocking.totalCount") > len(nodes):
+    if _count(connection.get("totalCount"), f"{field}.totalCount") > len(nodes):
         raise forge_api.ForgeError("payload_incomplete",
-                                   f"issue {node.get('number')} blocks more issues than read")
-    for blocked in nodes:
-        number = blocked.get("number") if isinstance(blocked, dict) else None
-        repository = blocked.get("repository") if isinstance(blocked, dict) else None
-        if (isinstance(number, bool) or not isinstance(number, int) or blocked.get("state") not in ("OPEN", "CLOSED")
+                                   f"issue {node.get('number')} has more {field} issues than read")
+    for other in nodes:
+        number = other.get("number") if isinstance(other, dict) else None
+        repository = other.get("repository") if isinstance(other, dict) else None
+        if (isinstance(number, bool) or not isinstance(number, int) or other.get("state") not in ("OPEN", "CLOSED")
                 or not isinstance(repository, dict) or not isinstance(repository.get("nameWithOwner"), str)):
-            raise _invalid("a blocked issue is malformed")
-    return sorted({b["number"] for b in nodes if b["state"] == "OPEN"
-                   and b["repository"]["nameWithOwner"].casefold() == slug.casefold()})
+            raise _invalid(f"a {field} issue is malformed")
+    return sorted({o["number"] for o in nodes if o["state"] == "OPEN"
+                   and o["repository"]["nameWithOwner"].casefold() == slug.casefold()})
+
+
+def _blocking(node: dict, slug: str) -> list[int]:
+    """The open issues of `slug` that this issue blocks, ascending."""
+    return _open_issues(node, slug, "blocking")
+
+
+def _blocked_by(node: dict, slug: str) -> list[int]:
+    """The open issues of `slug` that block this issue, ascending."""
+    return _open_issues(node, slug, "blockedBy")
 
 
 def _comments(node: dict) -> list[dict]:
@@ -575,6 +588,7 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
         raise _invalid("search node is not an object")
     held_work = _held_work(node)
     blocks = _blocking(node, slug)
+    blockers = _blocked_by(node, slug)
     number = node.get("number")
     if isinstance(number, bool) or not isinstance(number, int):
         raise _invalid("search node number is not an integer")
@@ -623,6 +637,8 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
                         item["wait"] = _wait_member(wait)
             else:
                 items.append(_waiting_item(project_id, slug, number, held_work, held, wait, blocks))
+    for item in items:
+        item["blocked_by"] = list(blockers)
     return sorted(items, key=lambda item: item["key"])
 
 
