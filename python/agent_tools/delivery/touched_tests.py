@@ -418,9 +418,7 @@ def covered_projects(root: Path, targets: Sequence[str]) -> list[str]:
 def compare(root: Path, base: str, rules: Mapping) -> dict:
     """What the branch changed against what `base` moved, both selected with the same `rules`.
 
-    Each side is selected on the tree merging `base` into HEAD and on its own tip (HEAD for the branch,
-    `base` for the moved side), and lists in `dependents` the members importing a module it changed;
-    `overlap` lists what both sides changed, select or make full.
+    Each side is selected on the merged tree and on its own tip; `overlap` lists what both sides touch.
     Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
     tree = merged_tree(root, base)
     texts = tree_texts(root, tree, [rules["suite_file"]])
