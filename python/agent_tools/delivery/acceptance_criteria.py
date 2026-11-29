@@ -132,3 +132,11 @@ def acceptance_criteria(body: str) -> list[Criterion]:
 def ac_id(criterion: Criterion) -> str:
     """The id a verify block's `ac` uses for the criterion: `AC` and its 1-based index."""
     return f"AC{criterion.index}"
+
+
+_ISSUE_ID = re.compile(r"AC\d+", re.IGNORECASE)
+
+
+def is_issue_id(identifier: str) -> bool:
+    """Whether `identifier` has the `AC<n>` shape of an id `ac_id` gives (any case), as opposed to a plan's own."""
+    return _ISSUE_ID.fullmatch(identifier) is not None

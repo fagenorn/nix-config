@@ -1,0 +1,94 @@
+"""Scenario tests for the verification of the shipped `deliver` procedure: the failing id, the untested fix and the
+selection of the checks, each run as a whole stubbed `engine deliver` on the fixture project
+(`tests/engine_stubbed_world.py`). The module checks the coverage of the `verify` steps it judges (`JUDGED`)."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+
+from tests.engine_fixture import AdoptedFixtures, FixtureProject
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Scenario
+from tests.engine_verify_fixtures import (ATTESTED, FORMAT, FOUR, PASS_ATTESTED, RETESTED, TWO_SPACES, fixing,
+                                          implementing)
+from tests.guard_policy_world import install_platform_manifest_in_environ
+
+TIER = "integration"  # every case builds a repository and runs the engine as a child process
+
+FIXTURES = AdoptedFixtures()
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Scenario)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Scenario)
+
+
+JUDGED = ("preflight", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
+          "narrowing-again", "rerun", "retest", "retested")
+STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
+
+
+class VerifyTest(Scenario):
+    def test_a_failing_verification_id_with_no_fix_reply_stops_verify_fix(self):
+        broken = implementing("fixture/greet.py", 'def greet(name: str) -> str:\n    return f"Hi, {name}."\n')
+        run = self.stubbed(replies={"implement": broken})
+
+        self.finish(run, "verify-fix", "owner-decision")
+
+        checks = self.stored(self.child(run, "verify"), "checks")
+        self.assertEqual(checks["verdict"], "failed")
+        self.assertEqual({r["id"]: r["status"] for r in checks["results"]}, {"lint": "pass", "test": "fail"})
+        self.assertIs(next(r for r in checks["results"] if r["id"] == "test")["reran"], True)
+
+    def test_an_untested_fix_is_reviewed_narrowed_and_retested(self):
+        run = self.stubbed(extra_files=FORMAT, replies={
+            "implement": FOUR, "fix": fixing("fixture/greeting.json", TWO_SPACES), "fix-review": PASS_ATTESTED,
+            "retest": RETESTED})
+
+        self.finish(run, "done")
+
+        walk = run.transitions(self.child(run, "verify"))
+        for edge in (("round", "fix"), ("fixed", "done"), ("ws-check", "read"), ("fix-review", "pass"),
+                     ("narrowing", "rerun-failed-only"), ("round", "retest"), ("retested", "done")):
+            self.assertIn(edge, walk)
+
+    def test_an_unusable_fix_review_is_asked_once_more_and_the_second_reply_is_narrowed(self):
+        unusable = {"verdict": "findings", **ATTESTED,
+                    "findings": [{"severity": "important", "file": "", "failing_input": "",
+                                  "summary": "s", "kind": "other"}]}
+        run = self.stubbed(extra_files=FORMAT, replies={
+            "implement": FOUR, "fix": fixing("fixture/greeting.json", TWO_SPACES),
+            "fix-review": unusable, "fix-review-again": PASS_ATTESTED, "retest": RETESTED})
+
+        self.finish(run, "done")
+
+        walk = run.transitions(self.child(run, "verify"))
+        for edge in (("narrowing", "unusable"), ("fix-review-again", "pass"),
+                     ("narrowing-again", "rerun-failed-only")):
+            self.assertIn(edge, walk)
+
+    def test_an_id_whose_condition_matches_no_changed_path_is_recorded_skipped_with_its_reason(self):
+        conditions = {"lint": {"when_changed": ["docs/**"], "skip_reason": "no documentation changed"}}
+        run = self.stubbed(conditions=conditions)
+
+        self.finish(run, "done")
+
+        results = self.stored(self.child(run, "verify"), "checks")["results"]
+        self.assertEqual([r["id"] for r in results], FixtureProject.VERIFICATION)
+        lint, test = results
+        self.assertEqual((lint["status"], lint["reason"]), ("skipped", "no documentation changed"))
+        self.assertEqual(test["status"], "pass")
+
+
+if __name__ == "__main__":
+    unittest.main()
