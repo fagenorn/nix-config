@@ -1,6 +1,6 @@
+using global::System.Globalization;
 using global::System.Numerics;
 using global::System.Text.Json.Nodes;
-using AgentTools.Claims;
 using AgentTools.System;
 using Xunit;
 using static AgentTools.Claims.Tests.ForgeIssueWorld;
@@ -18,38 +18,37 @@ public sealed class ForgeIssueReadTests : IDisposable
         gh.Respond(world.Get(701), stdout: world.Child.ToJsonString());
     }
 
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
-
     public void Dispose() => world.Dispose();
 
-    private Task<ForgeIssueOutcome> ReadAsync(BigInteger issue) =>
-        world.Issue(gh).RunAsync(new ReadRequest(world.Slug, issue), Token);
+    private Task<(int Exit, JsonObject Line)> ReadAsync(BigInteger issue) =>
+        world.RunAsync(gh, "read", "--repo", world.Slug, "--issue", issue.ToString(CultureInfo.InvariantCulture));
 
     [Fact]
     public async Task ReadPrintsBothListsAndPostsNothing()
     {
         world.Lists(gh, 701, [world.B2, world.B1], [world.Down]);
 
-        var outcome = await ReadAsync(701);
+        var (exit, line) = await ReadAsync(701);
 
-        var result = outcome.Result;
-        Assert.Equal(ForgeIssueExit.Ok, outcome.Exit);
+        var expected = new JsonObject
+        {
+            ["command"] = "read",
+            ["repo"] = world.Slug,
+            ["issue"] = 701,
+            ["verdict"] = "read",
+            ["blocked_by"] = new JsonArray(Ref(world.B1), Ref(world.B2)),
+            ["blocked_by_states"] = new JsonObject { [Ref(world.B1)] = "closed", [Ref(world.B2)] = "open" },
+            ["blocks"] = new JsonArray(Ref(world.Down)),
+            ["missing_blocked_by"] = new JsonArray(),
+            ["missing_blocks"] = new JsonArray(),
+            ["unexpected_blocked_by"] = new JsonArray(),
+            ["unexpected_blocks"] = new JsonArray(),
+            ["error"] = null,
+            ["detail"] = null,
+        };
+        Assert.True(JsonNode.DeepEquals(expected, line), line.ToJsonString());
+        Assert.Equal(ForgeIssueExit.Ok, exit);
         Assert.Empty(world.Posts(gh));
-        Assert.Equal("read", result.Command);
-        Assert.Equal(world.Slug, result.Repo);
-        Assert.Equal(701, result.Issue);
-        Assert.Equal("read", result.Verdict);
-        Assert.Equal(new[] { Ref(world.B1), Ref(world.B2) }, result.BlockedBy);
-        Assert.Equal(
-            new Dictionary<string, string> { [Ref(world.B1)] = "closed", [Ref(world.B2)] = "open" },
-            result.BlockedByStates);
-        Assert.Equal(new[] { Ref(world.Down) }, result.Blocks);
-        Assert.Empty(result.MissingBlockedBy!);
-        Assert.Empty(result.MissingBlocks!);
-        Assert.Empty(result.UnexpectedBlockedBy!);
-        Assert.Empty(result.UnexpectedBlocks!);
-        Assert.Null(result.Error);
-        Assert.Null(result.Detail);
     }
 
     [Fact]
@@ -57,12 +56,12 @@ public sealed class ForgeIssueReadTests : IDisposable
     {
         world.Lists(gh, 701, [], []);
 
-        var outcome = await ReadAsync(701);
+        var (exit, line) = await ReadAsync(701);
 
-        Assert.Equal((ForgeIssueExit.Ok, "read"), (outcome.Exit, outcome.Result.Verdict));
-        Assert.Empty(outcome.Result.BlockedBy!);
-        Assert.Empty(outcome.Result.BlockedByStates!);
-        Assert.Empty(outcome.Result.Blocks!);
+        Assert.Equal((ForgeIssueExit.Ok, "read"), (exit, Str(line, "verdict")));
+        Assert.Empty(Strs(line, "blocked_by")!);
+        Assert.Empty(StrMap(line, "blocked_by_states")!);
+        Assert.Empty(Strs(line, "blocks")!);
     }
 
     [Fact]
@@ -70,12 +69,12 @@ public sealed class ForgeIssueReadTests : IDisposable
     {
         world.Lists(gh, 701, [world.Foreign, world.B1], []);
 
-        var outcome = await ReadAsync(701);
+        var (exit, line) = await ReadAsync(701);
 
-        Assert.Equal(ForgeIssueExit.Ok, outcome.Exit);
+        Assert.Equal(ForgeIssueExit.Ok, exit);
         Assert.Equal(
             new Dictionary<string, string> { [Ref(world.B1)] = "closed", [Ref(world.Foreign)] = "open" },
-            outcome.Result.BlockedByStates);
+            StrMap(line, "blocked_by_states"));
     }
 
     [Theory]
@@ -89,12 +88,12 @@ public sealed class ForgeIssueReadTests : IDisposable
         var entry = stateJson is null ? Without(world.B1, "state") : With(world.B1, "state", JsonNode.Parse(stateJson));
         world.Lists(gh, 701, [world.B2, entry], []);
 
-        var outcome = await ReadAsync(701);
+        var (exit, line) = await ReadAsync(701);
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Error));
-        Assert.Null(outcome.Result.BlockedBy);
-        Assert.Null(outcome.Result.BlockedByStates);
-        Assert.Contains(Ref(world.B1), outcome.Result.Detail);
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (exit, Str(line, "verdict"), Str(line, "error")));
+        Assert.Null(Strs(line, "blocked_by"));
+        Assert.Null(StrMap(line, "blocked_by_states"));
+        Assert.Contains(Ref(world.B1), Str(line, "detail"));
     }
 
     [Fact]
@@ -102,19 +101,19 @@ public sealed class ForgeIssueReadTests : IDisposable
     {
         world.Lists(gh, 701, [world.B1], [Without(world.Down, "state")]);
 
-        var read = await ReadAsync(701);
+        var (readExit, read) = await ReadAsync(701);
 
-        Assert.Equal(ForgeIssueExit.Ok, read.Exit);
-        Assert.Equal(new[] { Ref(world.Down) }, read.Result.Blocks);
-        Assert.Equal(new Dictionary<string, string> { [Ref(world.B1)] = "closed" }, read.Result.BlockedByStates);
+        Assert.Equal(ForgeIssueExit.Ok, readExit);
+        Assert.Equal(new[] { Ref(world.Down) }, Strs(read, "blocks"));
+        Assert.Equal(new Dictionary<string, string> { [Ref(world.B1)] = "closed" }, StrMap(read, "blocked_by_states"));
 
         world.Lists(gh, 701, [Without(world.B1, "state")], []);
 
-        var linked = await world.Issue(gh).RunAsync(new LinkRequest(world.Slug, 701, [555], []), Token);
+        var (linkExit, linked) = await world.LinkCmd(gh, "--blocked-by", "555");
 
-        Assert.Equal((ForgeIssueExit.Ok, "linked"), (linked.Exit, linked.Result.Verdict));
-        Assert.Equal(new[] { Ref(world.B1) }, linked.Result.BlockedBy);
-        Assert.Null(linked.Result.BlockedByStates);
+        Assert.Equal((ForgeIssueExit.Ok, "linked"), (linkExit, Str(linked, "verdict")));
+        Assert.Equal(new[] { Ref(world.B1) }, Strs(linked, "blocked_by"));
+        Assert.Null(StrMap(linked, "blocked_by_states"));
     }
 
     [Fact]
@@ -122,10 +121,10 @@ public sealed class ForgeIssueReadTests : IDisposable
     {
         gh.Respond(world.Listing(701, "blocked_by"), stdout: """[{"not": "a page"}]""");
 
-        var outcome = await ReadAsync(701);
+        var (exit, line) = await ReadAsync(701);
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Error));
-        Assert.Null(outcome.Result.BlockedBy);
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (exit, Str(line, "verdict"), Str(line, "error")));
+        Assert.Null(Strs(line, "blocked_by"));
     }
 
     [Fact]
@@ -134,18 +133,18 @@ public sealed class ForgeIssueReadTests : IDisposable
         gh.Respond(world.Listing(701, "blocked_by"), stdout: new JsonArray(new JsonArray(world.B1)).ToJsonString());
         gh.Respond(world.Listing(701, "blocking"), stdout: """[{"not": "a page"}]""");
 
-        var outcome = await ReadAsync(701);
+        var (exit, line) = await ReadAsync(701);
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Error));
-        Assert.Null(outcome.Result.BlockedBy);
-        Assert.Null(outcome.Result.Blocks);
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (exit, Str(line, "verdict"), Str(line, "error")));
+        Assert.Null(Strs(line, "blocked_by"));
+        Assert.Null(Strs(line, "blocks"));
     }
 
     [Fact]
     public async Task ReadOfAPullRequestIsAnError()
     {
-        var outcome = await ReadAsync(Number(world.Pr));
+        var (exit, line) = await ReadAsync(Number(world.Pr));
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "error", "not_an_issue"), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Error));
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "not_an_issue"), (exit, Str(line, "verdict"), Str(line, "error")));
     }
 }

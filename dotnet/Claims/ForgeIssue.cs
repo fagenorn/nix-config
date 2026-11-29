@@ -157,7 +157,7 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         var answered = isObject ? Member(payload, "number") : null;
         if (!isObject || !Answers(answered, number))
         {
-            throw new ForgeError("payload_invalid", $"#{number} answered as {Repr(answered)}");
+            throw new ForgeError("payload_invalid", $"#{number} answered as {PythonRepr.Of(answered)}");
         }
 
         if (Member(payload, "pull_request") is not null)
@@ -168,7 +168,7 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         var home = Member(payload, "repository_url") is { ValueKind: JsonValueKind.String } url ? Home(url.GetString()!) : null;
         if (home is null || !home.Equals(slug, StringComparison.OrdinalIgnoreCase))
         {
-            throw new ForgeError("payload_invalid", $"#{number} answered from repository {Repr(home)}, not {slug}");
+            throw new ForgeError("payload_invalid", $"#{number} answered from repository {PythonRepr.Of(home)}, not {slug}");
         }
 
         if (AsInteger(Member(payload, "id")) is not { Sign: > 0 } id)
@@ -282,28 +282,5 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
             && double.IsFinite(value)
             && Math.Floor(value) == value
             && new BigInteger(value) == number;
-    }
-
-    // Task 3 replaces these with PythonRepr.Of.
-    private static string Repr(JsonElement? element) => element switch
-    {
-        null => "None",
-        { ValueKind: JsonValueKind.Null } => "None",
-        { ValueKind: JsonValueKind.True } => "True",
-        { ValueKind: JsonValueKind.False } => "False",
-        { ValueKind: JsonValueKind.String } text => Repr(text.GetString()),
-        { } other => other.GetRawText(),
-    };
-
-    private static string Repr(string? text)
-    {
-        if (text is null)
-        {
-            return "None";
-        }
-
-        var quote = text.Contains('\'') && !text.Contains('"') ? '"' : '\'';
-        var escaped = text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace(quote.ToString(), "\\" + quote, StringComparison.Ordinal);
-        return quote + escaped + quote;
     }
 }

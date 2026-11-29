@@ -1,6 +1,5 @@
 using global::System.Numerics;
 using global::System.Text.Json.Nodes;
-using AgentTools.Claims;
 using AgentTools.System;
 using Xunit;
 using static AgentTools.Claims.Tests.ForgeIssueWorld;
@@ -18,12 +17,7 @@ public sealed class ForgeIssueLinkTests : IDisposable
         gh.Respond(world.Get(701), stdout: world.Child.ToJsonString());
     }
 
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
-
     public void Dispose() => world.Dispose();
-
-    private Task<ForgeIssueOutcome> LinkAsync(IReadOnlyList<BigInteger> blockedBy, IReadOnlyList<BigInteger> blocks) =>
-        world.Issue(gh).RunAsync(new LinkRequest(world.Slug, 701, blockedBy, blocks), Token);
 
     /// <summary>Once the link is posted, the forge lists <paramref name="blockedBy"/> and <paramref name="blocking"/>.</summary>
     private void Posting(IReadOnlyList<string> link, JsonObject[] blockedBy, JsonObject[] blocking) =>
@@ -40,11 +34,11 @@ public sealed class ForgeIssueLinkTests : IDisposable
             Posting(argv, [world.B1, world.B2], [world.Down]);
         }
 
-        var outcome = await LinkAsync([555, 688], [689]);
+        var (exit, line) = await world.LinkCmd(gh, "--blocked-by", "555", "--blocked-by", "688", "--blocks", "689");
 
-        Assert.Equal((ForgeIssueExit.Ok, "linked"), (outcome.Exit, outcome.Result.Verdict));
-        Assert.Equal(new[] { Ref(world.B1), Ref(world.B2) }, outcome.Result.BlockedBy);
-        Assert.Equal(new[] { Ref(world.Down) }, outcome.Result.Blocks);
+        Assert.Equal((ForgeIssueExit.Ok, "linked"), (exit, Str(line, "verdict")));
+        Assert.Equal(new[] { Ref(world.B1), Ref(world.B2) }, Strs(line, "blocked_by"));
+        Assert.Equal(new[] { Ref(world.Down) }, Strs(line, "blocks"));
         Assert.Equal(new[] { world.Link(701, Id(world.B2)), world.Link(689, Id(child)) }, world.Links(gh));
     }
 
@@ -53,10 +47,10 @@ public sealed class ForgeIssueLinkTests : IDisposable
     {
         world.Lists(gh, 701, [world.B1, world.Down], []);
 
-        var outcome = await LinkAsync([555], []);
+        var (exit, line) = await world.LinkCmd(gh, "--blocked-by", "555");
 
-        Assert.Equal((ForgeIssueExit.Ok, "linked"), (outcome.Exit, outcome.Result.Verdict));
-        Assert.Empty(outcome.Result.UnexpectedBlockedBy!);
+        Assert.Equal((ForgeIssueExit.Ok, "linked"), (exit, Str(line, "verdict")));
+        Assert.Empty(Strs(line, "unexpected_blocked_by")!);
         Assert.Empty(world.Posts(gh));
     }
 
@@ -68,10 +62,10 @@ public sealed class ForgeIssueLinkTests : IDisposable
         gh.Respond(post, stdout: world.Child.ToJsonString());
         Posting(post, [world.Foreign, world.B1], []);
 
-        var outcome = await LinkAsync([555], []);
+        var (exit, line) = await world.LinkCmd(gh, "--blocked-by", "555");
 
-        Assert.Equal((ForgeIssueExit.Ok, "linked"), (outcome.Exit, outcome.Result.Verdict));
-        Assert.Equal(new[] { Ref(world.B1), Ref(world.Foreign) }.Order(StringComparer.Ordinal), outcome.Result.BlockedBy);
+        Assert.Equal((ForgeIssueExit.Ok, "linked"), (exit, Str(line, "verdict")));
+        Assert.Equal(new[] { Ref(world.B1), Ref(world.Foreign) }.Order(StringComparer.Ordinal), Strs(line, "blocked_by"));
         Assert.Equal(new[] { post }, world.Links(gh));
     }
 
@@ -84,9 +78,9 @@ public sealed class ForgeIssueLinkTests : IDisposable
         world.Lists(gh, 701, [world.B1], []);
         gh.Respond(world.Link(701, Id(world.B2)), stdout: world.Child.ToJsonString());
 
-        var outcome = await LinkAsync([688], []);
+        var (exit, line) = await world.LinkCmd(gh, "--blocked-by", "688");
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid", (BigInteger?)701), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Error, outcome.Result.Issue));
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid", (BigInteger?)701), (exit, Str(line, "verdict"), Str(line, "error"), Num(line, "issue")));
         Assert.Empty(world.Posts(gh));
     }
 
@@ -96,10 +90,10 @@ public sealed class ForgeIssueLinkTests : IDisposable
         world.Lists(gh, 701, [world.Foreign], []);
         gh.Respond(world.Link(701, Id(world.B1)), stdout: world.Child.ToJsonString());
 
-        var outcome = await LinkAsync([555], []);
+        var (exit, line) = await world.LinkCmd(gh, "--blocked-by", "555");
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "links_differ", (BigInteger?)701), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Issue));
-        Assert.Equal(new BigInteger[] { 555 }, outcome.Result.MissingBlockedBy);
+        Assert.Equal((ForgeIssueExit.ForgeError, "links_differ", (BigInteger?)701), (exit, Str(line, "verdict"), Num(line, "issue")));
+        Assert.Equal(new BigInteger[] { 555 }, Nums(line, "missing_blocked_by"));
     }
 
     [Fact]
@@ -108,9 +102,9 @@ public sealed class ForgeIssueLinkTests : IDisposable
         world.Lists(gh, 701, [world.B1], []);
         gh.Respond(world.Link(701, Id(world.B2)), stdout: world.Child.ToJsonString());
 
-        var outcome = await LinkAsync([688], []);
+        var (exit, line) = await world.LinkCmd(gh, "--blocked-by", "688");
 
-        Assert.Equal((ForgeIssueExit.ForgeError, "links_differ", (BigInteger?)701), (outcome.Exit, outcome.Result.Verdict, outcome.Result.Issue));
-        Assert.Equal(new BigInteger[] { 688 }, outcome.Result.MissingBlockedBy);
+        Assert.Equal((ForgeIssueExit.ForgeError, "links_differ", (BigInteger?)701), (exit, Str(line, "verdict"), Num(line, "issue")));
+        Assert.Equal(new BigInteger[] { 688 }, Nums(line, "missing_blocked_by"));
     }
 }
