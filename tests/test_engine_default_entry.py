@@ -141,7 +141,7 @@ class DefaultShapeTest(unittest.TestCase):
         self.assertEqual(default["stops"]["no-lane"], {"need": "retry", "reenter": "issue"})
         self.assertEqual(step["lane"]["on"], {"direct": "route", "standard": "plan-preflight"})
         self.assertEqual(step["route"]["on"], {"direct": "direct-lane", "standard": "build"})
-        # an ineligible stop reads the issue again, so a rerun grades the lane on what the issue and the repository say now
+        # an ineligible stop reads the issue again, so a rerun grades the lane on what the issue and repository say now
         self.assertEqual(default["stops"]["ineligible"], {"need": "owner-decision", "reenter": "issue"})
         outline = procedure_document("outline")
         self.assertEqual({item["id"]: item for item in outline["steps"]}["issue"]["on"]["read"], "plan-preflight")
