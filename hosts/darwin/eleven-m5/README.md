@@ -140,6 +140,15 @@ single run can pass its allowance while the total stays under 52 GiB. The
 per-tree samples in the manager's sampler and the floor log are the evidence
 for one run.
 
+The `verify_memory` member of `eleven-m5.json` makes the budget bind at admission: a
+verify slot admits a long-lane run only on a floor-record reading no older than 60 s,
+judged by the record's `available_at` (the time the last successful read of memory
+started; `at` moves on a failed read too), with available memory at least `floor_bytes` plus the repository's
+bound, `repository_run_gib` (9 GiB for `elevenyellow/nodocom`) else `default_run_gib`
+(equal to `verifyRunGiB`). Otherwise the run waits, printing one line that says memory
+is under the floor plus the bound or one that says the reading is unread (missing,
+unreadable, malformed, stamped after the current time or stale), and `--wait-limit` applies as for any wait.
+
 ### Why the floor is 10 GiB
 
 The pinned model holds 175 of the host's 256 GiB, so an idle host has about 21 GiB
@@ -247,39 +256,72 @@ rooted workload). The CI runner accounts count too: a `Runner.Worker` starts a j
 workload. A process of any other user is never ended.
 
 Protected, whatever its owner: pids 0 and 1, the oMLX server and everything it
-started, and each service process the host runs for the system.
+started, each service process the host runs for the system, and any process
+launchd started (its parent is pid 1 and its program is under `/System/`,
+`/usr/libexec/`, `/usr/sbin/` or `/sbin/`, or is `/usr/bin/ssh-agent`), such as a
+per-user `lsd`. A tree
+below such a process is never a workload and never ended: an agent-user process
+under it with its own working directory in a declared root is the root of its
+own tree. The floor logs one `refused_root` line per such root, whatever its
+size, the first time it sees it and again when it returns after leaving:
+`refused_root reason=launchd_service owner= root_pid= root= processes=
+tree_gib=`. A refused tree never holds a class back.
 
 It samples available memory every `fastSampleSeconds` when it is under
 `floorGiB` + `floorMarginGiB`, or fell by `floorFallGiB` since the last sample,
 or is under the floor; otherwise every `slowSampleSeconds`. After
-`floorSamples` samples in a row under the floor it ends the largest workload, but
-only one that can help: a workload under `floorMinTreeGiB`, or one whose
-footprint added to available memory still leaves memory under the floor, is
-never ended.
+`floorSamples` samples in a row under the floor it ends workloads in a declared
+class order: `agent_run` (unslotted agent runs), `verify_run` (runs holding a
+verify slot, one tree per holder), `agent_session` (the declared session
+programs, and a program a session starts itself rather than through its shell,
+such as `caffeinate` or a tool server, with the tree below it) and `ci_job` (CI runner jobs), a larger tree first within a class. It
+only ends trees that can help: trees under `floorMinTreeGiB` are passed over,
+and while the trees of at least that size, added together and to available
+memory, still leave memory under the floor, nothing is ended. A tree of a later
+class waits while a tree of an earlier class is still present, for instance one
+it signalled that has not left the process table yet; the next sample signals
+that one again first. The wait holds whatever the earlier tree's size: a tree
+under `floorMinTreeGiB` is never signalled, but it keeps every later class
+waiting, so a CI job is not ended while a small agent session is still running
+(the episode then logs `floor_unmet`). A tree that sits above another one (the shell
+and `just` a session starts above a verify run) never holds that tree back. A
+verify-slot holder started from a checkout outside every declared root, by a shell
+that is no session, is still a `verify_run` tree (`agent:holder:<pid>`).
 It signals the workload's processes with SIGTERM, deepest in the process tree
 first (leaves first), waits `floorGraceSeconds`, and sends SIGKILL to what is
 left, then reads memory again. If memory is still under the floor, it ends the
-next largest. A workload over
-`runBoundGiB` is ended at once, whatever memory is free. When no workload
+next in the order. A workload over
+`runBoundGiB` is ended at once while memory is at or over the floor; under the
+floor it waits like any later-class tree while an earlier-class tree exists.
+When no workload
 it may end would bring memory over the floor, it ends nothing and logs one
 `floor_unmet available_gib=<n> largest_gib=<n>` line per episode (`largest_gib` is the largest
 candidate, 0.0 with none), keeps it in its record, and the sampler sends one `floor_unmet`
 alert. It logs again only when memory has been over the floor and a new episode starts.
 
 A reading slower than `fastSampleSeconds` (available memory, the service list,
-oMLX's pid or the process table) logs one
-`slow_reading reading=<available|services|omlx_pid|table> seconds=<n>` line and is
+oMLX's pid, the process table or the verify-slot holder records) logs one
+`slow_reading reading=<available|services|omlx_pid|table|holders> seconds=<n>` line and is
 kept in the record (`slow_readings`, the count, and `slow_reading_recent`, the last
 entries); it changes no decision.
 
 Each kill is one line:
 
 ```
-<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill>
+<time> memory_kill reason=<floor|run_bound> owner=<user> workload=<agent:dir|agent:session:pid|ci:user:pid|ci:user:orphans> root_pid=<pid> root="<command>" processes=<n> tree_gib=<size> available_before_gib=<n> available_after_gib=<n> signals=<term|term+kill> class=<agent_run|verify_run|agent_session|ci_job> local_processes=<n>
 ```
 
 The workload key is percent-encoded (`/` and `:` kept), so a directory name with a
-space or a newline stays on one line.
+space or a newline stays on one line. `class` is the ended workload's class.
+`local_processes` is the number of agent-user processes with a cwd in a declared
+root that the kill leaves running, counted on a table read for that kill and
+without the ended tree, protected pids, other users and cwds outside every root;
+it counts a launchd-started process in a root, which the floor refuses to root a
+tree at, and each verify-slot holder process wherever its working directory is. A daemon logs one `floor_start classes=agent_run,verify_run,agent_session,ci_job`
+line when it starts, before anything else. The `memory-floor ci-order` verify
+check anchors on the first `floor_start` line and is met when no
+`reason=floor` `class=ci_job` kill in the following seven days has
+`local_processes` above 0.
 
 It lands at once in the root daemon's `/var/log/memory-floor.log`, and within a
 minute in `~/.omlx/logs/memory-watch.log`, where the owner's sampler writes it:

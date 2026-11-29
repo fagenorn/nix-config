@@ -319,6 +319,8 @@ agent-workflow-tests *args:
     tests/test_memory_floor_gate.py \
     tests/test_memory_floor_check.py \
     tests/test_memory_floor_speed.py \
+    tests/test_memory_floor_classes.py \
+    tests/test_memory_floor_roots.py \
     tests/test_interrupted_reruns_check.py \
     tests/test_verify_checks.py \
     tests/test_loopback_server.py \
@@ -417,6 +419,7 @@ agent-workflow-tests *args:
     tests/test_dotnet_solution_job.py \
     tests/test_agent_platform_check.py \
     tests/test_dotnet_sdk_check.py \
+    tests/test_dotnet_tools_path.py \
     tests/test_devenv_cache_ignored.py \
     tests/test_suite_part.py \
     tests/test_suite_runner.py \
@@ -424,6 +427,7 @@ agent-workflow-tests *args:
     tests/test_suite_tiers.py \
     tests/test_suite_timing.py \
     tests/test_verify_slot.py \
+    tests/test_verify_slot_memory.py \
     tests/test_verify_slot_short_lane.py \
     tests/test_verify_slot_timeouts.py \
     tests/test_verify_queue.py \
