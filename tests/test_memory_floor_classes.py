@@ -486,6 +486,108 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual([pid for pid in termed(daemon) if pid in (842, 843)], [])
 
 
+class SessionHelperTest(unittest.TestCase):
+    """A program a session itself starts, not through its shell, is the session's, never an unslotted run."""
+
+    HELPERS = ("caffeinate -i -t 300", "node mcp-server --stdio")
+
+    def session_chain(self, base, root, gib, helper):
+        rows = [
+            proc(base, 1, 501, root, 0.5, f"claude --session-id s{base}"),
+            proc(base + 1, base, 501, root, 0.01, "/bin/zsh -c just verify"),
+            proc(base + 4, base + 1, 501, root, 0.01, "just verify"),
+            proc(base + 2, base + 4, 501, root, 0.1, VERIFY),
+            proc(base + 3, base + 2, 501, root, gib, "node vitest"),
+        ]
+        if helper:
+            rows += [proc(base + 8, base, 501, root, 0.05, helper), proc(base + 9, base + 8, 501, root, 0.05, "node child")]
+        return rows
+
+    def two_sessions(self, first_gib, second_gib, helper):
+        return table_of(*self.session_chain(740, W1, first_gib, helper), *self.session_chain(840, W4, second_gib, helper))
+
+    def test_a_session_s_helper_and_its_children_join_the_session_not_the_unslotted_runs(self):
+        for helper in self.HELPERS:
+            table = self.two_sessions(12, 10, helper)
+            found = workloads(table, OWNERS, protected_pids(table, None, set()), {742, 842})
+            self.assertEqual(
+                {(w.key, w.cls, w.root_pid): set(w.pids) for w in found},
+                {
+                    ("agent:" + W1, "agent_session", 740): {740, 748, 749},
+                    ("agent:" + W1, "agent_run", 741): {741, 744},
+                    ("agent:" + W1, "verify_run", 742): {742, 743},
+                    ("agent:" + W4, "agent_session", 840): {840, 848, 849},
+                    ("agent:" + W4, "agent_run", 841): {841, 844},
+                    ("agent:" + W4, "verify_run", 842): {842, 843},
+                },
+                helper,
+            )
+
+    def test_a_helper_of_a_session_outside_every_root_is_a_session_tree_too(self):
+        table = table_of(
+            proc(700, 1, 501, "/", 0.5, "claude --session-id s1"),
+            proc(701, 700, 501, "/", 3, "node mcp-server --stdio"),
+            proc(702, 701, 501, "/", 3, "node child"),
+            proc(703, 700, 501, "/", 0, "/bin/zsh -c node vitest run"),
+            proc(704, 703, 501, "/", 3, "node vitest run"),
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual(
+            {(w.key, w.cls): set(w.pids) for w in found},
+            {("agent:session:701", "agent_session"): {701, 702}, ("agent:session:703", "agent_run"): {703, 704}},
+        )
+
+    def test_work_the_session_starts_through_its_shell_is_still_an_unslotted_run(self):
+        table = table_of(
+            proc(700, 1, 501, W1, 0.5, "claude --session-id s1"),
+            proc(701, 700, 501, W1, 0, "/bin/zsh -c node vitest run"),
+            proc(702, 701, 501, W1, 3, "node vitest run"),
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual(
+            {(w.cls, w.root_pid): set(w.pids) for w in found},
+            {("agent_session", 700): {700}, ("agent_run", 701): {701, 702}},
+        )
+
+    def test_a_helper_beside_each_session_s_wrapper_does_not_hold_either_run_under_the_floor(self):
+        for helper in self.HELPERS:
+            daemon = daemon_of([5], self.two_sessions(12, 10, helper), holders={742, 842})
+            daemon.sample(3)
+            self.assertEqual(termed(daemon)[:2], [743, 742], helper)
+            self.assertEqual({e["class"] for e in daemon.record["recent"]}, {"verify_run"}, helper)
+
+    def test_a_helper_beside_each_session_s_wrapper_does_not_hold_either_run_over_the_run_bound(self):
+        for helper in self.HELPERS:
+            daemon = daemon_of([10], self.two_sessions(30, 30, helper), holders={742, 842})
+            daemon.sample(1)
+            self.assertEqual(termed(daemon)[:2], [743, 742], helper)
+            self.assertEqual({e["reason"] for e in daemon.record["recent"]}, {"run_bound"}, helper)
+
+    def test_an_idle_session_with_only_a_helper_does_not_hold_the_run_of_another_session(self):
+        for helper in self.HELPERS:
+            table = table_of(
+                *self.session_chain(740, W1, 12, None),
+                proc(840, 1, 501, W4, 0.5, "claude --session-id s840"),
+                proc(848, 840, 501, W4, 0.05, helper),
+            )
+            daemon = daemon_of([5], table, holders={742})
+            daemon.sample(3)
+            self.assertEqual(termed(daemon), [743, 742], helper)
+
+    def test_a_session_s_helper_with_a_verify_run_below_it_leaves_the_run_a_verify_run(self):
+        table = table_of(
+            proc(700, 1, 501, W1, 0.5, "claude --session-id s1"),
+            proc(701, 700, 501, W1, 0.05, "node mcp-server --stdio"),
+            proc(702, 701, 501, W1, 0.1, VERIFY),
+            proc(703, 702, 501, W1, 2, "node vitest"),
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()), {702})
+        self.assertEqual(
+            {(w.cls, w.root_pid): set(w.pids) for w in found},
+            {("agent_session", 700): {700, 701}, ("verify_run", 702): {702, 703}},
+        )
+
+
 class SwapIo(ClassIo):
     """A table whose two trees swap sizes once the first one is signalled."""
 

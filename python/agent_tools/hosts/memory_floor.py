@@ -27,7 +27,9 @@ candidate, never held back for, and logged once per root pid while it stays as
 `refused_root reason=launchd_service owner= root_pid= root= processes= tree_gib=`, whatever its size.
 
 Each workload group has a class, and the floor ends trees in the class order `CLASSES`: `agent_run`
-(agent work no verify slot holds), `verify_run` (a verify-slot holder and the agent-user processes
+(agent work no verify slot holds, run below a session's shell: a program a session starts itself,
+such as `caffeinate` or a tool server, and the tree below it, is the session's own and joins the
+`agent_session` class), `verify_run` (a verify-slot holder and the agent-user processes
 below it, one tree per holder), `agent_session` (a declared session program) and `ci_job` (every
 `ci:` workload); a larger tree first within a class. A holder is a pid named by a record in a slot
 file of either lane in the host's slot directory whose process is a Python program run as
@@ -137,6 +139,8 @@ JETSAM_PRIORITY_DEFAULT = 180
 JETSAM_PRIORITY_MAX = 210
 CLASSES = ("agent_run", "verify_run", "agent_session", "ci_job")
 VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
+# The shells a session runs its Bash tool through: what runs below one is the session's agent work.
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
 HOLDER_READ_BYTES = 65536
 # A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
 LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
@@ -458,7 +462,14 @@ def selection(
         if _is_program(table[pid], owners.agent_sessions):
             return "agent_session", 0
         holder = holder_of(pid)
-        return ("verify_run", holder) if holder is not None else ("agent_run", 0)
+        if holder is not None:
+            return "verify_run", holder
+        # A session runs work through its shell; a program it starts itself (a keep-awake helper, a tool
+        # server) and the tree below it is the session's own, so it never counts as an unslotted run.
+        child = below_session(pid)
+        if child is not None and not _is_program(table[child], SHELLS):
+            return "agent_session", 0
+        return "agent_run", 0
 
     groups: dict[tuple[str, str, int], tuple[str, list[int]]] = {}
     for key, (owner, pids) in members.items():

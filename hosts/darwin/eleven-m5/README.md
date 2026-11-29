@@ -273,7 +273,8 @@ or is under the floor; otherwise every `slowSampleSeconds`. After
 `floorSamples` samples in a row under the floor it ends workloads in a declared
 class order: `agent_run` (unslotted agent runs), `verify_run` (runs holding a
 verify slot, one tree per holder), `agent_session` (the declared session
-programs) and `ci_job` (CI runner jobs), a larger tree first within a class. It
+programs, and a program a session starts itself rather than through its shell,
+such as `caffeinate` or a tool server, with the tree below it) and `ci_job` (CI runner jobs), a larger tree first within a class. It
 only ends trees that can help: trees under `floorMinTreeGiB` are passed over,
 and while the trees of at least that size, added together and to available
 memory, still leave memory under the floor, nothing is ended. A tree of a later
