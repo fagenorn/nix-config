@@ -52,11 +52,15 @@ class FreshTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(self.fresh(land, worktree, holder),
                          (0, {"verdict": "conflicted", "files": ["fixture/farewell.py"]}))
 
-    def test_a_behind_branch_with_no_recorded_rules_answers_behind_without_reading_the_merge_state(self):
+    def test_a_behind_branch_with_no_recorded_rules_is_forced_under_behind_and_behind_otherwise(self):
         land, worktree, holder = self.world(None)
         publish(land, "notes.txt", "x\n")
-        self.assertEqual(self.fresh(land, worktree, holder),
-                         (0, {"verdict": "behind", "files": [], "overlap": [], "moved": []}))
+        for state, want in (("BEHIND", {"verdict": "forced", "rule": "required_status_checks.strict"}),
+                            ("CLEAN", {"verdict": "behind"})):
+            with self.subTest(state):
+                land.forge.respond_json("gh", self.VIEW, {"mergeStateStatus": state})
+                self.assertEqual(self.fresh(land, worktree, holder),
+                                 (0, {**want, "files": [], "overlap": [], "moved": []}))
 
     def test_main_moving_an_unrelated_file_is_forced_under_behind_and_disjoint_under_a_state_that_allows_the_merge(self):
         land, worktree, holder = self.world(self.RULES)

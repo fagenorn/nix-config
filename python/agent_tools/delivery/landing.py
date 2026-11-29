@@ -113,11 +113,12 @@ ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merg
 `fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h>` is `probe` for the
 lock-time reading: `clean` and `conflicted` as `probe` answers them. For a branch that is behind it compares what
 the change touched with what `origin/<i>` moved, each selected with the touched-tests rules the delivery's
-verification recorded (`land_tally.selection_rules`, `touched_tests.compare`), and answers `behind` when no rules
-were recorded or the two share anything (`overlap`, a side being full included). With nothing shared it reads the
+verification recorded (`land_tally.selection_rules`, `touched_tests.compare`), and answers `behind` when the two
+share anything (`overlap`, a side being full included). With nothing shared, or no rules recorded (nothing is
+compared then), it reads the
 pull request's `mergeStateStatus`: `BEHIND` is `forced` (the rule `required_status_checks.strict`, branch
 protection makes the branch sync), `CLEAN`, `UNSTABLE` or `HAS_HOOKS` is `disjoint` (the checks already green
-stand for the merge), any other state is `behind`. Each carries `files`, `overlap` and `moved` (the paths
+stand for the merge, but never with no rules recorded), any other state is `behind`. Each carries `files`, `overlap` and `moved` (the paths
 `origin/<i>` changed); a side that cannot be read is `error` `compare_failed`.
 
 `forced-wait --holder <h>` reads the delivery's attempt ledgers (`land_tally.forced_waits`): each `fresh` result
@@ -744,13 +745,16 @@ def fresh(args: argparse.Namespace) -> dict:
     if reading["verdict"] != "behind":
         return reading
     rules = _tally(land_tally.selection_rules, args.holder)
-    if not rules:
-        return {"verdict": "behind", "files": [], "overlap": [], "moved": []}
-    compared = _compare(args.worktree_path, args.integration_branch, rules)
-    shown = {"files": [], "overlap": compared["overlap"], "moved": compared["moved"]["changed"]}
-    if compared["overlap"] or compared["full"]:
-        return {"verdict": "behind", **shown}
+    if rules:
+        compared = _compare(args.worktree_path, args.integration_branch, rules)
+        shown = {"files": [], "overlap": compared["overlap"], "moved": compared["moved"]["changed"]}
+        if compared["overlap"] or compared["full"]:
+            return {"verdict": "behind", **shown}
+    else:
+        shown = {"files": [], "overlap": [], "moved": []}
     state = merge_state(args)["state"]
+    if not rules:
+        return {"verdict": "forced", "rule": FORCED_RULE, **shown} if state == "BEHIND" else {"verdict": "behind", **shown}
     if state == "BEHIND":
         return {"verdict": "forced", "rule": FORCED_RULE, **shown}
     return {"verdict": "disjoint" if state in DISJOINT_STATES else "behind", **shown}

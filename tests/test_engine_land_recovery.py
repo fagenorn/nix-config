@@ -105,7 +105,7 @@ class SyncTest(Landing):
 
         self.finish(run, "done")
 
-        self.assert_in_order(self.walk(run), ("gate", "green"), ("lock", "held"), ("fresh", "behind"),
+        self.assert_in_order(self.walk(run), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
                              ("lock-sync", "done"), ("merge-of", "clean"), ("gate", "green"),
                              ("merge-pr", "ok"))
         self.assertEqual(run.transitions(self.land_run(run))[-1], ("release", "done"))
@@ -391,7 +391,8 @@ class LockTest(Landing):
 
         self.finish(run, "done")
 
-        self.assert_in_order(self.walk(run), ("recheck", "retaken"), ("retake", "green"), ("recheck", "held"))
+        self.assert_in_order(self.walk(run), ("recheck", "retaken"), ("retake", "green"), ("fresh", "clean"),
+                             ("recheck", "held"))
 
     def test_a_second_retake_stops_land_contended(self):
         run = self.stubbed(forge_events=("drop-lock-at-head", "drop-lock-at-head"))
@@ -507,6 +508,9 @@ class ShapeTest(unittest.TestCase):
             with self.subTest(step):
                 self.assertEqual(steps[step].get("max_visits"), bound)
                 self.assertEqual(steps[step]["on"]["exhausted"], stop)
+
+    def test_checks_read_green_after_the_lock_was_retaken_are_compared_with_main_again_at_fresh(self):
+        self.assertEqual(steps_of("land-attempt")["retake"]["on"]["green"], "fresh")
 
     def test_the_attempt_has_exactly_the_step_cap(self):
         self.assertEqual(len(procedure("land-attempt")["steps"]), size_caps.PROCEDURE_STEPS)

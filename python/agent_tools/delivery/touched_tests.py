@@ -88,10 +88,13 @@ target is selected.
 Comparison: `compare(root, base, rules)` selects `base...HEAD` (the branch) and `HEAD...base`
 (what `base` moved) with the same recorded `rules`. The suite file, the members and every text read
 are those of the tree `git merge-tree --write-tree HEAD <base>` writes, so a test `base` added or
-rewrote is selected as it would run after the merge, and each side also selects on the member texts of
-its own tip (HEAD, or `base`), so a rewrite that drops an import does not drop a test. Each side's
+rewrote is selected as it would run after the merge, and each side also selects on the suite members and
+member texts of its own tip (HEAD, or `base`), so a rewrite that drops an import, or a test that is deleted
+and unregistered, does not drop a test. Each side's
 `dependents` are the members importing, however indirectly, a module the side changed, deleted or
-moved: a source root's module by its name there, any other `.py` by its path from the root.
+moved: a source root's module by its name there, any other `.py` by its path from the root; a relative
+import is resolved against the importing module's package. With `dotnet_tests`, a .NET target also covers the
+projects its `.csproj` files reference through `ProjectReference`, however indirectly.
 It returns `branch`, `moved`, `overlap` and `full`. `overlap` lists the paths both sides changed, the
 members and .NET projects both select (a solution stands for the projects it lists and keeps its own path, so a solution
 and one of its test projects overlap, as do a solution and an edit to it), the paths one side changed that the other selects, the source
@@ -112,6 +115,7 @@ import fnmatch
 import json
 import os
 import posixpath
+import re
 import shlex
 import subprocess
 import sys
@@ -127,6 +131,7 @@ from agent_tools.delivery.suite_runner import (
     REPORT_ENV, REPORT_VERSION, suite_members, write_report)
 
 
+PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json")
@@ -369,8 +374,29 @@ def tree_texts(root: Path, tree: str, paths: Sequence[str]) -> dict[str, str]:
     return texts
 
 
-def _imported(text: str) -> set[str]:
-    """The absolute module names a source imports, with `P.name` for each `from P import name`."""
+def package_of(path: str, source_roots: Sequence[str]) -> str:
+    """The package a `.py` path's relative imports start from (its own module for an `__init__.py`)."""
+    names = module_names(path, source_roots)
+    if not names:
+        return ""
+    return names[0] if posixpath.basename(path) == "__init__.py" else names[0].rpartition(".")[0]
+
+
+def _import_base(node: ast.ImportFrom, package: str) -> str | None:
+    """The module a `from` statement names, a relative one resolved against `package`; None when it climbs too far."""
+    if node.level == 0:
+        return node.module
+    parts = package.split(".") if package else []
+    if node.level - 1 > len(parts):
+        return None
+    parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
+    return ".".join(parts)
+
+
+def _imported(text: str, package: str = "") -> set[str]:
+    """The absolute module names a source imports, with `P.name` for each `from P import name`.
+
+    A relative import is resolved against `package`, the importing module's package."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
@@ -379,17 +405,21 @@ def _imported(text: str) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names.add(node.module)
-            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = _import_base(node, package)
+            if base is None:
+                continue
+            if base:
+                names.add(base)
+            names.update(f"{base}.{alias.name}" if base else alias.name for alias in node.names)
     return names
 
 
 def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
-             source_roots: Sequence[str]) -> set[str]:
+             source_roots: Sequence[str], packages: Mapping[str, str] = {}) -> set[str]:
     """The modules that are changed (even deleted ones), or import, however indirectly, a changed one."""
     affected = {m for p in changed for m in module_names(p, source_roots)}
-    graph = {module: _imported(text) for module, text in source_texts.items()}
+    graph = {module: _imported(text, packages.get(module, "")) for module, text in source_texts.items()}
     growing = True
     while growing:
         growing = False
@@ -400,8 +430,17 @@ def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
     return affected
 
 
-def covered_projects(root: Path, targets: Sequence[str]) -> list[str]:
-    """The `.csproj` paths, relative to `root`, that the .NET targets build (a solution stands for its projects)."""
+def project_references(path: str, text: str) -> set[str]:
+    """The `.csproj` paths, relative to the repository root, that the project at `path` references."""
+    return {posixpath.normpath(posixpath.join(posixpath.dirname(path), reference.replace("\\", "/")))
+            for reference in PROJECT_REFERENCE.findall(text)}
+
+
+def covered_projects(root: Path, targets: Sequence[str],
+                     references: Mapping[str, set[str]] = {}) -> list[str]:
+    """The `.csproj` paths, relative to `root`, that the .NET targets build, with the projects they reference.
+
+    A solution stands for its projects; `references` maps a project to the ones it references."""
     found: list[str] = []
     for target in targets:
         if target.endswith(".csproj"):
@@ -412,6 +451,8 @@ def covered_projects(root: Path, targets: Sequence[str]) -> list[str]:
                 found.append(project.relative_to(root).as_posix())
             except ValueError:
                 continue
+    for project in found:
+        found.extend(r for r in sorted(references.get(project, ())) if r not in found)
     return list(dict.fromkeys(found))
 
 
@@ -423,33 +464,48 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     tree = merged_tree(root, base)
     texts = tree_texts(root, tree, [rules["suite_file"]])
     members = suite_members(texts[rules["suite_file"]])
-    module_paths = {p: names[0] for p in tree_paths(root, tree)
-                    if (names := module_names(p, rules["source_roots"]))}
+    roots = rules["source_roots"]
+    tree_files = tree_paths(root, tree)
+    module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
     texts.update(tree_texts(root, tree, [*members, *module_paths]))
-    tips = {"branch": tree_texts(root, "HEAD", members), "moved": tree_texts(root, base, members)}
+    tips = {}
+    for name, ref in (("branch", "HEAD"), ("moved", base)):
+        try:
+            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]])
+        except ValueError:  # a tip that has no suite registers no member
+            own_members = []
+        tips[name] =(own_members, tree_texts(root, ref, own_members))
+    references: dict[str, set[str]] = {}
+    if rules["dotnet_tests"]:
+        projects = [p for p in tree_files if p.endswith(".csproj")]
+        for ref in (tree, "HEAD", base):
+            for path, text in tree_texts(root, ref, projects).items():
+                references.setdefault(path, set()).update(project_references(path, text))
 
     def merged(path: str) -> str:
         return texts.get(path, "")
 
     modules_text = {module: merged(path) for path, module in module_paths.items()}
+    packages = {module: package_of(path, roots) for path, module in module_paths.items()}
     path_of = {module: path for path, module in module_paths.items()}
     sides = {}
     reach: dict[str, list[str]] = {}
     for name, moved in (("branch", False), ("moved", True)):
         changed = exact_changed_paths(root, base, moved=moved)
-        own = tips[name]
-        chosen = selection(changed, members, merged, source_roots=rules["source_roots"],
+        own_members, own = tips[name]
+        chosen = selection(changed, members, merged, source_roots=roots,
                            pairs=rules["pairs"], covers=rules["covers"],
                            build_globs=rules["build_when"])
-        tip_chosen = selection(changed, members, lambda path: own.get(path, ""),
-                               source_roots=rules["source_roots"], pairs=rules["pairs"],
+        tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
+                               source_roots=roots, pairs=rules["pairs"],
                                covers=rules["covers"], build_globs=rules["build_when"])
         chosen = {**chosen, "selected": [*chosen["selected"],
                                          *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
-        reached = reaching(changed, modules_text, rules["source_roots"])
+        reached = reaching(changed, modules_text, roots, packages)
         reach[name] = [path_of[module] for module in reached if module in path_of]
-        through = [m for m in members if m not in chosen["selected"]
-                   and (_imported(merged(m)) | _imported(own.get(m, ""))) & reached]
+        through = [m for m in dict.fromkeys([*members, *own_members]) if m not in chosen["selected"]
+                   and (_imported(merged(m), package_of(m, roots))
+                        | _imported(own.get(m, ""), package_of(m, roots))) & reached]
         chosen = {**chosen, "dependents": through}
         if rules["dotnet_tests"]:
             targets = dotnet_target_list(root, exact_changed_paths(root, base, moved=moved))
@@ -458,7 +514,7 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
         sides[name] = chosen
     branch, moved = sides["branch"], sides["moved"]
     picked = {side: [*s["selected"], *s["dependents"], *s.get("dotnet", []),
-                     *covered_projects(root, s.get("dotnet", []))]
+                     *covered_projects(root, s.get("dotnet", []), references)]
               for side, s in sides.items()}
     overlap: list[str] = []
     for path in (*(p for p in branch["changed"] if p in moved["changed"]),
