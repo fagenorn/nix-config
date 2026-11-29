@@ -1085,11 +1085,11 @@ function drawSprint(item, entry, sprint) {
   const work = titled ? sprint.now_text : sprint.work_text;
   if (typeof work === "string") head.appendChild(workLines(el("p", "sp-work"), work));
   const nowText = nowWords(sprint.now_text, nowSteers(sprint));
+  const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
   const now = typeof sprint.now_until === "string"
-    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"))
+    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
     : el("p", "sp-now", nowText);
-  now.setAttribute("title", typeof sprint.now_until === "string"
-    ? nowText + " " + timeWords("weekday", sprint.now_until) : nowText);
+  now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
   if (!titled) head.appendChild(now);
   const words = el("p", "sp-status");
   words.appendChild(el("span", "sprint-ball " + look.tone, ballWords(sprint.ball_text, yours)));

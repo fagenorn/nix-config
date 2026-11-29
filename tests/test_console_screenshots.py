@@ -2475,8 +2475,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 calls.append(kwargs)
                 return "0" * 16, "Add resumable uploads."
 
-        for state, extra in (("waiting-until", {"wait_until": shots._iso(1_800_000_000.0 + 7200)}),
-                             ("paused", {"paused": shots.PAUSE_REASON})):
+        wait = {"wait_until": shots._iso(1_800_000_000.0 + 7200), "wait_reason": shots.WAIT_REASON}
+        for state, extra in (("waiting-until", wait), ("paused", {"paused": shots.PAUSE_REASON})):
             with self.subTest(state=state):
                 calls.clear()
                 shots._seed_state(StandIn(), state)
@@ -2701,9 +2701,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         running[0]["now_text"],
                         "the manager cannot hear the console: bring it back or drop the sprint")
                 elif state == "waiting-until":
-                    self.assertEqual(running[0]["now_text"], "waiting until")
-                    self.assertEqual((running[0]["ball"], running[0]["ball_text"]),
-                                     ("waiting", "waiting"))
+                    self.assertEqual((running[0]["now_text"], running[0]["now_reason"]),
+                                     ("waiting until", shots.WAIT_REASON))
+                    self.assertEqual((running[0]["ball"], running[0]["ball_text"]), ("waiting", "waiting"))
                     self.assertLess(
                         abs(datetime.fromisoformat(running[0]["now_until"]).timestamp()
                             - (now_s + 2 * 3600)), 1)

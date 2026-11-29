@@ -46,7 +46,7 @@ Contract:
   building and queued and nothing running or asked, so the branch's console shows its held-sprint card
   under "1 thing needs you" and the base console only the quiet line, which is the before picture;
   `waiting-until` is the `stuck` sprint whose report states a wait until a time two hours
-  ahead (#1380), so its line reads "waiting until" with that time, and `paused` the same sprint whose
+  ahead (#1380), so its line reads "waiting until" with that time and `WAIT_REASON`, and `paused` the same sprint whose
   report states a pause with `PAUSE_REASON`, so its line reads "paused: " and the reason (a base console
   ignores both and reads the stage phrase, which is the before picture); `desk-spend` is the desk page over seeded transcripts: a running sprint and a finished,
   landed one, each with a manager session on two or more days, and an outside-sprint session
@@ -321,7 +321,7 @@ HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
 MINUTE = 60.0
-PAUSE_REASON = "the lead freed its account for a release"
+PAUSE_REASON, WAIT_REASON = "the lead freed its account for a release", "the daily verification workflow"
 HELD_STATUS = "the last slice waits on the lead's go to grant its deploy key"
 PROJECTS = ("owner/web", "owner/api", "owner/docs")
 TRACKER_URL = "https://github.com/owner/web/issues"
@@ -2475,7 +2475,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         return (sid,)
     elif state == "waiting-until":
         seed.sprint(web, "Add resumable uploads", started=60 * MINUTE, report=45 * MINUTE,
-                    report_extra={"wait_until": _iso(seed.now_s + 2 * 3600)})
+                    report_extra={"wait_until": _iso(seed.now_s + 2 * 3600), "wait_reason": WAIT_REASON})
     elif state == "paused":
         seed.sprint(web, "Add resumable uploads", started=60 * MINUTE, report=45 * MINUTE,
                     report_extra={"paused": PAUSE_REASON})

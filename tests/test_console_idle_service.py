@@ -540,6 +540,24 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(self.continues(), [
             nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])
 
+    def test_a_stated_wait_holds_the_nudge_the_card_and_the_count_until_its_time_and_then_the_card_returns(self):
+        svc, sid = self.idle_service()
+        self.now[0] = T0 + 60
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 60 + 7200),
+                                                "wait_reason": "the daily verification workflow"})
+        for seconds in (300, 3600, 7259.999):
+            self.poll(svc, seconds)
+            self.assertEqual(self.continues(), [])
+            self.assertEqual(self.rows("manager.no_progress"), [])
+            self.assertEqual(self.entry(svc, sid)["now_reason"], "the daily verification workflow")
+            self.assertEqual(self.live(svc)["statement"]["inbox_items"], 0)
+        for seconds in (7260, 7860, 8460, 9060):
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.continues()), 3)
+        self.assertEqual(len(self.rows("manager.no_progress")), 1)
+        self.assertIsNone(self.entry(svc, sid)["now_reason"])
+        self.assertEqual(self.live(svc)["statement"]["inbox_items"], 1)
+
     def test_a_wait_until_with_a_fractional_millisecond_holds_through_its_last_tick(self):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
