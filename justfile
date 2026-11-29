@@ -130,7 +130,7 @@ claude-guard-test-env:
     fi; \
     printf 'CLAUDE_SETTINGS_PATH=%s\nCLAUDE_GUARD_BASE_POLICY_PATH=%s\n' "$settings" "$1"
 
-# Verify durable workflow lifecycle and skill contracts, min(8, CPUs - 2) test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
+# Verify durable workflow lifecycle and skill contracts, the host declaration's suite_jobs, else min(8, CPUs - 2), test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
 agent-workflow-tests *args:
   tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
     home/common/agent-skills/tests/test_host_admission.py \
@@ -428,6 +428,7 @@ agent-workflow-tests *args:
     tests/test_suite_part.py \
     tests/test_suite_runner.py \
     tests/test_suite_runner_split.py \
+    tests/test_suite_runner_jobs.py \
     tests/test_suite_tiers.py \
     tests/test_suite_timing.py \
     tests/test_verify_slot.py \
