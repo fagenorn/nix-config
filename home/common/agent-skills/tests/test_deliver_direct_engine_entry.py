@@ -27,7 +27,10 @@ START = "engine deliver <n>"
 RELEASE = "forge-claim release --repo <slug> --issue <n> --holder <host>/<run>"
 GUIDE = REPO_ROOT / "docs/areas/delivery/CONTEXT.md"
 NO_PLAN_CLAUSE = re.compile(r"[Ww]ith no --plan[^.;]*")
-ROUTES = ("small", "outline")  # the two routes the default entry sends an issue to: a small issue, a planned one
+# the default entry's two routes, each tied to its own kind of issue: a small issue runs the small route and a planned
+# issue the outline route (the documented sentences differ in their words around these two associations)
+ROUTE_MAP = re.compile(r"[Ww]ith no --plan, (?:an? )?small issue runs the small route"
+                       r"(?: and| while|,)? (?:an? )?planned issue (?:runs )?the outline route[^.;]*")
 PROGRAM_DIGEST = "7da6115f67b6bcf6a72e7dccf4d13524b118b3f3c79583882ffb1b0f1eaf2280"
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
@@ -177,8 +180,19 @@ class DefaultEntryTextTest(unittest.TestCase):
     def assert_names_the_routes(self, text):
         clause = NO_PLAN_CLAUSE.search(normalized(text))
         self.assertIsNotNone(clause, "no clause for a run with no --plan")
-        for route in ROUTES:
-            self.assertIn(route, clause.group(0))
+        self.assertIsNotNone(ROUTE_MAP.fullmatch(clause.group(0).strip()),
+                             f"the clause does not map a small issue to the small route and a planned one to "
+                             f"the outline route: {clause.group(0)}")
+
+    def test_the_clause_check_refuses_the_routes_swapped_or_one_left_out(self):
+        for name, text in (("swapped", "With no --plan, a small issue runs the outline route"),
+                           ("planned issue omitted", "With no --plan, a small issue runs the small route"),
+                           ("small issue omitted", "With no --plan, a planned issue runs the outline route"),
+                           ("planned issue to the small route",
+                            "With no --plan, a small issue runs the outline route and a planned issue the small route")):
+            with self.subTest(name):
+                with self.assertRaises(AssertionError):
+                    self.assert_names_the_routes(text)
 
     def test_the_help_text_names_the_default(self):
         self.assert_names_the_routes(self.deliver_help())

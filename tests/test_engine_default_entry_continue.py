@@ -13,8 +13,8 @@ from tests.engine_outline_fixtures import CARRIES_FINDINGS, DESIGN_PASS, OUTLINE
 from tests.engine_outline_scenario import OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import Scenario
-from tests.engine_stubbed_world import CLEAN_LITE, StubbedRun
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, FINDING, Scenario, committing, lite_findings
+from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -26,8 +26,12 @@ JUDGED = ("default.outline-fix", "default.fix-mapped", "default.fix-proven", "de
           "default.design-regraded", "default.outline-revised-note")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
 
-UNNAMED_REVIEW = dict(CLEAN_LITE, verdict="findings", findings=[
-    {"severity": "important", "file": "", "failing_input": "", "summary": "s", "kind": "other"}])
+NEW = dict(FINDING, file="fixture/second.py:1", summary="new defect")
+ROUNDS = {"lite-review": lite_findings(),
+          "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
+          "lite-fix.2": committing("fixture/third.py", "THIRD = 3\n"),
+          "lite-rereview.1": {"verdict": "findings", "findings": [NEW]},
+          "lite-rereview.2": {"verdict": "findings", "findings": [dict(NEW, restates="round-1:1")]}}
 
 
 def setUpModule() -> None:
@@ -44,22 +48,34 @@ def part_finished() -> None:
 
 
 class DefaultEntryTest(OutlineScenario):
-    def answered(self, run: StubbedRun, stop: str) -> None:
-        self.stopped(run, run.deliver(plan=None), stop, "owner-decision")
+    def answered(self, run: StubbedRun) -> None:
+        """Stop `run` at `direct-review` on a restating re-review, continue it with an answer and read its end."""
+        self.stopped(run, run.deliver(plan=None), "direct-review", "owner-decision")
+        text = "Decline round-1:1: the contract requires the shell call."
         answer = run.tmp / "answer.txt"
-        answer.write_text("Decline the finding: the contract requires it.\n", encoding="utf-8")
+        answer.write_text(text, encoding="utf-8")
+        before = len(run.launches())
+        # the continue starts a new child run, which runs its steps again: its sessions answer from these entries
+        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})
+        run.answer("lite-fix#3", {"reply": {"status": "done", "notes": "n", "tests": [], "declines": []},
+                                  "same_head": {}})
+        run.answer("lite-rereview#3", CLEAN_REREVIEW)
 
-        again = run.deliver(plan=None, answer=answer)
+        done = run.deliver(plan=None, answer=answer)
 
-        self.assertNotEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
         continued = [e for e in run.events(run.runs()[0]) if e["event"] == "run_continued"]
-        self.assertEqual([e.get("answer") for e in continued], [answer.read_text(encoding="utf-8")])
+        self.assertEqual([e.get("answer") for e in continued], [text])
+        fix = next(launch for launch in run.launches()[before:] if launch["key"] == "lite-fix")
+        for word in (text, "round-1:1", NEW["summary"]):
+            self.assertIn(word, fix["prompt"])
 
     def test_an_owner_answer_continues_a_small_issue_stopped_at_direct_review(self):
-        self.answered(self.stubbed(replies={"lite-review": UNNAMED_REVIEW}), "direct-review")
+        self.answered(self.stubbed(replies=ROUNDS))
 
     def test_an_owner_answer_continues_a_planned_issue_stopped_at_direct_review(self):
-        self.answered(self.outlined({"lite-review": UNNAMED_REVIEW}, reads=True), "direct-review")
+        self.answered(self.outlined(ROUNDS, reads=True))
 
     def test_an_outline_the_engine_refuses_is_fixed_once_and_the_planned_issue_goes_on(self):
         run = self.outlined({"outline": UNMAPPED, "outline-fix": OUTLINE}, reads=True)

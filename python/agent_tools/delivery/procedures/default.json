@@ -14,7 +14,7 @@
     "plan-refused": {"need": "owner-decision", "reenter": "plan-preflight"},
     "plan-not-posted": {"need": "retry", "reenter": "plan-preflight"},
     "no-lane": {"need": "retry", "reenter": "issue"},
-    "ineligible": {"need": "owner-decision", "reenter": "route"},
+    "ineligible": {"need": "owner-decision", "reenter": "issue"},
     "task": {"need": "owner-decision", "reenter": "route"},
     "direct-review": {"need": "owner-decision", "reenter": "route"},
     "direct-fix": {"need": "owner-decision", "reenter": "route"},

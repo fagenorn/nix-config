@@ -13,7 +13,7 @@ from tests.engine_outline_scenario import OutlineScenario, procedure_document, p
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.engine_stubbed_scenario import LOOK_BODY, SHA, Scenario
 from tests.engine_stubbed_world import DEFAULT_BODY, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -108,6 +108,20 @@ class DefaultEntryTest(OutlineScenario):
         self.assertNotIn("direct-lane", entered)
         self.assertEqual(self.named(run, "direct"), [])
 
+    def test_a_rerun_after_an_ineligible_stop_grades_the_lane_again_on_what_the_repository_says_now(self):
+        refused = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],
+                   "sensitive": False, "ineligible": True, "tests": []}
+        run = self.outlined(body=DEFAULT_BODY, replies={"implement": refused}, reads=True)
+        self.stopped(run, run.deliver(plan=None), "ineligible", "owner-decision")
+        (run.fixture.root / ".github/lane-paths.json").unlink()  # no declared lane paths: every issue goes standard
+
+        run.deliver(plan=None)  # its end is the close-out of a checkout the unlink left dirty: only the route is judged
+
+        entered = self.entered_root(run)
+        again = entered[entered.index("issue", entered.index("direct-lane")):]
+        self.assertEqual(again[:3], ["issue", "plan-preflight", "outline"])  # a decide step is not an entered step
+        self.assertNotIn("direct-lane", again)
+
     def test_with_no_plan_a_marked_issue_stops_at_awaiting_look_with_the_pull_request_open(self):
         run = self.outlined(body=LOOK_BODY)
 
@@ -127,6 +141,8 @@ class DefaultShapeTest(unittest.TestCase):
         self.assertEqual(default["stops"]["no-lane"], {"need": "retry", "reenter": "issue"})
         self.assertEqual(step["lane"]["on"], {"direct": "route", "standard": "plan-preflight"})
         self.assertEqual(step["route"]["on"], {"direct": "direct-lane", "standard": "build"})
+        # an ineligible stop reads the issue again, so a rerun grades the lane on what the issue and the repository say now
+        self.assertEqual(default["stops"]["ineligible"], {"need": "owner-decision", "reenter": "issue"})
         outline = procedure_document("outline")
         self.assertEqual({item["id"]: item for item in outline["steps"]}["issue"]["on"]["read"], "plan-preflight")
         self.assertNotIn("lane", [item["id"] for item in outline["steps"]])
