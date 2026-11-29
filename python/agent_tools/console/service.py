@@ -1204,7 +1204,7 @@ line or answer.
 A report may also state a `wait_until` time with its `wait_reason`, or a `paused` reason (#1380, ADR-console-020):
 `_checked_report` passes `sprints.checked_report` the service's clock in milliseconds as an exact `Fraction`
 (never truncated, so a deadline within the clock's own millisecond is judged as it stands), so a time that is
-not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number, #1270; a reason with no wait is refused too), a pause that names an issue number and a report that
+not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number; a reason with no wait is refused too), a pause that names an issue number and a report that
 states both are each 409 with the reason, on the send and on a dry run alike (a malformed member is
 409 `the report has no valid <member>`; any other key is 400 `bad report`). The row's `report`
 carries them only when stated. The fold judges nothing against a clock, so a stored wait whose time
@@ -1732,7 +1732,7 @@ construction, so a restarted console waits two minutes first), `now`, whether th
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
 decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room (#1270). `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The

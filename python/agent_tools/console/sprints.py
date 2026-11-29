@@ -220,7 +220,7 @@ A report may state a wait or a pause (#1380), the `REPORT_OPTIONAL` members, che
 `WAIT_TIME` matches: `YYYY-MM-DDTHH:MM`, optional `:SS` with any number of fractional digits, and a UTC zone (`Z`, `+00:00`, `+0000` or `+00`); naive, any other offset (a fractional one included), a
 number, `null` or a word is `REPORT_MEMBER`. Only when `now_ms` is given (an int or a `Fraction`, so the service passes its clock without truncating it): a time at or before the clock is `WAIT_PAST` and
 one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared exactly (`_wait_us`, a `Fraction` of microseconds: no float, never `_ms`, which truncates to the millisecond).
-`paused` and `wait_reason` (#1270, what the sprint waits for) are each a one-line text as `status` is (else `REPORT_MEMBER`), stripped, and `PAUSED_NUMBER` or `WAIT_REASON_NUMBER` when it matches `#` and a digit.
+`paused` and `wait_reason` (what the sprint waits for) are each a one-line text as `status` is (else `REPORT_MEMBER`), stripped, and `PAUSED_NUMBER` or `WAIT_REASON_NUMBER` when it matches `#` and a digit.
 After those checks, in this order: a report stating both `wait_until` and `paused` is `WAIT_AND_PAUSE`; a `wait_reason` with no `wait_until` is `WAIT_REASON_ALONE`, clock or not; a `wait_until` with no `wait_reason` is `WAIT_NO_REASON` only when `now_ms` is given, so the fold keeps a stored wait without one. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
 microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
