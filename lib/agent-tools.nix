@@ -59,10 +59,16 @@ let
 
   # The .NET SDK the dotnet-format lint member runs. It is in no launcher's closure (the launchers export
   # only `tools`), so the platform package stays free of the SDK; the lint builds it by this passthru.
-  # It is the same prebuilt SDK the .NET package builds with.
+  # It is the same prebuilt SDK the .NET package builds with. A runner gives `dotnet test` a PATH of this
+  # directory alone, and the SDK's own build steps run `sh` (on macOS the app host signing step, through
+  # MSBuild's Exec task), so the directory also holds the shell and the basic commands those steps call.
   dotnetTools = pkgs.buildEnv {
     name = "agent-platform-dotnet-tools";
-    paths = [ pkgs.dotnetCorePackages.sdk_10_0-bin ];
+    paths = [
+      pkgs.dotnetCorePackages.sdk_10_0-bin
+      pkgs.bash
+      pkgs.coreutils
+    ];
     pathsToLink = [ "/bin" ];
   };
 
