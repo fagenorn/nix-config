@@ -189,6 +189,17 @@ prompt whose text or fields have changed since is refused.
 
 `url` is built from the slug, the issue and the comment id, never read from the answer.
 
+A held check whose criterion gives no steps is withheld, and its sprint's manager is asked for them
+(`withhold`). Withhold: an item raises no card exactly when its `steps_missing` member is true, it is not
+answered (a ticked prompt awaiting the runner's sweep is shown as it is) and an open sprint of the project
+names its issue (in its report's issues or `inbox`); open means not stopped and not ended. This never depends
+on whether a request was sent: the card stays withheld on every later read while all hold, and shows once the
+criterion gets steps or no open sprint names the issue. Ask: a withheld item gets one `sprint.messaged` row,
+`{"sprint_id", "goal", "text", "check": <item key>}`, only when the sprint currently responsible for it, the
+naming open sprint with the largest `stated_seq`, holds no `steps` message for that key. The row goes to that
+sprint, and the sprint folds it as a `MESSAGE_STEPS` message the owner's sprint block never shows. A request
+an earlier sprint holds, one stopped or ended or superseded by a handoff, never stands in for the current one's.
+
 Activity: `local_activity(root)` is the newest modification time among `FETCH_HEAD`, `logs/HEAD`
 and `index` of the checkout's common git dir and of each linked worktree's git dir (a linked
 worktree's `FETCH_HEAD` is its own), or None when nothing is found or `root` is no checkout; it
@@ -210,7 +221,7 @@ from agent_tools.claims import owner_actions
 from agent_tools.canonical import telemetry_digest
 from agent_tools.delivery import look_marker
 from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria, body_lines
-from agent_tools.console import pictures
+from agent_tools.console import pictures, sprints
 from agent_tools.console.sprints import MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, cut
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_answer, verify_wait
@@ -1166,3 +1177,44 @@ def next_expected(projects: Iterable[Mapping], headline: str) -> str | None:
         (sprint["now_until"] for sprint in _sprints(projects)
          if sprint["now_text"] == NOW_WAIT_TEXT and isinstance(sprint["now_until"], str)),
         key=datetime.fromisoformat, default=None)
+
+
+def check_name(item: dict) -> str:
+    """`AC<criterion>` for a held review, else the item's check id, else its key."""
+    if item.get("reason") == REVIEW_REASON:
+        return f'AC{item["criterion"]}'
+    return item.get("check_id") or item["key"]
+
+
+def ask_text(item: dict) -> str:
+    question = cut(item["question"], MAX_ASK_CHARS)
+    return (f'The owner has not been asked the held check {check_name(item)} of issue #{item["issue"]} '
+            f'("{question}"): its criterion gives no steps and no pass condition. Under that criterion in the '
+            f'issue body, add a "Steps:" (or "Where:") line and a "Pass:" line, and a "Why:" line saying why '
+            f'only the owner can check it. The card reaches the owner at the console\'s next read.')
+
+
+def _named(state: sprints.SprintState) -> set:
+    report = state.report
+    return set() if report is None else {issue for issue, _ in report.issues} | set(report.inbox)
+
+
+def withhold(project_id: str, items: list[dict],
+             states: Iterable[sprints.SprintState]) -> tuple[list[dict], list[dict]]:
+    """`(shown_items, rows)`: the items still raising a card, and the `sprint.messaged` payloads to write."""
+    own = [state for state in states if state.project_id == project_id]
+    open_sprints = [state for state in own if state.stopped_at is None and sprints.ended_at(state) is None]
+    shown, rows, asked = [], [], set()
+    for item in items:
+        naming = [state for state in open_sprints if item.get("issue") in _named(state)]
+        if item.get("steps_missing") is not True or item.get("answered") or not naming:
+            shown.append(item)
+            continue
+        sprint = max(naming, key=lambda state: state.stated_seq)
+        held = (sprint.sprint_id, item["key"])
+        if held not in asked and not any(message.kind == sprints.MESSAGE_STEPS and message.check == item["key"]
+                                         for message in sprint.messages):
+            asked.add(held)
+            rows.append({"sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": ask_text(item),
+                         "check": item["key"]})
+    return shown, rows

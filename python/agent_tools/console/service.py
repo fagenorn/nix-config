@@ -1260,7 +1260,7 @@ and publishes nothing. The read also lists held issues (#1129): the due evaluati
 `inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
 call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
 `inbox.gone`, `inbox.health`; see `view.py`) and the view is published; a held check without steps is left out of it,
-and its sprint's manager is messaged once in the same append (`held_check`). A failed read is one stderr line
+and its sprint's manager is messaged once in the same append (`inbox.withhold`). A failed read is one stderr line
 `console: tracker_failed <project_id> <Type>: <message>`; the project's items stay, now marked stale, and only a change
 of read health is appended (`inbox.health`), so a failed read stays stale across a restart. A read that ends after its
 project was unregistered appends nothing. An exception escaping a poll is one stderr line
@@ -1960,7 +1960,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.claims import owner_actions
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox, held_check,
+    action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
@@ -10691,7 +10691,7 @@ class ConsoleService(ActionPermit):
             items = [self._kept_answered(project_id, i, generation) for i in items]
             self._answered = {k: g for k, g in self._answered.items()
                               if k[0] != project_id or g > generation}
-            items, asks = held_check.withhold(project_id, items, self._sprints.values())
+            items, asks = inbox.withhold(project_id, items, self._sprints.values())
             appended = self.log.append([*inbox_changes(self._inbox, project_id, items),
                                         *[(SPRINT_MESSAGED, project_id, row) for row in asks],
                                         *health_change(self._health, project_id, True)])

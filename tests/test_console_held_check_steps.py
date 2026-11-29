@@ -6,7 +6,7 @@ import dataclasses
 import unittest
 from pathlib import Path
 
-from agent_tools.console import event_log, held_check, sprints
+from agent_tools.console import event_log, inbox, sprints
 from agent_tools.console.event_log import Event
 from agent_tools.console.sprints import Message, sprint_states
 
@@ -55,15 +55,15 @@ class WithholdTest(unittest.TestCase):
         self.assertIn(7, {i for i, _ in folded.report.issues})
         item = bare()
         self.assertEqual(
-            held_check.withhold("owner/p00", [item], states_of(rows)),
-            ([], [{"sprint_id": "s1", "goal": "make the importer resumable", "text": held_check.ask_text(item),
+            inbox.withhold("owner/p00", [item], states_of(rows)),
+            ([], [{"sprint_id": "s1", "goal": "make the importer resumable", "text": inbox.ask_text(item),
                    "check": KEY}]))
 
     def test_an_item_with_steps_or_without_the_member_is_shown(self):
         states = states_of(sprint_rows(1, "owner/p00", "s1", (7,)))
         with_steps = bare(steps_missing=False)
         without = {k: v for k, v in bare(key="octo/p00#7/ac2").items() if k != "steps_missing"}
-        self.assertEqual(held_check.withhold("owner/p00", [with_steps, without], states),
+        self.assertEqual(inbox.withhold("owner/p00", [with_steps, without], states),
                          ([with_steps, without], []))
 
     def test_a_stopped_or_ended_or_other_project_sprint_does_not_withhold(self):
@@ -82,17 +82,17 @@ class WithholdTest(unittest.TestCase):
                     self.assertIsNotNone(folded.stopped_at)
                 if label == "ended":
                     self.assertIsNotNone(sprints.ended_at(folded))
-                self.assertEqual(held_check.withhold("owner/p00", [item], states_of(rows)), ([item], []))
+                self.assertEqual(inbox.withhold("owner/p00", [item], states_of(rows)), ([item], []))
         with self.subTest("named only in the inbox"):
             rows = sprint_rows(1, "owner/p00", "s1", (), inbox=(7,))
-            shown, asks = held_check.withhold("owner/p00", [item], states_of(rows))
+            shown, asks = inbox.withhold("owner/p00", [item], states_of(rows))
             self.assertEqual((shown, len(asks)), ([], 1))
 
     def test_an_asked_check_stays_withheld_and_is_not_asked_again(self):
         rows = sprint_rows(1, "owner/p00", "s1", (7,)) + [
             extra_row(20, "owner/p00", "s1", event_log.SPRINT_MESSAGED,
                       {"goal": "g", "text": "ask", "check": KEY})]
-        self.assertEqual(held_check.withhold("owner/p00", [bare()], states_of(rows)), ([], []))
+        self.assertEqual(inbox.withhold("owner/p00", [bare()], states_of(rows)), ([], []))
 
     def test_a_request_to_a_sprint_that_ended_does_not_hold_back_a_new_sprints(self):
         asked = extra_row(10, "owner/p00", "s1", event_log.SPRINT_MESSAGED, {"goal": "g", "text": "ask", "check": KEY})
@@ -104,42 +104,42 @@ class WithholdTest(unittest.TestCase):
         for label, end in (("closed", [closed]), ("stopped", stopped)):
             with self.subTest(label):
                 rows = [*sprint_rows(1, "owner/p00", "s1", (7,)), asked, *end, *sprint_rows(20, "owner/p00", "s2", (7,))]
-                shown, asks = held_check.withhold("owner/p00", [bare()], states_of(rows))
+                shown, asks = inbox.withhold("owner/p00", [bare()], states_of(rows))
                 self.assertEqual((shown, [row["sprint_id"] for row in asks]), ([], ["s2"]))
 
     def test_a_request_to_the_former_of_two_open_sprints_is_repeated_to_the_current_one_once(self):
         rows = [*sprint_rows(1, "owner/p00", "s1", (7,)),
                 extra_row(10, "owner/p00", "s1", event_log.SPRINT_MESSAGED, {"goal": "g", "text": "ask", "check": KEY}),
                 *sprint_rows(20, "owner/p00", "s2", (7,))]
-        self.assertEqual([row["sprint_id"] for row in held_check.withhold("owner/p00", [bare()], states_of(rows))[1]],
+        self.assertEqual([row["sprint_id"] for row in inbox.withhold("owner/p00", [bare()], states_of(rows))[1]],
                          ["s2"])
         rows.append(extra_row(30, "owner/p00", "s2", event_log.SPRINT_MESSAGED,
                               {"goal": "g", "text": "ask", "check": KEY}))
-        self.assertEqual(held_check.withhold("owner/p00", [bare()], states_of(rows)), ([], []))
+        self.assertEqual(inbox.withhold("owner/p00", [bare()], states_of(rows)), ([], []))
 
     def test_an_answered_item_is_shown_and_never_asked_for(self):
         states = states_of(sprint_rows(1, "owner/p00", "s1", (7,)))
         item = bare(answered=True)
-        self.assertEqual(held_check.withhold("owner/p00", [item], states), ([item], []))
+        self.assertEqual(inbox.withhold("owner/p00", [item], states), ([item], []))
 
     def test_two_naming_sprints_get_one_request_on_the_latest(self):
         rows = sprint_rows(1, "owner/p00", "s1", (7,)) + sprint_rows(20, "owner/p00", "s2", (7,))
-        shown, asks = held_check.withhold("owner/p00", [bare()], states_of(rows))
+        shown, asks = inbox.withhold("owner/p00", [bare()], states_of(rows))
         self.assertEqual(shown, [])
         self.assertEqual([row["sprint_id"] for row in asks], ["s2"])
 
     def test_the_request_text_names_the_check_and_fits_a_message(self):
         review = bare(criterion=3, question="The card reads right")
-        self.assertEqual(held_check.check_name(review), "AC3")
-        self.assertEqual(held_check.ask_text(review), (
+        self.assertEqual(inbox.check_name(review), "AC3")
+        self.assertEqual(inbox.ask_text(review), (
             'The owner has not been asked the held check AC3 of issue #7 ("The card reads right"): its criterion '
             'gives no steps and no pass condition. Under that criterion in the issue body, add a "Steps:" (or '
             '"Where:") line and a "Pass:" line, and a "Why:" line saying why only the owner can check it. The card '
             'reaches the owner at the console\'s next read.'))
         ask = {"key": KEY, "issue": 7, "reason": "manual-check", "check_id": "AC4", "question": "q"}
-        self.assertEqual(held_check.check_name(ask), "AC4")
-        self.assertEqual(held_check.check_name({**ask, "check_id": ""}), KEY)
-        self.assertLessEqual(len(held_check.ask_text(bare(question="x" * 5000))), sprints.MAX_MESSAGE_CHARS)
+        self.assertEqual(inbox.check_name(ask), "AC4")
+        self.assertEqual(inbox.check_name({**ask, "check_id": ""}), KEY)
+        self.assertLessEqual(len(inbox.ask_text(bare(question="x" * 5000))), sprints.MAX_MESSAGE_CHARS)
 
 
 class StepsMessageTest(unittest.TestCase):
