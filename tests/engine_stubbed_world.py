@@ -45,6 +45,8 @@ A resumed session that answered replays its recorded answer and runs no effect a
 `end_started()` kills every process a run recorded as started that is still that process, and `run_dirs()` lists every run directory.
 `answer(step, entry)` sets `replies[step]` to `entry` with its effects filled the same way and rewrites
 the scenario file (`self.scenario`) the stub reads, so the next `deliver()` answers `step` with `entry`.
+The issue read answers the issue's `repository_url`, so the engine reads it as the repository's own;
+`edit_issue(body=, state=)` changes the body and/or state every later read of it answers, as an owner's edit would.
 
 `forge_required` is the rulesets' required checks (`{"context", "integration_id"}` entries; none by
 default): the fake forge's rules read answers them and its check-run and status reads answer the
@@ -249,11 +251,10 @@ class StubbedRun:
 
     def _respond(self, slug: str, issue: int, title: str, state: str, labels, body: str,
                  pulls: list, blocks: list) -> None:
-        names = [{"name": name} for name in labels]
-        self._issue_read = (["api", f"repos/{slug}/issues/{issue}"],
-                            {"number": issue, "title": title, "state": state, "labels": names, "body": body})
+        self.state = state
+        self.labels = list(labels)
         respond = self.forge.respond_json
-        respond("gh", *self._issue_read)
+        respond("gh", ["api", f"repos/{slug}/issues/{issue}"], self._issue_json())
         respond("gh", ["api", "--paginate", "--slurp", f"repos/{slug}/pulls?state=open&per_page=100"],
                 [[{"number": p["number"], "updated_at": "2026-11-06T10:00:00Z",
                    "head": {"ref": p["headRefName"], "repo": {"full_name": slug}},
@@ -303,27 +304,44 @@ class StubbedRun:
             shutil.copy(ROLES / f"{name}.md", home / ".claude/agents" / f"{name}.md")
 
     def deliver(self, procedures: Path | None = None, *, plan: str | None = None,
-                validator_unimportable: bool = False) -> subprocess.CompletedProcess:
-        """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given
-        and `--plan <plan>` when `plan` is.
+                validator_unimportable: bool = False, answer: Path | None = None) -> subprocess.CompletedProcess:
+        """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
+        `--plan <plan>` when `plan` is and `--answer <answer>` when `answer` is.
 
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
-        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan),
+        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer),
                               cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
-                     plan: str | None = None) -> list[str]:
+                     plan: str | None = None, answer: Path | None = None) -> list[str]:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
         extra += ["--plan", plan] if plan is not None else []
+        extra += ["--answer", str(answer)] if answer is not None else []
         entry = ["-c", VALIDATOR_UNIMPORTABLE_ENGINE] if validator_unimportable else ["-m", "agent_tools.delivery.engine"]
         return [sys.executable, *entry, "deliver", str(self.issue), *extra]
 
+    def _issue_json(self) -> dict:
+        """The issue as the forge's issue read answers it, from the repository the fixture names."""
+        slug = self.fixture.slug
+        return {"number": self.issue, "title": self.title, "state": self.state,
+                "labels": [{"name": name} for name in self.labels], "body": self.body,
+                "repository_url": f"https://api.github.com/repos/{slug}"}
+
+    def _answer_issue(self) -> None:
+        self.forge.respond_json("gh", ["api", f"repos/{self.fixture.slug}/issues/{self.issue}"],
+                                self._issue_json())
+
     def park(self) -> None:
         """From now on every read of the issue answers it with the `parked` label."""
-        self.forge.respond_json("gh", ["api", f"repos/{self.fixture.slug}/issues/{self.issue}"],
-                                {"number": self.issue, "title": self.title, "state": "open",
-                                 "labels": [{"name": "parked"}], "body": self.body})
+        self.state, self.labels = "open", ["parked"]
+        self._answer_issue()
+
+    def edit_issue(self, *, body: str | None = None, state: str | None = None) -> None:
+        """From now on every read of the issue answers with the new `body` and/or `state`."""
+        self.body = self.body if body is None else body
+        self.state = self.state if state is None else state
+        self._answer_issue()
 
     def asleep(self, step: str) -> bool:
         """Whether the launcher stand-in has reached the wait before its answer for the first launch of `step`
@@ -450,9 +468,7 @@ class StubbedRun:
         """Answer the issue read with `body`, every other member (title, state, labels) unchanged.
 
         `ForgeWorld.respond` keys an answer by its argv, so registering the read again replaces it."""
-        argv, issue = self._issue_read
-        self._issue_read = (argv, {**issue, "body": body})
-        self.forge.respond_json("gh", *self._issue_read)
+        self.edit_issue(body=body)
 
     def close_pull(self, number: int) -> None:
         """Set pull request `number` to `CLOSED` in the fake forge's state, under the lock it takes."""

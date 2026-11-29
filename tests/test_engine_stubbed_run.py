@@ -668,16 +668,16 @@ class ReviewRouteTest(Scenario):
         landed = run.world.git(run.fixture.root, "--git-dir", run.bare, "show", "main:fixture/second.py")
         self.assertEqual(landed, "SECOND = 2\n")
 
-    def test_findings_left_after_the_one_fix_round_stop_direct_review(self):
+    def test_a_re_review_restating_the_fixed_finding_stops_direct_review(self):
         run = self.stubbed(replies={
             "lite-review": lite_findings(),
             "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
-            "lite-rereview": {"verdict": "findings", "findings": [FINDING]}})
+            "lite-rereview": {"verdict": "findings", "findings": [dict(FINDING, restates="lite-review:1")]}})
 
         self.finish(run, "direct-review", "owner-decision")
 
         self.assertEqual(self.keys(run).count("lite-fix"), 1)
-        self.assertEqual(run.transitions(self.child(run, "direct"))[-1], ("lite-settled", "findings"))
+        self.assertEqual(run.transitions(self.child(run, "direct"))[-1], ("lite-settled", "restated"))
         self.assertEqual(len(self.branch_commits(run)), 2)
 
     def test_an_ineligible_reply_stops_with_no_review_started(self):

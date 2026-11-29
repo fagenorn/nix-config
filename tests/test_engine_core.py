@@ -491,6 +491,18 @@ class DecideTest(unittest.TestCase):
                 else:
                     self.assertEqual(result.action, Done())
 
+    def test_a_decide_transition_carries_the_findings_its_grader_names(self) -> None:
+        doc = inline(
+            [{"id": "d", "stage": "final review", "kind": "decide", "grader": "named-stub", "holds": "run",
+              "in": [], "on": {"x": "done"}}],
+            "d",
+        )
+        stub = Grader(("x",), lambda r: "x", names=lambda r: ({"finding": "a:1", "restates": "b:1"},))
+        with mock.patch.dict(engine_graders.GRADERS, {"named-stub": stub}):
+            result = replay(doc, {}, [])
+        self.assertEqual(result.transitions[0].named, ({"finding": "a:1", "restates": "b:1"},))
+        self.assertEqual(result.transitions[0], Transition("d", "x", "done", 1))
+
     def test_the_toy_grader_reads_the_result_not_the_outcome(self) -> None:
         prefix = pair("scope", "ok") + pair("draft", "drafted", {"summary": "s"})
         revised = prefix + pair("review", "approve", {"verdict": "revise"})

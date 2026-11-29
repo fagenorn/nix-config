@@ -1,0 +1,518 @@
+"""Contract tests for the round stops of `engine deliver`: a stop declaring `round` is continued by the
+engine itself, and the rounds it has recorded reach the steps that declare the ledger input `rounds`.
+
+Every set is a toy procedure over the stand-in project commands of tests/test_engine_deliver.py.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from agent_tools.delivery import (engine_graders, engine_housekeeping, engine_ledger, engine_rounds, engine_runs,
+                                  engine_shell)
+from agent_tools.system import forge_api
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_deliver import EngineProject, run_continued, step
+
+TIER = "integration"  # every case runs `engine deliver` against the stand-in command
+
+setUpModule = install_platform_manifest_in_environ
+
+F1 = {"severity": "major", "summary": "the first gap"}
+F2 = {"severity": "major", "summary": "the second gap"}
+OK = {"stdout": json.dumps({"verdict": "ok"}), "exit": 0}
+
+
+def review(verdict: str, *findings: dict) -> dict:
+    return {"stdout": json.dumps({"verdict": "ok", "decision": verdict, "findings": list(findings)}),
+            "exit": 0}
+
+
+def toy_steps() -> list[dict]:
+    return [
+        {"id": "fix", "stage": "setup", "kind": "command", "command": "standin-fix-seq",
+         "holds": "run", "in": ["run.rounds"],
+         "on": {"ok": "review", "failed": "held", "refused": "held"}},
+        {"id": "review", "stage": "setup", "kind": "command", "command": "standin-review-seq",
+         "holds": "run", "in": ["run.issue"], "max_visits": 1,
+         "on": {"ok": "settled", "failed": "held", "refused": "held", "exhausted": "held"}},
+        {"id": "settled", "stage": "setup", "kind": "decide", "grader": "toy-tally",
+         "holds": "run", "in": ["review.decision"], "on": {"accept": "done", "revise": "again"}}]
+
+
+def toy_stops(round_: object = "review.findings") -> dict:
+    return {"again": {"need": "nothing", "reenter": "fix", "round": round_},
+            "held": {"need": "owner-decision", "reenter": "fix"}}
+
+
+def arrange(project: EngineProject, fix: list[dict] | None = None, round_: object = "review.findings",
+            reviews: list[dict] | None = None) -> Path:
+    (project.tmp / "review-seq.json").write_text(json.dumps(
+        reviews or [review("revise", F1), review("revise", F2), review("approve")]), encoding="utf-8")
+    (project.tmp / "fix-seq.json").write_text(json.dumps(fix or [OK]), encoding="utf-8")
+    return project.procedures(toy_steps(), inputs=("issue", "rounds"), stops=toy_stops(round_))
+
+
+def check(project: EngineProject, procedures: Path) -> subprocess.CompletedProcess:
+    argv, options = project.command("check", "--procedures", str(procedures))
+    return subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+
+def of_kind(events: list[dict], kind: str) -> list[dict]:
+    return [e for e in events if e["event"] == kind]
+
+
+class RoundTest(unittest.TestCase):
+    def test_a_round_stop_rewinds_to_its_reenter_step_with_the_rounds_until_the_review_is_clean(self):
+        project = EngineProject(self)
+        procedures = arrange(project)
+        checked = check(project, procedures)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        (run,) = project.runs()
+        events = project.events(run)
+        rounds = of_kind(events, "review_round")
+        self.assertEqual([(e["stop"], e["findings"]) for e in rounds], [("again", [F1]), ("again", [F2])])
+        continued = run_continued(events)
+        self.assertEqual([e["step"] for e in continued], ["fix", "fix"])
+        for one in continued:
+            self.assertEqual(events[events.index(one) - 1]["event"], "review_round")
+        self.assertEqual(of_kind(events, "stop_reached"), [])
+        self.assertEqual([json.loads(argv[-1]) for argv in project.argvs("fix-seq")],
+                         [[], [{"round": 1, "findings": [F1]}],
+                          [{"round": 1, "findings": [F1]}, {"round": 2, "findings": [F2]}]])
+        self.assertEqual(engine_ledger.read_run(run)["inputs"], {"issue": 1512})
+
+    def test_a_round_recorded_before_a_kill_is_recorded_once_and_counts_only_once_continued(self):
+        project = EngineProject(self)
+        procedures = arrange(project, fix=[OK, {**OK, "sleep": 120}, OK])
+        self.assertEqual(check(project, procedures).returncode, 0)
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen(argv, start_new_session=True, **options)
+        try:
+            deadline = time.monotonic() + 60
+            # The stand-in logs a call as it starts, so the sleeping answer is consumed once two fixes are logged.
+            while len(project.argvs("fix-seq")) < 2:
+                self.assertLess(time.monotonic(), deadline, "the second fix never started")
+                time.sleep(0.05)
+        finally:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+        (run,) = project.runs()
+        lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+        first = next(i for i, line in enumerate(lines) if json.loads(line)["event"] == "review_round")
+        (run / "events.jsonl").write_text("".join(lines[:first + 1]), encoding="utf-8")
+        procedure = json.loads((run / "procedure" / "deliver.json").read_text(encoding="utf-8"))
+        self.assertEqual(engine_rounds.run_inputs(run, procedure, engine_ledger.read_run(run)["inputs"])["rounds"], [])
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        events = project.events(run)
+        once = [i for i, e in enumerate(events) if e["event"] == "review_round" and e["findings"] == [F1]]
+        self.assertEqual(len(once), 1)
+        self.assertEqual((events[once[0] + 1]["event"], events[once[0] + 1]["step"]), ("run_continued", "fix"))
+        self.assertEqual(len(of_kind(events, "review_round")), 2)
+
+    def test_a_round_member_holding_non_objects_records_only_its_objects_and_never_faults(self):
+        project = EngineProject(self)
+        loose = {"stdout": json.dumps({"verdict": "ok", "decision": "revise", "findings": ["a gap", 3, F1]}),
+                 "exit": 0}
+        procedures = arrange(project, reviews=[loose, review("approve")])
+        self.assertEqual(check(project, procedures).returncode, 0)
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        (run,) = project.runs()
+        self.assertEqual([e["findings"] for e in of_kind(project.events(run), "review_round")], [[F1]])
+
+    def test_a_child_procedure_gets_its_own_rounds(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps(
+            [review("revise", F1), review("revise", F2), review("approve")]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+        call = {"id": "call", "stage": "setup", "kind": "call", "procedure": "inner", "holds": "run",
+                "on": {"done": "done", "held": "needs-owner"}}
+        procedures = project.procedures(
+            [call], children={"inner": {"steps": toy_steps(), "inputs": ("issue", "rounds"),
+                                        "stops": toy_stops()}})
+        checked = check(project, procedures)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        runs = {engine_ledger.read_run(run).get("parent"): run for run in project.runs()}
+        child, root = runs[next(key for key in runs if key is not None)], runs[None]
+        self.assertEqual([e["findings"] for e in of_kind(project.events(child), "review_round")],
+                         [[F1], [F2]])
+        self.assertEqual(of_kind(project.events(root), "review_round"), [])
+        self.assertEqual(engine_ledger.read_run(child)["inputs"], {"issue": 1512})
+        self.assertEqual([json.loads(argv[-1]) for argv in project.argvs("fix-seq")][-1],
+                         [{"round": 1, "findings": [F1]}, {"round": 2, "findings": [F2]}])
+
+    def test_procedure_check_leaves_a_round_stop_out_of_the_parent_calls_outcomes(self):
+        project = EngineProject(self)
+        call = {"id": "call", "stage": "setup", "kind": "call", "procedure": "inner", "holds": "run",
+                "on": {"done": "done", "held": "needs-owner"}}
+        procedures = project.procedures(
+            [call], children={"inner": {"steps": toy_steps(), "inputs": ("issue", "rounds"),
+                                        "stops": toy_stops()}})
+        checked = check(project, procedures)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_procedure_check_refuses_a_round_stop_naming_no_step(self):
+        project = EngineProject(self)
+        for round_ in ("nostep.findings", 3):
+            with self.subTest(round=round_):
+                checked = check(project, arrange(project, round_=round_))
+                self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                self.assertEqual([r["defect"] for r in json.loads(checked.stdout)["refusals"]],
+                                 ["invalid_field"])
+
+
+ANSWER = "Keep the shell call; the contract requires it.\n"
+FAILED = {"stdout": json.dumps({"verdict": "failed"}), "exit": 0}
+ELSEWHERE = "elsewhere"
+
+
+def answer_steps(reads: bool = True, stop: str = "direct-review", fix: str = "fix") -> list[dict]:
+    """The toy of an answered stop: `review` fails to the stop, and `fix` (reading `run.answers`) ends the run."""
+    return [
+        {"id": "review", "stage": "setup", "kind": "command", "command": "standin-review-seq",
+         "holds": "run", "in": ["run.issue"], "on": {"ok": fix, "failed": stop, "refused": stop}},
+        {"id": "fix", "stage": "setup", "kind": "command", "command": "standin-fix-seq", "holds": "run",
+         "in": ["run.answers"] if reads else ["run.issue"],
+         "on": {"ok": "done", "failed": stop, "refused": stop}}]
+
+
+def answer_stops(*names: str) -> dict:
+    return {name: {"need": "owner-decision", "reenter": "review"} for name in names or ("direct-review",)}
+
+
+class AnswerTest(unittest.TestCase):
+    def arrange(self, project: EngineProject, reviews: list[dict] | None = None, *, reads: bool = True,
+                stop: str = "direct-review") -> Path:
+        (project.tmp / "review-seq.json").write_text(json.dumps(reviews or [FAILED, OK]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+        procedures = project.procedures(
+            answer_steps(reads, stop), inputs=("issue", "answers") if reads else ("issue",),
+            stops=answer_stops(stop))
+        checked = check(project, procedures)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        return procedures
+
+    def write(self, project: EngineProject, text: str, name: str = "answer.txt") -> Path:
+        path = project.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def answered(self, project: EngineProject, procedures: Path, path: Path) -> subprocess.CompletedProcess:
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+                                        "--answer", str(path))
+        return subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+    def stopped(self, project: EngineProject, procedures: Path) -> Path:
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        self.assertEqual(json.loads(first.stdout)["end"], "direct-review")
+        (run,) = project.runs()
+        return run
+
+    def fix_answers(self, project: EngineProject) -> list:
+        return [json.loads(argv[-1]) for argv in project.argvs("fix-seq")]
+
+    def test_an_answer_to_a_direct_review_stop_is_recorded_and_given_to_the_next_step(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        events = project.events(run)
+        (continued,) = run_continued(events)
+        self.assertEqual(continued["answer"], ANSWER)
+        self.assertEqual(events[events.index(continued) - 1]["event"], "stop_reached")
+        self.assertEqual(events[events.index(continued) - 1]["stop"], "direct-review")
+        self.assertEqual(self.fix_answers(project),
+                         [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+    def test_an_answer_is_refused_unless_the_open_run_stopped_at_a_review_stop(self):
+        def everything(project: EngineProject) -> list:
+            return [(run.name, project.events(run)) for run in project.runs()]
+
+        def no_run(project: EngineProject) -> tuple[Path, Path]:
+            return self.arrange(project), self.write(project, ANSWER)
+
+        def other_stop(project: EngineProject) -> tuple[Path, Path]:
+            procedures = self.arrange(project, stop=ELSEWHERE)
+            self.stopped_at(project, procedures, ELSEWHERE)
+            return procedures, self.write(project, ANSWER)
+
+        def blank(project: EngineProject) -> tuple[Path, Path]:
+            procedures = self.arrange(project)
+            self.stopped(project, procedures)
+            return procedures, self.write(project, " \n\t")
+
+        def missing(project: EngineProject) -> tuple[Path, Path]:
+            procedures = self.arrange(project)
+            self.stopped(project, procedures)
+            return procedures, project.tmp / "absent.txt"
+
+        def no_answers_input(project: EngineProject) -> tuple[Path, Path]:
+            procedures = self.arrange(project, reads=False)
+            self.stopped(project, procedures)
+            return procedures, self.write(project, ANSWER)
+
+        def sibling_declares_it(project: EngineProject) -> tuple[Path, Path]:
+            procedures = project.procedures(
+                answer_steps(False), inputs=("issue",), stops=answer_stops(),
+                children={"sibling": {"steps": answer_steps(), "inputs": ("issue", "answers"),
+                                      "stops": answer_stops()}})
+            (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, OK]), encoding="utf-8")
+            (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+            self.stopped(project, procedures)
+            return procedures, self.write(project, ANSWER)
+
+        for name, setup in (("no run yet", no_run), ("another stop", other_stop), ("an empty file", blank),
+                            ("a missing file", missing), ("a copy without the input", no_answers_input),
+                            ("an unused sibling that declares the input", sibling_declares_it)):
+            with self.subTest(name):
+                project = EngineProject(self)
+                procedures, path = setup(project)
+                before = everything(project)
+
+                refused = self.answered(project, procedures, path)
+
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual(everything(project), before)
+
+    def stopped_at(self, project: EngineProject, procedures: Path, name: str) -> Path:
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        self.assertEqual(json.loads(first.stdout)["end"], name)
+        return project.runs()[0]
+
+    def test_an_answered_continue_cut_after_its_append_is_not_answered_again(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        engine_ledger.append_event(run, {"event": "run_continued", "at": "2026-11-28T00:00:00Z",
+                                         "step": "review", "visit": 1, "answer": "A"})
+        before = project.events(run)
+
+        again = self.answered(project, procedures, self.write(project, "B", "second.txt"))
+
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertEqual(project.events(run), before)
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": "A", "named": []}]])
+
+    def test_two_answers_reach_the_next_step_in_order(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project, reviews=[FAILED, FAILED, OK])
+        self.stopped(project, procedures)
+
+        again = self.answered(project, procedures, self.write(project, "A", "first.txt"))
+        self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
+        done = self.answered(project, procedures, self.write(project, "B", "second.txt"))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([[one["text"] for one in answers] for answers in self.fix_answers(project)],
+                         [["A", "B"]])
+
+    def test_a_child_run_reads_the_answers_of_its_root_run(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, OK]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+        call = {"id": "call", "stage": "setup", "kind": "call", "procedure": "inner", "holds": "run",
+                "on": {"done": "done", "direct-review": "direct-review"}}
+        procedures = project.procedures(
+            [call], stops={"direct-review": {"need": "owner-decision", "reenter": "call"}},
+            children={"inner": {"steps": answer_steps(), "inputs": ("issue", "answers"),
+                                "stops": answer_stops()}})
+        checked = check(project, procedures)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.fix_answers(project),
+                         [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+
+AT = "2026-11-28T00:00:00Z"
+
+
+class VisibleRoundsTest(unittest.TestCase):
+    """What a decision sees of `rounds` depends on where the walk is: the continues recorded so far."""
+
+    def rounds_after(self, *events: dict) -> list[dict]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        run = Path(directory.name)
+        (run / "events.jsonl").touch()
+        for event in events:
+            engine_ledger.append_event(run, {"at": AT, **event})
+        return engine_rounds.run_inputs(run, {"inputs": ["rounds"]}, {})["rounds"]
+
+    @staticmethod
+    def entered(step: str, visit: int) -> dict:
+        return {"event": "step_entered", "step": step, "visit": visit, "stage": "setup"}
+
+    @staticmethod
+    def round_(*findings: dict) -> dict:
+        return {"event": "review_round", "stop": "again", "findings": list(findings)}
+
+    @staticmethod
+    def continued(step: str, visit: int) -> dict:
+        return {"event": "run_continued", "step": step, "visit": visit}
+
+    def test_a_rewind_to_a_step_before_the_loop_ends_the_rounds_it_discards_and_only_for_what_follows(self):
+        rounds = self.rounds_after(
+            self.entered("preflight", 1), self.entered("fix", 1), self.round_(F1), self.continued("fix", 1),
+            self.entered("fix", 2), self.round_(F2), self.continued("fix", 2), self.entered("fix", 3),
+            self.continued("preflight", 1), self.entered("preflight", 2), self.entered("fix", 4),
+            self.round_(F1), self.continued("fix", 4), self.entered("fix", 5), self.round_(F2))
+        seen = [engine_graders.visible_rounds(rounds, continues) for continues in range(6)]
+        first, second = {"round": 1, "findings": [F1]}, {"round": 2, "findings": [F2]}
+
+        self.assertEqual(seen[:5], [[], [first], [first, second], [], [first]])
+        self.assertEqual(seen[5], [first])  # the round of the last, unrecorded continue is not one
+
+    def test_a_continue_to_a_step_inside_the_loop_keeps_its_rounds(self):
+        rounds = self.rounds_after(
+            self.entered("preflight", 1), self.entered("fix", 1), self.round_(F1), self.continued("fix", 1),
+            self.entered("fix", 2), self.continued("fix", 2), self.entered("fix", 3), self.continued("preflight", 1))
+        self.assertEqual([engine_graders.visible_rounds(rounds, n) for n in (2, 3)],
+                         [[{"round": 1, "findings": [F1]}], []])
+        kept = self.rounds_after(self.entered("fix", 1), self.round_(F1), self.continued("fix", 1),
+                                 self.entered("fix", 2), self.continued("fix", 2))
+        self.assertEqual(engine_graders.visible_rounds(kept, 2), [{"round": 1, "findings": [F1]}])
+
+
+TRACKER = {"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
+           "title": "t", "body": None}
+ZEROS = "0" * 16
+
+
+class IssueReaderTest(unittest.TestCase):
+    def read(self, payload: object) -> engine_housekeeping.IssueReading:
+        with mock.patch("agent_tools.system.forge_api.api_get", return_value=payload):
+            return engine_housekeeping.forge_issue_reader("example/engine")(101)
+
+    def test_the_reader_answers_the_state_and_the_digest_of_the_title_and_body(self):
+        digest = engine_housekeeping.issue_digest
+        self.assertEqual(self.read(TRACKER), engine_housekeeping.IssueReading("open", digest("t", None)))
+        self.assertEqual(self.read({**TRACKER, "state": "closed", "body": "b"}),
+                         engine_housekeeping.IssueReading("closed", digest("t", "b")))
+        self.assertEqual(digest("t", None), digest("t", ""))
+        self.assertNotEqual(digest("t", "a"), digest("t", "b"))
+        self.assertRegex(digest("t", "a"), r"^[0-9a-f]{16}$")
+
+    def test_the_reader_makes_the_trackers_identity_checks_and_reads_only_open_or_closed(self):
+        unreadable = {"another repository": {**TRACKER, "repository_url": ".../repos/other/repo"},
+                      "another number": {**TRACKER, "number": 102}, "a pull request": {**TRACKER, "pull_request": {}},
+                      "a weird state": {**TRACKER, "state": "weird"}, "no title": {**TRACKER, "title": None},
+                      "a list body": {**TRACKER, "body": []}, "no payload": None}
+        for name, payload in unreadable.items():
+            with self.subTest(name), self.assertRaises(engine_housekeeping.IssueUnreadable):
+                self.read(payload)
+        with mock.patch("agent_tools.system.forge_api.api_get", side_effect=forge_api.ForgeError("gh_failed", "x")), \
+                self.assertRaises(engine_housekeeping.TrackerError):
+            engine_housekeeping.forge_issue_reader("example/engine")(101)
+        with self.assertRaises(engine_housekeeping.TrackerError):
+            engine_housekeeping.default_issue_reader({"kind": "gitlab", "repo_slug": "example/engine"})(101)
+
+
+class MovedRuleTest(unittest.TestCase):
+    def deliver(self, project: EngineProject, procedures: Path, reading: engine_housekeeping.IssueReading | None):
+        with project.inside():
+            return engine_shell.deliver(1512, procedures, reader=lambda number: reading, tracker=lambda number: None)
+
+    def test_the_issue_reading_is_written_before_the_run_is_published(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-json", "done")])
+        reading = engine_housekeeping.IssueReading("open", ZEROS)
+
+        with mock.patch.object(engine_ledger, "append_event", wraps=engine_ledger.append_event) as appended:
+            code, _ = self.deliver(project, procedures, reading)
+
+        self.assertEqual(code, 0)
+        staged, event = appended.call_args_list[0].args[:2]
+        self.assertTrue(Path(staged).name.startswith(".") and Path(staged).name.endswith(".tmp"), staged)
+        self.assertEqual((event["event"], event["state"], event["digest"]), ("issue_read", "open", ZEROS))
+        (run,) = project.runs()
+        self.assertEqual(project.events(run)[0]["event"], "issue_read")
+        self.assertEqual(project.events(run)[0]["digest"], ZEROS)
+
+    def test_a_failed_issue_reading_append_publishes_no_run(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-json", "done")])
+
+        with mock.patch.object(engine_ledger, "append_event", side_effect=OSError("disk")), \
+                self.assertRaises(engine_shell.Refused):
+            self.deliver(project, procedures, engine_housekeeping.IssueReading("open", ZEROS))
+
+        self.assertEqual(project.runs(), [])
+
+    def test_a_run_that_entered_a_pinned_stops_step_is_never_moved(self):
+        now = engine_housekeeping.IssueReading("closed", "1" * 16)
+        stops = {"stuck": {"need": "owner-decision", "reenter": "early"},
+                 "held": {"need": "owner-decision", "reenter": "late", "pinned": True}}
+        cases = {"early": ("standin-says-failed", True), "late": ("count-a", False)}
+        for name, (command, expected) in cases.items():
+            with self.subTest(name):
+                project = EngineProject(self)
+                procedures = project.procedures([
+                    step("early", command, "late", failed="stuck"),
+                    step("late", "standin-says-failed", "done", failed="held")], stops=stops)
+
+                code, _ = self.deliver(project, procedures, engine_housekeeping.IssueReading("open", ZEROS))
+
+                self.assertEqual(code, 3)
+                (run,) = project.runs()
+                self.assertEqual(engine_runs.landed(run), not expected)
+                self.assertEqual(engine_runs.moved(run, now), expected)
+                self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("open", ZEROS)))
+                self.assertFalse(engine_runs.moved(run, None))
+
+    def test_a_run_of_another_tracker_is_never_moved(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-says-failed", "done")])
+        self.deliver(project, procedures, engine_housekeeping.IssueReading("open", ZEROS))
+        (run,) = project.runs()
+        recorded = engine_ledger.read_run(run)["tracker"]
+        now = engine_housekeeping.IssueReading("closed", "1" * 16)
+
+        self.assertTrue(engine_runs.moved(run, now, recorded))
+        self.assertFalse(engine_runs.moved(run, now, "github:another/repository"))
+        self.assertEqual(engine_runs.replacement([run], now, recorded), (run, True))
+        self.assertEqual(engine_runs.replacement([run], now, "github:another/repository"), (None, False))
+
+    def test_a_run_with_no_issue_reading_is_never_moved(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-says-failed", "done")])
+        self.deliver(project, procedures, None)
+        (run,) = project.runs()
+        self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("closed", "1" * 16)))
+
+
+if __name__ == "__main__":
+    unittest.main()
