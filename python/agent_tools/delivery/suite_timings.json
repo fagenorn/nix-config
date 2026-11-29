@@ -232,6 +232,7 @@
  "tests/test_console_permit_rerun_service.py": 0.7,
  "tests/test_console_long_permission_card.py": 0.7,
  "tests/test_console_takeover_merge_check.py": 0.7,
+ "tests/test_forge_issue_runtime_check.py": 0.7,
  "tests/test_console_transcript_digest.py": 0.6,
  "tests/test_console_approved_action_check.py": 0.6,
  "tests/test_interrupted_reruns_check.py": 0.6,
