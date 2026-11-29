@@ -185,6 +185,13 @@ class StubbedRun:
         launcher.write_text(f"#!/bin/sh\nexec {sys.executable} {STUB} {self.scenario} {self.log} \"$@\"\n",
                             encoding="utf-8")
         launcher.chmod(0o755)
+        self.engine_bin = self.tmp / "engine-bin"  # the active `engine`: the current tree's
+        self.engine_bin.mkdir()
+        (self.engine_bin / "engine").write_text(
+            f"#!{sys.executable}\nimport os\nimport sys\nos.environ['PYTHONPATH'] = {str(REPO_ROOT / 'python')!r}\n"
+            "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
+            encoding="utf-8")
+        (self.engine_bin / "engine").chmod(0o755)
         self.env = {key: value for key, value in self.world.env.items() if key not in DROPPED_ENV}
         forge_gh = gh_only(self.forge, self.tmp / "gh") / "gh"
         self.env["LANDING_BOUND_SECONDS"] = "0"
@@ -313,9 +320,18 @@ class StubbedRun:
 
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
-        env = self.env if engine is None else {**self.env, "PYTHONPATH": str(engine)}
+        env = self._engine_env(engine)
         return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer),
                               cwd=self.fixture.root, env=env, capture_output=True, text=True, timeout=600)
+
+    def _engine_env(self, engine: Path | None) -> dict[str, str]:
+        """The environment of a call. On an older `engine` tree the active `engine` on PATH is the current tree's;
+        otherwise no directory that holds an `engine` is on PATH, so a stop at `engine-updated` stands."""
+        paths = self.env["PATH"].split(os.pathsep)
+        if engine is not None:
+            return {**self.env, "PYTHONPATH": str(engine), "PATH": os.pathsep.join([str(self.engine_bin), *paths])}
+        return {**self.env, "PATH": os.pathsep.join(
+            entry for entry in paths if not (Path(entry) / "engine").exists())}
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
                      plan: str | None = None, answer: Path | None = None) -> list[str]:

@@ -1,9 +1,8 @@
 """`engine`: run the delivery engine's commands (#1508).
 
-`engine check [--procedures <dir>]` reads the procedure files of a directory (default: the
-package's `procedures` directory) and prints one line of compact sorted-key JSON,
-starting one process, the procedure check (`python -m agent_tools.delivery.procedure_check`, whose
-contract is that module's docstring), and opening no socket:
+`engine check [--procedures <dir>]` reads the procedure files of a directory (default: the package's `procedures`
+directory) and prints one line of compact sorted-key JSON, starting one process, the procedure check (`python -m
+agent_tools.delivery.procedure_check`, whose contract is that module's docstring), and opening no socket:
 
 - exit 0: `{"procedures": [<names>], "verdict": "ok"}`;
 - exit 1: `{"breaches": [{"cap", "size", "thing", "unit"}, ...], "refusals": [{"defect",
@@ -12,16 +11,14 @@ contract is that module's docstring), and opening no socket:
 - exit 2, stdout empty and one stderr line: a usage error, `--procedures` not a directory, a
   directory with no procedure file, or an invalid `command_verdicts.json`.
 
-The procedure format and every refusal code are `procedure_check`'s contract. In a directory
-an onboarded project owns, the command ids checked are the platform's plus the project's,
-the ones `engine deliver` accepts; elsewhere they are the platform's. The check also lists
-in `breaches` each cap of `size_caps` the core, the engine package, a procedure, the
+The procedure format and every refusal code are `procedure_check`'s contract. In a directory an onboarded project owns,
+the command ids checked are the platform's plus the project's, the ones `engine deliver` accepts; elsewhere they are the
+platform's. The check also lists in `breaches` each cap of `size_caps` the core, the engine package, a procedure, the
 graders or a prompt file exceeds; nothing changes a cap.
 
-`engine status <issue> [--project <slug>]` reads the newest run of the issue under
-`~/.agents/state/engine/runs/` and prints one line of compact sorted-key JSON, the state one
-fold of the run's `events.jsonl` derives, with the lock holder and whether it lives. It writes
-nothing and creates no directory:
+`engine status <issue> [--project <slug>]` reads the newest run of the issue under `~/.agents/state/engine/runs/` and
+prints one line of compact sorted-key JSON, the state one fold of the run's `events.jsonl` derives, with the lock holder
+and whether it lives. It writes nothing and creates no directory:
 
 - exit 0: the folded state (`engine_ledger.RunState.as_json()`);
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
@@ -30,25 +27,24 @@ nothing and creates no directory:
   an event file the ledger refuses.
 
 `engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/deliver.json`, or
-`<dir>/outline.json` with `--plan outline`, the entry procedure a new run records in its `run.json`
-(`--plan` absent or `blueprint` is `deliver`; any other value is a usage error); an open run
-continues on the procedure its `run.json` records, whatever `--plan` says (a procedure of
-`command`, `agent`, `decide`, `group` and `call` steps; an agent step runs as one headless session through the
-account launcher, graded by its structured reply unless a bound fires, its files kept under the
-run's `sessions/`; a step with no valid structured answer is asked once more on the same session and
-then ends `no-reply`; every step runs within the platform's bounds, and a fired bound is the
-outcome `out-of-bounds`; default: the package's `procedures` directory) for the issue, in the project the
-current directory belongs to, to `done` or a stop, or continues the issue's open run on its own procedure copy (a copy in a format the engine does not read,
-or an issue closed or edited since the run read it, ends that run `superseded`, need `nothing`, and the same call starts a new run from `<dir>`,
-after the claim of a run replaced for its issue is ended, so the new run acquires its own; a run that has entered its landing is never replaced for that), and prints one line of compact sorted-key
-JSON when it ends (`engine_shell` is the contract). Once its run exists it drops the history
-lines older than 180 days and deletes the run directories of issues closed more than 14 days
-ago, never changing its own exit; a run that ends in `done`, a stop or a fault, and each child run
-likewise, appends one line to `~/.agents/state/engine/history.jsonl`, its steps carrying role, turns,
-start-up, procedure and the bounds of their role. A `group` step runs
-its members beside each other; a `call` step runs a child procedure once per item as child runs of
-their own (a `run.json` with a `parent`), never more than `parallel` at once, and admits no further
-child once one faults; `engine status` reads the root run, never a child:
+`<dir>/outline.json` with `--plan outline`, the entry procedure a new run records in its `run.json` (`--plan` absent or
+`blueprint` is `deliver`; any other value is a usage error); an open run continues on the procedure its `run.json`
+records, whatever `--plan` says (a procedure of `command`, `agent`, `decide`, `group` and `call` steps; an agent step
+runs as one headless session through the account launcher, graded by its structured reply unless a bound fires, its
+files kept under the run's `sessions/`; a step with no valid structured answer is asked once more on the same session
+and then ends `no-reply`; every step runs within the platform's bounds, and a fired bound is the outcome
+`out-of-bounds`; default: the package's `procedures` directory) for the issue, in the project the current directory
+belongs to, to `done` or a stop, or continues the issue's open run on its own procedure copy (a copy in a format the
+engine does not read, or an issue closed or edited since the run read it, ends that run `superseded`, need `nothing`,
+and the same call starts a new run from `<dir>`, after the claim of a run replaced for its issue is ended, so the new
+run acquires its own; a run that has entered its landing is never replaced for that), and prints one line of compact
+sorted-key JSON when it ends (`engine_shell` is the contract). Once its run exists it drops the history lines older than
+180 days and deletes the run directories of issues closed more than 14 days ago, never changing its own exit; a run that
+ends in `done`, a stop or a fault, and each child run likewise, appends one line to
+`~/.agents/state/engine/history.jsonl`, its steps carrying role, turns, start-up, procedure and the bounds of their
+role. A `group` step runs its members beside each other; a `call` step runs a child procedure once per item as child
+runs of their own (a `run.json` with a `parent`), never more than `parallel` at once, and admits no further child once
+one faults; `engine status` reads the root run, never a child:
 
 - exit 0: `{"detail", "end": "done", "need": null, "run"}`;
 - exit 3: `{"detail", "end": <stop name>, "need": <stop need>, "run"}`; the end may be the
@@ -65,16 +61,20 @@ child once one faults; `engine status` reads the root run, never a child:
 - exit 2 with one stdout line and nothing on stderr: the procedure set the verdict refuses prints
   `engine check`'s refused line instead, a new run's before any run directory is created.
 
-`--answer <file>` continues a run stopped at `direct-review` or `direct-fix` with the owner's binding answer, the
-file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review
-steps read it as `run.answers`. An unreadable or blank file, an issue with no open run, a run not at such a stop
-(a run an answered continue already left included), a call that replaces the open run and a run whose procedure
-copy declares no `answers` input are exit 2 with nothing written (`engine_shell` is the contract).
+A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
+PATH, which `engine deliver` execs with `--plan` and the explicit `--procedures`, never `--answer`; with none the stop
+stands.
 
-`engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host
-to stop: it writes the run's `stop-request` file naming the lock holder, signals no process,
-appends no event, waits for nothing, and prints one line of compact sorted-key JSON. The running
-`engine deliver` ends its current step's process group and exits 3 at `stopped-by-request`:
+`--answer <file>` continues a run stopped at `direct-review` or `direct-fix` with the owner's binding answer, the file's
+UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps read
+it as `run.answers`. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
+continue already left included), a call that replaces the open run and a run whose procedure copy declares no `answers`
+input are exit 2 with nothing written (`engine_shell` is the contract).
+
+`engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
+run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
+one line of compact sorted-key JSON. The running `engine deliver` ends its current step's process group and exits 3 at
+`stopped-by-request`:
 
 - exit 0: `{"detail", "issue", "process": {"pid", "started"}, "requested": true, "run"}`;
 - exit 1: `{"detail", "issue", "process": null, "requested": false, "run": <newest run or null>}`,
@@ -86,6 +86,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -211,8 +213,22 @@ def _deliver(issue: int, procedures: Path, plan: str, answer: Path | None = None
     except engine_shell.Fault as error:
         sys.stderr.write("engine: " + " ".join(str(error).split()) + "\n")
         return engine_shell.EXIT_FAULT
+    if line.get("end") == procedure_terms.ENGINE_UPDATED:
+        _reload(issue, procedures, plan)
     sys.stdout.write(compact(line))
     return code
+
+
+def _reload(issue: int, procedures: Path, plan: str) -> None:
+    """Replace this process by the active `engine` on PATH: `deliver <issue>`, `--plan`, the explicit `--procedures`, never
+    `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
+    target = shutil.which("engine")
+    explicit = ["--procedures", str(procedures)] if procedures != PROCEDURES_DIR else []
+    try:
+        if target is not None:
+            os.execv(target, [target, "deliver", str(issue), "--plan", plan, *explicit])
+    except OSError:
+        pass  # none that can be run: the stop stands
 
 
 def main(argv: list[str] | None = None) -> int:

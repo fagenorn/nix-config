@@ -137,7 +137,9 @@ first (`engine_migrate`, ADR-delivery-027): from `procedures_dir` for a root run
 named child run. A migration that is `Moved` (the source does not continue the ledger) ends a root run at the engine's
 own stop `procedure-moved` (need `owner-decision`, exit 3) at its last entered step, its copy untouched and every later
 continue trying again; a child's raises `EngineStop`, so each calling level records it. The command outcomes and code
-are never pinned, they are the running process's; the copy is pinned until a migration records `procedure_migrated`.
+are never pinned, they are the running process's; the copy is pinned until a migration records `procedure_migrated`. A walk that ends at `engine-updated` (an installed file
+changed under the process, `engine_reloading`) is continued by `engine deliver` itself: it replaces its process by the active `engine`
+on PATH (`engine._reload`), which takes a fingerprint of its own and continues the run; with none on PATH the stop stands.
 
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)

@@ -1,4 +1,5 @@
-"""An older engine for a stubbed run: a copy of `python/` that has one declared outcome and its mappings removed (#2056).
+"""An older engine for a stubbed run: a copy of `python/` that has one declared outcome and its mappings removed, and a
+host admission that does not know the `verify_memory` member of the host declaration (#2056).
 
 `older_engine(tmp)` copies the package into `tmp` and removes `closed` from `landing pull`'s verdicts in
 `command_verdicts.json` and from the `on` of every step that runs it (`land-attempt` and `look`), so a run started on that tree
@@ -19,6 +20,11 @@ DELIVERY = Path("agent_tools/delivery")
 def older_engine(tmp: Path) -> Path:
     tree = tmp / "older-engine"
     shutil.copytree(PYTHON, tree, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
+    admission = tree / DELIVERY / "host_admission.py"
+    text = admission.read_text(encoding="utf-8")
+    known = '"verify_repository_slots", "verify_short_lane",\n     "verify_memory"})'
+    assert known in text
+    admission.write_text(text.replace(known, '"verify_repository_slots", "verify_short_lane"})'), encoding="utf-8")
     verdicts = tree / DELIVERY / "command_verdicts.json"
     document = json.loads(verdicts.read_text(encoding="utf-8"))
     document["landing"]["subcommands"]["pull"].remove("closed")

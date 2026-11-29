@@ -9,8 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import os
 import sys
+import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
@@ -147,6 +150,52 @@ class EngineUpdateContinueTest(Scenario):
         root = run.events(run.runs()[0])
         at = next(i for i, e in enumerate(root) if e.get("stop") == "engine-updated")
         self.assertEqual(root[at + 1]["event"], "run_continued")  # the continue rewinds the root's stop
+
+    def test_a_running_engine_whose_host_declaration_gains_a_member_it_does_not_know_reloads_and_its_checks_run(self):
+        run = self.stubbed()
+        record = run.tmp / "memory-floor.json"
+        self.keep_fresh(record)
+        installed = run.world.home / ".agents/share/host-declaration.json"
+        now = json.dumps({**json.loads(installed.read_text(encoding="utf-8")), "verify_memory": {
+            "floor_record": str(record), "default_run_gib": 1, "repository_run_gib": {}}}, indent=2) + "\n"
+        run.answer("implement#1", {**IMPLEMENTED, "install": {"path": ".agents/share/host-declaration.json", "text": now}})
+        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})  # the reloaded call walks a new child
+
+        done = run.deliver(engine=older_engine(run.tmp))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        root = run.events(run.runs()[0])
+        stop = next(i for i, e in enumerate(root) if e.get("stop") == "engine-updated")
+        verification = next(i for i, e in enumerate(root) if e["event"] == "call" and e["step"] == "verification")
+        self.assertLess(stop, verification)
+        self.assertIn("run_continued", [e["event"] for e in root[stop + 1:verification]])
+        self.assertEqual(sum(e["event"] == "engine_reloading" for d in run.run_dirs() for e in run.events(d)), 1)
+        verify = self.child(run, "verify")
+        event = next(e for e in run.events(verify) if e["event"] == "result_stored" and e["step"] == "checks")
+        checks = json.loads((verify / event["result"]).read_text("utf-8"))
+        self.assertEqual(checks["verdict"], "passed")
+        history = run.slot_history()
+        self.assertEqual(len(history), 2)
+        self.assertNotIn("declaration", json.dumps(history))
+        self.assertNotIn("declaration members", done.stdout + done.stderr)
+
+    def keep_fresh(self, record: Path) -> None:
+        """The memory floor's record, read again every half second: room for any run, never stale."""
+        stopped = threading.Event()
+
+        def write() -> None:
+            while not stopped.is_set():
+                temporary = record.with_suffix(".tmp")
+                temporary.write_text(json.dumps({
+                    "floor_bytes": 2 ** 30, "available_bytes": 2 ** 36,
+                    "available_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}), encoding="utf-8")
+                os.replace(temporary, record)
+                stopped.wait(0.5)
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        self.addCleanup(writer.join)
+        self.addCleanup(stopped.set)
 
 
 if __name__ == "__main__":

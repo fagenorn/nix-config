@@ -1,34 +1,23 @@
 """Host agent-slot admission vocabulary: the host declaration and its terms (#150).
 
-This module is the one home of the declaration vocabulary: the declaration's
-schema, the route-name grammar, the fixed role sets, the supported-route slot
-floor and the closed reason codes (D18). It is imported by the conformance
+This module is the one home of the declaration vocabulary: the declaration's schema, the route-name grammar, the fixed
+role sets, the supported-route slot floor and the closed reason codes (D18). It is imported by the conformance
 evaluator, never run, so it carries no entry point.
 
-The declaration is authored host policy installed at exactly
-`$HOME/.agents/share/host-declaration.json` (D2). It declares, per route,
-whether the route is supported and, when it is, the agent slots one root
-session may hold at once. It also states, optionally, the host's verify slot
-count (`verify_slots`), which `agent_tools.delivery.verify_slot` reads,
-`verify_budget_seconds`, the hold in seconds a repository's median verify run
-should stay within, which `verify-slot report` reads,
-`verify_repository_slots`, a map of `owner/repo` to the number of that
-repository's runs that may hold verify slots at once, which
-`agent_tools.delivery.verify_slot` reads (`DEFAULT_REPOSITORY_VERIFY_SLOTS` for
-a repository it does not name), and `verify_short_lane`, which
-names, per repository, the short commands that run beside the verify slots in
-their own lane, with that lane's slot count and time bound (a command's entry may
-carry its own bound instead);
-`agent_tools.delivery.verify_slot` reads it through `short_command`. Nothing else is
-declared: agent admission reasons over declared `agent_slots` only, never CPU, memory
-or load. Verify admission may also wait for memory when the host declares
-`verify_memory`: `{floor_record, default_run_gib, repository_run_gib}`, the absolute
-path of the memory floor's record, the GiB one long-lane run needs beyond the floor
-and, per repository, the same bound where it differs; `agent_tools.delivery.verify_slot`
-reads it through `verify_memory`.
-The `engine` route has no role sets: it counts one slot per live engine
-session, so a supported engine route is valid with one slot or more.
-"""
+The declaration is authored host policy installed at exactly `$HOME/.agents/share/host-declaration.json` (D2). It
+declares, per route, whether the route is supported and, when it is, the agent slots one root session may hold at once.
+It also states, optionally, the host's verify slot count (`verify_slots`), which `agent_tools.delivery.verify_slot`
+reads, `verify_budget_seconds`, the hold in seconds a repository's median verify run should stay within, which
+`verify-slot report` reads, `verify_repository_slots`, a map of `owner/repo` to the number of that repository's runs
+that may hold verify slots at once, which `agent_tools.delivery.verify_slot` reads (`DEFAULT_REPOSITORY_VERIFY_SLOTS`
+for a repository it does not name), and `verify_short_lane`, which names, per repository, the short commands that run
+beside the verify slots in their own lane, with that lane's slot count and time bound (a command's entry may carry its
+own bound instead); `agent_tools.delivery.verify_slot` reads it through `short_command`. Nothing else is declared: agent
+admission reasons over declared `agent_slots` only, never CPU, memory or load. Verify admission may also wait for memory
+when the host declares `verify_memory`: `{floor_record, default_run_gib, repository_run_gib}`, the absolute path of the
+memory floor's record, the GiB one long-lane run needs beyond the floor and, per repository, the same bound where it
+differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. The `engine` route has no role sets: it
+counts one slot per live engine session, so a supported engine route is valid with one slot or more."""
 from __future__ import annotations
 
 import copy
