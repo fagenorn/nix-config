@@ -29,4 +29,63 @@ public sealed class ProcessRunnerTests
             Environment.SetEnvironmentVariable("GH_TOKEN", oldGh);
         }
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task TheRealGhIsStartedWithoutEitherTokenAndWithItsArguments()
+    {
+        var oldToken = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+        var oldGh = Environment.GetEnvironmentVariable("GH_TOKEN");
+        var directory = Directory.CreateTempSubdirectory("gh-fixture-");
+        try
+        {
+            var fixture = Path.Combine(directory.FullName, "gh");
+            await File.WriteAllTextAsync(fixture, "#!/bin/sh\nprintf '%s|%s|%s' \"${GITHUB_TOKEN-unset}\" \"${GH_TOKEN-unset}\" \"$*\"\n", TestContext.Current.CancellationToken);
+            File.SetUnixFileMode(fixture, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Environment.SetEnvironmentVariable("GITHUB_TOKEN", "leak");
+            Environment.SetEnvironmentVariable("GH_TOKEN", "leak");
+
+            var result = await new GhProcess(new ProcessRunner(NullLogger<ProcessRunner>.Instance), fixture)
+                .RunAsync(["api", "repos/o/r/issues/1"], TestContext.Current.CancellationToken);
+
+            Assert.Equal(new ProcessResult(0, "unset|unset|api repos/o/r/issues/1", "", false), result);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("GITHUB_TOKEN", oldToken);
+            Environment.SetEnvironmentVariable("GH_TOKEN", oldGh);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ARunCancelledBeforeItStartsStartsNothing()
+    {
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        // A program that cannot start would be a ProcessNotStarted, so the cancellation is seen before the start.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new ProcessRunner(NullLogger<ProcessRunner>.Instance).RunAsync(
+            "/nonexistent/never-started",
+            [],
+            [],
+            TimeSpan.FromSeconds(30),
+            cancelled.Token));
+    }
+
+    [Fact]
+    public async Task ADescendantHoldingTheOutputOpenDoesNotHoldTheRunPastItsTimeout()
+    {
+        var watch = global::System.Diagnostics.Stopwatch.StartNew();
+
+        var result = await new ProcessRunner(NullLogger<ProcessRunner>.Instance, TimeSpan.FromMilliseconds(500)).RunAsync(
+            "/bin/sh",
+            ["-c", "sleep 4 & exit 0"],
+            [],
+            TimeSpan.FromMilliseconds(500),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.TimedOut);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"the run took {watch.Elapsed}");
+    }
 }

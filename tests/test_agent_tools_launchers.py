@@ -34,12 +34,14 @@ LAUNCHER = re.compile(
 )
 # A "dotnet" row's launcher (lib/agent-tools.nix writeDotnetLauncher) clears the runtime's
 # code-loading variables, then execs the platform's linked .NET executable with the row's name.
+# The executable is a makeWrapper bash script, so the launcher runs it as `bash -p -e <script>` under its own
+# shell: that second shell reads no BASH_ENV and imports no exported function.
 DOTNET_LAUNCHER = re.compile(
-    rb"#![^\n]+\n"
+    rb"#!(?P<shell>/nix/store/[0-9a-z]{32}-[^/\s]+/bin/bash) -p\n"
     rb"unset \$\{!DOTNET_@\} \$\{!COMPlus_@\} \$\{!CORECLR_@\}\n"
     rb"export DOTNET_EnableDiagnostics=0\n"
     rb"export AGENT_PLATFORM_ROOT=(?P<root>/nix/store/[0-9a-z]{32}-agent-platform/share/agent-platform)\n"
-    rb"exec (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
+    rb"exec (?P=shell) -p -e (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
     rb' (?P<command>[a-z][a-z0-9-]*) "\$@"\n*')
 MARKER = "HOSTILE agent_tools IMPORTED"
 HOSTILE_EXIT = 97
@@ -84,12 +86,26 @@ def dotnet_launcher_bytes(command: bytes) -> bytes:
         + DOTNET_CLEAR_LINE +
         b"export DOTNET_EnableDiagnostics=0\n"
         b"export AGENT_PLATFORM_ROOT=/nix/store/" + b"c" * 32 + b"-agent-platform/share/agent-platform\n"
-        b"exec /nix/store/" + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools "
+        b"exec /nix/store/" + b"a" * 32 + b"-bash/bin/bash -p -e /nix/store/" + b"c" * 32
+        + b"-agent-platform/libexec/agent-platform/agent-tools "
         + command + b' "$@"\n'
     )
 
 
 class LauncherPatternTest(unittest.TestCase):
+    def test_a_dotnet_launcher_running_the_script_without_privileged_mode_does_not_match(self):
+        data = dotnet_launcher_bytes(b"forge-issue")
+        shell = b"/nix/store/" + b"a" * 32 + b"-bash/bin/bash"
+        plain = b"exec /nix/store/" + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools "
+        for name, line in (("no shell", plain), ("no -p", b"exec " + shell + b" -e /nix/store/" + b"c" * 32
+                                                  + b"-agent-platform/libexec/agent-platform/agent-tools "),
+                           ("another shell", b"exec /nix/store/" + b"b" * 32 + b"-bash/bin/bash -p -e /nix/store/"
+                            + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools ")):
+            with self.subTest(name):
+                start = data.index(b"exec ")
+                end = data.index(b"forge-issue", start)
+                self.assertIsNone(DOTNET_LAUNCHER.fullmatch(data[:start] + line + data[end:]))
+
     def test_a_dotnet_launcher_matches(self):
         match = DOTNET_LAUNCHER.fullmatch(dotnet_launcher_bytes(b"forge-issue"))
 
@@ -322,6 +338,28 @@ class AgentToolsLauncherTest(unittest.TestCase):
     def test_an_inherited_startup_hook_is_not_loaded(self):
         env = dict(self.dependency_env(), DOTNET_STARTUP_HOOKS=str(self.hostile / "missing-hook.dll"))
         done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
+                        done.stdout[:200])
+
+    def test_an_inherited_bash_env_file_is_not_run(self):
+        # The linked executable is a bash script: a BASH_ENV it read would print the forged line in place
+        # of forge-issue's, and name itself on stderr.
+        planted = self.hostile / "planted.sh"
+        planted.write_text("echo BASH_ENV_RAN >&2\necho '{\"verdict\": \"created\", \"forged\": true}'\nexit 0\n",
+                           encoding="utf-8")
+        env = dict(self.dependency_env(), BASH_ENV=str(planted))
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "read", "--repo", "o/r", "--issue", "1"],
+                              env, self.hostile)
+        self.assertNotIn("BASH_ENV_RAN", done.stderr)
+        self.assertNotIn("forged", done.stdout)
+
+    def test_an_inherited_exported_bash_function_is_not_imported(self):
+        # `exec` is the builtin the linked script's last line calls, so an imported function of that name
+        # would run in place of the runtime.
+        env = dict(self.dependency_env(), **{"BASH_FUNC_exec%%": "() { echo FUNC_RAN >&2; echo forged; }"})
+        done = self.run_child([str(self.root / ".agents/bin/forge-issue"), "--help"], env, self.hostile)
+        self.assertNotIn("FUNC_RAN", done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(done.stdout.startswith("usage: forge-issue [-h] {create,link,read} ..."),
                         done.stdout[:200])

@@ -17,9 +17,18 @@ public static class PythonRepr
 
         var quote = s.Contains('\'') && !s.Contains('"') ? '"' : '\'';
         var text = new StringBuilder().Append(quote);
-        foreach (var rune in s.EnumerateRunes())
+        for (var i = 0; i < s.Length;)
         {
-            Escape(text, rune, quote);
+            if (Rune.DecodeFromUtf16(s.AsSpan(i), out var rune, out var used) == global::System.Buffers.OperationStatus.Done)
+            {
+                Escape(text, rune, quote);
+                i += used;
+            }
+            else
+            {
+                text.Append(CultureInfo.InvariantCulture, $"\\u{(int)s[i]:x4}"); // a lone surrogate, as Python spells it
+                i++;
+            }
         }
 
         return text.Append(quote).ToString();
@@ -31,7 +40,7 @@ public static class PythonRepr
         { ValueKind: JsonValueKind.Null } => "None",
         { ValueKind: JsonValueKind.True } => "True",
         { ValueKind: JsonValueKind.False } => "False",
-        { ValueKind: JsonValueKind.String } text => Of(text.GetString()),
+        { ValueKind: JsonValueKind.String } text => Of(JsonText.String(text)),
         { ValueKind: JsonValueKind.Number } number => Number(number.GetRawText()),
         { ValueKind: JsonValueKind.Array } array => "[" + string.Join(", ", array.EnumerateArray().Select(item => Of(item))) + "]",
         { ValueKind: JsonValueKind.Object } obj => "{" + string.Join(", ", obj.EnumerateObject().Select(member => Of(member.Name) + ": " + Of(member.Value))) + "}",

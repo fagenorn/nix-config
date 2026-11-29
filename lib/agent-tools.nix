@@ -179,14 +179,17 @@ let
   # variable (DOTNET_STARTUP_HOOKS, DOTNET_GCPath, DOTNET_GCName, DOTNET_JitName, DOTNET_AltJitName,
   # CORECLR_PROFILER_PATH and the like) into the allow-listed bare command: the launcher unsets every variable
   # with one of those prefixes (bash's ${!prefix@}: the Nix bash is built without compgen; the runtime reads them case-sensitively, so these spellings are the whole set),
-  # and turns the diagnostics endpoint off (D11).
+  # and turns the diagnostics endpoint off (D11). The linked executable is itself a makeWrapper bash script, whose
+  # own shebang shell is not in privileged mode, so it would read an inherited BASH_ENV and import any exported
+  # BASH_FUNC_* function before the runtime starts: the launcher runs that script as `bash -p -e <script>`, which
+  # reads neither, as its own `-p` shebang already keeps them out of the launcher's lines (issue 377).
   writeDotnetLauncher = name: ''
     cat > "$out/bin/${name}" <<EOF
     #!${pkgs.runtimeShell} -p
     unset \''${!DOTNET_@} \''${!COMPlus_@} \''${!CORECLR_@}
     export DOTNET_EnableDiagnostics=0
     export AGENT_PLATFORM_ROOT=$out/share/agent-platform
-    exec $out/libexec/agent-platform/agent-tools ${name} "\$@"
+    exec ${pkgs.runtimeShell} -p -e $out/libexec/agent-platform/agent-tools ${name} "\$@"
     EOF
     chmod 0555 "$out/bin/${name}"
     ${pkgs.stdenv.shellDryRun} "$out/bin/${name}"

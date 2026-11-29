@@ -20,6 +20,8 @@ public sealed record RequestParsed(ForgeIssueRequest Request) : ParsedArguments;
 /// </summary>
 public static class ForgeIssueArguments
 {
+    private const int MaxDigits = 4300;
+
     private static readonly string[] Commands = ["create", "link", "read"];
 
     private static readonly Option Help = new(["-h", "--help"], "help");
@@ -239,6 +241,9 @@ public static class ForgeIssueArguments
         "repo" when !RepoPattern.IsMatch(value) => throw Refuse($"argument --repo: repository {PythonRepr.Of(value)} is not <owner>/<name>"),
         "blocked_by" or "blocks" or "issue" when !NumberPattern.IsMatch(value) =>
             throw Refuse($"argument {option.Names[0]}: issue number {PythonRepr.Of(value)} is outside [1-9][0-9]*"),
+        // Python 3.13's int() refuses more than 4300 digits, which argparse reports as an invalid value of the type function.
+        "blocked_by" or "blocks" or "issue" when value.Length > MaxDigits =>
+            throw Refuse($"argument {option.Names[0]}: invalid _number value: {PythonRepr.Of(value)}"),
         "label" when value.Length == 0 => throw Refuse("argument --label: a label must not be empty"),
         _ => value,
     };
@@ -296,12 +301,13 @@ public static class ForgeIssueArguments
     {
         try
         {
-            if (Directory.Exists(path.Length == 0 ? "." : path)) // Python's Path("") is the current directory
+            var opened = KernelPath.Resolve(path);
+            if (Directory.Exists(opened.Length == 0 ? "." : opened)) // Python's Path("") is the current directory
             {
                 throw Refuse($"cannot read --body-file {path}: [Errno 21] Is a directory: {PythonRepr.Of(PosixText(path))}");
             }
 
-            var bytes = File.ReadAllBytes(path);
+            var bytes = File.ReadAllBytes(opened);
             if (Undecodable(bytes) is { } reason)
             {
                 throw Refuse($"cannot read --body-file {path}: {reason}");
@@ -314,6 +320,7 @@ public static class ForgeIssueArguments
             var reason = error switch
             {
                 FileNotFoundException or DirectoryNotFoundException => "[Errno 2] No such file or directory",
+                NotADirectoryException => "[Errno 20] Not a directory",
                 UnauthorizedAccessException => "[Errno 13] Permission denied",
                 _ => "[Errno 5] Input/output error",
             };

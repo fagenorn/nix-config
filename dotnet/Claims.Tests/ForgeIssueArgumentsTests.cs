@@ -152,6 +152,65 @@ public sealed class ForgeIssueArgumentsTests : IDisposable
             Refusal(Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path)));
     }
 
+    [Theory]
+    [InlineData("missing/../body.md", "[Errno 2] No such file or directory")]
+    [InlineData("body.md/../body.md", "[Errno 20] Not a directory")]
+    public void ADotDotAfterAComponentThatIsNotADirectoryIsUsageNotTheFileBeside(string tail, string reason)
+    {
+        var path = $"{world.Folder}/{tail}";
+
+        Assert.Equal(
+            $"cannot read --body-file {path}: {reason}: '{path}'",
+            Refusal(Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path)));
+    }
+
+    [Fact]
+    public void ADotDotAfterASymbolicLinkLeavesThroughTheLinksTarget()
+    {
+        var deep = Directory.CreateDirectory(Path.Combine(world.Folder, "other", "deep")).FullName;
+        File.WriteAllText(Path.Combine(world.Folder, "other", "x.md"), "through the link");
+        File.WriteAllText(Path.Combine(world.Folder, "x.md"), "beside the link");
+        Directory.CreateSymbolicLink(Path.Combine(world.Folder, "link"), deep);
+
+        var parsed = Parse("create", "--repo", "a/b", "--title", "T", "--body-file", $"{world.Folder}/link/../x.md");
+
+        Assert.Equal("through the link", Assert.IsType<CreateRequest>(Assert.IsType<RequestParsed>(parsed).Request).Body);
+    }
+
+    [Fact]
+    public void ADotDotThatLeavesAnExistingDirectoryReadsTheFileBeyondIt()
+    {
+        Directory.CreateDirectory(Path.Combine(world.Folder, "sub"));
+
+        var parsed = Parse("create", "--repo", "a/b", "--title", "T", "--body-file", $"{world.Folder}/sub/../body.md");
+
+        Assert.Equal(ForgeIssueWorld.Body, Assert.IsType<CreateRequest>(Assert.IsType<RequestParsed>(parsed).Request).Body);
+    }
+
+    [Theory]
+    [InlineData("--issue", 4300, true)]
+    [InlineData("--issue", 4301, false)]
+    [InlineData("--blocked-by", 4301, false)]
+    [InlineData("--blocks", 4301, false)]
+    public void ANumberOfMoreThan4300DigitsIsUsageAsPythonsIntRefusesIt(string option, int digits, bool accepted)
+    {
+        var number = new string('1', digits);
+        var argv = option == "--issue"
+            ? new[] { "read", "--repo", "a/b", option, number }
+            : ["link", "--repo", "a/b", "--issue", "7", option, number];
+
+        var parsed = Parse(argv);
+
+        if (accepted)
+        {
+            Assert.IsType<RequestParsed>(parsed);
+        }
+        else
+        {
+            Assert.Equal($"argument {option}: invalid _number value: '{number}'", Refusal(parsed));
+        }
+    }
+
     [Fact]
     public void ARepeatedStoreOptionKeepsTheLastValue()
     {

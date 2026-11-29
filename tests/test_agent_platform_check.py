@@ -82,6 +82,55 @@ class RequisiteCheckTest(unittest.TestCase):
         self.assertEqual(1, run(["x" + PLATFORM, DOTNET, OTHER])[0])
 
 
+class ExecutableCheckTest(unittest.TestCase):
+    """The block between `exe-begin` and `exe-end` accepts only the intended package's bin/agent-tools."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.platform = self.tmp / "platform"
+        self.dotnet = self.tmp / "dotnet"
+        self.other = self.tmp / "other"
+        for package in (self.dotnet, self.other):
+            (package / "bin").mkdir(parents=True)
+            executable = package / "bin" / "agent-tools"
+            executable.write_text("#!/bin/sh\necho forge-issue\n", encoding="utf-8")
+            executable.chmod(0o755)
+        (self.platform / "libexec/agent-platform").mkdir(parents=True)
+        self.exe = self.platform / "libexec/agent-platform/agent-tools"
+
+    def run_block(self):
+        text = CHECK.read_text(encoding="utf-8")
+        found = re.search(r"^[ \t]*# exe-begin\n(.*?)^[ \t]*# exe-end\n", text, re.S | re.M)
+        assert found, "lib/agent-platform-check.nix has no exe-begin/exe-end block"
+        code = found.group(1).replace('${builtins.unsafeDiscardStringContext "${dotnet}"}', str(self.dotnet))
+        code = code.replace("${platform}", str(self.platform))
+        return subprocess.run(["bash", "-c", "set -e\n" + code], capture_output=True, text=True, check=False)
+
+    def test_a_link_to_the_intended_package_passes(self):
+        self.exe.symlink_to(self.dotnet / "bin/agent-tools")
+
+        self.assertEqual(0, self.run_block().returncode)
+
+    def test_a_link_to_another_package_that_lists_the_commands_fails(self):
+        self.exe.symlink_to(self.other / "bin/agent-tools")
+
+        done = self.run_block()
+
+        self.assertEqual(1, done.returncode)
+        self.assertIn("not a link to the agent-tools-dotnet package's bin/agent-tools", done.stderr)
+
+    def test_a_stale_executable_file_at_the_path_fails(self):
+        self.exe.write_text("#!/bin/sh\necho forge-issue\n", encoding="utf-8")
+        self.exe.chmod(0o755)
+
+        self.assertEqual(1, self.run_block().returncode)
+
+    def test_a_missing_executable_fails(self):
+        self.assertEqual(1, self.run_block().returncode)
+
+
 def nix(*args):
     done = subprocess.run(
         list(args),

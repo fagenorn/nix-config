@@ -51,6 +51,30 @@ public sealed class ForgeIssueReadTests : IDisposable
         Assert.Empty(world.Posts(gh));
     }
 
+    [Theory]
+    [InlineData("{\"number\":701,\"id\":2,\"repository_url\":\"\\uD800\"}", "#701 answered from repository None, not fagenorn/nix-config")]
+    [InlineData("{\"number\":\"\\uD800\",\"id\":2}", "#701 answered as '\\ud800'")]
+    public async Task ALoneSurrogateInAnAnswerIsAPayloadErrorLineNotACrash(string answer, string detail)
+    {
+        gh.Respond(world.Get(701), stdout: answer);
+
+        var (exit, line) = await ReadAsync(701);
+
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (exit, Str(line, "verdict"), Str(line, "error")));
+        Assert.Equal(detail, Str(line, "detail"));
+    }
+
+    [Fact]
+    public async Task ABlockerWhoseStateHoldsALoneSurrogateIsAPayloadError()
+    {
+        world.Lists(gh, 701, [], []);
+        gh.Respond(world.Listing(701, "blocked_by"), stdout: "[[{\"id\":5,\"number\":555,\"repository_url\":\"https://api.github.com/repos/o/r\",\"state\":\"\\uD800\"}]]");
+
+        var (exit, line) = await ReadAsync(701);
+
+        Assert.Equal((ForgeIssueExit.ForgeError, "error", "payload_invalid"), (exit, Str(line, "verdict"), Str(line, "error")));
+    }
+
     [Fact]
     public async Task ReadOfAnIssueWithoutEdgesPrintsEmptyLists()
     {

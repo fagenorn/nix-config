@@ -2,7 +2,8 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...`
+[--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
+[--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
 `agent_tools.delivery.verification_command`). It reads no project policy: the base, the
@@ -73,7 +74,11 @@ A changed file named in `SHARED_BUILD_FILES` selects the whole set. A changed `.
 counts its own directory); a project whose stem ends `.Tests` is its own target, any other
 project's target is the one project whose stem is `<stem>.Tests`. A path with no project, or
 with no or several test projects, selects the whole set. With no `.csproj` under the solution
-root, no .NET target is selected. Any other path selects nothing. The
+root, no .NET target is selected. A `--dotnet-input SOURCE_GLOB=TEST_PROJECT` value names a file
+outside the solution root that a test project reads (a fixture): a changed path matching the glob
+(`fnmatch`, so `*` also matches `/`) counts as touching the .NET rule, and selects the named project when
+the listed projects include it (a project path relative to the root), else the whole set. A value with no
+`=` or an empty side is a usage error (exit 2). Any other path selects nothing. The
 whole set is the one solution file (a `Refusal` from `solution` prints `test-touched:
 <reason>` and returns 1 before anything runs) when it lists every test project, and the sorted
 test projects when it omits one (`listed_projects`); otherwise the targets are the sorted test
@@ -140,16 +145,33 @@ def _owning_project(path: str, projects: Sequence[str]) -> str | None:
     return None
 
 
-def dotnet_relevant(path: str) -> bool:
-    """Whether the .NET rule reads `path`: a `.cs`, `.csproj` or shared build file under the solution root."""
+def _input_targets(path: str, inputs: Mapping[str, Sequence[str]]) -> list[str]:
+    """The test projects of every `--dotnet-input` glob that `path` matches."""
+    return [project for glob, projects in inputs.items() if fnmatch.fnmatchcase(path, glob)
+            for project in projects]
+
+
+def dotnet_relevant(path: str, inputs: Mapping[str, Sequence[str]] | None = None) -> bool:
+    """Whether the .NET rule reads `path`: a `.cs`, `.csproj` or shared build file under the solution root, or an input of a test project."""
+    if _input_targets(path, inputs or {}):
+        return True
     return path.startswith(f"{SOLUTION_ROOT}/") and (
         posixpath.basename(path) in SHARED_BUILD_FILES or path.endswith((".cs", ".csproj")))
 
 
-def dotnet_selection(changed: Sequence[str], projects: Sequence[str]) -> DotnetSelection:
+def dotnet_selection(changed: Sequence[str], projects: Sequence[str],
+                     inputs: Mapping[str, Sequence[str]] | None = None) -> DotnetSelection:
     whole: list[str] = []
     tests: set[str] = set()
     for path in changed:
+        named = _input_targets(path, inputs or {})
+        if named:
+            for project in named:
+                if project in projects:
+                    tests.add(project)
+                else:
+                    whole.append(path)
+            continue
         if not path.startswith(f"{SOLUTION_ROOT}/"):
             continue
         if posixpath.basename(path) in SHARED_BUILD_FILES:
@@ -360,7 +382,9 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--dotnet-tests", action="store_true")
+    parser.add_argument("--dotnet-input", action="append", default=[])
     args = parser.parse_args(argv)
+    dotnet_inputs = _parse_mapping(parser, "--dotnet-input", "SOURCE_GLOB=TEST_PROJECT", args.dotnet_input)
     pairs = parse_pairs(parser, args.pair)
     covers = parse_covers(parser, args.cover)
     if args.build_when and not args.build_command:
@@ -391,14 +415,14 @@ def main(argv: Sequence[str] | None = None, *,
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, build_globs=args.build_when)
     dotnet_targets: list[str] = []
-    if args.dotnet_tests and any(dotnet_relevant(p) for p in exact):
+    if args.dotnet_tests and any(dotnet_relevant(p, dotnet_inputs) for p in exact):
         try:
             projects = [p.relative_to(root).as_posix() for p in sources(root)
                         if p.name.endswith(".csproj")]
         except OSError as error:
             _say(sys.stderr, f"test-touched: cannot list the .NET projects: {error}")
             return 2
-        picked = dotnet_selection(exact, projects)
+        picked = dotnet_selection(exact, projects, dotnet_inputs)
         if picked.whole_because and projects:
             try:
                 whole = solution(root)

@@ -11,7 +11,7 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true;
     source.Cancel();
 };
-using var termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => source.Cancel());
+using var termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => Termination.Handle(context, source));
 
 try
 {

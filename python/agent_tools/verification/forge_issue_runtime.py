@@ -9,7 +9,8 @@ activation that contains the merge `--since`.
 The launcher (`--launcher`, default `~/.agents/bin/forge-issue`) is read first. Unreadable is 1
 `no_launcher`; bytes that are not a .NET launcher of the command `forge-issue` (the `unset` of the
 `DOTNET_`, `COMPlus_` and `CORECLR_` variables, `DOTNET_EnableDiagnostics=0`, the platform root, then the
-`exec` of the platform's `agent-tools` with the command) are 1 `not_dotnet`, so a Python launcher never passes.
+`exec` of the platform's `agent-tools` script under the launcher's own shell as `bash -p -e`, with the command)
+are 1 `not_dotnet`, so a Python launcher never passes.
 
 The anchor is the time of the earliest ok `activation.finished` in the console's event log (`--log`, default
 `events.sqlite3` under the console's state directory) whose commit has `--since` as ancestor or equal
@@ -21,8 +22,12 @@ requests, keeps those created strictly after the anchor, and keeps only those wh
 section (the line, then each line up to the next one starting `## `) naming at least one blocker: each `#N` is
 `OWNER/NAME#N` of `--repo`, each `https://github.com/OWNER/NAME/issues/N` is `OWNER/NAME#N`. Those are the
 issue's expected edges. For each such issue in creation order (then number) it runs `<launcher> read --repo
---issue N` and parses its one JSON line. A failed run, a line that is not a `read` verdict object or one whose
-`blocked_by` is not a list is 1 `read_failed`. The first issue whose `blocked_by`, sorted, equals its sorted
+--issue N` and parses its one JSON line. A run that timed out or could not start, and a line whose `verdict` is
+`error` with a forge or transport `error` (`gh_missing`, `gh_failed`, `gh_timeout`), are the forge failing, not
+the tool answering wrongly: the check is 75 `read_unavailable` with the issue and the `error` (a timeout is
+`timeout`, a start failure `unreachable`), so a retry reads again, as a failed listing (2) is not final either.
+Any other failed run, a line that is not a `read` verdict object, one whose `blocked_by` is not a list or one
+whose `repo` or `issue` is not the one asked for is 1 `read_failed`. The first issue whose `blocked_by`, sorted, equals its sorted
 expected edges is met (0) with `{"issue", "expected", "line"}`. With none, the check is 75 `no_matching_issue`
 with the numbers read and the ones whose edges differed (`mismatched`).
 
@@ -49,11 +54,11 @@ from agent_tools.verification.verify_checks import (
 # The platform package's launcher of a "dotnet" row (lib/agent-tools.nix writeDotnetLauncher): it clears the
 # runtime's code-loading variables, then execs the linked .NET executable with the row's name.
 DOTNET_LAUNCHER = re.compile(
-    rb"#![^\n]+\n"
+    rb"#!(?P<shell>/nix/store/[0-9a-z]{32}-[^/\s]+/bin/bash) -p\n"
     rb"unset \$\{!DOTNET_@\} \$\{!COMPlus_@\} \$\{!CORECLR_@\}\n"
     rb"export DOTNET_EnableDiagnostics=0\n"
     rb"export AGENT_PLATFORM_ROOT=(?P<root>/nix/store/[0-9a-z]{32}-agent-platform/share/agent-platform)\n"
-    rb"exec (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
+    rb"exec (?P=shell) -p -e (?P<exe>/nix/store/[0-9a-z]{32}-agent-platform/libexec/agent-platform/agent-tools)"
     rb' (?P<command>[a-z][a-z0-9-]*) "\$@"\n*')
 ISSUE_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)")
 BARE_ISSUE = re.compile(r"(?<![\w/])#([1-9][0-9]*)")
@@ -102,21 +107,29 @@ def _filed_after(repo: str, anchor: datetime) -> list[tuple[int, list[str]]]:
     return [(number, expected) for _, number, expected in kept]
 
 
-def _read(launcher: Path, repo: str, number: int, run) -> tuple[dict | None, str]:
-    """The launcher's `read` line as an object, or None, with its stdout text."""
+FORGE_FAILURES = ("gh_missing", "gh_failed", "gh_timeout")
+
+
+def _read(launcher: Path, repo: str, number: int, run) -> tuple[dict | None, str, str | None]:
+    """The launcher's `read` line as an object or None, its stdout text and, when the forge failed, its code."""
     try:
         done = run([str(launcher), "read", "--repo", repo, "--issue", str(number)], capture_output=True,
                    text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, "", "timeout"
     except (subprocess.SubprocessError, OSError):
-        return None, ""
+        return None, "", "unreachable"
     try:
         line = json.loads(done.stdout)
     except ValueError:
-        return None, done.stdout
+        return None, done.stdout, None
+    if isinstance(line, dict) and line.get("verdict") == "error" and line.get("error") in FORGE_FAILURES:
+        return None, done.stdout, line["error"]
     if (done.returncode != 0 or not isinstance(line, dict) or line.get("verdict") != "read"
-            or not isinstance(line.get("blocked_by"), list)):
-        return None, done.stdout
-    return line, done.stdout
+            or not isinstance(line.get("blocked_by"), list) or line.get("repo") != repo
+            or type(line.get("issue")) is not int or line["issue"] != number):
+        return None, done.stdout, None
+    return line, done.stdout, None
 
 
 def forge_issue_runtime(repo: str, anchor: datetime | None, *, launcher: Path,
@@ -134,7 +147,9 @@ def forge_issue_runtime(repo: str, anchor: datetime | None, *, launcher: Path,
     read: list[int] = []
     mismatched: list[int] = []
     for number, expected in _filed_after(repo, anchor):
-        line, stdout = _read(launcher, repo, number, run)
+        line, stdout, failure = _read(launcher, repo, number, run)
+        if failure is not None:
+            return 75, {"reason": "read_unavailable", "issue": number, "error": failure}
         if line is None:
             return 1, {"reason": "read_failed", "issue": number, "stdout": stdout}
         read.append(number)

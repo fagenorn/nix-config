@@ -44,8 +44,14 @@ pkgs.runCommand "agent-platform-check"
     # without building the package.
     # The platform package links the .NET executable, on no PATH, and every command-table row whose
     # value is "dotnet" is a subcommand it lists.
+    # exe-begin
+    # The executable is the intended package's own bin/agent-tools, not any executable that lists the commands: a
+    # stale file at the path, or a link to another package, fails here even while the intended package is in the
+    # closure through another path.
     exe=${platform}/libexec/agent-platform/agent-tools
     test -x "$exe" || { echo "libexec/agent-platform/agent-tools is not executable" >&2; exit 1; }
+    test "$(readlink "$exe")" = ${builtins.unsafeDiscardStringContext "${dotnet}"}/bin/agent-tools || { echo "libexec/agent-platform/agent-tools is not a link to the agent-tools-dotnet package's bin/agent-tools" >&2; exit 1; }
+    # exe-end
     test ! -e ${platform}/bin/agent-tools || { echo "bin/agent-tools exists: the .NET executable must stay off PATH" >&2; exit 1; }
     mkdir "$TMPDIR/dotnet-home"
     HOME="$TMPDIR/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$TMPDIR/commands.txt"

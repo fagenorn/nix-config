@@ -21,7 +21,7 @@ TIER = "fast"
 ANCHOR = datetime(2026, 11, 30, tzinfo=timezone.utc)
 BODY = "## Parent\n\n#1817\n\n## Blocked by\n\n- #1843\n"
 ISSUE = {"number": 9, "created_at": "2026-12-01T00:00:00Z", "body": BODY}
-READ = '{"verdict": "read", "blocked_by": ["o/r#1843"], "blocks": []}\n'
+READ = '{"verdict": "read", "repo": "o/r", "issue": 9, "blocked_by": ["o/r#1843"], "blocks": []}\n'
 
 
 def dotnet_launcher_bytes(command: bytes) -> bytes:
@@ -30,7 +30,8 @@ def dotnet_launcher_bytes(command: bytes) -> bytes:
         b"unset ${!DOTNET_@} ${!COMPlus_@} ${!CORECLR_@}\n"
         b"export DOTNET_EnableDiagnostics=0\n"
         b"export AGENT_PLATFORM_ROOT=/nix/store/" + b"c" * 32 + b"-agent-platform/share/agent-platform\n"
-        b"exec /nix/store/" + b"c" * 32 + b"-agent-platform/libexec/agent-platform/agent-tools "
+        b"exec /nix/store/" + b"a" * 32 + b"-bash/bin/bash -p -e /nix/store/" + b"c" * 32
+        + b"-agent-platform/libexec/agent-platform/agent-tools "
         + command + b' "$@"\n'
     )
 
@@ -128,7 +129,7 @@ class ForgeIssueRuntimeTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_edges_that_differ_from_the_body_are_not_met(self):
-        code, report = self.check(run=self.fake_run('{"verdict": "read", "blocked_by": [], "blocks": []}\n'))
+        code, report = self.check(run=self.fake_run('{"verdict": "read", "repo": "o/r", "issue": 9, "blocked_by": [], "blocks": []}\n'))
 
         self.assertEqual(code, 75)
         self.assertEqual(report["mismatched"], [9])
@@ -139,7 +140,7 @@ class ForgeIssueRuntimeTest(unittest.TestCase):
         self.listing.return_value = [[{**ISSUE, "body": body}]]
 
         code, report = self.check(run=self.fake_run(
-            '{"verdict": "read", "blocked_by": ["x/y#4", "o/r#2"], "blocks": []}\n'))
+            '{"verdict": "read", "repo": "o/r", "issue": 9, "blocked_by": ["x/y#4", "o/r#2"], "blocks": []}\n'))
 
         self.assertEqual(code, 0)
         self.assertEqual(report["expected"], ["o/r#2", "x/y#4"])
@@ -148,7 +149,12 @@ class ForgeIssueRuntimeTest(unittest.TestCase):
         failing = {
             "unparseable stdout": ("boom\n", 0),
             "a non-zero exit": (READ, 1),
-            "another verdict": ('{"verdict": "error", "blocked_by": ["o/r#1843"]}\n', 0),
+            "another verdict": ('{"verdict": "created", "blocked_by": ["o/r#1843"]}\n', 0),
+            "a usage error": ('{"verdict": "error", "error": "usage", "blocked_by": null}\n', 2),
+            "another repository": (READ.replace('"o/r"', '"x/y"'), 0),
+            "another issue": (READ.replace('"issue": 9', '"issue": 10'), 0),
+            "no issue": (READ.replace('"issue": 9, ', ""), 0),
+            "a boolean issue": (READ.replace('"issue": 9', '"issue": true'), 0),
         }
         for name, (stdout, exit_code) in failing.items():
             with self.subTest(name):
@@ -158,6 +164,27 @@ class ForgeIssueRuntimeTest(unittest.TestCase):
                 self.assertEqual(report["reason"], "read_failed")
                 self.assertEqual(report["issue"], 9)
                 self.assertEqual(report["stdout"], stdout)
+
+    def test_a_forge_failure_in_the_read_is_not_yet_and_never_a_final_failure(self):
+        for code in ("gh_failed", "gh_timeout", "gh_missing"):
+            with self.subTest(code):
+                stdout = json.dumps({"verdict": "error", "error": code, "blocked_by": None}) + "\n"
+
+                result = self.check(run=self.fake_run(stdout, code=1))
+
+                self.assertEqual(result, (75, {"reason": "read_unavailable", "issue": 9, "error": code}))
+
+    def test_a_read_that_times_out_or_cannot_start_is_not_yet(self):
+        for name, error, reason in (
+                ("a timeout", subprocess.TimeoutExpired(["forge-issue"], 60), "timeout"),
+                ("a missing program", FileNotFoundError("forge-issue"), "unreachable")):
+            with self.subTest(name):
+                def run(argv, **kwargs):
+                    raise error
+
+                result = self.check(run=run)
+
+                self.assertEqual(result, (75, {"reason": "read_unavailable", "issue": 9, "error": reason}))
 
     def test_a_malformed_listing_is_a_payload_error(self):
         self.listing.return_value = [[{**ISSUE, "created_at": "yesterday"}]]

@@ -10,8 +10,17 @@ namespace AgentTools.System;
 /// environment minus the names in <c>unset</c>, takes its arguments without a shell, and has
 /// stdin closed at once.
 /// </summary>
-public sealed class ProcessRunner(ILogger<ProcessRunner> logger)
+/// <remarks>
+/// A run ends within its timeout plus <c>drainGrace</c>: after a kill the process is reaped, then its output
+/// pipes get <c>drainGrace</c> to reach end of file, because a descendant that outlives it and keeps a pipe open
+/// would otherwise hold the run for as long as it lives. Output not yet read at that point is dropped.
+/// </remarks>
+public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drainGrace = null)
 {
+    private static readonly TimeSpan DefaultDrainGrace = TimeSpan.FromSeconds(5);
+
+    private readonly TimeSpan grace = drainGrace ?? DefaultDrainGrace;
+
     public async Task<ProcessResult> RunAsync(
         string program,
         IReadOnlyList<string> arguments,
@@ -39,6 +48,7 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger)
         }
 
         using var process = new Process { StartInfo = info };
+        cancellationToken.ThrowIfCancellationRequested(); // a run cancelled while its input was prepared starts nothing
         try
         {
             process.Start();
@@ -68,13 +78,15 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger)
             }
 
             logger.LogWarning("{Program} timed out after {Timeout}", program, timeout);
-            return new ProcessResult(-1, await stdout, await stderr, true);
+            return new ProcessResult(-1, await Finished(stdout), await Finished(stderr), true);
         }
 
         return new ProcessResult(process.ExitCode, await stdout, await stderr, false);
     }
 
-    private static async Task KillAndReap(Process process, Task<string> stdout, Task<string> stderr)
+    private static async Task<string> Finished(Task<string> read) => read.IsCompletedSuccessfully ? await read : "";
+
+    private async Task KillAndReap(Process process, Task<string> stdout, Task<string> stderr)
     {
         try
         {
@@ -86,6 +98,19 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger)
         }
 
         await process.WaitForExitAsync(CancellationToken.None);
-        await Task.WhenAll(stdout, stderr);
+        try
+        {
+            await Task.WhenAll(stdout, stderr).WaitAsync(grace);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogWarning("a process's output pipes stayed open {Grace} after it was reaped", grace);
+            Observe(stdout);
+            Observe(stderr);
+        }
     }
+
+    // The abandoned read ends with an error when the process object is disposed; nothing waits on it.
+    private static void Observe(Task read) =>
+        _ = read.ContinueWith(static task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
 }

@@ -165,7 +165,7 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
             throw new ForgeError("not_an_issue", $"#{number} is a pull request");
         }
 
-        var home = Member(payload, "repository_url") is { ValueKind: JsonValueKind.String } url ? Home(url.GetString()!) : null;
+        var home = Member(payload, "repository_url") is { ValueKind: JsonValueKind.String } url ? Home(JsonText.String(url)!) : null;
         if (home is null || !home.Equals(slug, StringComparison.OrdinalIgnoreCase))
         {
             throw new ForgeError("payload_invalid", $"#{number} answered from repository {PythonRepr.Of(home)}, not {slug}");
@@ -205,12 +205,12 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
                     continue;
                 }
 
-                if (Member(item, "state") is not { ValueKind: JsonValueKind.String } state || !States.Contains(state.GetString()))
+                if (Member(item, "state") is not { ValueKind: JsonValueKind.String } state || JsonText.String(state) is not { } name || !States.Contains(name))
                 {
                     throw new ForgeError("payload_invalid", $"{path} holds {reference} without a state of {string.Join(" or ", States)}");
                 }
 
-                states[reference] = state.GetString()!;
+                states[reference] = name;
             }
         }
 
@@ -222,7 +222,7 @@ public sealed class ForgeIssue(Forge forge, ILogger<ForgeIssue> logger)
         var isObject = item.ValueKind == JsonValueKind.Object;
         var id = isObject ? AsInteger(Member(item, "id")) : null;
         var number = isObject ? AsInteger(Member(item, "number")) : null;
-        var url = isObject && Member(item, "repository_url") is { ValueKind: JsonValueKind.String } element ? element.GetString() : null;
+        var url = isObject && Member(item, "repository_url") is { ValueKind: JsonValueKind.String } element ? JsonText.String(element) : null;
         if (id is not { Sign: > 0 } || number is null || url is null || Home(url) is not { } home)
         {
             throw new ForgeError("payload_invalid", $"{path} holds an entry without id, number and repository_url");
