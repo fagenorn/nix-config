@@ -1,4 +1,4 @@
-"""The claims commands' recorded parity corpus replays the same on today's Python (issue 2071).
+"""The claims commands' recorded parity corpus replays the same on today's Python.
 
 `tests/claims_parity.py` replays `tests/fixtures/claims-parity/*.json` against the implementation on
 its command line, by default the Python source entries. A stand-in that prints a different line is

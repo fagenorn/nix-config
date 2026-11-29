@@ -1,4 +1,4 @@
-"""Every `forge-claim` (except `land`) and `owner-actions` call form has a recorded case (issue 2071).
+"""Every `forge-claim` (except `land`) and `owner-actions` call form has a recorded case.
 
 The extractor reads the call sites fresh from the tree on every run, so a caller that adds a form the
 parity corpus (`tests/fixtures/claims-parity/*.json`) has no case for fails this test, with the form

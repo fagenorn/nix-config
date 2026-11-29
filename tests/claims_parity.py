@@ -1,4 +1,4 @@
-"""The claims commands' recorded parity corpus: record it from the Python, replay it against any implementation (issue 2071).
+"""The claims commands' recorded parity corpus: record it from the Python, replay it against any implementation.
 
 `python3 tests/claims_parity.py` replays every case of `tests/fixtures/claims-parity/*.json` against
 the implementation named on its command line and prints `<case>: same` or `<case>: differs (<what>)`
