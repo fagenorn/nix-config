@@ -376,6 +376,15 @@ class HolderFileTest(unittest.TestCase):
         self.assertEqual(holder.repository, "o/r")
         self.assertTrue(holder.command.startswith("just xxx"))
 
+    def test_a_memory_admission_is_read_back_and_a_lone_half_of_it_is_ignored(self):
+        descriptor = self.lock("slot-0.lock")
+        record_holder(descriptor, "o/r", "just test", (1700000000.5, 4))
+        self.assertEqual(read_holders(self.dir), [Holder("o/r", "just test", at=1700000000.5, run_gib=4)])
+        os.ftruncate(descriptor, 0)
+        os.pwrite(descriptor, json.dumps({"command": "c", "pid": os.getpid(), "repository": None,
+                                          "at": 5.0}).encode(), 0)
+        self.assertEqual(read_holders(self.dir), [Holder(None, "c")])
+
     def test_a_held_slot_file_describes_its_holder(self):
         fd1 = self.lock("slot-1.lock")
         self.lock("slot-0.lock")

@@ -98,7 +98,10 @@ record (`agent_tools.hosts.memory_floor`) and starts only on a usable, fresh rea
 `repository_run_gib` entry, else `default_run_gib`). A reading is fresh when its `available_at`, the
 time memory was last read, is at most `MEMORY_STALE_SECONDS` (60) old; the record's `at` is not
 consulted, because it moves on a failed read too. A record that is absent, unreadable, malformed or
-stale makes the run wait, never start (fail closed). The wait keeps the run's place, so the runs
+stale makes the run wait, never start (fail closed). A reading cannot show a run admitted after it was
+sampled, so each run holding a slot that took it at or after the reading's `available_at` counts its
+bound as already used (its slot file records the time and the bound): one reading with room for one
+run admits one run, and the next waits for a newer reading or for that run to finish. The wait keeps the run's place, so the runs
 behind it wait too; it is bounded by `--wait-limit` like any other wait, and the slot count stays
 the upper bound. A short-lane run and a host without `verify_memory` never wait for memory.
 
@@ -181,6 +184,7 @@ import argparse
 import fcntl
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -478,11 +482,13 @@ class MemoryRule:
     wait: tuple | None = field(default=None, compare=False)
 
 
-def memory_wait(rule: MemoryRule, now: float) -> tuple | None:
+def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = ()) -> tuple | None:
     """None when the floor record shows room for one run, else why the run waits.
 
     `("short", available_gib, floor_gib)` on a fresh reading without room; `("unread", why)` with `why` one of
     `missing`, `unreadable`, `malformed`, `stale`. Freshness is that of `available_at`, never of `at`.
+    A reading cannot show a run that took its slot after it was sampled, so the run bounds of the
+    `holders` admitted at or after `available_at` count as already used: they come off `available_gib`.
     """
     try:
         text = rule.record.read_text(encoding="utf-8")
@@ -507,6 +513,9 @@ def memory_wait(rule: MemoryRule, now: float) -> tuple | None:
         return ("unread", "malformed")
     if now - read_at.timestamp() > MEMORY_STALE_SECONDS:
         return ("unread", "stale")
+    sampled = read_at.timestamp()
+    available -= sum(holder.run_gib * GIB for holder in holders
+                     if holder.run_gib is not None and holder.at is not None and holder.at >= sampled)
     if available >= floor + rule.run_gib * GIB:
         return None
     return ("short", available / GIB, floor / GIB)
@@ -540,7 +549,7 @@ def _decide(directory: Path, count: int, live: bool, group: str | None, key: str
         # repository may still hold a marker it drops only at its next poll, so the marker speaks
         # only for a live waiter of an older `verify-slot`, which no ticket shows.
         if not short and memory is not None:
-            memory.wait = memory_wait(memory, time.time())
+            memory.wait = memory_wait(memory, time.time(), holders)
             if memory.wait is not None:
                 reason = "memory" if memory.wait[0] == "short" else "memory_unread"
                 return ticket, None, reason, eligible, place, holders
@@ -552,7 +561,9 @@ def _decide(directory: Path, count: int, live: bool, group: str | None, key: str
                                       probe_marker=not any(waiter.live for waiter in queue))
         if held is not None:
             try:
-                verify_queue.record_holder(held[0], group, command)
+                gated = memory is not None and not short
+                verify_queue.record_holder(held[0], group, command,
+                                           (time.time(), memory.run_gib) if gated else None)
             except BaseException:
                 _close_all(*held)
                 raise

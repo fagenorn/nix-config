@@ -7,6 +7,7 @@ Run: just agent-workflow-tests
 
 import json
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -120,6 +121,38 @@ class MemoryAdmissionTest(SlotHarness, unittest.TestCase):
                 self.assertTrue(wait_for(self.mark(name, "start")))
                 self.release(name)
                 self.assertEqual(self.finish(p)[0], 0)
+
+    def test_one_reading_with_room_for_one_run_admits_one_run(self):
+        self.floor(15)  # 5 GiB over the floor: room for one 4 GiB run, not two
+        self.declare_memory(verify_slots=2)
+        a = self.start("a")
+        self.assertTrue(wait_for(self.mark("a", "start")))
+        b = self.start("b")
+        read_until(b, is_line(memory_line(11.0, 4)))  # a's 4 GiB is already off the reading
+        time.sleep(1)  # several polls on the same reading
+        self.assertFalse(self.mark("b", "start").exists())
+        self.floor(17, age=5)  # a reading taken before a started still counts a: 17 - 4 < 10 + 4
+        time.sleep(1)
+        self.assertFalse(self.mark("b", "start").exists())
+        self.floor(17)  # a reading taken after a started has a in it
+        self.assertTrue(wait_for(self.mark("b", "start")))
+        self.release("a")
+        self.release("b")
+        self.assertEqual(self.finish(a)[0], 0)
+        self.assertEqual(self.finish(b)[0], 0)
+
+    def test_a_finished_run_no_longer_counts_against_the_reading(self):
+        self.floor(15)
+        self.declare_memory(verify_slots=2)
+        a = self.start("a")
+        self.assertTrue(wait_for(self.mark("a", "start")))
+        b = self.start("b")
+        read_until(b, is_line(memory_line(11.0, 4)))
+        self.release("a")
+        self.assertEqual(self.finish(a)[0], 0)
+        self.assertTrue(wait_for(self.mark("b", "start")))
+        self.release("b")
+        self.assertEqual(self.finish(b)[0], 0)
 
     def test_a_memory_wait_ends_at_the_wait_limit(self):
         self.floor(1)

@@ -8,7 +8,9 @@ Files. `queue.lock` is the queue lock: one process at a time takes it (`lock_que
 queue, list the waiters or admit one. `ticket-<12 digits>.lock` is one waiting run; its content is the
 JSON object `key`, `live`, `repository`, `reserved_until` and `repository_limit` (absent in an older
 ticket, which counts 1). `slot-<i>.lock` is a verify slot; its
-holder writes a JSON object `command`, `pid` and `repository` into it (`record_holder`). `repo-<digest>.lock`
+holder writes a JSON object `command`, `pid` and `repository` into it (`record_holder`), and, when the
+host gates runs on memory, `at` (epoch seconds it took the slot) and `run_gib` (the memory bound it was
+admitted under). `repo-<digest>.lock`
 and `repo-<digest>-<k>.lock` are the per-repository locks of the older admission, kept so a run of
 an older `verify-slot` and a newer one exclude each other. The short lane keeps its own files,
 `short-ticket-<12 digits>.lock` and `short-slot-<i>.lock`: a glob of `ticket-*.lock` or `slot-*.lock`
@@ -88,6 +90,8 @@ class Holder:
     repository: str | None
     command: str
     known: bool = True
+    at: float | None = None
+    run_gib: int | None = None
 
 
 @dataclass
@@ -450,13 +454,18 @@ def leave(ticket: Ticket) -> None:
         os.close(ticket.descriptor)
 
 
-def record_holder(descriptor: int, repository: str | None, command: str) -> None:
+def record_holder(descriptor: int, repository: str | None, command: str,
+                  admitted: tuple[float, int] | None = None) -> None:
     """Describe this process as the holder of the slot file `descriptor` locks.
 
     The command is cut to `MAX_COMMAND_CHARS` so the record always fits the reader's `_READ_BYTES`.
+    `admitted` is `(epoch seconds, run_gib)` for a run a memory gate let in: the memory gate counts it
+    against any reading taken before that time.
     """
-    data = json.dumps({"command": command[:MAX_COMMAND_CHARS], "pid": os.getpid(), "repository": repository},
-                      sort_keys=True).encode("utf-8")
+    record = {"command": command[:MAX_COMMAND_CHARS], "pid": os.getpid(), "repository": repository}
+    if admitted is not None:
+        record["at"], record["run_gib"] = admitted
+    data = json.dumps(record, sort_keys=True).encode("utf-8")
     _write(descriptor, data)
 
 
@@ -483,7 +492,11 @@ def _described(descriptor: int) -> Holder | None:
         return None
     except OSError:
         pass
-    return Holder(repository, command)
+    at, run_gib = record.get("at"), record.get("run_gib")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or isinstance(run_gib, bool) \
+            or not isinstance(run_gib, int) or run_gib < 1:
+        at = run_gib = None  # a record without both counts as no memory claim
+    return Holder(repository, command, at=at, run_gib=run_gib)
 
 
 def read_holders(directory: Path, lane: str = LONG_LANE) -> list[Holder]:
