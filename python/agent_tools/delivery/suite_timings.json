@@ -56,6 +56,8 @@
  "tests/test_console_page.py": 39.8,
  "tests/test_verify_pending.py": 37.5,
  "tests/test_engine_outline_refusal.py": 37.0,
+ "tests/test_engine_default_entry.py": 123.7,
+ "tests/test_engine_default_entry_continue.py": 116.7,
  "home/common/agent-skills/tests/test_node_lint.py": 36.1,
  "tests/test_console_approve_service.py": 34.4,
  "tests/test_release_crash_matrix.py": 34.3,
