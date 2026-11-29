@@ -4479,7 +4479,7 @@ function dropDrafts(id, names) {
   for (const name of names) drafts.delete(id + "\n" + name);
 }
 function openItem(id) {
-  return lastView === null ? undefined : lastView.inbox.open.find((i) => itemId(i) === id);
+  return lastView === null ? undefined : [...lastView.inbox.open, ...comingUp(lastView)].find((i) => itemId(i) === id);
 }
 function withdrawn(id, state) {
   if (!roundWords(state.pending)) return answers.delete(id);
@@ -5164,6 +5164,33 @@ function answeredLine(item) {
   row.appendChild(fold);
   return row;
 }
+// A card not ready (#1805) is one quiet line: its reason and answers show once it opens.
+function comingLines(items) {
+  if (items.length === 0) return null;
+  const list = el("ul", "done");
+  for (const item of items) {
+    const fold = el("details", "done-item coming");
+    fold.dataset.key = "coming:" + itemId(item);
+    const summary = el("summary");
+    summary.appendChild(el("b", "", "Coming up: " + item.headline));
+    summary.appendChild(el("span", "", item.not_ready.text));
+    fold.appendChild(summary);
+    const state = answerable(item) ? answerState(item) : null;
+    if (state === null) appendDetail(fold, item);
+    else {
+      if (item.detail && !check(item)) fold.appendChild(el("pre", "detail", item.detail));
+      fold.appendChild(answerBox(item, state, false));
+    }
+    fold.appendChild(answerLink(item));
+    const row = el("li");
+    row.appendChild(fold);
+    list.appendChild(row);
+  }
+  return list;
+}
+function comingUp(view) {
+  return view.inbox.coming_up || [];
+}
 function dropBriefState(id, state, briefs) {
   if (state.phase === "waiting") {
     clearTimeout(state.timer);
@@ -5299,7 +5326,8 @@ function drawInbox(view, guest = null) {
   }
   // A sign-in card shown with no inbox item keeps its typed code like any open item's draft.
   // The open panel's rows keep their typed codes the same way.
-  const present = new Set([...open, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
+  const coming = guest === null ? comingUp(view) : [];
+  const present = new Set([...open, ...coming, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
   // A frame that shows a sent item open again supersedes the page's own "sent"; a redraw of the same view does not.
   const reopened = new Set(fresh ? tracked.filter(answerable).map(itemId) : []);
   for (const [id, state] of answers) {
@@ -5377,6 +5405,8 @@ function drawInbox(view, guest = null) {
     section.appendChild(rest);
   }
   inboxCards = cardOf;
+  const quiet = comingLines(coming);
+  if (quiet !== null) section.appendChild(quiet);
   if (guest !== null) {
     for (const host of cardOf.values()) (host.card !== undefined ? host.card : host).dataset.steer = "1";
   }
@@ -6655,6 +6685,8 @@ function renderGuestInbox(view) {
     }
     document.getElementById("inbox").appendChild(list);
   }
+  const quiet = comingLines(comingUp(view));
+  if (quiet !== null) document.getElementById("inbox").appendChild(quiet);
 }
 function steered(node) {
   for (let n = node; n; n = n.parentNode) {

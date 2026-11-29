@@ -191,7 +191,9 @@ class PageTest(unittest.TestCase):
         # permission card summary and fold did not fit, and from 73.5 KB: the done-for-now line and wrap-up did not fit.
         # The phone tap sizes and the End the sprint fold are measured against the merged page.
         # Raised from 75776 by the Host alerts panel merged with the action question card (merged, 77429 bytes).
-        self.assertLess(len(gzip.compress(self.data, 9)), 77824)
+        # Raised from 76 KB by #1805: the quiet Coming up line, its answers and its lookup (about 250 bytes
+        # compressed) did not fit the 144 bytes the cap had left.
+        self.assertLess(len(gzip.compress(self.data, 9)), 78848)
 
     def test_the_top_bar_carries_one_spend_link(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]

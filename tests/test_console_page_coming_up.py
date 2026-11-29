@@ -1,0 +1,53 @@
+"""The desk page draws a card that is not ready as one quiet line that opens to its reason and answers (#1805)."""
+import unittest
+
+from agent_tools.console import service
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_guest_page import harness
+from .test_console_page import ANSWERABLE, START, check_item, frame, full, has_class, nodes, render
+
+TIER = "fast"
+NOT_READY = "Not ready yet; the .NET sprint will tell you."
+REASON = "Read the hourly rows after the migration."
+LATER = check_item("owner/p00#31/9002", "manual-check", project_id="owner/p00", issue=31,
+                   headline="Do the hourly rows look right?", question="Do the hourly rows look right?",
+                   detail=REASON, not_ready={"text": NOT_READY, "issues": [40]})
+VIEW = {**frame([ANSWERABLE]), "inbox": {"open": [ANSWERABLE], "answered": [], "coming_up": [LATER]}}
+KEY = "coming:owner/p00#owner/p00#31/9002"
+
+
+def lines(snap: dict) -> list:
+    return [n for n in nodes(snap["inbox"]) if n["tag"] == "details" and has_class(n, "coming")]
+
+
+class PageComingUpTest(unittest.TestCase):
+    def test_a_not_ready_card_is_one_quiet_line_that_opens_to_its_reason_and_answers(self) -> None:
+        closed, opened = render([START, {"frame": VIEW}, {"snapshot": True}, {"open": KEY}, {"snapshot": True}])
+        self.assertEqual(len([n for n in nodes(closed["inbox"]) if has_class(n, "card")]), 1)
+        (line,) = lines(closed)
+        self.assertEqual(line["key"], KEY)
+        self.assertFalse(line["open"])
+        (summary,) = [c for c in line["children"] if c["tag"] == "summary"]
+        self.assertTrue(full(summary).startswith("Coming up:"))
+        self.assertTrue(full(summary).endswith(NOT_READY))
+        self.assertIn("Do the hourly rows look right?", full(summary))
+        (shown,) = lines(opened)
+        self.assertTrue(shown["open"])
+        body = [c for n in shown["children"] if n["tag"] != "summary" for c in nodes(n)]
+        self.assertIn(REASON, [n["text"] for n in body])
+        self.assertTrue([n for n in body if n["tag"] == "button"], "the answer controls are in the line")
+        self.assertEqual([n["tag"] for n in body if n["tag"] == "a"], ["a"], "the tracker link is in the line")
+
+    def test_a_guest_sees_the_same_single_line_and_no_waiting_row_for_it(self) -> None:
+        snap = harness([START, {"frame": VIEW}, {"snapshot": "page"}], service.GUEST_PAGE)[-1]
+        (line,) = lines(snap)
+        (summary,) = [c for c in line["children"] if c["tag"] == "summary"]
+        self.assertTrue(full(summary).startswith("Coming up:"))
+        self.assertTrue(full(summary).endswith(NOT_READY))
+        self.assertEqual(len([n for n in nodes(snap["inbox"]) if has_class(n, "guest-item")]), 1)
+        self.assertEqual([n for n in nodes(line) if n["tag"] in ("button", "input", "textarea", "select")], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
