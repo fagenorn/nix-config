@@ -20,13 +20,13 @@ import unittest
 from tests.engine_cut_sweep import (BROKEN_CUT, NAMED, RESULT_NAME, SAMPLE, CutPoint, CutSweep, cut_at, cut_points,
                                     deliver, end_spawned, live_started, read_record, record_problems, select, settle,
                                     write_record)
-from tests.guard_policy_world import REPO_ROOT
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
+from tests.guard_policy_world import REPO_ROOT
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import Scenario
 
 TIER = "nightly"  # walks the stubbed delivery once per cut point
 PROBE = REPO_ROOT / "tests/fixtures/engine-stubbed-run/cut_spawn_probe.py"

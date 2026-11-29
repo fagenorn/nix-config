@@ -14,10 +14,10 @@ from agent_tools.verification import verify_block
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import (
+    CLEAN_FULL, FINDING, Scenario, committing, held_label, hold_comments)
 from tests.engine_stubbed_world import EVIDENCE_BODY, EVIDENCE_CHECK, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import (
-    CLEAN_FULL, FINDING, Scenario, committing, held_label, hold_comments)
 
 TIER = "integration"  # every case builds a repository and runs the engine and the fake forge as child processes
 

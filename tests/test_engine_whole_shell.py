@@ -22,13 +22,13 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import real_guard
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Scenario
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject
 from tests.test_engine_session import (
     RESULT_NORMAL, SCHEMA, SESSION, SETTINGS_GUARDED, SETTINGS_UNGUARDED, SYSTEM, after, copy_roles,
     install_stub, one_step,
 )
-from tests.test_engine_stubbed_run import Scenario
 
 TIER = "integration"  # every case runs the engine as a child process on a built project
 

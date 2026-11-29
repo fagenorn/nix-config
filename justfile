@@ -222,14 +222,29 @@ agent-workflow-tests *args:
     tests/test_engine_slots.py \
     tests/test_engine_fixture.py \
     tests/test_engine_stubbed_run.py \
+    tests/test_engine_stubbed_planned.py \
+    tests/test_engine_stubbed_planned_stops.py \
+    tests/test_engine_stubbed_review.py \
+    tests/test_engine_stubbed_review_fixes.py \
+    tests/test_engine_stubbed_review_stops.py \
+    tests/test_engine_stubbed_verify.py \
+    tests/test_engine_stubbed_verify_selection.py \
+    tests/test_engine_stubbed_landing.py \
+    tests/test_engine_stubbed_landing_stops.py \
+    tests/test_engine_stubbed_close_out.py \
+    tests/test_engine_stubbed_close_out_checks.py \
     tests/test_engine_stubbed_guard.py \
     tests/test_engine_stubbed_findings.py \
     tests/test_engine_stubbed_world.py \
     tests/test_engine_plan_facts.py \
     tests/test_engine_outline.py \
+    tests/test_engine_outline_build.py \
+    tests/test_engine_outline_slices.py \
+    tests/test_engine_outline_refusal.py \
     tests/test_proof_run.py \
     tests/test_bound_issues.py \
     tests/test_engine_step_coverage.py \
+    tests/test_step_coverage_judged.py \
     tests/test_independent_review.py \
     tests/test_issue_setup.py \
     tests/test_outline_prompts.py \
@@ -241,7 +256,16 @@ agent-workflow-tests *args:
     tests/test_land_tally.py \
     tests/test_verify_rounds.py \
     tests/test_engine_land_recovery.py \
+    tests/test_engine_land_sweep.py \
+    tests/test_engine_land_conflict.py \
+    tests/test_engine_land_conflict_review.py \
+    tests/test_engine_land_red_check.py \
+    tests/test_engine_land_red_check_stops.py \
+    tests/test_engine_land_lock.py \
+    tests/test_engine_land_lock_wait.py \
     tests/test_engine_verify_rounds.py \
+    tests/test_engine_verify_retest.py \
+    tests/test_engine_verify_fix_review.py \
     tests/test_plan_amend.py \
     tests/test_verify_block.py \
     tests/test_verify_pending.py \
