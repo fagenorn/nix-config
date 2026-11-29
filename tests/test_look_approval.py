@@ -245,6 +245,59 @@ class StatusTest(unittest.TestCase):
         self.assertEqual((code, out["verdict"]), (1, "error"))
 
 
+class LatestApprovalTest(unittest.TestCase):
+    LATEST = ["latest", "--repo", SLUG, "--issue", "7", "--pr", "1300"]
+
+    def setUp(self):
+        self.world = ForgeWorld(self)
+
+    def seed(self, comments, body=BODY):
+        self.world.comment_store(SLUG, ISSUE, comments)
+        self.world.respond_json("gh", ISSUE_ARGV, {"number": 7, "body": body})
+
+    def approval(self, cid, head, pr=1300, answer="approved", association="OWNER"):
+        return comment(cid, lm.approval_body(7, pr, head, answer, f"m{cid}"), association)
+
+    def test_latest_names_the_newest_trusted_approval_of_that_pull_request_only(self):
+        self.seed([self.approval(5, A), self.approval(6, B, pr=1301),
+                   self.approval(7, OTHER, association="CONTRIBUTOR")])
+        code, out = run(*self.LATEST)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"command": "look-approval", "action": "latest", "repo": SLUG, "issue": 7,
+                               "pr": 1300, "verdict": "approved", "head": A, "comment_id": 5})
+        self.world.append_comment(self.approval(8, B, answer="changes"))
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"]), (0, "none"))
+        self.assertNotIn("head", out)
+
+    def test_latest_of_an_issue_with_no_such_approval_is_none(self):
+        self.seed([self.approval(6, B, pr=1301)])
+        self.assertEqual(run(*self.LATEST)[1]["verdict"], "none")
+
+    def test_latest_of_an_unmarked_issue_is_unmarked(self):
+        self.seed([self.approval(5, A)], body="plain")
+        self.assertEqual(run(*self.LATEST)[0:2], (0, {
+            "command": "look-approval", "action": "latest", "repo": SLUG, "issue": 7, "pr": 1300,
+            "verdict": "unmarked"}))
+
+    def test_latest_with_a_failing_forge_read_is_an_error(self):
+        self.world.outage()
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"], out["action"]), (1, "error", "latest"))
+        self.assertIn("detail", out)
+
+    def test_latest_of_a_malformed_stored_approval_is_an_error_naming_it(self):
+        self.seed([comment(5, lm.approval_body(7, 1300, A, "approved", "m5").replace(A, "abc1234"))])
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"], out["error"]), (1, "error", "malformed"))
+        self.assertIn("comment 5", out["detail"])
+        self.assertNotIn("head", out)
+
+    def test_latest_needs_a_pull_request(self):
+        code, out = run("latest", "--repo", SLUG, "--issue", "7")
+        self.assertEqual((code, out["error"]), (2, "usage"))
+
+
 class MarkedTest(unittest.TestCase):
     MARKED = ["marked", "--repo", SLUG, "--issue", "7"]
 

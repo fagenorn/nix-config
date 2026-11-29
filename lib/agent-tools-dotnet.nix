@@ -38,7 +38,7 @@ in
   });
   tests = pkgs.buildDotnetModule (common // {
     pname = "agent-tools-dotnet-tests";
-    src = fs.toSource { root = ../.; fileset = fs.unions [ solution ../docs/guides/architecture.md ]; };
+    src = fs.toSource { root = ../.; fileset = fs.unions [ solution ../docs/guides/architecture.md ../tests/fixtures/forge-issue-dependencies.json ]; };
     projectFile = projectFiles "dotnet/" productionNames;
     testProjectFile = projectFiles "dotnet/" testNames;
     doCheck = true;
