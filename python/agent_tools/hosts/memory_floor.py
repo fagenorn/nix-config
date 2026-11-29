@@ -62,6 +62,9 @@ its `seq`) for the owner's sampler to alert on; the next episode starts after me
 again, and `floor_unmet_open` keeps an uninterrupted episode one episode across a restart. The daemon runs as root and polices the agent uid, so it writes no path that uid
 can write: its only writes are its record (through `omlx_memory_watch.write_record`, which replaces a
 symlink rather than following it) and its lines on stdout, which launchd sends to the daemon's log.
+The record's `at` moves on every sample, but `available_bytes` and `available_at` (the time that
+reading was taken) move only on a successful read of available memory, so `available_at` is the
+reading's age, which `verify-slot` checks before it admits a run.
 
 launchd ignores this daemon's `JetsamProperties` for oMLX, so the kernel jetsam priority is set
 here, on the running pid, through `memorystatus_control`: a relaunched oMLX gets the declared
@@ -814,6 +817,7 @@ def _stamp(limits: Limits, io: Io, loop: Loop, record: dict, available: int | No
     )
     if available is not None:
         record["available_bytes"] = available
+        record["available_at"] = at
 
 
 def step(

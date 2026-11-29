@@ -140,6 +140,15 @@ single run can pass its allowance while the total stays under 52 GiB. The
 per-tree samples in the manager's sampler and the floor log are the evidence
 for one run.
 
+The `verify_memory` member of `eleven-m5.json` makes the budget bind at admission: a
+verify slot admits a long-lane run only on a floor-record reading no older than 60 s,
+judged by the record's `available_at` (the time memory was last read; `at` moves on a
+failed read too), with available memory at least `floor_bytes` plus the repository's
+bound, `repository_run_gib` (9 GiB for `elevenyellow/nodocom`) else `default_run_gib`
+(equal to `verifyRunGiB`). Otherwise the run waits, printing one line that says memory
+is under the floor plus the bound or one that says the reading is unread (missing,
+unreadable, malformed or stale), and `--wait-limit` applies as for any wait.
+
 ### Why the floor is 10 GiB
 
 The pinned model holds 175 of the host's 256 GiB, so an idle host has about 21 GiB

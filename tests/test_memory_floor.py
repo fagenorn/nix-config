@@ -659,6 +659,25 @@ class StartLineTest(unittest.TestCase):
         )
 
 
+class RecordTest(unittest.TestCase):
+    def test_available_at_moves_only_when_memory_was_read(self):
+        daemon = Daemon([30], w1_and_w2())
+        daemon.sample(1)
+        self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:05+00:00")
+        later = datetime(2026, 11, 24, 12, 33, 35, tzinfo=timezone.utc)
+        daemon.fake.broken.add("available")
+        daemon.io = dataclasses.replace(daemon.io, now=lambda: later)
+        daemon.sample(1)
+        self.assertEqual(daemon.record["at"], "2026-11-24T12:33:35+00:00")
+        self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:05+00:00")
+        self.assertEqual(daemon.record["available_bytes"], 30 * GIB)
+        daemon.fake.broken.discard("available")
+        daemon.fake.readings = [14]
+        daemon.sample(1)
+        self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:35+00:00")
+        self.assertEqual(daemon.record["available_bytes"], 14 * GIB)
+
+
 class OmlxPidReadingTest(unittest.TestCase):
 
     def launchctl(self, directory, code, out=""):
