@@ -61,6 +61,18 @@ any dash, whitespace, `measured:`, case-insensitive: ` \u2014 measured:` and ` -
 and `1440/480` stay; `heading_text`), and without a connecting word (`in`, `under`, `and`...) left
 dangling before one; `criterion_text` is the whole text, which is what `attach_pictures` reads the pictures
 from, so the card shows the pictures and never a bare path. A text left with no word reads `REVIEW_HEADING`; the whole text, tail included, stays in `criterion_text`.
+Every review item and every `verify-ask` item also carries `held_check` and `steps_missing` (issue 1791).
+`held_check` is a list of `{"part", "text"}` in `HELD_PARTS` order (`why`, `steps`, `pass`, `blocks`), a part with
+no text left out and `blocks` always present: `Only you can check this: <why>`, `<Steps or Where>: <steps>`,
+`A pass: <pass>` and `It holds back "<own title>"; <the open blocked tasks, named by title>` (`this task` when
+untitled; untitled blocked tasks are counted, `2 other tasks`). The why, steps and pass are the first nonblank
+`Why:`, `Steps:` or `Where:` and `Pass:` lines nested under the criterion's checkbox line (`criterion_parts`:
+deeper-indented lines, outside fences, a label read case-insensitively after an optional `-`, `*` or `+` marker,
+the text whitespace-collapsed). A `verify-ask` item's criterion is the one its held check (the check at the
+prompt's `check` index of the held block keyed by its `block`) names by `ac`; a `Why:` line wins, else the
+check's `reason` gives the why (`REASON_WORDS`); an unresolved check gives neither. `steps_missing` is true
+exactly when the steps and the pass are both empty (and, for a `verify-ask` item, its `reading` too). Other
+items carry neither member. `QUERY` reads each issue's `title` and each blocked issue's.
 An issue whose `state` is `CLOSED` (a node with no `state` reads open, another value is `payload_invalid`) or whose
 held block is settled (`verify_answer.held_settled`, #1327) raises no review item, and the next reading's
 `inbox.gone` removes one raised before.
@@ -164,7 +176,8 @@ is sorted by `key` and holds only JSON-native values; every item is
      "reason", "kind", "question", "detail", "questions": [{"question", "options", "chosen", "recommended"}]
      (decision only), "items": [str] (conflict and needs-label only), "answers": [str], "paid": bool,
      "confirm", "answered", "held_work", "blocking": [int]} and, for a verification prompt or a review item, "version", "check_id"
-     and "reading" (and, for a review item only, "criterion"; its "comment_id" is None)
+     and "reading" (and, for a review item only, "criterion"; its "comment_id" is None), and for a review item or a
+     `verify-ask` prompt "held_check" and "steps_missing"
 (and, once `attach_pictures` has run, "pictures" and "missing_pictures")
 
 For `decision`, `conflict` and `needs-label` the kind is the reason, `detail` and `confirm` are `""`,
@@ -198,7 +211,7 @@ from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptanc
 from agent_tools.console import pictures
 from agent_tools.console.sprints import MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, cut
 from agent_tools.system import forge_api
-from agent_tools.verification import verify_answer, verify_wait
+from agent_tools.verification import verify_answer, verify_issues, verify_wait
 
 MAX_CALLS = 4
 PAGE_SIZE = 25
@@ -208,6 +221,10 @@ HELD_LABEL = "needs-verification"
 REVIEW_REASON = "held-review"
 REVIEW_KIND = "owner-review"
 REVIEW_ANSWERS = ("passed", "note")
+HELD_PARTS = ("why", "steps", "pass", "blocks")
+REASON_WORDS = {"senses": "it needs your own eyes or ears.", "hands": "it needs your hands on the device.",
+                "credentials": "it needs your own sign-in.", "money": "it spends your money.",
+                "taste": "it is your judgment to make."}
 
 QUERY = """query($search: String!, $after: String) {
   search(query: $search, type: ISSUE, first: 25, after: $after) {
@@ -217,13 +234,14 @@ QUERY = """query($search: String!, $after: String) {
       __typename
       ... on Issue {
         number
+        title
         state
         repository { defaultBranchRef { name } }
         authorAssociation
         body
         labels(first: 100) { nodes { name } }
         issueDependenciesSummary { blocking }
-        blocking(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
+        blocking(first: 100) { totalCount nodes { number title state repository { nameWithOwner } } }
         comments(last: 100) { totalCount nodes { fullDatabaseId body authorAssociation createdAt updatedAt } }
       }
       ... on PullRequest {
@@ -304,6 +322,23 @@ def _blocking(node: dict, slug: str) -> list[int]:
                    and b["repository"]["nameWithOwner"].casefold() == slug.casefold()})
 
 
+def _blocking_titles(node: dict, slug: str) -> dict[int, str]:
+    """The titles of the open issues of `slug` that this issue blocks, by number; an untitled one is left out."""
+    connection = node.get("blocking") if node.get("__typename") != "PullRequest" else None
+    nodes = connection.get("nodes") if isinstance(connection, dict) else None
+    found: dict[int, str] = {}
+    for blocked in nodes if isinstance(nodes, list) else []:
+        repository = blocked.get("repository") if isinstance(blocked, dict) else None
+        name = repository.get("nameWithOwner") if isinstance(repository, dict) else None
+        title = blocked.get("title") if isinstance(blocked, dict) else None
+        number = blocked.get("number") if isinstance(blocked, dict) else None
+        if (isinstance(number, int) and not isinstance(number, bool) and blocked.get("state") == "OPEN"
+                and isinstance(name, str) and name.casefold() == slug.casefold()
+                and isinstance(title, str) and title.strip()):
+            found[number] = " ".join(title.split())
+    return found
+
+
 def _comments(node: dict) -> list[dict]:
     connection = node.get("comments")
     if not isinstance(connection, dict) or not isinstance(connection.get("nodes"), list):
@@ -346,9 +381,103 @@ def review_key(slug: str, issue: int, index: int) -> str:
     return f"{slug}#{issue}/ac{index}"
 
 
+_PART_LABEL = re.compile(r"^\s*(?:[-*+]\s*)?(why|steps|where|pass)\s*:(.*)$", re.IGNORECASE)
+_FENCES = ("```", "~~~")
+
+
+def _indent(line: str) -> int:
+    expanded = line.expandtabs()
+    return len(expanded) - len(expanded.lstrip())
+
+
+def criterion_parts(body: str, criterion: Criterion) -> dict[str, str]:
+    """The `why`, `steps` (with its `steps_label`, `Steps` or `Where`) and `pass` lines nested under a criterion.
+
+    Read from the lines after the checkbox line that are indented deeper than it, outside fences, up to the first
+    non-blank line indented no deeper; a label is read case-insensitively after an optional list marker, its text
+    stripped and whitespace-collapsed; an empty text is no part and the first line of a part wins. A missing part
+    is `""`."""
+    parts = {"why": "", "steps": "", "steps_label": "", "pass": ""}
+    lines = body.split("\n")
+    if not 0 <= criterion.line < len(lines):
+        return parts
+    base, fenced = _indent(lines[criterion.line]), False
+    for line in lines[criterion.line + 1:]:
+        if not line.strip():
+            continue
+        if _indent(line) <= base:
+            break
+        if line.strip().startswith(_FENCES):
+            fenced = not fenced
+            continue
+        found = None if fenced else _PART_LABEL.match(line)
+        text = " ".join(found.group(2).split()) if found else ""
+        if not text:
+            continue
+        label = found.group(1).lower()
+        part = "steps" if label == "where" else label
+        if not parts[part]:
+            parts[part] = text
+            if part == "steps":
+                parts["steps_label"] = label.title()
+    return parts
+
+
+def _blocks_line(own: object, blocking: Sequence[int], titles: Mapping[int, str]) -> str:
+    """What a held check holds back: its own task and the open tasks that wait on it, each named by its title."""
+    name = f'"{cut(" ".join(own.split()), MAX_ASK_CHARS)}"' if isinstance(own, str) and own.strip() else "this task"
+    named = [f'"{titles[n]}"' for n in blocking if n in titles]
+    rest = len(blocking) - len(named)
+    if rest:
+        named.append(f"{rest} other task{'s' if rest > 1 else ''}")
+    if not named:
+        waiting = "nothing else waits on it."
+    elif len(named) == 1:
+        waiting = f"{named[0]} {'wait' if rest > 1 else 'waits'} on it."
+    else:
+        waiting = f"{', '.join(named[:-1])} and {named[-1]} wait on it."
+    return f"It holds back {name}; {waiting}"
+
+
+def _held_check(own: object, blocking: Sequence[int], titles: Mapping[int, str], parts: Mapping[str, str],
+                reason_word: str, reading: str = "") -> dict:
+    """The `held_check` lines and `steps_missing` of a held check's item (see the module docstring)."""
+    why = parts["why"] or reason_word
+    text = {"why": f"Only you can check this: {why}" if why else "",
+            "steps": f"{parts['steps_label']}: {parts['steps']}" if parts["steps"] else "",
+            "pass": f"A pass: {parts['pass']}" if parts["pass"] else "",
+            "blocks": _blocks_line(own, blocking, titles)}
+    return {"held_check": [{"part": p, "text": text[p]} for p in HELD_PARTS if text[p]],
+            "steps_missing": not parts["steps"] and not parts["pass"] and not reading}
+
+
+def _ask_check(marker: fm.Marker, body: str, runner_comments: Sequence[tuple[int, str, str]]):
+    """The `(criterion, reason_word)` a `verify-ask` prompt asks, else None.
+
+    The check is the one at the prompt's `check` index of the held block whose key is the prompt's `block`;
+    its criterion is the one whose `ac_id` is the check's `ac`, case-insensitively."""
+    held = verify_issues.select([verify_issues.Comment(cid, association, text, "1970-01-01T00:00:00Z")
+                                 for cid, association, text in runner_comments])
+    block = held.block if held is not None else None
+    checks = block.get("checks") if isinstance(block, dict) else None
+    if held is None or held.key != marker.fields.get("block") or not isinstance(checks, list):
+        return None
+    try:
+        index = int(marker.fields["check"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    check = checks[index] if 0 <= index < len(checks) else None
+    ac = check.get("ac") if isinstance(check, dict) else None
+    if not isinstance(ac, str):
+        return None
+    criterion = next((c for c in acceptance_criteria(body) if ac_id(c).upper() == ac.upper()), None)
+    reason = check.get("reason")
+    return None if criterion is None else (criterion, REASON_WORDS.get(reason, "") if isinstance(reason, str) else "")
+
+
 def _review_item(project_id: str, slug: str, issue: int, held: int, criterion: Criterion,
-                 blocking: list[int]) -> dict:
-    return {
+                 blocking: list[int], card: dict | None = None) -> dict:
+    return {**(card or {}),
         "key": review_key(slug, issue, criterion.index), "project_id": project_id, "repo": slug,
         "issue": issue, "comment_id": None, "url": f"https://github.com/{slug}/issues/{issue}",
         "reason": REVIEW_REASON, "kind": REVIEW_KIND, "question": heading_text(criterion.text),
@@ -501,11 +630,12 @@ def _reading(detail: str) -> tuple[str, str]:
 
 
 def _verify_item(project_id: str, slug: str, issue: int, held: int, marker: fm.Marker,
-                 runner_markers: Sequence[fm.Marker], blocking: list[int]) -> dict:
+                 runner_markers: Sequence[fm.Marker], blocking: list[int],
+                 ask_card: Callable[[fm.Marker, str], dict] | None = None) -> dict:
     reason = marker.fields["reason"]
     question, check_id, detail = _ask_heading(marker)
     reading, detail = _reading(detail) if reason == verify_answer.ASK else ("", detail)
-    return {
+    return {**(ask_card(marker, reading) if ask_card is not None and reason == verify_answer.ASK else {}),
         "key": item_key(slug, issue, marker.comment_id), "project_id": project_id, "repo": slug,
         "issue": issue, "comment_id": marker.comment_id,
         "url": f"https://github.com/{slug}/issues/{issue}#issuecomment-{marker.comment_id}",
@@ -601,7 +731,18 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
     items = [_item(project_id, slug, number, held_work, m, blocks) for m in markers
              if m.kind == foa.KIND and m.fields.get("reason") in foa.REASONS and fm.is_live(m, markers)]
     live = live_prompts(runner_markers)
-    prompts = [(m, _verify_item(project_id, slug, number, held_work, m, runner_markers, blocks)) for m in live]
+    own, titles = node.get("title"), _blocking_titles(node, slug)
+
+    def card(parts: Mapping[str, str], reason_word: str, reading: str = "") -> dict:
+        return _held_check(own, blocks, titles, parts, reason_word, reading)
+
+    def ask_card(marker: fm.Marker, reading: str) -> dict:
+        found = _ask_check(marker, _body(node), runner_comments)
+        return card(criterion_parts(_body(node), found[0]), found[1], reading) if found else card(
+            {"why": "", "steps": "", "steps_label": "", "pass": ""}, "", reading)
+
+    prompts = [(m, _verify_item(project_id, slug, number, held_work, m, runner_markers, blocks, ask_card))
+               for m in live]
     items += [item for _, item in prompts]
     if (node.get("__typename") == "Issue" and HELD_LABEL in _labels(node)
             and node.get("authorAssociation") in verify_answer.TRUSTED and not live
@@ -611,7 +752,8 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
         looks = [c for c in reviews if look_marker.marker_line(lines[c.line])]
         if looks and _look_answered(slug, number, comments, call, cancelled):
             reviews = [c for c in reviews if c not in looks]
-        items += [_review_item(project_id, slug, number, held_work, c, blocks) for c in reviews]
+        items += [_review_item(project_id, slug, number, held_work, c, blocks, card(criterion_parts(_body(node), c), ""))
+                  for c in reviews]
     if node.get("__typename") == "Issue" and _holds_block(comments):
         held, waits = verify_wait.held_waits(
             comments, slug, _default_branch(node), clock or (lambda: forge_api.server_now()), cancelled)

@@ -485,6 +485,7 @@ agent-workflow-tests *args:
     tests/test_console_session_start.py \
     tests/test_console_hook_cost.py \
     tests/test_console_inbox.py \
+    tests/test_console_held_check.py \
     tests/test_console_tracker.py \
     tests/test_console_digest.py \
     tests/test_console_delivery_ended.py \
