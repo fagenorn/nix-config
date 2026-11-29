@@ -645,7 +645,7 @@ class CarryVerbTest(unittest.TestCase):
     DIG3 = lm.picture_digest([("before", lm.picture_id(b"before")), ("after", lm.picture_id(b"after")), (None, lm.picture_id(b"detail"))])
 
     def shots3(self):
-        """Three files whose names and times differ from any approved ones: a before, an after and an unpaired detail."""
+        """Three files, names and times differing from any approved ones: a before, an after and an unpaired detail."""
         paths = [self.tmp / "shots3" / d / n for d, n in (("before", "host-alerts-panel-1440.png"), ("after", "host-alerts-panel-1440.png"), ("after", "host-alerts-detail-1440.png"))]
         paths[0].parent.mkdir(parents=True), paths[1].parent.mkdir(parents=True)
         for path, data, stamp in zip(paths, (b"before", b"after", b"detail"), (1, 2_000_000_000, 3)):
