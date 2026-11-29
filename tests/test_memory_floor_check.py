@@ -193,6 +193,91 @@ class SessionKillTest(Scratch):
         self.assertIn("agent:session:7524", result.stdout)
 
 
+    def test_a_session_kill_line_with_a_class_and_a_local_count_still_counts(self):
+        line = self.kill(
+            "agent:session:300", "2026-11-27T14:15:33-08:00", pid=300, command="node",
+            **{"class": "agent_run", "local_processes": 0},
+        )
+        self.assertTrue(line.endswith(" class=agent_run local_processes=0\n"))
+        self.arrange(line)
+        result = self.session_kill()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["root_pid"], 300)
+
+
+class CiOrderTest(Scratch):
+    ANCHOR = "2026-11-20T00:00:00+00:00"
+    START = f"{ANCHOR} floor_start classes=agent_run,verify_run,agent_session,ci_job\n"
+
+    def kill(self, at, reason="floor", cls="ci_job", local=0, pid=601):
+        entry = {"at": at, "reason": reason, "owner": "anis", "workload": "ci:_runner:601", "root_pid": pid,
+                 "root_command": "Runner.Worker", "processes": 2, "tree_bytes": 8 * 2**30,
+                 "available_before_bytes": 10 * 2**30, "available_after_bytes": 18 * 2**30, "signals": "term"}
+        if cls is not None:
+            entry.update({"class": cls, "local_processes": local})
+        return kill_line(entry)
+
+    def arrange(self, *lines):
+        self.log = self.scratch / "memory-floor.log"
+        self.log.write_text("".join(lines))
+
+    def ci_order(self, now="2026-11-28T00:00:00+00:00", wrapper=False):
+        return self.child("ci-order", "--log", str(self.log), "--now", now, wrapper=wrapper)
+
+    def arrange_met(self):
+        self.arrange(
+            self.START,
+            self.kill("2026-11-20T01:00:00+00:00"),
+            self.kill("2026-11-20T02:00:00+00:00", cls="agent_run", local=3, pid=300),
+            self.kill("2026-11-20T03:00:00+00:00", reason="run_bound", local=1),
+            self.kill("2026-11-20T04:00:00+00:00", cls=None),
+        )
+
+    def test_a_floor_ci_kill_with_no_local_process_left_is_met(self):
+        self.arrange_met()
+        result = self.ci_order()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual((answer["verdict"], answer["ci_floor_kills"], answer["violations"]), ("met", 1, []))
+
+    def test_only_a_floor_ci_kill_inside_the_interval_with_a_local_process_left_is_a_violation(self):
+        inside = "2026-11-21T00:00:00+00:00"
+        before = self.kill("2026-11-19T23:00:00+00:00", local=2)
+        after = self.kill("2026-11-27T01:00:00+00:00", local=2)
+        self.arrange(before, self.START, self.kill(inside, local=2), after)
+        result = self.ci_order()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["verdict"], "not_met")
+        self.assertEqual(answer["ci_floor_kills"], 1)
+        self.assertEqual(answer["violations"], [{"at": inside, "root_pid": 601, "local_processes": 2}])
+        self.arrange(before, self.START, after)
+        result = self.ci_order()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_no_floor_start_line_is_not_yet(self):
+        self.arrange(self.kill("2026-11-21T00:00:00+00:00", local=2))
+        result = self.ci_order()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"verdict": "not_yet"})
+
+    def test_before_the_interval_has_run_is_not_yet(self):
+        self.arrange_met()
+        result = self.ci_order(now="2026-11-23T00:00:00+00:00")
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"verdict": "not_yet", "since": self.ANCHOR})
+
+    def test_a_missing_log_is_unreadable(self):
+        result = self.child("ci-order", "--log", str(self.scratch / "absent.log"))
+        self.assert_unreadable(result)
+
+    def test_the_wrapper_runs_the_ci_order_check(self):
+        self.arrange_met()
+        result = self.ci_order(wrapper=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["verdict"], "met")
+
+
 class PriorityTest(Scratch):
     def priority(self):
         return self.child("priority", "--record", str(self.record))

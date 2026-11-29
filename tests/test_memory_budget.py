@@ -99,6 +99,11 @@ class MemoryBudgetTest(unittest.TestCase):
         self.assertIn("host-declarations/eleven-m5.json", text)
         self.assertNotRegex(text, r"verifySlots\s*=\s*\d")
 
+    def test_the_verify_memory_declaration_matches_the_budget_and_the_floor_record(self):
+        member = json.loads(DECLARATION.read_text(encoding="utf-8"))["verify_memory"]
+        self.assertEqual(member["default_run_gib"], self.budget["verifyRunGiB"])
+        self.assertIn(f"--record {member['floor_record']}", self.text("memory-watch.nix"))
+
     def test_the_budget_counts_every_ci_runner(self):
         self.assertEqual(self.budget["ciRunners"], len(self.got["runners"]))
         self.assertNotIn("ciRunners", self.text("memory-budget.nix"))
@@ -295,6 +300,12 @@ class GuideTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(f"`{key}`", self.section)
 
+    def test_the_guide_states_the_verify_slot_memory_wait(self):
+        budget = self.between(self.section, "## Memory budget", "\n### ")
+        for needle in ("verify_memory", "available_at"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, budget)
+
     def test_the_guide_says_what_to_do_for_a_new_workload(self):
         for needle in ("### When you add a workload", "memory-budget.nix", "tests/test_memory_budget.py", "memory-peaks.jsonl"):
             with self.subTest(needle=needle):
@@ -400,6 +411,8 @@ class GuideTest(unittest.TestCase):
             "memory_kill", "reason=", "owner=", "root_pid=", "tree_gib=", "available_before_gib=",
             "available_after_gib=", "signals=", "launchd ignores", "without a restart",
             "JETSAM_PRIORITY_DEFAULT", "launchd's own", "never lowers", "floor_unmet", "floorMinTreeGiB",
+            "agent_run", "verify_run", "agent_session", "ci_job", "refused_root", "launchd_service",
+            "class=", "local_processes=", "floor_start", "ci-order",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, floor)

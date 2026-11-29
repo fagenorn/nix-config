@@ -770,13 +770,16 @@ def kill_line(entry: dict) -> str:
     workload = (
         f" workload={urllib.parse.quote(entry['workload'], safe='/:')}" if "workload" in entry else ""
     )
+    tail = (f" class={entry['class']}" if "class" in entry else "") + (
+        f" local_processes={entry['local_processes']}" if "local_processes" in entry else ""
+    )
     return (
         f"{entry['at']} memory_kill reason={entry['reason']} owner={entry['owner']}{workload}"
         f" root_pid={entry['root_pid']} root={json.dumps(entry['root_command'][:200])}"
         f" processes={entry['processes']} tree_gib={entry['tree_bytes'] / GIB:.1f}"
         f" available_before_gib={entry['available_before_bytes'] / GIB:.1f}"
         f" available_after_gib={entry['available_after_bytes'] / GIB:.1f}"
-        f" signals={entry['signals']}\n"
+        f" signals={entry['signals']}{tail}\n"
     )
 
 

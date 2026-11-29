@@ -6,6 +6,13 @@
     "fagenorn/nix-config": 2,
     "elevenyellow/jarbird": 1
   },
+  "verify_memory": {
+    "floor_record": "/var/db/memory-watch/floor.json",
+    "default_run_gib": 3,
+    "repository_run_gib": {
+      "elevenyellow/nodocom": 9
+    }
+  },
   "verify_short_lane": {
     "slots": 1,
     "bound_seconds": 30,
