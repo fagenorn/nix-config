@@ -458,9 +458,8 @@ def record_holder(descriptor: int, repository: str | None, command: str,
                   admitted: tuple[float, int] | None = None) -> None:
     """Describe this process as the holder of the slot file `descriptor` locks.
 
-    The command is cut to `MAX_COMMAND_CHARS` so the record always fits the reader's `_READ_BYTES`.
-    `admitted` is `(epoch seconds, run_gib)` for a run a memory gate let in: the memory gate counts it
-    against any reading taken before that time.
+    The command is cut to `MAX_COMMAND_CHARS` so the record fits the reader's `_READ_BYTES`; `admitted`,
+    `(epoch seconds, run_gib)` of a run a memory gate let in, counts against any earlier reading.
     """
     record = {"command": command[:MAX_COMMAND_CHARS], "pid": os.getpid(), "repository": repository}
     if admitted is not None:

@@ -105,6 +105,7 @@ class MemoryAdmissionTest(SlotHarness, unittest.TestCase):
             ("malformed", {"at": now, "floor_bytes": True, "available_bytes": 30 * GIB, "available_at": now}),
             ("malformed", {"at": now, "floor_bytes": FLOOR_GIB * GIB, "available_bytes": 30 * GIB}),
             ("stale", "stale"),
+            ("future", "future"),
         )
         for number, (why, row) in enumerate(rows):
             with self.subTest(why=why, row=number):
@@ -112,6 +113,8 @@ class MemoryAdmissionTest(SlotHarness, unittest.TestCase):
                 self.record.unlink(missing_ok=True)
                 if row == "stale":
                     self.floor(30, age=120)
+                elif row == "future":
+                    self.floor(30, age=-120)  # the clock stepped back after the floor stamped it
                 elif row is not None:
                     self.write(row)
                 p = self.start(name)
@@ -140,6 +143,16 @@ class MemoryAdmissionTest(SlotHarness, unittest.TestCase):
         self.release("b")
         self.assertEqual(self.finish(a)[0], 0)
         self.assertEqual(self.finish(b)[0], 0)
+
+    def test_a_reading_stamped_after_now_is_never_room_for_a_run_admitted_before_the_stamp(self):
+        self.floor(15, age=-120)  # 5 GiB over the floor, stamped two minutes ahead of the clock
+        admitted = verify_queue.Holder(None, "just test", at=time.time() - 30, run_gib=4)
+        for holders in ((), (admitted,)):
+            with self.subTest(holders=len(holders)):
+                self.assertEqual(
+                    verify_slot.memory_wait(MemoryRule(self.record, 4), time.time(), holders),
+                    ("unread", "future"),
+                )
 
     def test_a_finished_run_no_longer_counts_against_the_reading(self):
         self.floor(15)

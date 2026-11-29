@@ -9,7 +9,9 @@ belongs to a declared owner: the agent user, or a CI runner user.
   ancestor, or pid 1. An agent-user process that no root reaches joins `agent:session:<pid>`, rooted
   at the child of its nearest declared session program (`--agent-session`) among its ancestors; a
   session process is never a member of that grouping (inside a declared root it joins that rooted
-  workload), and a process with no session ancestor is in no workload.
+  workload), and a process with no session ancestor is in no workload, unless a verify-slot holder
+  is at or above it: the holder and the agent-user processes below it then join `agent:holder:<pid>`
+  (a verify run started from a checkout outside every root, by a shell that is no session).
 - A runner-user `Runner.Worker` starts the workload `ci:<user>:<pid>` and its descendants join it;
   a runner-user process whose parent is pid 1 and that is not protected joins `ci:<user>:orphans`.
 - A process of any other user is never in a workload, wherever its cwd or ancestors are.
@@ -17,7 +19,8 @@ belongs to a declared owner: the agent user, or a CI runner user.
 Protected processes are never in a workload: pids 0 and 1, the oMLX server and every descendant of
 it, and each service process the host runs for the system (the process only, not its children).
 So is a process launchd started (its parent is pid 1 and its program is under `/System/`,
-`/usr/libexec/`, `/usr/sbin/` or `/sbin/`) of the agent user or a runner user: a climb stops at it,
+`/usr/libexec/`, `/usr/sbin/` or `/sbin/`, or is `/usr/bin/ssh-agent`, the agent a per-user launchd
+runs) of the agent user or a runner user: a climb stops at it,
 so an agent-user process below it with its own cwd in a root is the root of its own tree. The tree
 below such a process (it and the owner's descendants no workload holds) is refused: never a
 candidate, never held back for, and logged once per root pid while it stays as
@@ -28,17 +31,19 @@ Each workload group has a class, and the floor ends trees in the class order `CL
 below it, one tree per holder), `agent_session` (a declared session program) and `ci_job` (every
 `ci:` workload); a larger tree first within a class. A holder is a pid named by a record in a slot
 file of either lane in the host's slot directory whose process is a Python program run as
-`-m agent_tools.delivery.verify_slot run`; a queued waiter has no record, and a shell whose
-arguments hold those words fails the program check, so neither is a holder. The records are read
-without a lock (`O_RDONLY | O_NOFOLLOW`): a missing directory is no holder, and any other failure
-or a record that is not a JSON object with an integer `pid` is an unreadable reading.
+`-m agent_tools.delivery.verify_slot run` (a program named `python3` or `.python3.13-wrapped` alike);
+a queued waiter has no record, and a shell whose arguments hold those words fails the program
+check, so neither is a holder. The records are read without a lock (`O_RDONLY | O_NOFOLLOW`): a
+missing directory is no holder, and any other failure is an unreadable reading, and so is a record
+that is not a JSON object with an integer `pid` while its slot is locked; such a record in a slot
+nobody holds is a leftover and names no holder (the slot is probed with a momentary shared lock).
 
 Every kill line ends `class=<class> local_processes=<n>`: the ended workload's class and the number of
 agent-user processes with a cwd in a declared root that the kill leaves running, counted on the table
 the kill was decided on (a kill after another in the same sample reads the table again first, so a tree
 ended before it is not counted once gone). The count excludes the ended tree, protected pids, other users
-and cwds outside every root; it uses no class, holder or minimum, so a launchd-started process in a root,
-which the floor refuses, is counted. A daemon started by `enforce` logs one
+and cwds outside every root; it uses no class or minimum, so a launchd-started process in a root,
+which the floor refuses, is counted, and so is each verify-slot holder process wherever its cwd is. A daemon started by `enforce` logs one
 `floor_start classes=<CLASSES in order>` line before anything else: the first such line in the log marks
 the first start of a daemon running this order, which the `ci-order` check anchors on.
 
@@ -53,9 +58,13 @@ and to available memory, must reach the floor, and then the first of them in cla
 unless a tree of an earlier class, of any size, is still in the process table (one already
 signalled that has not left yet, or one under the minimum): then nothing more is ended that sample.
 A tree under the minimum is never signalled, and it keeps every later class out of the candidates
-(a tree of its own class or an earlier one is not held by it). A tree over the
+(a tree of its own class or an earlier one is not held by it). A tree that encloses another (one of
+its processes is an ancestor of the other's, like the shell and `just` a session starts above a verify
+run) never holds that tree back, whatever the classes, so a wrapper cannot keep its own run alive.
+A tree over the
 run bound is ended at once while memory is at or over the floor; under the floor it waits while any
-tree of an earlier class exists, whatever its size. When no candidate can help, nothing is
+tree of an earlier class exists, whatever its size, and the next one over the bound is chosen from the
+table read after each kill. When no candidate can help, nothing is
 ended, and the episode logs one `floor_unmet` line (available
 memory and the largest candidate's size) and keeps it in the record (`floor_unmets`, the count, and `floor_unmet_recent`, the last entries, each with
 its `seq`) for the owner's sampler to alert on; the next episode starts after memory is over the floor
@@ -63,8 +72,9 @@ again, and `floor_unmet_open` keeps an uninterrupted episode one episode across 
 can write: its only writes are its record (through `omlx_memory_watch.write_record`, which replaces a
 symlink rather than following it) and its lines on stdout, which launchd sends to the daemon's log.
 The record's `at` moves on every sample, but `available_bytes` and `available_at` (the time that
-reading was taken) move only on a successful read of available memory, so `available_at` is the
-reading's age, which `verify-slot` checks before it admits a run.
+read of memory started, taken just before it, never when the sample ended) move only on a successful
+read of available memory, so `available_at` is the reading's age, which `verify-slot` checks before it
+admits a run and from which it counts the runs admitted since.
 
 launchd ignores this daemon's `JetsamProperties` for oMLX, so the kernel jetsam priority is set
 here, on the running pid, through `memorystatus_control`: a relaunched oMLX gets the declared
@@ -82,6 +92,7 @@ launchctl) and starts at once when memory cannot be read.
 import argparse
 import ctypes
 import errno
+import fcntl
 import fnmatch
 import json
 import os
@@ -129,6 +140,8 @@ VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
 HOLDER_READ_BYTES = 65536
 # A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
 LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
+# The one program outside those directories that a per-user launchd starts for a runner or the agent.
+LAUNCHD_SERVICE_PROGRAMS = ("/usr/bin/ssh-agent",)
 
 
 @dataclass(frozen=True)
@@ -179,6 +192,7 @@ class Candidates(NamedTuple):
     refused: list[Refused]
     table: dict[int, Proc]
     protected: set[int]
+    holders: Collection[int] = frozenset()
 
 
 def parse_ps(text: str) -> dict[int, tuple[int, int, str]]:
@@ -250,7 +264,8 @@ def _is_verify_slot(proc: Proc) -> bool:
     """Whether the process is a Python program run as `-m agent_tools.delivery.verify_slot run`."""
     words = proc.command.split()
     program = proc.executable or (words[0] if words else "")
-    if not program.rsplit("/", 1)[-1].startswith("python"):
+    # A nix wrapper runs as `.python3.13-wrapped`: the leading dot is no part of the program's name.
+    if not program.rsplit("/", 1)[-1].lstrip(".").startswith("python"):
         return False
     rest = words[1:]
     skipped = 0
@@ -272,6 +287,7 @@ def holder_pids(directory: Path) -> set[int]:
                 raise ReadingError(f"holder record {path.name} not readable ({error.strerror})") from None
             try:
                 data = os.read(descriptor, HOLDER_READ_BYTES)
+                locked = bool(data) and _locked(descriptor)
             except OSError as error:
                 raise ReadingError(f"holder record {path.name} not readable ({error.strerror})") from None
             finally:
@@ -284,9 +300,21 @@ def holder_pids(directory: Path) -> set[int]:
                 record = None
             pid = record.get("pid") if isinstance(record, dict) else None
             if isinstance(pid, bool) or not isinstance(pid, int):
+                if not locked:
+                    continue  # a leftover in a slot nobody holds says nothing about any run
                 raise ReadingError(f"holder record {path.name} is not a holder description")
             pids.add(pid)
     return pids
+
+
+def _locked(descriptor: int) -> bool:
+    """Whether another process holds the lock on the open file; a probe it cannot make counts as held."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    fcntl.flock(descriptor, fcntl.LOCK_UN)
+    return False
 
 
 def _depth(table: dict[int, Proc], pid: int) -> int:
@@ -306,21 +334,23 @@ def launchd_started(proc: Proc) -> bool:
         return False
     words = proc.command.split(None, 1)
     program = proc.executable if proc.executable is not None else (words[0] if words else "")
-    return program.startswith(LAUNCHD_SERVICE_PREFIXES)
+    return program.startswith(LAUNCHD_SERVICE_PREFIXES) or program in LAUNCHD_SERVICE_PROGRAMS
 
 
 def local_processes(
-    table: dict[int, Proc], owners: Owners, protected: Collection[int], excluded: Collection[int]
+    table: dict[int, Proc], owners: Owners, protected: Collection[int], excluded: Collection[int],
+    holders: Collection[int] = frozenset(),
 ) -> int:
-    """The agent-user processes with a cwd in a declared root that a kill leaves running.
+    """The agent-user processes a kill leaves with a cwd in a declared root, or that hold a verify slot.
 
-    It counts by user and cwd alone, never by workload, class, holder or minimum, so a process the floor
-    refuses (a launchd-started one in a root) is counted. Protected and excluded pids are not.
+    It counts by user, cwd and holder program alone, never by workload, class or minimum, so a refused
+    launchd-started process in a root is counted, and so is a holder outside every root. Protected pids are not.
     """
     skip = set(protected) | set(excluded)
     return sum(
         1 for pid, p in table.items()
-        if pid not in skip and p.uid == owners.agent_uid and root_of(p.cwd, owners.agent_roots) is not None
+        if pid not in skip and p.uid == owners.agent_uid
+        and (root_of(p.cwd, owners.agent_roots) is not None or (pid in holders and _is_verify_slot(p)))
     )
 
 
@@ -415,6 +445,10 @@ def selection(
             session_root = below_session(pid)
             if session_root is not None:
                 found = (f"agent:session:{session_root}", owners.agent_user)
+        if found is None and table[pid].uid == owners.agent_uid:
+            holder = holder_of(pid)
+            if holder is not None:
+                found = (f"agent:holder:{holder}", owners.agent_user)
         if found is not None:
             members.setdefault(found[0], (found[1], []))[1].append(pid)
 
@@ -642,7 +676,26 @@ def _candidates(
     protected = protected_pids(table, omlx_pid, services)
     found, refused = selection(table, owners, protected, holders)
     _refusals(io, loop, refused, out)
-    return Candidates(found, omlx_pid, refused, table, protected)
+    return Candidates(found, omlx_pid, refused, table, protected, holders)
+
+
+def _encloses(table: dict[int, Proc], outer: Workload, inner: Workload) -> bool:
+    """Whether a process of `outer` is an ancestor of one of `inner`."""
+    members = set(outer.pids)
+    for pid in inner.pids:
+        seen = {pid}
+        parent = table[pid].ppid
+        while parent in table and parent not in seen:
+            if parent in members:
+                return True
+            seen.add(parent)
+            parent = table[parent].ppid
+    return False
+
+
+def _holds(table: dict[int, Proc], earlier: Workload, later: Workload) -> bool:
+    """Whether `earlier` keeps `later` from being ended: an earlier class that does not enclose it."""
+    return CLASSES.index(earlier.cls) < CLASSES.index(later.cls) and not _encloses(table, earlier, later)
 
 
 def enforce_once(
@@ -651,11 +704,13 @@ def enforce_once(
     if not loop.announced:
         loop.announced = True
         out(f"{io.now().isoformat(timespec='seconds')} floor_start classes={','.join(CLASSES)}\n")
+    # The time the read of memory started: a run admitted from then on is not in the reading.
+    available_at = io.now().isoformat(timespec="seconds")
     try:
         available = _timed(limits, io, record, out, "available", io.available)
     except ReadingError as error:
         _complain(error)
-        _stamp(limits, io, loop, record, None, limits.fast_seconds)
+        _stamp(limits, io, loop, record, None, None, limits.fast_seconds)
         return limits.fast_seconds
     loop.streak = loop.streak + 1 if available < limits.floor_bytes else 0
     if loop.streak == 0:
@@ -664,13 +719,15 @@ def enforce_once(
 
     def end(workload: Workload, reason: str, among: Candidates) -> bool:
         """End one workload and read memory again; False when that reading failed."""
-        nonlocal available, fresh
+        nonlocal available, available_at, fresh
         fresh = None
         before = available
         attempted.add(workload.root_pid)
         signals = end_workload(workload, io, limits.grace_seconds)
+        started = io.now().isoformat(timespec="seconds")
         try:
             available = _timed(limits, io, record, out, "available", io.available)
+            available_at = started
             readable = True
         except ReadingError as error:
             _complain(error)
@@ -684,7 +741,7 @@ def enforce_once(
             "root_command": workload.root_command, "processes": len(workload.pids),
             "tree_bytes": workload.size, "available_before_bytes": before,
             "available_after_bytes": available, "signals": signals, "class": workload.cls,
-            "local_processes": local_processes(among.table, owners, among.protected, workload.pids),
+            "local_processes": local_processes(among.table, owners, among.protected, workload.pids, among.holders),
         }
         record["kills"] = entry["seq"]
         record["recent"] = [*record.get("recent", []), entry][-RECENT:]
@@ -695,20 +752,27 @@ def enforce_once(
     fresh = first
     unreadable = first is None
     current = first
-    for workload in first[0] if first else ():
-        if workload.size <= limits.run_bound_bytes:
-            continue
+    while first is not None:
         if current is None:
-            # A kill of this sample happened: decide on a fresh table, so the count and the hold see it.
+            # A kill of this sample happened: decide on a fresh table, so the count, the hold and the
+            # next tree over the bound (its size now, not as it was) all see it.
+            if not any(w.size > limits.run_bound_bytes and w.root_pid not in attempted for w in first[0]):
+                break
             current = fresh = _candidates(limits, io, owners, loop, record, out)
             if current is None:
                 unreadable = True
                 break
         # Under the floor a tree over the bound waits for any earlier-class tree, whatever its size.
-        if available < limits.floor_bytes and any(
-            CLASSES.index(w.cls) < CLASSES.index(workload.cls) for w in current[0]
-        ):
-            continue
+        workload = next(
+            (
+                w for w in current[0]
+                if w.size > limits.run_bound_bytes and w.root_pid not in attempted
+                and not (available < limits.floor_bytes and any(_holds(current.table, x, w) for x in current[0]))
+            ),
+            None,
+        )
+        if workload is None:
+            break
         if not end(workload, "run_bound", current):
             unreadable = True
             break
@@ -718,10 +782,11 @@ def enforce_once(
         if again is None:
             break
         # A tree under the minimum is never signalled, but it keeps every later class out of the candidates.
-        blocking = min((CLASSES.index(w.cls) for w in again[0] if w.size < limits.min_tree_bytes), default=len(CLASSES))
+        small = [w for w in again[0] if w.size < limits.min_tree_bytes]
         candidates = [
             w for w in again[0]
-            if w.size >= limits.min_tree_bytes and w.root_pid not in attempted and CLASSES.index(w.cls) <= blocking
+            if w.size >= limits.min_tree_bytes and w.root_pid not in attempted
+            and not any(_holds(again.table, x, w) for x in small)
         ]
         if not candidates or available + sum(w.size for w in candidates) < limits.floor_bytes:
             # The candidates together are the most the floor can free, so when they cannot help nothing can.
@@ -732,14 +797,14 @@ def enforce_once(
             break
         chosen = candidates[0]
         # A tree of an earlier class still in the table, one already signalled or a small one, holds this one back.
-        if any(CLASSES.index(w.cls) < CLASSES.index(chosen.cls) for w in again[0]):
+        if any(_holds(again.table, w, chosen) for w in again[0]):
             break
         unreadable = not end(chosen, "floor", again)
     if first is not None:
         _prioritize(limits, io, loop, record, first[1], out)
     interval = next_interval(limits, available, loop.previous, loop.streak)
     loop.previous = available
-    _stamp(limits, io, loop, record, available, interval)
+    _stamp(limits, io, loop, record, available, available_at, interval)
     return interval
 
 
@@ -801,7 +866,10 @@ def _prioritize(
     )
 
 
-def _stamp(limits: Limits, io: Io, loop: Loop, record: dict, available: int | None, interval: float) -> None:
+def _stamp(
+    limits: Limits, io: Io, loop: Loop, record: dict, available: int | None, available_at: str | None,
+    interval: float,
+) -> None:
     at = io.now().isoformat(timespec="seconds")
     record.setdefault("since", at)
     record.setdefault("kills", 0)
@@ -815,9 +883,9 @@ def _stamp(limits: Limits, io: Io, loop: Loop, record: dict, available: int | No
         min_tree_bytes=limits.min_tree_bytes,
         streak=loop.streak, interval_seconds=interval, floor_unmet_open=loop.unmet_open,
     )
-    if available is not None:
+    if available is not None and available_at is not None:
         record["available_bytes"] = available
-        record["available_at"] = at
+        record["available_at"] = available_at
 
 
 def step(

@@ -142,12 +142,12 @@ for one run.
 
 The `verify_memory` member of `eleven-m5.json` makes the budget bind at admission: a
 verify slot admits a long-lane run only on a floor-record reading no older than 60 s,
-judged by the record's `available_at` (the time memory was last read; `at` moves on a
-failed read too), with available memory at least `floor_bytes` plus the repository's
+judged by the record's `available_at` (the time the last successful read of memory
+started; `at` moves on a failed read too), with available memory at least `floor_bytes` plus the repository's
 bound, `repository_run_gib` (9 GiB for `elevenyellow/nodocom`) else `default_run_gib`
 (equal to `verifyRunGiB`). Otherwise the run waits, printing one line that says memory
 is under the floor plus the bound or one that says the reading is unread (missing,
-unreadable, malformed or stale), and `--wait-limit` applies as for any wait.
+unreadable, malformed, stamped after the current time or stale), and `--wait-limit` applies as for any wait.
 
 ### Why the floor is 10 GiB
 
@@ -258,7 +258,8 @@ workload. A process of any other user is never ended.
 Protected, whatever its owner: pids 0 and 1, the oMLX server and everything it
 started, each service process the host runs for the system, and any process
 launchd started (its parent is pid 1 and its program is under `/System/`,
-`/usr/libexec/`, `/usr/sbin/` or `/sbin/`), such as a per-user `lsd`. A tree
+`/usr/libexec/`, `/usr/sbin/` or `/sbin/`, or is `/usr/bin/ssh-agent`), such as a
+per-user `lsd`. A tree
 below such a process is never a workload and never ended: an agent-user process
 under it with its own working directory in a declared root is the root of its
 own tree. The floor logs one `refused_root` line per such root, whatever its
@@ -281,7 +282,10 @@ it signalled that has not left the process table yet; the next sample signals
 that one again first. The wait holds whatever the earlier tree's size: a tree
 under `floorMinTreeGiB` is never signalled, but it keeps every later class
 waiting, so a CI job is not ended while a small agent session is still running
-(the episode then logs `floor_unmet`).
+(the episode then logs `floor_unmet`). A tree that sits above another one (the shell
+and `just` a session starts above a verify run) never holds that tree back. A
+verify-slot holder started from a checkout outside every declared root, by a shell
+that is no session, is still a `verify_run` tree (`agent:holder:<pid>`).
 It signals the workload's processes with SIGTERM, deepest in the process tree
 first (leaves first), waits `floorGraceSeconds`, and sends SIGKILL to what is
 left, then reads memory again. If memory is still under the floor, it ends the
@@ -312,7 +316,7 @@ space or a newline stays on one line. `class` is the ended workload's class.
 root that the kill leaves running, counted on a table read for that kill and
 without the ended tree, protected pids, other users and cwds outside every root;
 it counts a launchd-started process in a root, which the floor refuses to root a
-tree at. A daemon logs one `floor_start classes=agent_run,verify_run,agent_session,ci_job`
+tree at, and each verify-slot holder process wherever its working directory is. A daemon logs one `floor_start classes=agent_run,verify_run,agent_session,ci_job`
 line when it starts, before anything else. The `memory-floor ci-order` verify
 check anchors on the first `floor_start` line and is met when no
 `reason=floor` `class=ci_job` kill in the following seven days has

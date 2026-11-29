@@ -97,8 +97,8 @@ record (`agent_tools.hosts.memory_floor`) and starts only on a usable, fresh rea
 `available_bytes` is at least `floor_bytes` plus the repository's run bound in GiB (its
 `repository_run_gib` entry, else `default_run_gib`). A reading is fresh when its `available_at`, the
 time memory was last read, is at most `MEMORY_STALE_SECONDS` (60) old; the record's `at` is not
-consulted, because it moves on a failed read too. A record that is absent, unreadable, malformed or
-stale makes the run wait, never start (fail closed). A reading cannot show a run admitted after it was
+consulted, because it moves on a failed read too. A record that is absent, unreadable, malformed,
+stamped after the current time (the clock stepped back) or stale makes the run wait, never start (fail closed). A reading cannot show a run admitted after it was
 sampled, so each run holding a slot that took it at or after the reading's `available_at` counts its
 bound as already used (its slot file records the time and the bound): one reading with room for one
 run admits one run, and the next waits for a newer reading or for that run to finish. The wait keeps the run's place, so the runs
@@ -483,12 +483,9 @@ class MemoryRule:
 
 
 def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = ()) -> tuple | None:
-    """None when the floor record shows room for one run, else why the run waits.
-
-    `("short", available_gib, floor_gib)` on a fresh reading without room; `("unread", why)` with `why` one of
-    `missing`, `unreadable`, `malformed`, `stale`. Freshness is that of `available_at`, never of `at`.
-    A reading cannot show a run that took its slot after it was sampled, so the run bounds of the
-    `holders` admitted at or after `available_at` count as already used: they come off `available_gib`.
+    """None when the floor record shows room for one run, else `("short", available_gib, floor_gib)`
+    or `("unread", why)`, `why` being missing, unreadable, malformed, future or stale (by `available_at`).
+    The run bounds of the `holders` admitted at or after `available_at` come off `available_gib`.
     """
     try:
         text = rule.record.read_text(encoding="utf-8")
@@ -511,9 +508,13 @@ def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Hol
         return ("unread", "malformed")
     if read_at.tzinfo is None or read_at.utcoffset() is None:
         return ("unread", "malformed")
-    if now - read_at.timestamp() > MEMORY_STALE_SECONDS:
-        return ("unread", "stale")
     sampled = read_at.timestamp()
+    if sampled > now:
+        # The floor stamps whole seconds below the time it read, so a stamp ahead of the clock means the
+        # clock stepped back: no run admitted before the stamp could be told from the reading, so wait.
+        return ("unread", "future")
+    if now - sampled > MEMORY_STALE_SECONDS:
+        return ("unread", "stale")
     available -= sum(holder.run_gib * GIB for holder in holders
                      if holder.run_gib is not None and holder.at is not None and holder.at >= sampled)
     if available >= floor + rule.run_gib * GIB:

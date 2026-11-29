@@ -8,6 +8,7 @@ Run: just agent-workflow-tests
 
 import contextlib
 import dataclasses
+import fcntl
 import io
 import json
 import os
@@ -24,6 +25,7 @@ from agent_tools.hosts.memory_floor import (
     Proc,
     _is_verify_slot,
     holder_pids,
+    local_processes,
     protected_pids,
     workloads,
 )
@@ -158,6 +160,45 @@ class HolderTest(unittest.TestCase):
             with self.subTest(command):
                 self.assertIs(_is_verify_slot(Proc(1, 1, 501, command, None, 0)), expected)
 
+    def test_a_holder_run_by_a_nix_wrapped_python_is_a_verify_run(self):
+        wrapped = "/nix/store/abc-env/bin/.python3.13-wrapped"
+        table = table_of(
+            dataclasses.replace(
+                proc(710, 1, 501, W2, 0.1, f"{wrapped} -I -m agent_tools.delivery.verify_slot run -- just test"),
+                executable=wrapped,
+            ),
+            proc(711, 710, 501, W2, 4, "node vitest"),
+            proc(720, 1, 501, W1, 1, "node vitest run"),
+        )
+        self.assertTrue(_is_verify_slot(table[710]))
+        found = workloads(table, OWNERS, protected_pids(table, None, set()), {710})
+        self.assertEqual(
+            {(w.cls, w.root_pid): set(w.pids) for w in found},
+            {("agent_run", 720): {720}, ("verify_run", 710): {710, 711}},
+        )
+        daemon = daemon_of([14], table, holders={710})
+        daemon.sample(3)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]][:1], [720])
+
+    def test_a_holder_started_from_a_checkout_outside_every_root_by_a_login_shell_is_a_verify_run(self):
+        table = table_of(
+            *ci_job(),
+            proc(749, 1, 501, "/Users/anis", 0, "-zsh"),
+            proc(750, 749, 501, "/Users/anis/Projects/nix-config", 0.1, VERIFY),
+            proc(751, 750, 501, "/Users/anis/Projects/nix-config", 0.3, "node vitest"),
+            proc(752, 751, 501, "/Users/anis/Projects/nix-config", 0.2, "node worker"),
+        )
+        found = workloads(table, OWNERS, protected_pids(table, None, set()), {750})
+        self.assertEqual(
+            {(w.cls, w.root_pid): set(w.pids) for w in found if w.cls != "ci_job"},
+            {("verify_run", 750): {750, 751, 752}},
+        )
+        daemon = daemon_of([10], table, holders={750})
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])  # the small run holds the CI job: it is seen
+        self.assertEqual(local_processes(table, OWNERS, set(), (), {750}), 1)
+        self.assertEqual(local_processes(table, OWNERS, set(), (), set()), 0)
+
     def test_two_holders_in_one_worktree_are_two_trees_and_only_the_larger_ends(self):
         table = table_of(
             proc(710, 1, 501, W2, 0.1, VERIFY),
@@ -187,8 +228,14 @@ class HolderTest(unittest.TestCase):
             self.assertEqual(holder_pids(Path(scratch) / "absent"), set())
             garbled = directory / verify_queue.slot_name(long_lane, 2)
             garbled.write_text("not json")
-            with self.assertRaises(ReadingError):
-                holder_pids(directory)
+            self.assertEqual(holder_pids(directory), {710, 742})  # a leftover in a slot nobody holds
+            held = os.open(garbled, os.O_RDWR)
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                with self.assertRaises(ReadingError):
+                    holder_pids(directory)
+            finally:
+                os.close(held)
             garbled.unlink()
             os.symlink(directory / verify_queue.slot_name(long_lane, 0), directory / verify_queue.slot_name(long_lane, 3))
             with self.assertRaises(ReadingError):
@@ -364,6 +411,77 @@ class SmallTreeTest(unittest.TestCase):
         self.assertEqual(len(unmet), 1)
         self.assertEqual(len(kills), 1)
         self.assertGreater(unmet[0], kills[0])
+
+
+class WrapperTest(unittest.TestCase):
+    def session_started_verify(self, run_gib):
+        """A session, the Bash tool's shell and `just` above a verify-slot holder with a child of `run_gib`."""
+        return table_of(
+            proc(740, 1, 501, W1, 0.5, "claude --session-id s2"),
+            proc(741, 740, 501, W1, 0.01, "/bin/zsh -c just verify"),
+            proc(744, 741, 501, W1, 0.01, "just verify"),
+            proc(742, 744, 501, W1, 0.1, VERIFY),
+            proc(743, 742, 501, W1, run_gib, "node vitest"),
+        )
+
+    def test_the_wrapper_a_session_starts_above_a_verify_run_does_not_hold_it_under_the_floor(self):
+        daemon = daemon_of([5], self.session_started_verify(12), holders={742})
+        daemon.sample(3)
+        self.assertEqual(termed(daemon), [743, 742])
+        self.assertEqual(
+            [(e["class"], e["reason"]) for e in daemon.record["recent"]], [("verify_run", "floor")]
+        )
+
+    def test_under_the_floor_a_run_bound_verify_run_ends_despite_the_wrapper_above_it(self):
+        daemon = daemon_of([10], self.session_started_verify(30), holders={742})
+        daemon.sample(1)
+        self.assertEqual(termed(daemon), [743, 742])
+        self.assertEqual([e["reason"] for e in daemon.record["recent"]], ["run_bound"])
+
+    def test_a_small_tree_beside_the_run_and_not_above_it_still_holds_it(self):
+        table = self.session_started_verify(12)
+        table[760] = proc(760, 1, 501, W2, 0.1, "node vitest run")
+        daemon = daemon_of([5], table, holders={742})
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+
+    def test_the_wrapper_does_not_let_a_ci_job_end_while_a_local_tree_is_left(self):
+        table = self.session_started_verify(0.2)
+        table.update(table_of(*ci_job()))
+        daemon = daemon_of([10], table, holders={742})
+        daemon.sample(3)
+        self.assertEqual(daemon.fake.signals, [])
+
+
+class SwapIo(ClassIo):
+    """A table whose two trees swap sizes once the first one is signalled."""
+
+    def __init__(self, *args, swap, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.swap = swap
+        self.swapped = False
+
+    def signal(self, pid, sig):
+        super().signal(pid, sig)
+        if not self.swapped:
+            self.swapped = True
+            for pid_, gib in self.swap.items():
+                self.base[pid_] = dataclasses.replace(self.base[pid_], footprint=int(gib * (1 << 30)))
+
+
+class RunBoundOrderTest(unittest.TestCase):
+    def test_the_next_tree_over_the_bound_is_chosen_from_the_table_read_after_the_kill(self):
+        table = table_of(
+            proc(720, 1, 501, W1, 30, "node vitest run"),
+            proc(730, 1, 501, W4, 28, "node vitest run"),
+            proc(740, 1, 501, W2, 26, "node vitest run"),
+        )
+        daemon = daemon_of([40], table)
+        daemon.fake = SwapIo([40], table, swap={730: 25, 740: 29})
+        daemon.io = daemon.fake.io()
+        daemon.sample(1)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [720, 740, 730])
+        self.assertEqual([e["reason"] for e in daemon.record["recent"]], ["run_bound"] * 3)
 
 
 if __name__ == "__main__":

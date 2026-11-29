@@ -20,7 +20,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_tools.hosts.memory_floor import (
@@ -676,6 +676,29 @@ class RecordTest(unittest.TestCase):
         daemon.sample(1)
         self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:35+00:00")
         self.assertEqual(daemon.record["available_bytes"], 14 * GIB)
+
+
+    def test_available_at_is_when_the_memory_read_started_not_when_the_sample_ended(self):
+        daemon = Daemon([10, 10, 10, 40], w1_and_w2())
+        clock = {"t": datetime(2026, 11, 24, 12, 0, 0, tzinfo=timezone.utc)}
+        reads = []
+        fake = daemon.fake
+
+        def available():
+            reads.append(clock["t"])
+            value = fake.available()
+            clock["t"] += timedelta(seconds=7)
+            return value
+
+        def table():
+            clock["t"] += timedelta(seconds=3)
+            return fake.table()
+
+        daemon.io = dataclasses.replace(daemon.io, available=available, table=table, now=lambda: clock["t"])
+        daemon.sample(3)
+        self.assertEqual(len(daemon.record["recent"]), 1)
+        self.assertEqual(daemon.record["available_at"], reads[-1].isoformat(timespec="seconds"))
+        self.assertLess(reads[-1].isoformat(), daemon.record["at"])
 
 
 class OmlxPidReadingTest(unittest.TestCase):

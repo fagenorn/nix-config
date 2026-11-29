@@ -113,11 +113,26 @@ class RootTest(unittest.TestCase):
             ("/nix/store/x-node/bin/node", None, 1, False),
             ("/usr/libexec/lsd", "/usr/libexec/lsd", 600, False),
             ("node", "/usr/libexec/odd", 1, True),
+            ("/usr/bin/ssh-agent -l", "/usr/bin/ssh-agent", 1, True),
+            ("/usr/bin/ssh-agent -l", "/usr/bin/ssh-agent", 600, False),
+            ("/usr/bin/ssh-add", "/usr/bin/ssh-add", 1, False),
         )
         for command, executable, ppid, expected in rows:
             with self.subTest(command=command, executable=executable, ppid=ppid):
                 made = dataclasses.replace(proc(5, ppid, 534, None, 0, command), executable=executable)
                 self.assertIs(launchd_started(made), expected)
+
+    def test_a_runner_s_ssh_agent_started_by_its_launchd_is_refused_and_never_ended(self):
+        agent = dataclasses.replace(
+            proc(820, 1, 534, None, 0.3, "/usr/bin/ssh-agent -l"), executable="/usr/bin/ssh-agent"
+        )
+        table = table_of(*every_class().values(), agent)
+        daemon = daemon_of_roots([10], table, holders={710})
+        daemon.sample(3)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [720, 730, 710, 700, 601])
+        self.assertNotIn(820, {pid for _, pid in daemon.fake.signals})
+        self.assertEqual(len(refused_lines(daemon)), 1)
+        self.assertIn("root_pid=820", refused_lines(daemon)[0])
 
     def test_a_refused_tree_logs_once_while_it_stays_and_again_after_it_returns(self):
         table = table_of(lsd(800), proc(801, 800, 534, None, 2), proc(720, 1, 501, W1, 3, "node vitest run"))
