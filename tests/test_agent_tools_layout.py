@@ -44,6 +44,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.claims.forge_owner_action",  # answer, inbox
         "agent_tools.claims.owner_actions",  # inbox, look_check, movement, service
         "agent_tools.delivery.look_marker",  # inbox, look_check, look_kept_check
+        "agent_tools.delivery.acceptance_criteria",  # inbox
         "agent_tools.delivery.engine_ledger",  # console, engine_runs
         "agent_tools.release.release_profile",  # release_card
         "agent_tools.release.transaction_history",  # movement
@@ -116,6 +117,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "verification": frozenset({
         "agent_tools.project_contract.resolve_project",  # verified_tree, verify_pending
         "agent_tools.console.permission",  # console_production_rerun
+        "agent_tools.console.service",  # console_absent_check
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check
         "agent_tools.claims.forge_markers",  # verify_facts, verify_issues, verify_owner, verify_run
         "agent_tools.claims.forge_claim",  # verify_owner

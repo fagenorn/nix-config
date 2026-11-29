@@ -17,8 +17,10 @@ let
   common = {
     version = "0.1.0";
     nugetDeps = lock;
-    dotnet-sdk = pkgs.dotnet-sdk_10;
-    dotnet-runtime = pkgs.dotnet-runtime_10;
+    # The SDK and runtime nixpkgs publishes prebuilt, which cache.nixos.org serves, unlike its
+    # source-built SDK (dotnet-vmr). The agent-tools-dotnet-prebuilt-sdk check holds it.
+    dotnet-sdk = pkgs.dotnetCorePackages.sdk_10_0-bin;
+    dotnet-runtime = pkgs.dotnetCorePackages.runtime_10_0-bin;
   };
 in
 {
