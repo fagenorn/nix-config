@@ -263,7 +263,7 @@ def _rules_of(result: object) -> Mapping | None:
 
 
 def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
-    """The `rules` of the latest stored result across the delivery's runs whose `results` carry a selection with rules."""
+    """The `rules` of the latest stored result of the delivery's runs that carries a selection with rules."""
     found = None
     for run in delivery_runs(holder, root):
         for event in _events(run):

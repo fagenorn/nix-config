@@ -630,7 +630,7 @@ class FreshTest(LedgerMaker, unittest.TestCase):
     VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
 
     def world(self, rules: dict | None = None) -> tuple[LandingWorld, Path, str]:
-        """A world whose branch changed `fixture/greet.py`, the worktree, and a holder whose verification recorded `rules`."""
+        """A world whose branch changed `fixture/greet.py`, the worktree, and a holder that recorded `rules`."""
         land = LandingWorld(self)
         self.use_home(Path(land.env["HOME"]))
         worktree = land.worktree()

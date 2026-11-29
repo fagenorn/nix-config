@@ -386,7 +386,7 @@ def reaching(changed: Sequence[str], source_texts: Mapping[str, str],
 
 
 def covered_projects(root: Path, targets: Sequence[str]) -> list[str]:
-    """The `.csproj` paths, relative to `root`, that the .NET targets build: a project itself, a solution's listed ones."""
+    """The `.csproj` paths, relative to `root`, that the .NET targets build (a solution stands for its projects)."""
     found: list[str] = []
     for target in targets:
         if target.endswith(".csproj"):
@@ -403,16 +403,9 @@ def covered_projects(root: Path, targets: Sequence[str]) -> list[str]:
 def compare(root: Path, base: str, rules: Mapping) -> dict:
     """What the branch changed against what `base` moved, both selected with the same `rules`.
 
-    `rules` is the `rules` member of a selection document. The branch side is the selection of
-    `base...HEAD`, the moved side that of `HEAD...base`, each with its `dotnet` targets when the
-    rules ask for them. The suite file, the members and every text the selection reads are those
-    of the tree merging `base` into HEAD would produce, so a member `base` added or rewrote is
-    selected as it would run. Each side also lists in `dependents` the members that import,
-    however indirectly, a source module it changed. `overlap` lists, in this order and without
-    duplicates, the paths both sides changed, the members and the .NET projects (a solution
-    stands for the projects it lists) both select, the paths one side changed that the other
-    selects, the source paths one side changed that the other's changed modules reach through
-    imports, and the paths that made either side full. `full` is true when either side is.
+    Each side is selected on the tree merging `base` into HEAD, with its `dotnet` targets when the rules
+    ask for them, and lists in `dependents` the members that import a source module it changed. `overlap`
+    lists what both sides changed, select or make full; `full` is true when either side is.
     Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
     tree = merged_tree(root, base)
     texts = tree_texts(root, tree, [rules["suite_file"]])
