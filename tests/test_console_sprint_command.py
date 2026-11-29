@@ -1029,7 +1029,7 @@ class RecapTest(Case):
         self.assertEqual((report["next"], report["paused"]), ("deploy", "release in progress"))
         self.assertNotIn("wait_until", report)
         until = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2)
-        svc.send_report(sid, secret, {**REPORT, "wait_until": until.isoformat()})
+        svc.send_report(sid, secret, {**REPORT, "wait_until": until.isoformat(), "wait_reason": "a build"})
         report = svc.recap(sid, secret)["report"]
         self.assertEqual(report["wait_until"], until.isoformat())
         self.assertNotIn("paused", report)

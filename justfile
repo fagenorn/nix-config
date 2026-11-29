@@ -299,9 +299,11 @@ agent-workflow-tests *args:
     tests/test_look_lint.py \
     tests/test_program_bridge.py \
     tests/test_look_gate_end_to_end.py \
+    tests/test_batch_intake_takeover_verdict.py \
     tests/test_forge_claim.py \
     tests/test_forge_claims_takeover.py \
     tests/test_claim_takeover_readings.py \
+    tests/test_claim_takeover_old_shape.py \
     tests/test_forge_issue.py \
     tests/test_forge_owner_action.py \
     tests/test_owner_actions.py \
@@ -489,6 +491,8 @@ agent-workflow-tests *args:
     tests/test_console_digest.py \
     tests/test_console_delivery_ended.py \
     tests/test_console_writes.py \
+    tests/test_console_host_alerts.py \
+    tests/test_console_host_alerts_panel.py \
     tests/test_console_answer.py \
     tests/test_console_sprints.py \
     tests/test_console_manager_identity.py \
@@ -504,6 +508,7 @@ agent-workflow-tests *args:
     tests/test_console_notices.py \
     tests/test_console_reports.py \
     tests/test_console_screenshots.py \
+    tests/test_console_screenshot_host_alerts.py \
     tests/test_console_screenshot_widths.py \
     tests/test_console_permission_shots.py \
     tests/test_console_action_shots.py \
@@ -513,6 +518,7 @@ agent-workflow-tests *args:
     tests/test_console_sprint_command.py \
     tests/test_console_manager_contract_held.py \
     tests/test_console_sprint_action.py \
+    tests/test_console_sprint_wait.py \
     tests/test_console_sprint_warnings.py \
     tests/test_console_pictures.py \
     tests/test_console_manager.py \
@@ -548,6 +554,7 @@ agent-workflow-tests *args:
     tests/test_console_guest_socket_check.py \
     tests/test_console_guest_service.py \
     tests/test_console_guest_page.py \
+    tests/test_console_host_alerts_page.py \
     tests/test_console_guest_actions.py \
     tests/test_console_guest_account.py \
     tests/test_console_units.py \
@@ -581,7 +588,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 124 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
+# Shoot the console's sprint states against a fixture console, 126 PNGs into out (default ~/tmp/clarity-screenshots) (#1086).
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
