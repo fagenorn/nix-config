@@ -3147,6 +3147,7 @@ const shipFix = async ({ stage, label, reviewLabel, fixPrompt, reviewPrompt, reb
   return { fix, review, moved, ok: true }
 }
 const prOpen = (reusePr = null) => reusePr !== null ? `Then reuse the open pull request #${reusePr} of this branch: the owner approved its head ${expected}, which is already pushed, so push nothing, open no pull request and edit none. Return pr (${reusePr}) and head (git -C ${W} rev-parse HEAD, the full sha).` : `Then open the pull request for this branch. Push the branch (git -C ${W} push origin ${setup.branch}). If an open PR with head ${setup.branch} already exists (a resumed delivery), reuse it; else open one against ${INT}. Title: a short summary of the issue. Body, plain prose, no single or double quotes, dollar signs, backticks or backslashes: sections Why, What changes, Acceptance (a table with one row per criterion: id, criterion, kind, and the test or command that shows it; criteria ${ACS}), Evidence (verification ${JSON.stringify(verify.results)}${BEFORE_PR ? `; ${PRE_PR_EVIDENCE}` : ''}${outsideFixes.length ? `; verification fixes outside the branch's diff, each with its cause: ${JSON.stringify(outsideFixes)}` : ''}; ${taskLog.length} tasks reviewed; ${LANE === 'direct' ? 'direct-lane review' : LANE === 'live' ? 'live-fault lane review: one reviewer, no plan' : 'final review ' + (chunked ? 'chunked' : 'whole')}${REVIEW_CODE ? ' plus the configured independent review' : ''}${LANE === 'live' && LIVE_REC ? `; the Evidence section also holds, on a line of its own, exactly: ${LIVE_LINE()}` : ''}), Merge danger; then the line ${closesLine} as the last line, with no attribution or generated-by line. Never attach or link the plan or the spec. Return pr (number) and head (full sha of the pushed head).`
+const LOOK_LATEST_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, pr: { type: 'integer' }, head: { type: 'string' }, comment_id: { type: 'integer' }, detail: { type: 'string' } }, required: ['verdict'] }
 const LOOK_STATUS_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, kept_from: { type: ['string', 'null'] }, detail: { type: 'string' } }, required: ['verdict'] }
 // A landing resync that moved a marked head past the owner's approved head. LOOK_CARRY_VERIFY adds merge_only to the
 // verification reply; the carry command's JSON line is LOOK_CARRY_SCHEMA.
@@ -3238,19 +3239,18 @@ ${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: 
   if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) return null
   return { row: stop('look-carry', { pr: pr, head: H, result: reply }) }
 }
-// The owner's approve answer is always validated here, never from a cached approval: the answer clears it, the pull
-// request head is read, and the approval is read back (look-approval status; this program never posts one) for the head
-// the owner saw. When that is not the verified head it is verified first (look-verify) and recorded only when it gained
-// nothing but clean merges of the integration branch and its verification passes. A head that moved outside the
-// delivery is verified and carried under the landing's carry rules. Anything else merges nothing and stops naming the
-// approved head and the head found.
-if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.answer === 'pictures')) {
-  const A = LOOK_ANSWER.head
+// The owner's approve answer (or, with none, the approval the console recorded) is always validated here, never from a
+// cached approval: the answer clears it, the pull request head is read, and the approval is read back (look-approval
+// status; this program never posts one) for the head the owner saw. When that is not the verified head it is verified
+// first (look-verify) and recorded only when it gained nothing but clean merges of the integration branch and its
+// verification passes. A head that moved outside the delivery is verified and carried under the landing's carry rules.
+// Anything else merges nothing and stops naming the approved head and the head found.
+const settleApproval = async (A, answer, pictures) => {
   const V0 = verify.head
   const P = lookAt.pr
   const NOT_RECORDED = `the approval of ${A} was not recorded`
   approvedHead = null
-  const S = LOOK_ANSWER.answer === 'pictures' ? lookAt.from : null
+  const S = answer === 'pictures' ? lookAt.from : null
   lookAt = S ? lookAt : { pr: P, head: lookAt.head } // a pictures answer keeps from: its cont takes it again
   // The head of PR P as { hd }, or { row } for a stop; a failed read reports the read, never a missing approval.
   const headRead = async () => {
@@ -3275,7 +3275,7 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
   // only once look-approval status reads it back (a carry line is never an approval). A head that moved meanwhile is
   // read again. The pictures belong to this head alone (verify is restored): a later resync never carries them on.
   if (S && sameSha(hd.head, A)) {
-    const V = verify; verify = { ...verify, pictures: LOOK_ANSWER.pictures.map(p => ({ kind: p.kind, path: p.path })) }; ownerHead = S
+    const V = verify; verify = { ...verify, pictures: pictures.map(p => ({ kind: p.kind, path: p.path })) }; ownerHead = S
     const row = await askCarry(P, A, S, picturesOf(verify), true)
     if (row && row !== 'moved') return row
     verify = V
@@ -3335,6 +3335,30 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
     }
   }
   LOOK_STOP = MARKED && approvedHead === null
+  return null
+}
+if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.answer === 'pictures')) {
+  const row = await settleApproval(LOOK_ANSWER.head, LOOK_ANSWER.answer, LOOK_ANSWER.pictures)
+  if (row) return row
+} else if (MARKED && approvedHead === null && !LOOK_ANSWER && lookAt && !lookAt.from) {
+  // A resume that holds no approved head and no answer reads the approval the owner recorded for this pull request
+  // (look-approval latest, one read). An approval at a full sha of that pull request takes the path an approve
+  // answer at that head takes, so the carry rules are the answer's; any other reply leaves the look stop as it was.
+  const latest = await call(`${CTX}
+Read the newest look approval recorded for issue #${ISSUE} of ${SLUG} and PR #${lookAt.pr}; post nothing. Run alone and exactly: look-approval latest --repo ${SLUG} --issue ${ISSUE} --pr ${lookAt.pr}
+It prints one JSON line. Return its verdict, pr, head, comment_id and any detail. Run nothing else.
+${RULES}`, { label: 'look-latest', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_LATEST_SCHEMA }).catch(() => null)
+  // A read that failed or a reply that cannot be trusted stores nothing: lookWhy names it on the stop, and the next
+  // resume reads the recorded approvals again. 'none' is an answer, not a failure, and says nothing.
+  const read = isEntry(latest) ? latest : null
+  if (read && read.verdict === 'approved' && typeof read.head === 'string' && SHA_RE.test(read.head) && read.pr === lookAt.pr) {
+    const row = await settleApproval(read.head, 'approve', null)
+    if (row) return row
+  } else if (read && read.verdict === 'approved' && Number.isInteger(read.pr) && read.pr !== lookAt.pr) {
+    lookWhy = `the recorded approval is for PR #${read.pr}, not PR #${lookAt.pr}: look-approval latest named another pull request`
+  } else if (!read || read.verdict !== 'none') {
+    lookWhy = `the recorded approval could not be read: look-approval latest answered ${read ? (typeof read.verdict === 'string' && read.verdict ? read.verdict : 'no verdict') : 'nothing'}${read && present(read.detail) ? `: ${read.detail}` : ''}`
+  }
 }
 const landBody = async () => {
   const prR = await recall(() => LOOK_STOP ? call(`${CTX}
