@@ -952,12 +952,12 @@ const LOOK_REASON = `issue ${ISSUE} needs the owner's look before merge`
 const LOOK_WAYS = `Resume with cont and look {answer: approve, head: <head>, message?} to land on the approval recorded for that head (the owner records it where they answered; this program never posts one, so an approve with none recorded stops), or look {answer: fix, head: <head>, words: <the owner's words>, message?} to approve that head with one fix, or look {answer: changes, words: <the owner's words>} to ask for a change.`
 const PICTURE_WAYS = `Take the pictures of <head> that the approved look card held (its before, its after and each unpaired one) and resume with cont and look {answer: pictures, head: <head>, pictures: [{kind: before, after or picture, path: <absolute path>}, ...]}: the program compares them with the pictures the owner approved and lands when they are identical, or stops at awaiting-look with them.`
 const PICTURE_REASON = `issue ${ISSUE} needs the pictures of the head it names`
-// The manager-pictured refusals a picture comparison can settle (not-merges stays: the CLI repeats it whatever pictures are given).
+// The refusals a picture comparison can settle (not-merges stays: the CLI repeats it whatever pictures are given).
 const PICTURE_CURES = ['own-files-touched', 'no-look-files', 'picture-input-changed']
 // The head the owner's approval was recorded for (an approved cont carries it); a marked delivery stops at
 // awaiting-look until it holds one. The pull request and head the stop left for the owner ride in cont.look; a resume
 // keeps it only when well formed.
-const lookOf = l => (isEntry(l) && Number.isInteger(l.pr) && l.pr > 0 && typeof l.head === 'string' && SHA_RE.test(l.head) ? { pr: l.pr, head: l.head, ...(typeof l.approved === 'string' && SHA_RE.test(l.approved) ? { approved: l.approved, ...(typeof l.owner === 'string' && SHA_RE.test(l.owner) ? { owner: l.owner } : {}) } : typeof l.from === 'string' && SHA_RE.test(l.from) ? { from: l.from } : {}) } : null)
+const lookOf = l => (isEntry(l) && Number.isInteger(l.pr) && l.pr > 0 && typeof l.head === 'string' && SHA_RE.test(l.head) ? { pr: l.pr, head: l.head, ...(typeof l.approved === 'string' && SHA_RE.test(l.approved) ? { approved: l.approved, ...(typeof l.owner === 'string' && SHA_RE.test(l.owner) ? { owner: l.owner } : {}) } : typeof l.from === 'string' && SHA_RE.test(l.from) ? { from: l.from, ...(Array.isArray(l.merges) && l.merges.length && l.merges.length <= 20 && l.merges.every(m => typeof m === 'string' && SHA_RE.test(m)) ? { merges: l.merges } : {}) } : {}) } : null)
 let lookAt = lookOf(CONT && CONT.look)
 let approvedHead = lookAt && lookAt.approved ? lookAt.approved : null
 let ownerHead = approvedHead && lookAt.owner ? lookAt.owner : approvedHead
@@ -2710,15 +2710,15 @@ if (pending.length) {
 phase('Verify')
 const VERIFY = {
   type: 'object',
-  properties: { head: FULL_SHA, clean: { type: 'boolean' }, results: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'skipped'] }, summary: { type: 'string' }, outside_diff: { type: 'boolean' }, no_slot: { type: 'boolean' } }, required: ['id', 'status', 'summary'] } }, pictures: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['before', 'after'] }, path: { type: 'string' } }, required: ['kind', 'path'] } } },
+  properties: { head: FULL_SHA, clean: { type: 'boolean' }, results: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'skipped'] }, summary: { type: 'string' }, outside_diff: { type: 'boolean' }, no_slot: { type: 'boolean' } }, required: ['id', 'status', 'summary'] } }, pictures: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['before', 'after', 'picture'] }, path: { type: 'string' } }, required: ['kind', 'path'] } } },
   required: ['head', 'clean', 'results'],
 }
-// The pictures a verification command wrote (before and after) or an owner's resume gave (also unpaired ones), kept when well formed.
+// The pictures a verification command wrote or an owner's resume gave (before, after, unpaired), kept when well formed.
 const picturesOf = v => (v && Array.isArray(v.pictures) ? v.pictures.filter(p => isEntry(p) && ['before', 'after', 'picture'].includes(p.kind) && typeof p.path === 'string' && p.path.trim()).map(p => ({ kind: p.kind, path: p.path })) : [])
 const SLOT_WAIT_SECONDS = 600
 const SLOT_ATTEMPTS = 12
 const slotted = e => ({ ...e, argv: ['verify-slot', 'run', '--wait-limit', String(SLOT_WAIT_SECONDS), ...(LANE === 'live' ? ['--live'] : []), '--', ...e.argv] })
-const verifyBodyFor = entries => `Run the project's declared verification once on the worktree head, in the foreground, each command with a Bash timeout of up to 60 minutes: ${JSON.stringify(entries.map(slotted))}. Run each argv with <worktree>/<its cwd> as working directory. Each argv runs its declared command inside one of the host's verify slots: verify-slot run holds the slot while the command runs and gives it back when it ends. An attempt that prints verify-slot: no verify slot came free within ${SLOT_WAIT_SECONDS}s; nothing ran and exits 75 ran nothing and does not count as a run of that command: run the same argv again, up to ${SLOT_ATTEMPTS} attempts in all, and after the last return that id as fail with the summary no verify slot came free in ${SLOT_ATTEMPTS} attempts and no_slot: true (no_slot is true on that result only, never on a command that ran). Every other exit is the command's own result. If an entry has when_changed globs and none of the files changed (git -C ${W} diff --no-renames --name-only ${RANGE}, so a rename lists both paths) match, mark it skipped with its skip_reason. Return head (git -C ${W} rev-parse HEAD, the full sha), clean (git -C ${W} status --porcelain is empty, checked before and after the runs) and one result per id; for failures, summarize the failing tests or errors precisely. On each failure also return outside_diff: true only when no failing test file and no erroring file is in that git diff --name-only list, else false. When a command's output names image files it wrote as before or after pictures of the change, return them as pictures, one {kind: before or after, path: its absolute path} each; otherwise return no pictures. Do not change any file.
+const verifyBodyFor = entries => `Run the project's declared verification once on the worktree head, in the foreground, each command with a Bash timeout of up to 60 minutes: ${JSON.stringify(entries.map(slotted))}. Run each argv with <worktree>/<its cwd> as working directory. Each argv runs its declared command inside one of the host's verify slots: verify-slot run holds the slot while the command runs and gives it back when it ends. An attempt that prints verify-slot: no verify slot came free within ${SLOT_WAIT_SECONDS}s; nothing ran and exits 75 ran nothing and does not count as a run of that command: run the same argv again, up to ${SLOT_ATTEMPTS} attempts in all, and after the last return that id as fail with the summary no verify slot came free in ${SLOT_ATTEMPTS} attempts and no_slot: true (no_slot is true on that result only, never on a command that ran). Every other exit is the command's own result. If an entry has when_changed globs and none of the files changed (git -C ${W} diff --no-renames --name-only ${RANGE}, so a rename lists both paths) match, mark it skipped with its skip_reason. Return head (git -C ${W} rev-parse HEAD, the full sha), clean (git -C ${W} status --porcelain is empty, checked before and after the runs) and one result per id; for failures, summarize the failing tests or errors precisely. On each failure also return outside_diff: true only when no failing test file and no erroring file is in that git diff --name-only list, else false. When a command's output names image files it wrote as before or after pictures of the change, or as further pictures of it, return them as pictures, one {kind: before, after or picture (a further one), path: its absolute path} each; otherwise return no pictures. Do not change any file.
 ${RULES}`
 const noSlot = v => !!v && Array.isArray(v.results) && v.results.some(r => isEntry(r) && r.status === 'fail' && r.no_slot === true)
 const verifyBody = verifyBodyFor(LOCAL)
@@ -2791,9 +2791,9 @@ const rerunOnce = async (v, n) => {
 }
 const FIX_OR_UNRELATED = { ...IMPL, properties: { ...IMPL.properties, outside_diff: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, why: { type: 'string' } }, required: ['file', 'why'] } }, unrelated: { type: 'object', properties: { test: { type: 'string' }, evidence: { type: 'string' } }, required: ['test', 'evidence'] } } }
 let verify = null
-// With from (the owner's approved head) the stop is look-pictures: the delivery took none of the pictures that approval held.
+// With from (the owner's approved head) the stop is look-pictures: the delivery took none of the approved pictures.
 const lookStop = (pr, sha, from = null) => {
-  lookAt = { pr, head: sha, ...(from ? { from } : {}) }
+  lookAt = { pr, head: sha, ...(from ? { from, ...(reviewedMerges.length ? { merges: reviewedMerges } : {}) } : {}) }
   // A fix answer stops here before its verify has run: the cont's own verified record stays and speaks for the stop.
   if (verify) verified = { head: verify.head, results: verify.results, contract: VERIFY_CONTRACT, ...branchSnap(), ...(picturesOf(verify).length ? { pictures: picturesOf(verify) } : {}) }
   const shown = picturesOf(verify || verified)
@@ -3101,7 +3101,7 @@ let leftAt = false
 let lockSyncs = 0
 // True while every head change since the approved head was a clean sync merge: no conflict, no fix, no commit on top.
 let cleanSince = true
-let reviewedMerges = [] // Merge commits a landing sync of this run resolved by hand and whose sync review found nothing.
+let reviewedMerges = lookAt && lookAt.merges ? lookAt.merges : [] // sync merges resolved and reviewed here
 // The head a verified carry already ran for after leaving the queue: a second needed at it stops, never carries again.
 let carriedAt = null
 let relocks = 0
@@ -3166,13 +3166,13 @@ const onlyMerges = (from, to, kept = []) => `git -C ${W} rev-list --no-merges ${
 const UNTOUCHED = (from, to) => `untouched is true only when merge_only is true and no path that git -C ${W} diff --no-renames --name-only ${from} ${to} prints is among the paths git -C ${W} diff --no-renames --name-only origin/${INT}...${to} prints (the pull request's files); else false. When untouched is true, run no verification command and return results [].`
 const skipsVerify = (lv, at) => !!lv && lv.merge_only === true && lv.untouched === true && lv.clean === true && Array.isArray(lv.results) && lv.results.length === 0 && !!verify && Array.isArray(verify.results) && sameSha(verify.head, at)
 const carriedTo = head => ({ head, clean: true, results: verify.results.map(r => ({ ...r, carried_from: r.carried_from || verify.head })), ...(picturesOf(verify).length ? { pictures: picturesOf(verify) } : {}) })
-// A stop row, or null when the owner's approval of ownerHead carries to H (look-approval carry recorded the carry line).
-// since is the head the worktree was last verified at, and how names what brought the PR to H. The verification of H
-// always runs. outside is true when H was not made by this delivery: H is then recorded as verified only when it is clean
-// merges of the integration branch past the owner's head, so a commit nobody here reviewed never reads as a reviewed one.
-// On the landing, a merge this delivery resolved and reviewed counts as a merge, and the head is then verified afresh
-// (no untouched skip) so that its own pictures are the ones compared.
+// A stop row, or null when the owner's approval of ownerHead carries to H (look-approval carry recorded the carry
+// line). since is the head the worktree was last verified at, and how names what brought the PR to H. The verification
+// of H always runs. outside is true when H was not made by this delivery: H is then recorded as verified only when it
+// is clean merges of the integration branch past the owner's head, so a commit nobody here reviewed never reads as a
+// reviewed one.
 const carryLook = async (pr, H, since = ownerHead, how = 'the landing', outside = false) => {
+  // A merge this delivery resolved and reviewed counts as a merge, and the head is verified afresh (no untouched skip).
   const S = ownerHead, fresh = reviewedMerges.length > 0
   // The results carry from the head they were verified at, so the untouched diff starts there.
   const from = verify && SHA_RE.test(verify.head) ? verify.head : since
@@ -3212,7 +3212,7 @@ ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLER
   if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files' || reply.rule === 'own-files')) {
     log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`); return null
   }
-  // A delivery that took no pictures answers a refusal only pictures can settle by stopping for them, not for the owner.
+  // A delivery that took no pictures stops for them, not for the owner, on a refusal only pictures can settle.
   if (isEntry(reply) && reply.verdict === 'needed' && pics.length === 0 && reply.rule === 'own-files' && PICTURE_CURES.includes(String(reply.reason).split(': ')[0])) {
     lookWhy = `the approval of ${S} may carry to ${H} when the pictures of ${H} are identical to the ones the owner approved, which this delivery did not take (${reply.reason})`; return lookStop(pr, H, S)
   }
@@ -3250,7 +3250,7 @@ if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.an
   const NOT_RECORDED = `the approval of ${A} was not recorded`
   approvedHead = null
   const S = LOOK_ANSWER.answer === 'pictures' ? lookAt.from : null
-  lookAt = { pr: P, head: lookAt.head }
+  lookAt = S ? lookAt : { pr: P, head: lookAt.head } // a pictures answer keeps from: its cont takes it again
   // The head of PR P as { hd }, or { row } for a stop; a failed read reports the read, never a missing approval.
   const headRead = async () => {
     const hd = await recall(() => call(`${CTX}
@@ -3270,21 +3270,22 @@ Read the owner's look approval of issue #${ISSUE} of ${SLUG}; it was recorded wh
 It prints one JSON line. Return its verdict, kept_from and any detail. Run nothing else.
 ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_STATUS_SCHEMA })
   const answeredOf = read => `look-approval status answered ${read ? (read.verdict || 'no verdict') : 'nothing'}${read && present(read.detail) ? `: ${read.detail}` : ''}`
-  // A pictures answer at the head it names: the owner's pictures are compared with the ones the owner approved, and the
-  // approval lands only once look-approval status reads it back (a carry line is recorded, never an approval). A head
-  // that moved while they were taken is read again, and their pictures of the old head reach no later carry.
+  // A pictures answer at the head it names: its pictures are compared with the approved ones, and the approval lands
+  // only once look-approval status reads it back (a carry line is never an approval). A head that moved meanwhile is
+  // read again. The pictures belong to this head alone (verify is restored): a later resync never carries them on.
   if (S && sameSha(hd.head, A)) {
-    const V = verify; verify = { ...verify, pictures: LOOK_ANSWER.pictures.map(p => ({ kind: p.kind, path: p.path })) }
-    ownerHead = S
+    const V = verify; verify = { ...verify, pictures: LOOK_ANSWER.pictures.map(p => ({ kind: p.kind, path: p.path })) }; ownerHead = S
     const row = await askCarry(P, A, S, picturesOf(verify), true)
-    if (row === 'moved') { verify = V; ({ hd, row: unread } = await headRead()); if (unread) return unread } else if (row) return row
+    if (row && row !== 'moved') return row
+    verify = V
+    if (row) { ({ hd, row: unread } = await headRead()); if (unread) return unread }
   }
   if (!sameSha(hd.head, A)) {
-    // Only a stop for a new look says the approval was not recorded; a failed read, a carry and later stops speak for themselves.
+    // Only a stop for a new look says the approval was not recorded; a failed read, a carry or a later stop does not.
     const MOVED = `${NOT_RECORDED}: PR #${P}'s head is now ${hd.head}`
     // The live lane lands only the commit its one reviewer read: a moved head is never read or carried there.
     if (LANE === 'live') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }
-    // A head moved outside the delivery (a merge made by hand) is verified, then carried under the landing's rules, from S for a pictures answer.
+    // A head moved outside the delivery is verified, then carried under the landing's rules (from S for pictures).
     const read = S ? { verdict: 'approved', kept_from: S } : await lookRead()
     const answered = answeredOf(read)
     if (!read || typeof read.verdict !== 'string' || read.verdict === 'error') return stop('look-approve', { details: `the approval of ${A} could not be checked: PR #${P}'s head is now ${hd.head} and ${answered}`, result: read })
@@ -3296,8 +3297,7 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
     expected = verify.head; head = expected; approvedHead = expected
     lookAt = approvedLook(P, expected)
   } else {
-    // The live lane lands only the commit its one reviewer read: an approved head that moved (an integration merge, a
-    // push) is never verified, recorded or merged here.
+    // The live lane lands only the commit its one reviewer read: a moved approved head is never verified or merged.
     if (LANE === 'live' && !sameSha(A, liveCommit())) return liveBound(`the owner approved ${A}, not the delivered commit ${liveCommit()}, and landing it would merge a commit the live review never read`)
     let recordable = sameSha(A, V0)
     if (!recordable) {

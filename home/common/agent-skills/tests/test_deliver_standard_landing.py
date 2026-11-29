@@ -589,6 +589,17 @@ class LookCarryLandingTest(unittest.TestCase):
         self.assertNotIn("/r/old/", carry)
         self.assertNotIn("merge", got)
 
+    def test_an_unpaired_picture_of_the_verification_reaches_the_carry(self):
+        detail = {"kind": "picture", "path": "/r/new/detail.png"}
+        fresh = {"head": D, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.OLD + [detail]}
+        result, calls = self.approve(patch=self.resolved(), replies={"look-carry-verify": fresh, "look-carry": self.CARRIED,
+                                                                     "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+        self.assertEqual(result["stage"], "done", labels(calls))
+        self.assertIn(" --before /r/old/before.png --after /r/old/after.png --picture /r/new/detail.png", prompt(calls, "look-carry"))
+        kind = schema_of(calls, "look-carry-verify")["properties"]["pictures"]["items"]["properties"]["kind"]
+        self.assertEqual(kind["enum"], ["before", "after", "picture"])
+        self.assertIn("kind: before, after or picture", prompt(calls, "look-carry-verify"))
+
     def test_a_merge_made_outside_the_delivery_still_needs_clean_merges(self):
         first, _ = run(patch={"setup": {"look": MARKED}})
         result, calls = run(args=dict(ARGS, cont=first["cont"], look={"answer": "approve", "head": SHA}), patch=base.LOOK_MERGED,
@@ -710,7 +721,7 @@ class OwnFilesCarryTest(unittest.TestCase):
 
 
 class PicturesCarryTest(unittest.TestCase):
-    """A delivery that took no pictures of its own stops at look-pictures for a refusal the owner's pictures can settle."""
+    """A delivery that took no pictures stops at look-pictures for a refusal the owner's pictures can settle."""
 
     BARE = LookCarryLandingTest.BARE
     MANAGER = {"verdict": "needed", "from": SHA, "reason": "own-files-touched: python/agent_tools/console/page.html", "rule": "own-files", "comment_id": None}
@@ -793,10 +804,13 @@ class PicturesCarryTest(unittest.TestCase):
         self.assert_lands()
 
     def test_pictures_that_differ_stop_for_the_owners_look_with_them(self):
-        with self.subTest("two"):
-            self.assert_stops(self.SHOTS)
-        with self.subTest("three"):
+        with self.subTest("changed"):
+            self.assert_stops([self.SHOTS[0], dict(self.SHOTS[1], path="/r/shots/after-sync/host-alerts-after-changed.png")])
+        with self.subTest("added"):
             self.assertIn(" --picture /r/shots/after-sync/host-alerts-detail.png", self.assert_stops(self.SHOTS + [self.EXTRA]))
+        with self.subTest("missing"):
+            # The approved card also held an unpaired detail picture; only the pair came back, so the set differs.
+            self.assertNotIn(" --picture ", self.assert_stops(self.SHOTS))
 
     def test_a_carried_reply_with_no_recorded_approval_merges_nothing(self):
         stop, _ = self.picture_stop()
@@ -864,6 +878,45 @@ class PicturesCarryTest(unittest.TestCase):
         self.assertIn(" --head " + D + " --before /r/shots/after-sync/host-alerts-before.png", carries[0])
         self.assertIn(" --head " + E, carries[1])
         self.assertNotIn("/r/shots/", carries[1])
+
+    def test_a_pictures_answer_can_be_retried_after_a_failed_head_read(self):
+        stop, _ = self.picture_stop()
+        failed = self.resume(stop, self.SHOTS, {"look-head": {"head": "unreadable", "state": "OPEN"}})
+        self.assertEqual(failed["result"]["stage"], "look-approve")
+        self.assertEqual(failed["result"]["cont"]["look"], {"pr": 42, "head": D, "from": SHA})
+        again = self.resume(failed["result"], self.SHOTS, self.LANDS)
+        self.assertEqual(again["result"]["stage"], "done")
+
+    def test_pictures_taken_for_one_head_never_reach_a_later_resync(self):
+        E = "e" * 40
+        stop, _ = self.picture_stop()
+        replies = dict(self.LANDS, **{"land-take": [{"behind": True}, {}], "look-status": [{"verdict": "needed", "kept_from": None}] * 2,
+                                      "look-carry": [self.CARRIED, self.MANAGER],
+                                      "look-carry-verify": {"head": E, "clean": True, "merge_only": True, "untouched": True, "results": []}})
+        patch = {"sync-1": {"merge_commit": E, "head": E}, **{f"checks-{n}": {"head": E} for n in range(1, 4)}}
+        out = self.resume(stop, self.SHOTS, replies, patch=patch)
+        carries = [c["prompt"] for c in out["calls"] if c["label"] == "look-carry"]
+        self.assertEqual(len(carries), 2, labels(out["calls"]))
+        self.assertIn(" --head " + D + " --before /r/shots/", carries[0])
+        self.assertIn(" --head " + E, carries[1])
+        self.assertNotIn("/r/shots/", carries[1])
+        self.assertEqual((out["result"]["stage"], out["result"]["head"], out["result"]["from"]), ("look-pictures", E, SHA))
+
+    def test_a_resolved_merge_the_delivery_reviewed_still_counts_when_the_head_moves_again(self):
+        E = "e" * 40
+        LC = LookCarryLandingTest
+        first, _ = run(patch={"setup": {"look": MARKED}})
+        stop, _ = run(args=dict(ARGS, cont=first["cont"], look={"answer": "approve", "head": SHA}), patch=LC.resolved(),
+                      replies={"land-take": LC.TAKES, "look-status": LC.AFTER_CARRY, "look-carry-verify": self.BARE, "look-carry": self.MANAGER})
+        self.assertEqual(stop["stage"], "look-pictures")
+        self.assertEqual(stop["cont"]["look"], {"pr": 42, "head": D, "from": SHA, "merges": [D]})
+        replies = {"look-carry-verify": {"head": E, "clean": True, "merge_only": True, "results": LC.OK}, "look-carry": self.MANAGER}
+        out = self.resume(stop, self.SHOTS, replies, patch={"look-head": {"head": E}})
+        verify = prompt(out["calls"], "look-carry-verify")
+        self.assertIn("is one of the merges this delivery resolved and its sync review passed (" + D + ") or a clean two-parent merge", verify)
+        self.assertNotIn("untouched is true only when", verify)
+        self.assertEqual((out["result"]["stage"], out["result"]["head"], out["result"]["from"]), ("look-pictures", E, SHA))
+        self.assertEqual(out["result"]["cont"]["look"], {"pr": 42, "head": E, "from": SHA, "merges": [D]})
 
 
 class LandQueueDemoTest(unittest.TestCase):
