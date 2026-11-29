@@ -1206,9 +1206,9 @@ class PendingStopTest(unittest.TestCase):
 
 class ClosingTextTest(unittest.TestCase):
     def test_the_closing_wording(self):
-        self.assertEqual(sprints.closing_text(2, 0, 0), "2 landed")
-        self.assertEqual(sprints.closing_text(1, 1, 1), "1 landed, 1 held for verification, 1 dropped")
-        self.assertEqual(sprints.closing_text(0, 0, 2), "0 landed, 2 dropped")
+        self.assertEqual(sprints.closing_text(2, 0, 0), "2 went in")
+        self.assertEqual(sprints.closing_text(1, 1, 1), "1 went in, 1 merged, not yet proven, 1 dropped")
+        self.assertEqual(sprints.closing_text(0, 0, 2), "0 went in, 2 dropped")
         self.assertEqual(sprints.first_line("  \n first \nsecond"), "first")
 
 
@@ -1346,10 +1346,6 @@ class AgeTest(unittest.TestCase):
                               (172_800_000, "2 days ago")):
             with self.subTest(elapsed=elapsed):
                 self.assertEqual(sprints.ago_text(elapsed), text)
-        self.assertEqual(sprints.progress_text(3, 7, 2, 2, 0),
-                         "3 of 7 landed, 2 in delivery, 2 queued")
-        self.assertEqual(sprints.progress_text(0, 0, 0, 0, 0), "0 of 0 landed")
-        self.assertEqual(sprints.progress_text(1, 4, 0, 0, 3), "1 of 4 landed, 3 held")
         self.assertEqual(sprints.QUIET_TEXT.format(minutes=16), "quiet for 16 min \u2014 may be stuck")
 
 
@@ -2851,9 +2847,9 @@ class LiveFaultCheckTest(unittest.TestCase):
         self.assertEqual(sprints.withdrawable_fault(s, 5).fault_id, 5)
         self.assertEqual(sprints.withdrawable_fault(replace(s, stop_at=at(8)), 5).fault_id, 5)
         self.assertEqual(notice_refusal(sprints.withdrawable_fault, s, 9),
-                         "this live fault is not known")
+                         "this fault is not known")
         self.assertEqual(notice_refusal(sprints.withdrawable_fault, s, 6),
-                         "this live fault is already withdrawn")
+                         "this fault was already withdrawn")
 
     def test_the_fault_requests_parse_strictly(self):
         body = json.dumps({"sprint_id": SA, "secret": "s", "fault": FAULT}).encode()

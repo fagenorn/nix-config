@@ -2,6 +2,9 @@
 {
   imports = [ ../../common/darwin-common-dock.nix ];
 
+  # No console here: 127.0.0.1:27184 is the ssh forward to eleven-m5's console.
+  ownerServices.console = false;
+
   homebrew.brews = [
     "libmsquic"
   ];

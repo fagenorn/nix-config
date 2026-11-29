@@ -1,10 +1,11 @@
-"""The approve case's quick shutdown, publish-woken waits and copied reconcile repository (#1615).
+"""The approve case's quick shutdown, publish-woken waits, copied reconcile repository (#1615) and a saved contract's signing failure (#1095).
 
 Run: just agent-workflow-tests
 """
 
 from __future__ import annotations
 
+import json
 import socketserver
 import sys
 import threading
@@ -12,11 +13,12 @@ import time
 import types
 from unittest import mock
 
-from agent_tools.console import service
+from agent_tools.console import approve, service
 
 from . import approve_case_support as case_support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1052)
 from .approve_case_support import PENDING, awaited, reconciled
+from . import test_console_approve_service as approve_service
 from .test_console_approve_service import ApproveCase
 from .test_console_register_service import READY, Case, Fake, git, reconcile_repository
 
@@ -255,3 +257,118 @@ class ReconciledCopyTest(ApproveCase):
         root = reconciled(self.parent / "c")
         self.assertFalse((root / ".agents").exists())
         self.assertEqual(git(root, "log", "--format=%s"), "legacy\none\n")
+
+
+class RestartedRegistrationTest(ApproveCase):
+    merged = approve_service.MergedRegistrationTest.merged
+    results = approve_service.MergedRegistrationTest.results
+
+    def waiting_then_restarted(self, gate=None):
+        """A merged plan whose only row is `waiting`, then a restart; `gate` holds the register call.
+
+        With a gate, the call sets `gate["written"]` once the registry is written, then waits
+        (bounded) on `gate["release"]`, so the listing and the row are published separately.
+        """
+        fake = self.merged(approve_service.NOT_INTEGRATED)
+        self.poll("merged")
+        self.assertEqual(self.results(), ["waiting"])  # a persisted waiting row, not a fresh plan
+        fake.report = approve_service.GREEN
+        if gate is not None:
+            written = fake.register
+            self.addCleanup(gate["release"].set)
+
+            def register_then_hold(*arguments, **operands):
+                report = written(*arguments, **operands)
+                gate["written"].set()
+                gate["release"].wait(10)
+                return report
+
+            fake.register = register_then_hold
+        self.restart()
+
+    def listed_and_registered(self):
+        done = awaited(
+            self.svc,
+            lambda: True if (self.listed("o/r") and self.results() == ["waiting", "registered"])
+            else PENDING,
+            10, 0.05)
+        self.assertIsNot(done, PENDING, "the project was never listed with a registered row")
+        self.assertEqual(self.results(), ["waiting", "registered"])
+
+    def test_a_waiting_registration_survives_a_restart_and_registers_on_the_first_look(self):
+        self.waiting_then_restarted()
+        self.listed_and_registered()
+
+    def test_the_restart_wait_holds_while_the_registry_is_listed_before_the_row_lands(self):
+        gate = {"written": threading.Event(), "release": threading.Event()}
+        self.waiting_then_restarted(gate)
+        self.assertTrue(gate["written"].wait(10), "the restarted service never registered")
+        # The registry is written and the row is held back: the listing appears while the last
+        # row is still `waiting`, so a wait on the listing alone would return here.
+        listed = awaited(
+            self.svc, lambda: True if self.listed("o/r") else PENDING, 10, 0.05)
+        self.assertIsNot(listed, PENDING, "the registry was never listed")
+        self.assertEqual(self.results(), ["waiting"])
+        gate["release"].set()
+        self.listed_and_registered()
+
+
+POINTED = {"error": {**approve_service.SIGNING["error"], "violations": [
+    {"pointer": approve.SIGNING_POINTER, "message": "the contract asks for a signed commit"}]}}
+
+
+class Retaining(Fake):
+    """A `Fake` whose apply keeps the adoption's branch in the checkout, as a failed real apply does."""
+
+    repo = None
+
+    def apply(self, plan_id, *args, **kwargs):
+        result = super().apply(plan_id, *args, **kwargs)
+        git(self.repo, "branch", f"adopt-{plan_id.split(':', 1)[1][:12]}")
+        return result
+
+
+class CommittedSigningTest(ApproveCase):
+    def signed_checkout(self, result):
+        """A registered checkout whose saved contract (schema 2) asks for signing, and an apply that fails on it."""
+        adopter = Retaining(plan=READY, apply_result=result)
+        self.start(adopter)
+        self.repo = adopter.repo = reconciled(self.parent, contract=True)
+        (self.repo / "scratch.ignored").write_text("untracked\n")
+        (self.repo / ".git/info/exclude").write_text("scratch.ignored\n")
+        contract = self.repo / ".agents/project.json"
+        contract.write_text(json.dumps(
+            {"schema_version": 2, "bindings": {"vcs": {"commit": {"signed": True}}}}) + "\n")
+        git(self.repo, "commit", "-q", "-am", "signed")
+        git(self.repo, "push", "-q", "origin", "main")
+        self.registered(self.repo)
+        self.settled_row(self.repo)
+
+    def snapshot(self):
+        """Every ref but the adoption's own retained branch, the checked-out revision, the status with ignored
+        files, and every file outside .git."""
+        files = {str(path.relative_to(self.repo)): path.read_bytes() for path in sorted(self.repo.rglob("*"))
+                 if path.is_file() and ".git" not in path.relative_to(self.repo).parts}
+        refs = [line for line in git(self.repo, "for-each-ref").splitlines()
+                if not line.split()[-1].startswith("refs/heads/adopt-")]
+        return (refs, git(self.repo, "rev-parse", "HEAD"),
+                git(self.repo, "status", "--porcelain", "--ignored"), files)
+
+    def test_a_signing_failure_from_a_committed_schema_two_contract_names_its_settings_and_edits_nothing(self):
+        self.signed_checkout(POINTED)
+        git(self.repo, "branch", "other")
+        before = self.snapshot()
+        self.run_approval("apply_failed")
+        (card,) = self.apply_cards()
+        self.assertEqual(card["why"], approve.COMMITTED_SIGNING_NOTE)
+        self.assertEqual(card["questions"][0]["options"], ["Apply it again", "Not now"])
+        self.assertEqual(card["values"], ["apply", "not_now"])
+        self.assertIn("signed changes", card["headline"])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(git(self.repo, "for-each-ref", "refs/heads/adopt-*").splitlines()), 1)
+
+    def test_the_note_follows_the_apply_error_and_not_the_checkout(self):
+        self.signed_checkout(approve_service.SIGNING)
+        self.run_approval("apply_failed")
+        (card,) = self.apply_cards()
+        self.assertEqual(card["why"], approve.SIGNING_NOTE)

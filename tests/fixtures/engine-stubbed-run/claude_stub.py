@@ -15,12 +15,23 @@ origin and merges `origin/main` into the worktree (a conflict is resolved with t
 committed, or aborted when `resolve` is absent); `"same_head": {"worktree"}` answers
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
 `"leave": {"worktree", "path", "text"}` writes that file in the worktree after every other effect
-and neither adds nor commits it (one untracked file, no head moved). It appends `{"argv", "key", "prompt"}` as one JSON line to `<log>`, `key` being the
+and neither adds nor commits it (one untracked file, no head moved);
+`"switch": {"worktree", "branch"}` checks out a new branch of that name in the worktree after the
+others, and `"miss": true` gives no structured answer after every effect. An entry of the `{"reply": ...}` form
+may carry `"sleep": <seconds>`: the first launch of that entry that is not a `--resume` waits that long before any
+effect, so a test can kill the engine while the session is open; no later launch waits. It appends `{"argv", "cwd", "key", "prompt"}` (`cwd` being its working directory) as one JSON line to `<log>`, `key` being the
 step id (never the visit), writes `{"account": "stub"}` to the file named by
 `CLAUDE_ACCOUNT_ANSWER` when that is set, and prints
 `tests/fixtures/engine-session/result-normal.json` with `structured_output` replaced by the
 answer and `session_id` by the argv word after `--session-id` (or `--resume`), then exits 0. A
-step with no entry prints a result with no `structured_output`.
+step with no entry prints a result with no `structured_output`. A launch with a session id
+records its answer in `<log>.sessions/<session>.json` before printing; a `--resume` whose record
+exists replays that answer and runs no effect again. The entry `<step>#<k>` is taken before `<step>.<visit>`
+and `<step>` by the launch whose session id is the k-th distinct one launched with that step in `<log>` (a
+`--resume` takes the k of the session it resumes), and that name keys the sleep marker. An entry of the
+`{"reply": ...}` form may carry `"reads": [<path>, ...]`, which writes `$HOME/.claude/projects/stub/<session>.jsonl`
+with one assistant `Read` tool_use line per path, and `"result": "<name>"`, which after every other effect prints
+`tests/fixtures/engine-session/result-<name>.json` with its `session_id` replaced, in place of a normal result.
 """
 
 import json
@@ -29,6 +40,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import time
 from pathlib import Path
 
 NORMAL = Path(__file__).resolve().parents[1] / "engine-session" / "result-normal.json"
@@ -121,21 +133,38 @@ def leave_effect(effect: dict) -> None:
     target.write_text(effect["text"], encoding="utf-8")
 
 
-def main(argv: list[str]) -> int:
-    scenario = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
-    log, words = argv[1], argv[2:]
-    prompt = sys.stdin.read()
-    step, visit = step_and_visit(words)
-    name = next((n for n in (f"{step}.{visit}", step) if n in scenario), None)
-    with open(log, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"argv": words, "key": step, "prompt": prompt}, sort_keys=True) + "\n")
-    answer = os.environ.get("CLAUDE_ACCOUNT_ANSWER")
-    if answer:
-        Path(answer).write_text(json.dumps({"account": "stub"}), encoding="utf-8")
-    result = json.loads(NORMAL.read_text(encoding="utf-8"))
-    session = word_after(words, "--session-id", "--resume")
-    if session is not None:
-        result["session_id"] = session
+def switch_effect(effect: dict) -> None:
+    """Create and check out the effect's branch in the worktree, as a session that moved its branch."""
+    git_in(effect["worktree"], "checkout", "-q", "-b", effect["branch"])
+
+
+def session_number(log: str, key: str | None, session: str | None) -> int | None:
+    """The k of `session` among the distinct session ids launched with `key` in `log`, counting from 1."""
+    if session is None:
+        return None
+    seen: list[str] = []
+    for line in Path(log).read_text(encoding="utf-8").splitlines():
+        launch = json.loads(line)
+        other = word_after(launch["argv"], "--session-id", "--resume")
+        if launch["key"] == key and other is not None and other not in seen:
+            seen.append(other)
+    return seen.index(session) + 1 if session in seen else None
+
+
+def reads_effect(paths: list[str], session: str | None) -> None:
+    """Write `$HOME/.claude/projects/stub/<session>.jsonl`, one assistant `Read` tool_use line per path."""
+    if session is None:
+        return
+    target = Path(os.environ["HOME"]) / ".claude/projects/stub" / f"{session}.jsonl"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": f"toolu_{i}", "name": "Read", "input": {"file_path": path}}]}}
+        for i, path in enumerate(paths)]
+    target.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def run_entry(result: dict, scenario: dict, name: str | None, session: str | None = None) -> None:
+    """Run the scenario entry's effects and set the result's answer."""
     if name is None:
         result.pop("structured_output", None)
     else:
@@ -152,9 +181,61 @@ def main(argv: list[str]) -> int:
                 reply["start_head"] = reply["commit"] = same_head_effect(entry["same_head"])
             if "leave" in entry:
                 leave_effect(entry["leave"])
+            if "switch" in entry:
+                switch_effect(entry["switch"])
+            if "reads" in entry:
+                reads_effect(entry["reads"], session)
+            if "result" in entry:  # the bound result replaces the normal one, after every other effect
+                bound = json.loads((NORMAL.parent / f"result-{entry['result']}.json").read_text(encoding="utf-8"))
+                result.clear()
+                result.update(bound, **({"session_id": session} if session is not None else {}))
+                return
+            if entry.get("miss") is True:  # every effect ran, and the session gave no structured answer
+                result.pop("structured_output", None)
+                return
             entry = reply
         result["structured_output"] = entry
-    sys.stdout.write(json.dumps(result))
+
+
+def main(argv: list[str]) -> int:
+    scenario = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+    log, words = argv[1], argv[2:]
+    prompt = sys.stdin.read()
+    step, visit = step_and_visit(words)
+    session = word_after(words, "--session-id", "--resume")
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"argv": words, "cwd": os.getcwd(), "key": step, "prompt": prompt},
+                                sort_keys=True) + "\n")
+    number = session_number(log, step, session)
+    name = next((n for n in (f"{step}#{number}", f"{step}.{visit}", step) if n in scenario), None)
+    answer = os.environ.get("CLAUDE_ACCOUNT_ANSWER")
+    if answer:
+        Path(answer).write_text(json.dumps({"account": "stub"}), encoding="utf-8")
+    result = json.loads(NORMAL.read_text(encoding="utf-8"))
+    record = Path(log + ".sessions") / f"{session}.json" if session is not None else None
+    if session is not None:
+        result["session_id"] = session
+    if "--resume" in words and record is not None and record.exists():
+        result["structured_output"] = json.loads(record.read_text(encoding="utf-8"))["structured_output"]
+    else:
+        if record is not None:
+            record.unlink(missing_ok=True)
+        slept = Path(log + ".slept") / str(name)
+        if "--resume" not in words and name is not None and not slept.exists():
+            slept.parent.mkdir(parents=True, exist_ok=True)
+            slept.touch()
+            time.sleep(scenario[name].get("sleep", 0))
+        run_entry(result, scenario, name, session)
+        if record is not None and "structured_output" in result:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            scratch = record.with_suffix(".json.tmp")
+            scratch.write_text(json.dumps({"structured_output": result["structured_output"]}), encoding="utf-8")
+            os.replace(scratch, record)
+    try:
+        sys.stdout.write(json.dumps(result))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return 0
 
 

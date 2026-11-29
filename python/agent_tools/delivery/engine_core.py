@@ -49,7 +49,8 @@ Visits
     defaults to 1) takes `on["exhausted"]` with no action and records
     `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step grades
     `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]`
-    and follows the returned outcome; no event is involved.
+    and follows the returned outcome; the transition carries the findings the grader's `drops` lists
+    (`Transition.dropped`); no event is involved.
 
 Groups
     Entering a group counts a visit of the group and of every member (each member visit number is
@@ -87,7 +88,7 @@ Continuing
     `call` step whose `owed` is above zero: the shell then checks the first
     visit of every mutating command in the call's child runs.
     `reentry(procedure, inputs, events, head)` answers where a continue should
-    re-enter: the earliest stale result by arrival order (`live` is always
+    re-enter: the earliest stale result by arrival order (`live` and `read` are always
     stale, `head` is stale when the recorded head is absent, `head` is None or
     they differ, `run` never; only a step's latest outcome is judged), else the
     pending step, else the stop's `reenter` step with its latest arrival's visit
@@ -101,9 +102,11 @@ Calls
     non-boolean integer (a child run input), checked before the action is
     returned. The shell reports `entered` then an `outcome` whose `result` is
     `{"items": [{"end": <end>, ...}, ...]}`, one entry per item (one entry for
-    a call without `each`). The outcome must be `call_outcome` of those ends:
+    a call without `each`; a `sequential` call that halted reports the children
+    that ran, the last one the only end that is not `done`). The outcome must be `call_outcome` of those ends:
     `done` when every end is `done` (and for no ends), else the first end that
-    is not `done`, in list order.
+    is not `done`, in list order. The result may carry other members beside
+    `items` (those the call's `returns` names), readable as `<call>.<member>`.
 
 `CoreError` is raised for: an event that is not a dict or whose type is not in
 `EVENT_TYPES`, at any position; an `entered` naming a step but the pending one
@@ -204,6 +207,7 @@ class Transition:
     outcome: str
     target: str
     visit: int = field(default=0, compare=False)  # the step's visit number the transition left
+    dropped: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader dropped
 
 
 @dataclass(frozen=True)
@@ -311,21 +315,22 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             return None
         return value(path)
 
-    def follow(step: Mapping, outcome: str, visit: int) -> str:
+    def follow(step: Mapping, outcome: str, visit: int, dropped: tuple[dict, ...] = ()) -> str:
         target = step["on"].get(outcome) if isinstance(outcome, str) else None
         if target is None:
             raise CoreError(f"step {step['id']!r} does not map outcome {outcome!r}")
-        transitions.append(Transition(step["id"], outcome, target, visit))
+        transitions.append(Transition(step["id"], outcome, target, visit, dropped))
         return target
 
     def args_of(step: Mapping) -> tuple[tuple[str, object], ...]:
         return tuple((path, value(path)) for path in step.get("in", []))
 
-    def grade_decide(step: Mapping) -> str:
+    def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...]]:
         grader = engine_graders.GRADERS[step["grader"]]
-        outcome = grader.grade({path: absent_ok(path) for path in step.get("in", [])})
+        given = {path: absent_ok(path) for path in step.get("in", [])}
+        outcome = grader.grade(given)
         results[step["id"]] = {"verdict": outcome}
-        return outcome
+        return outcome, grader.drops(given)
 
     def grade_group(pending: _Pending) -> str:
         step = pending.step
@@ -348,7 +353,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             if visits[name] > owner.get("max_visits", 1):
                 pending.outcomes[name] = EXHAUSTED
             elif owner["kind"] == "decide":
-                pending.outcomes[name] = grade_decide(owner)
+                pending.outcomes[name] = grade_decide(owner)[0]
             else:
                 pending.waiting[name] = args_of(owner)
         return pending
@@ -380,7 +385,8 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             snapshot = (dict(visits), dict(results), dict(produced), len(transitions))
             if step["kind"] == "decide":
                 arrivals.append(_Arrival(where, total[where], snapshot))
-                where = follow(step, grade_decide(step), total[where])
+                outcome, drops = grade_decide(step)
+                where = follow(step, outcome, total[where], drops)
                 continue
             args = args_of(step)
             arrivals.append(_Arrival(where, total[where], snapshot, args))
@@ -416,7 +422,12 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         if step["kind"] == "call":
             wanted = 1 if pending.items is None else len(pending.items)
             entries = result.get("items")
-            if not isinstance(entries, list) or len(entries) != wanted:
+            if step.get("sequential") and isinstance(entries, list) and not all(
+                    isinstance(e, dict) and e.get("end") == "done" for e in entries[:-1]):
+                raise CoreError(f"call {step['id']!r} is sequential and reported an item after one that did not end 'done'")
+            halted = (step.get("sequential") and isinstance(entries, list) and 0 < len(entries) < wanted
+                      and isinstance(entries[-1], dict) and entries[-1].get("end") != "done")
+            if not isinstance(entries, list) or (len(entries) != wanted and not halted):
                 raise CoreError(f"call {step['id']!r} must report {wanted} entries in 'items'")
             if not all(isinstance(entry, dict) and isinstance(entry.get("end"), str) for entry in entries):
                 raise CoreError(f"call {step['id']!r} reported an entry without an 'end'")
@@ -545,6 +556,19 @@ def replay(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Ma
     return Replay(action, transitions, tuple(graded))
 
 
+def group_ids(procedure: Mapping) -> frozenset[str]:
+    """The steps the core grades itself: the groups."""
+    return frozenset(item["id"] for item in procedure["steps"] if item["kind"] == "group")
+
+
+def result_visits(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping]) -> dict[str, int]:
+    """Step -> the visit whose result the walk holds for it after every rewind; a step with none is absent.
+
+    A rewind returns the stored results to their values at the arrival it rewinds to, so a later visit of a step
+    that the rewind discarded is not the one held."""
+    return {name: visit for name, (_, visit, _) in _walk(procedure, inputs, events, []).produced.items()}
+
+
 def reentry(
     procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping], head: str | None
 ) -> Reentry:
@@ -557,7 +581,7 @@ def reentry(
         walk.produced.items(), key=lambda item: (item[1][0], item[1][1], item[0])
     ):
         holds = steps[step_id]["holds"]
-        if holds == "live" or (holds == "head" and (head is None or recorded != head)):
+        if holds in ("live", "read") or (holds == "head" and (head is None or recorded != head)):
             arrival = walk.arrivals[index]
             if (arrival.step, arrival.visit) not in stale:
                 stale.append((arrival.step, arrival.visit))

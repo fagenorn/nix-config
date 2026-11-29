@@ -472,6 +472,19 @@ class GuestPageTest(unittest.TestCase):
         self.assertTrue(owner_snap["top_who"]["hidden"])
         self.assertEqual(owner_snap["top_who"]["text"], "")
 
+    def test_the_owner_top_bar_names_the_serving_host(self) -> None:
+        named = {**OWNER_FRAME, "host": "eleven-m5"}
+        unnamed = {**OWNER_FRAME, "host": None}
+        guest_named = {**SCOPED, "host": "eleven-m5"}
+        owner = page_of(PAGE.read_bytes(), [START, {"frame": named}])["top_who"]
+        bare = page_of(PAGE.read_bytes(), [START, {"frame": unnamed}])["top_who"]
+        guest_top = page_of(GUEST, [START, {"frame": guest_named}])["top_who"]
+        self.assertFalse(owner["hidden"])
+        self.assertEqual(owner["text"], "eleven-m5")
+        self.assertTrue(bare["hidden"])
+        self.assertEqual(bare["text"], "")
+        self.assertEqual(guest_top["text"], "The owner's console, shared with you")
+
     def test_any_door_but_the_owner_s_is_read_only(self) -> None:
         elsewhere = PAGE.read_bytes().replace(
             b'id="console-door" content="owner"', b'id="console-door" content="elsewhere"')
@@ -554,7 +567,8 @@ class GuestPageTest(unittest.TestCase):
 
     def test_the_guest_bytes_hide_the_owner_header_before_the_script(self) -> None:
         markup = GUEST[:GUEST.index(b"<script>")].decode()
-        for ident in ("spend-link", "sharing-open", "accounts", "sharing", "goal", "capacity"):
+        for ident in ("spend-link", "sharing-open", "accounts", "sharing", "goal", "capacity",
+                      "host-alerts-open", "host-alerts"):
             (tag,) = re.findall(r'<[^>]*\bid="' + ident + r'"[^>]*>', markup)
             self.assertRegex(tag, r"\shidden(\s|>|$)", tag)
         snap = harness([START, {"frame": view([])}, SNAP], None)[-1]
@@ -1144,10 +1158,7 @@ class OwnAccountPageTest(unittest.TestCase):
         cap = {**cap, "profiles": [{**p, "owner": COLLEAGUE if p["profile"] == "colleague-1" else None}
                                    for p in cap["profiles"]]}
         (snap,) = harness([START, {"frame": {**view([]), "capacity": cap}}, {"click": "cap"}, SNAP], PAGE.read_bytes())
-        accts = [n for n in snap["capacity"]["children"] if has_class(n, "cap-acct")]
-        by_name = {next(c["text"] for c in nodes(n) if c["tag"] == "b"): n for n in accts}
-        self.assertEqual([full(c) for c in named(by_name["colleague-1"], "cap-owner")], [COLLEAGUE])
-        self.assertEqual(named(by_name["work"], "cap-owner"), [])
+        self.assertNotIn(COLLEAGUE, full(snap["capacity"]))
         row = next(n for n in nodes(snap["accounts_body"]) if n["tag"] == "li" and has_class(n, "acct-row")
                    and any(c["text"] == "colleague-1" for c in nodes(n)))
         self.assertEqual([full(c) for c in named(row, "acct-owner")], [COLLEAGUE])

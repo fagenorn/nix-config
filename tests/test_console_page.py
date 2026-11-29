@@ -187,9 +187,11 @@ class PageTest(unittest.TestCase):
         # stay focusable while sending (about 150 bytes compressed, over the 2 the cap had left).
         # Raised from 71 KB by #1432: a sprint's declared live fault line, its Withdraw and the same line on an
         # ended sprint's finished line (about 0.5 KB compressed) did not fit the 279 bytes the cap had left.
-        # Raised from 72 KB by the merge of #1274 with #1432 and #1424: each side fit under its cap, and merged the
-        # page is 74199 bytes. Raised from 73 KB: a long command's permission card summary and fold did not fit.
-        self.assertLess(len(gzip.compress(self.data, 9)), 75264)
+        # Raised from 72 KB by the merge of #1274, #1432 and #1424 (merged, 74199 bytes), from 73 KB: a long command's
+        # permission card summary and fold did not fit, and from 73.5 KB: the done-for-now line and wrap-up did not fit.
+        # The phone tap sizes and the End the sprint fold are measured against the merged page.
+        # Raised from 75776 by the Host alerts panel merged with the action question card (merged, 77429 bytes).
+        self.assertLess(len(gzip.compress(self.data, 9)), 77824)
 
     def test_the_top_bar_carries_one_spend_link(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
@@ -210,8 +212,9 @@ class PageTest(unittest.TestCase):
             {"frame": {**view([]), "capacity": capacity([profile("a" * 60, "ok", week_left=50)])}},
             {"snapshot": True},
         ])
-        (label,) = [n for n in nodes(long_name["capacity"]) if n["tag"] == "b"]
-        self.assertEqual(label["title"], "a" * 60)
+        self.assertEqual(classes(long_name), ["cap-state cap-fine"])
+        self.assertNotIn("a" * 60, full(long_name["capacity"]))
+        self.assertEqual([n for n in nodes(long_name["capacity"]) if n["tag"] == "b"], [])
 
     def test_the_page_formats_no_time_with_the_locale(self) -> None:
         self.assertNotIn("toLocale", self.text)
@@ -223,20 +226,20 @@ class PageTest(unittest.TestCase):
         self.assertEqual(
             {p for _, p in literals},
             {"/api/stream", "/api/looked", "/api/answer", "/api/check-answer", "/api/goal",
-             "/api/withdraw", "/api/retry-manager", "/api/approve", "/api/reply",
-             "/api/message", "/api/stop", "/api/round-answer", "/api/continue",
-             "/api/exclusion", "/api/pin", "/api/signin", "/api/signin-code", "/api/signin-cancel",
-             "/api/account-add", "/api/signin-link", "/api/account-remove",
-             "/api/register-project", "/api/plan-answer", "/api/plan-approve",
-             "/api/adoption-register", "/api/plan-defer", "/api/register-confirm",
-             "/api/trust-check", "/api/register-cancel", "/api/picture/",
+             "/api/withdraw", "/api/retry-manager", "/api/approve", "/api/reply", "/api/message",
+             "/api/stop", "/api/round-answer", "/api/continue", "/api/exclusion", "/api/pin",
+             "/api/signin", "/api/signin-code", "/api/signin-cancel", "/api/account-add",
+             "/api/signin-link", "/api/account-remove", "/api/register-project", "/api/plan-answer",
+             "/api/plan-approve", "/api/adoption-register", "/api/plan-defer",
+             "/api/register-confirm", "/api/trust-check", "/api/register-cancel", "/api/picture/",
              "/api/owner-notice", "/api/owner-notice-withdraw", "/api/project-question",
              "/api/activate", "/api/look-retry", "/api/share-tailnet", "/api/share-colleague",
              "/api/share-remove", "/api/guest-account", "/api/guest-signin-code",
              "/api/guest-signin-cancel", "/api/adoption-merge", "/api/account-signout",
              "/api/guest-account-signout", "/api/guest-account-remove",
              "/api/project-question-delete", "/api/release-answer", "/api/permission-answer",
-             "/api/live-fault-withdraw"},
+             "/api/live-fault-withdraw", "/api/host-alerts-save", "/api/host-alerts-switch",
+             "/api/host-alerts-chats", "/api/host-alerts-test"},
         )
         self.assertEqual(
             len(re.findall(r"\b(?:fetch|EventSource)\(", self.text)), len(literals)
@@ -245,7 +248,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 57)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 61)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )
@@ -748,7 +751,7 @@ class ActivationPageTest(unittest.TestCase):
 
     def test_a_running_line_has_no_activate(self) -> None:
         running = dict(ACTIVATION, state="running", activate=False,
-                       text="Activating this host at 0123456789ab. The console may restart before it reports.")
+                       text="Switching this computer to the new version (0123456789ab). The console may restart before it reports.")
         frame = dict(view([project(0, [], quiet=True)]), activation=running)
         (snap,) = render([{"frame": frame}, {"snapshot": True}])
         self.assertFalse([n for n in nodes(snap["projects"]) if has_class(n, "activate")])
@@ -785,96 +788,74 @@ def strip(snap: dict) -> list:
     return snap["capacity"]["children"]
 
 
-def bars(n: dict) -> list:
-    return [m for m in nodes(n) if m["tag"] == "i"]
-
-
-def bar(n: dict) -> str:
-    (i,) = bars(n)
-    return i["width"]
-
-
 def capacity_snap(cap: dict, clock_ms: int = 0) -> dict:
     (snap,) = render([{"start": {"focused": False, "clock": clock_ms}},
                       {"frame": {**view([]), "capacity": cap}}, {"snapshot": True}])
     return snap
 
 
-def accounts(snap: dict) -> list:
-    return [n for n in strip(snap) if has_class(n, "cap-acct")]
-
-
-def part(snap: dict, name: str) -> dict:
-    (found,) = [n for n in strip(snap) if has_class(n, name)]
-    return found
-
-
 class CapacityPageTest(unittest.TestCase):
-    def test_fine_reads_one_word_then_each_account_with_a_bar_and_the_next_reset(self) -> None:
+    def test_three_accounts_one_with_room_read_tight_and_the_panel_lists_all_three(self) -> None:
+        frame = {**view([]), "capacity": real_capacity(NOW_S, [
+            {"name": "a", "week": .35, "week_reset": NOW_S + 4 * 86400},
+            {"name": "b", "week": .5, "week_reset": NOW_S + 86400, "refused": True},
+            {"name": "c", "week": .5, "week_reset": NOW_S + 2 * 86400, "refused": True},
+        ])}
+        self.assertIs(frame["capacity"]["tight"], True)
+        snap = opened(frame)
+        self.assertEqual(classes(snap), ["cap-state cap-tight"])
+        self.assertEqual(full(snap["capacity"]), "tight")
+        self.assertIn("svg", [c["tag"] for c in strip(snap)[0]["children"]])
+        self.assertEqual([n for n in nodes(snap["capacity"]) if n["tag"] == "b"], [])
+        self.assertNotIn("%", full(snap["capacity"]))
+        self.assertEqual(names(snap), ["a", "b", "c"])
+        a, b, c = rows(snap)
+        self.assertEqual(details(a)[0], "65% of the week left")
+        self.assertTrue(details(b)[0].startswith("out until "), details(b))
+        self.assertTrue(details(c)[0].startswith("out until "), details(c))
+
+    def test_an_all_excluded_pool_with_a_sign_in_need_names_both(self) -> None:
+        snap = capacity_snap(capacity([
+            profile("a", "ok", week_left=65, excluded=True),
+            profile("b", "unknown", signin=si("signed_out", None, ask=True)),
+        ]))
+        self.assertEqual(classes(snap), ["cap-none", "cap-need"])
+        self.assertEqual(full(snap["capacity"]), "every profile excluded, 1 needs sign-in")
+
+    def test_fine_reads_one_word_and_names_no_account(self) -> None:
         snap = capacity_snap(capacity([
             profile("a", "ok", week_left=65, five_hour_left=40, next_reset="2026-11-16T05:00:00+00:00"),
             profile("b", "unknown"),
             profile("c", "ok", week_left=30, next_reset="2026-11-17T05:00:00+00:00"),
         ], no_reading="1 with no reading yet"))
-        self.assertEqual(
-            [n["cls"] for n in strip(snap)],
-            ["cap-state cap-fine", "cap-acct cap-extra", "cap-acct cap-tightest", "cap-none cap-extra"])
-        state = strip(snap)[0]
-        self.assertEqual(full(state), "fine")
-        self.assertIn("svg", [c["tag"] for c in state["children"]])
-        a, c = accounts(snap)
-        labels = [n for n in nodes(snap["capacity"]) if n["tag"] == "b"]
-        self.assertEqual([n["text"] for n in labels], ["a", "c"])
-        for n in labels:
-            self.assertEqual(n["title"], n["text"])
-        self.assertEqual(bar(a), "65%")
-        self.assertEqual(bar(c), "30%")
-        (pc,) = [n for n in nodes(a) if has_class(n, "cap-pc")]
-        self.assertEqual(full(pc), "65%")
-        self.assertEqual(a["title"], "65% of the week left, 40% of 5 hours")
-        self.assertEqual(c["title"], "30% of the week left")
-        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-when")], [])
-        self.assertNotIn("resets", full(snap["capacity"]))
-        self.assertEqual(full(part(snap, "cap-none")), "1 with no reading yet")
+        self.assertEqual(classes(snap), ["cap-state cap-fine"])
+        self.assertEqual(full(snap["capacity"]), "fine")
+        self.assertIn("svg", [c["tag"] for c in strip(snap)[0]["children"]])
+        self.assertEqual([n for n in nodes(snap["capacity"]) if n["tag"] == "b"], [])
+        self.assertNotIn("with no reading yet", full(snap["capacity"]))
 
-    def test_tight_reads_tight_and_an_out_account_reads_out_until(self) -> None:
+    def test_tight_reads_tight_alone(self) -> None:
         snap = capacity_snap(capacity([
             profile("a", "ok", week_left=12, next_reset="2026-11-16T05:00:00+00:00"),
             profile("b", "out", week_left=55, five_hour_left=0,
                     out_until="2026-11-13T09:30:00+00:00", next_reset="2026-11-13T08:00:00+00:00"),
         ], tight=True))
-        self.assertEqual(
-            [n["cls"] for n in strip(snap)],
-            ["cap-state cap-tight", "cap-acct cap-extra", "cap-acct cap-out cap-tightest"])
-        state = strip(snap)[0]
-        self.assertEqual(full(state), "tight")
-        self.assertIn("svg", [c["tag"] for c in state["children"]])
-        a, b = accounts(snap)
-        self.assertEqual(bar(a), "12%")
-        self.assertEqual(bar(b), "55%")
-        self.assertEqual(b["title"], "55% of the week left, 0% of 5 hours")
-        self.assertIn("out until Fri 09:30", full(b))
-        self.assertEqual([n for n in nodes(b) if has_class(n, "cap-pc")], [])
-        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-when")], [])
-        self.assertNotIn("resets", full(snap["capacity"]))
+        self.assertEqual(classes(snap), ["cap-state cap-tight"])
+        self.assertEqual(full(snap["capacity"]), "tight")
+        self.assertIn("svg", [c["tag"] for c in strip(snap)[0]["children"]])
+        self.assertNotIn("out until", full(snap["capacity"]))
 
     def test_every_account_out_reads_out_in_red_and_when_work_resumes(self) -> None:
         snap = capacity_snap(capacity([
             profile("a", "out", week_left=0, out_until="2026-11-13T09:30:00+00:00"),
             profile("b", "out", out_until="2026-11-13T10:00:00+00:00"),
         ], all_out=True, resumes_at="2026-11-13T09:30:00+00:00"), NOW_MS)
-        self.assertEqual(
-            [n["cls"] for n in strip(snap)],
-            ["cap-state cap-out", "cap-acct cap-out cap-tightest", "cap-acct cap-out cap-extra"])
-        state = strip(snap)[0]
-        self.assertEqual(full(state), "out")
-        self.assertIn("svg", [c["tag"] for c in state["children"]])
-        a, b = accounts(snap)
-        self.assertEqual(bar(a), "0%")
-        self.assertEqual(bars(b), [])
-        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-when")], [])
-        self.assertNotIn("resumes", full(snap["capacity"]))
-        self.assertNotIn("resets", full(snap["capacity"]))
+        self.assertEqual(classes(snap), ["cap-state cap-out"])
+        self.assertEqual(full(strip(snap)[0]), "out until Fri 09:30")
+        self.assertIn("svg", [c["tag"] for c in strip(snap)[0]["children"]])
+        (when,) = [n for n in nodes(snap["capacity"]) if n["tag"] == "time"]
+        self.assertEqual(when["title"], "2026-11-13 09:30")
+        self.assertEqual([n for n in nodes(snap["capacity"]) if n["tag"] == "b"], [])
         statement = render_page({**view([]), "capacity": capacity([
             profile("a", "out", week_left=0, out_until="2026-11-13T09:30:00+00:00"),
             profile("b", "out", out_until="2026-11-13T10:00:00+00:00"),
@@ -888,31 +869,25 @@ class CapacityPageTest(unittest.TestCase):
             [profile("b", "unknown"), profile("c", "unknown")], no_reading="2 with no reading yet"))
         self.assertEqual([n["cls"] for n in strip(snap)], ["cap-none"])
 
-    def test_a_reset_account_reads_reset_not_yet_used(self) -> None:
-        snap = capacity_snap(capacity([
+    def test_a_reset_pool_reads_fine_and_its_rows_read_reset_not_yet_used(self) -> None:
+        cap = capacity([
             profile("c", "reset"),
             profile("d", "reset", week_left=100, five_hour_left=100),
-        ]))
-        self.assertEqual(
-            [n["cls"] for n in strip(snap)],
-            ["cap-state cap-fine", "cap-acct cap-extra", "cap-acct cap-tightest"])
-        c, d = accounts(snap)
-        self.assertIn("reset, not yet used", full(c))
-        self.assertIn("reset, not yet used", full(d))
-        self.assertEqual(bars(c), [])
-        self.assertEqual(bar(d), "100%")
-        self.assertNotIn("week unknown", full(c))
-        self.assertEqual(d["title"], "100% of the week left, 100% of 5 hours")
+        ])
+        self.assertEqual(classes(capacity_snap(cap)), ["cap-state cap-fine"])
+        snap = opened({**view([]), "capacity": cap})
+        self.assertTrue(details(row_of(snap, "c"))[0].startswith("reset, not yet used"))
+        self.assertEqual(details(row_of(snap, "d")),
+                         ["reset, not yet used", "100% of the week left", "100% of 5 hours"])
 
-    def test_profiles_without_a_reading_show_as_one_note(self) -> None:
+    def test_profiles_without_a_reading_add_nothing_beside_the_word(self) -> None:
         frame = {**view([]), "capacity": capacity(
             [profile("a", "ok", week_left=62), profile("b", "unknown"), profile("c", "unknown")],
             no_reading="2 with no reading yet")}
-        (snap,) = render([START, {"frame": frame}, {"snapshot": True}])
-        strip = snap["capacity"]
-        self.assertEqual(full(strip).count("no reading yet"), 1)
-        self.assertIn("2 with no reading yet", full(strip))
-        self.assertEqual([n["text"] for n in nodes(strip) if n["tag"] == "b"], ["a"])
+        snap = opened(frame)
+        self.assertEqual(full(snap["capacity"]), "fine")
+        self.assertEqual(details(row_of(snap, "b"))[0], "no reading yet")
+        self.assertEqual(details(row_of(snap, "c"))[0], "no reading yet")
 
     def test_every_profile_out_is_promoted_above_the_inbox(self) -> None:
         out = [profile("a", "out", out_until="2026-11-12T09:00:00+00:00"),
@@ -932,20 +907,18 @@ class CapacityPageTest(unittest.TestCase):
         self.assertNotIn("Resumes ", shown["statement"]["text"])
 
     def test_unknown_values_read_as_words_not_null_or_1970(self) -> None:
-        snap = capacity_snap(capacity([profile("a", "ok", five_hour_left=40), profile("b", "out")]))
-        a, b = accounts(snap)
-        self.assertEqual(bars(a), [])
-        self.assertIn("week unknown", full(a))
-        self.assertEqual(a["title"], "week unknown, 40% of 5 hours")
-        self.assertIn("out, reset unknown", full(b))
-        self.assertEqual(bars(b), [])
-        self.assertEqual([n for n in strip(snap) if has_class(n, "cap-when")], [])
-        text = full(snap["capacity"])
+        first = capacity([profile("a", "ok", five_hour_left=40), profile("b", "out")])
+        snap = capacity_snap(first)
+        self.assertEqual(full(snap["capacity"]), "fine")
+        shown = opened({**view([]), "capacity": first})
+        self.assertIn("week unknown", details(row_of(shown, "a")))
+        self.assertEqual(details(row_of(shown, "b"))[0], "out, reset unknown")
         for banned in ("null", "1970", "resets "):
-            self.assertNotIn(banned, text)
+            self.assertNotIn(banned, full(snap["capacity"]))
+            self.assertNotIn(banned, full(panel(shown)))
         out = [profile("a", "out"), profile("b", "out")]
         both = capacity_snap(capacity(out, all_out=True))
-        self.assertEqual([n for n in strip(both) if has_class(n, "cap-when")], [])
+        self.assertEqual(full(both["capacity"]), "out")
         self.assertEqual(full(both["promoted"]).count("out, reset unknown"), 2)
         self.assertNotIn("Resumes ", full(both["statement"]))
 
@@ -962,18 +935,13 @@ class CapacityPageTest(unittest.TestCase):
             profile("a", "ok", week_left=65, next_reset="2026-11-16T05:00:00+00:00", excluded=True),
             profile("b", "ok", week_left=30, next_reset="2026-11-17T05:00:00+00:00", excluded=True),
         ]))
-        self.assertEqual(classes(snap),
-                         ["cap-acct cap-excluded", "cap-acct cap-excluded", "cap-none"])
-        self.assertEqual(full(part(snap, "cap-none")), "every profile excluded")
-        self.assertNotIn("resets", full(snap["capacity"]))
-        self.assertNotIn("fine", [full(n) for n in strip(snap)])
+        self.assertEqual(classes(snap), ["cap-none"])
+        self.assertEqual(full(snap["capacity"]), "every profile excluded")
         mixed = capacity_snap(capacity([
             profile("a", "ok", week_left=65, next_reset="2026-11-16T05:00:00+00:00", excluded=True),
             profile("b", "ok", week_left=30, next_reset="2026-11-17T05:00:00+00:00", excluded=False),
         ]))
-        self.assertEqual(classes(mixed)[0], "cap-state cap-fine")
-        self.assertEqual([n for n in nodes(mixed["capacity"]) if has_class(n, "cap-when")], [])
-        self.assertEqual([n for n in strip(mixed) if has_class(n, "cap-none")], [])
+        self.assertEqual(classes(mixed), ["cap-state cap-fine"])
 
     def test_a_view_without_capacity_still_renders(self) -> None:
         result = render_page(view([]))
@@ -996,7 +964,7 @@ def times(tree: dict) -> dict:
 
 CLAIM_W = {
     "id": 3, "sprint_id": "a" * 16, "poster": "Fix the settings page", "kind": "claim",
-    "kind_text": "Claim", "text": "the page fold",
+    "kind_text": "Files in use", "text": "the page fold",
     "what": "python/agent_tools/console/page.html", "until_text": "until the board fold lands",
     "to_text": None, "at": utc(12 * 60000),
 }
@@ -1095,7 +1063,7 @@ class PageNoticeTest(unittest.TestCase):
             "Heads-up, from Keep the importer fast",
             "Hand-off for Fix the settings page, from Keep the importer fast",
             "Hand-off for you, from Fix the settings page",
-            "Claim, from Fix the settings page"])
+            "Files in use, from Fix the settings page"])
         self.assertEqual([head["children"][1]["text"] for head in heads],
                          ["1 min ago", "2 min ago", "3 min ago", "12 min ago"])
         self.assertEqual([full(b["children"][1]) for b in blocks], [
@@ -2529,7 +2497,8 @@ class PageTimeTest(unittest.TestCase):
         self.assertIn("5 min ago", full(one["digest"]))
         self.assertIn("resets Mon 05:00", full(one["accounts_body"]))
         self.assertNotIn("resets", full(one["capacity"]))
-        self.assertIn("out until Fri 09:30", full(one["capacity"]))
+        self.assertIn("out until Fri 09:30", full(one["accounts_body"]))
+        self.assertEqual(full(two["capacity"]), "out until Fri 09:30")
         self.assertIn("goal set 3 min ago", full(one["projects"]))
         self.assertIn("untouched for 3 days", full(one["projects"]))
         self.assertIn("Resumes Fri 09:30", full(two["statement"]))
@@ -3796,7 +3765,7 @@ class PageCheckAnswerTest(unittest.TestCase):
     def test_each_kind_renders_its_answers(self) -> None:
         cases = {
             "manual-check": {"ans-passed": "Passed", "ans-failed": "Failed", "ans-note": "Send note"},
-            "verdict": {"ans-passed": "Accept as passed", "ans-failed": "Close as not verified"},
+            "verdict": {"ans-passed": "Accept as passed", "ans-failed": "Close without proof it works"},
             "approval": {"ans-approve": "Approve"},
             "paid-approval": {"ans-approve": "Approve"},
             "stale-check": {"ans-keep": "Keep waiting", "ans-drop": "Accept without the host"},
@@ -4413,7 +4382,7 @@ SPRINT = {
 REPORTED = {
     **SPRINT, "state": "on_track", "state_text": "on track", "manager_text": None,
     "progress": {"landed": 3, "in_delivery": 2, "queued": 2, "held": 0, "total": 7},
-    "progress_text": "3 of 7 landed, 2 in delivery, 2 queued",
+    "progress_text": "3 done, 2 in work, 2 waiting to start",
     "status": "two slices are building", "status_at": utc(4 * 60000),
     "next": "start the resume slice", "milestone": "Importer resumes",
     "tracker_url": "https://github.com/owner/p00/milestone/3",
@@ -5109,7 +5078,7 @@ class PageSprintControlsTest(unittest.TestCase):
         bare, telling, more = render([
             START, {"frame": with_sprints([SPRINT])}, {"snapshot": True},
             {"click": "tell-open"}, {"snapshot": True},
-            {"open": MORE_KEY}, {"snapshot": True},
+            {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"snapshot": True},
         ])
         (line,) = sprint_lines(bare)
         self.assertEqual([n for n in visible(line) if n["tag"] == "textarea"], [])
@@ -5139,7 +5108,7 @@ class PageSprintControlsTest(unittest.TestCase):
             stated_at=utc(3 * 60 * 1000))
         (snap,) = render([
             {"start": {"focused": False, "clock": NOW_MS}}, {"frame": frame},
-            {"open": MORE_KEY}, {"click": "stop"}, {"snapshot": True},
+            {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"click": "stop"}, {"snapshot": True},
         ])
         shown = " ".join(visible_text(snap["projects"]).split())
         self.assertIn("goal set 3 min ago", shown)
@@ -5217,7 +5186,7 @@ class PageSprintControlsTest(unittest.TestCase):
     def test_more_keeps_withdraw_and_its_failure_shows_closed(self) -> None:
         refusal = {"status": 409, "text": "this sprint is not open\n"}
         sending, streamed, failed = render([
-            START, {"frame": with_sprints([SPRINT])}, {"open": MORE_KEY}, {"hold": True},
+            START, {"frame": with_sprints([SPRINT])}, {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"hold": True},
             {"click": "withdraw"}, {"snapshot": True},
             {"frame": with_sprints([SPRINT])}, {"snapshot": True},
             {"release": refusal}, {"snapshot": True},
@@ -5230,7 +5199,7 @@ class PageSprintControlsTest(unittest.TestCase):
             (withdraw,) = in_line(line, "button", "withdraw")
             self.assertEqual(withdraw["disabled"], disabled)
         closed, failed = render([
-            START, {"frame": with_sprints([SPRINT])}, {"open": MORE_KEY}, {"hold": True},
+            START, {"frame": with_sprints([SPRINT])}, {"open": DETAIL_KEY}, {"open": MORE_KEY}, {"hold": True},
             {"click": "withdraw"}, {"close": MORE_KEY},
             {"frame": with_sprints([SPRINT])}, {"snapshot": True},
             {"release": refusal}, {"snapshot": True},
@@ -5279,7 +5248,7 @@ class PageSprintControlsTest(unittest.TestCase):
         (line,) = sprint_lines(single)
         self.assertIn(TELL_TEXT, visible_text(line))
         (fold,) = [n for n in nodes(line) if n["key"] == DETAIL_KEY]
-        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full"])
+        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full", "sprint-more"])
 
 
 STALL = {
@@ -5380,8 +5349,8 @@ class PageFailedStartTest(unittest.TestCase):
         self.assertIs(drop["disabled"], False)
 
 
-MOVED_LINE = ("Nothing was recorded: the pull request is now at bbbbbbb, not at aaaaaaa, "
-              "the head these pictures show. The manager will send the new pictures.")
+MOVED_LINE = ("Nothing was recorded: the proposed change is now at bbbbbbb, not at aaaaaaa, "
+              "the version these pictures show. The manager will send the new pictures.")
 FAILED_LINE = "GitHub had a problem and did not take the answer. Try again in a moment."
 
 
@@ -5457,23 +5426,37 @@ class PageLookTest(unittest.TestCase):
         self.assertEqual(full(snap["inbox"]).count(MOVED_LINE), 1)
         self.assertNotIn("Could not send", full(snap["inbox"]))
 
-    def test_a_look_card_never_starts_its_approving_option_picked(self) -> None:
+    def test_a_look_card_never_starts_its_approving_option_picked_and_refuses_it_with_words(self) -> None:
         open_card = question(0, "May this merge?", ["approve", "ask for changes"], "approve",
                              look=look_of("open", "Choosing approve records it."))
+        body = {"project_id": "owner/p00", "sprint_id": SID, "round": 41, "question": 0}
         (nothing, typed, picked) = render([
-            START, {"frame": frame([open_card])}, {"key": "Enter"}, {"clock": 5000},
-            {"snapshot": True},
+            START, {"frame": frame([open_card])}, {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
             {"type": {"class": "words-text", "text": "please change the heading"}},
-            {"click": "send"}, {"clock": 10000}, {"snapshot": True},
-            {"frame": frame([open_card])},
+            {"click": "send"}, {"clock": 10000}, {"snapshot": True}, {"frame": frame([open_card])},
             {"click": "opt", "nth": 0}, {"click": "send"}, {"clock": 15000}, {"snapshot": True},
         ])
         self.assertEqual(round_posts(nothing), [])
         (post,) = round_posts(typed)
-        self.assertEqual(posted(post), {
-            "project_id": "owner/p00", "sprint_id": SID, "round": 41, "question": 0,
-            "text": "please change the heading"})
+        self.assertEqual(posted(post), {**body, "text": "please change the heading"})
         self.assertEqual([posted(p) for p in round_posts(picked)][-1]["choice"], 0)
+        bold = {"type": {"class": "words-text", "text": "make the heading bold"}}
+        (refused, cleared) = render([START, {"frame": frame([open_card])}, {"click": "opt", "nth": 0}, bold,
+            {"click": "send"}, {"clock": 5000}, {"snapshot": True}, {"type": {"class": "words-text", "text": ""}},
+            {"click": "send"}, {"clock": 10000}, {"snapshot": True}])
+        self.assertEqual(round_posts(refused), [])
+        self.assertIn(console_answer.LOOK_WORDS_REFUSED, full(refused["inbox"]))
+        self.assertNotIn(WAIT_TEXT, full(refused["inbox"]))
+        self.assertEqual(field(refused, "words-text")["value"], "make the heading bold")
+        self.assertEqual([posted(p) for p in round_posts(cleared)], [{**body, "choice": 0}])
+        plain = question(0, "May this merge?", ["approve", "ask for changes"], "ask for changes")
+        for card, nth in ((open_card, 1), (plain, 0)):
+            with self.subTest(look=card is open_card, nth=nth):
+                (snap,) = render([START, {"frame": frame([card])}, {"click": "opt", "nth": nth}, bold,
+                                  {"click": "send"}, {"clock": 5000}, {"snapshot": True}])
+                self.assertEqual([posted(p) for p in round_posts(snap)],
+                                 [{**body, "choice": nth, "text": "make the heading bold"}])
+                self.assertNotIn(console_answer.LOOK_WORDS_REFUSED, full(snap["inbox"]))
 
     def test_a_failed_retry_says_why(self) -> None:
         failed = look_answered("failed", FAILED_LINE)
@@ -5481,8 +5464,7 @@ class PageLookTest(unittest.TestCase):
                           {"respond": {"status": 502, "text": FAILED_LINE + "\n"}},
                           {"click": "look-retry"}, {"snapshot": True}])
         (card,) = look_cards(snap)
-        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "fail")],
-                         ["Could not retry: " + FAILED_LINE])
+        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "fail")], ["Could not retry: " + FAILED_LINE])
 
     def test_a_sending_retry_is_disabled(self) -> None:
         failed = look_answered("failed", FAILED_LINE)
@@ -5495,8 +5477,7 @@ class PageLookTest(unittest.TestCase):
 
     def test_a_posting_look_shows_its_line_and_no_retry(self) -> None:
         line = "Recording your approval of aaaaaaa on issue 12."
-        (snap,) = render([START, {"frame": frame([look_answered("posting", line)])},
-                          {"snapshot": True}])
+        (snap,) = render([START, {"frame": frame([look_answered("posting", line)])}, {"snapshot": True}])
         (card,) = look_cards(snap)
         (shown,) = [n for n in nodes(card) if has_class(n, "look-line")]
         self.assertEqual(full(shown), line)
@@ -5505,10 +5486,8 @@ class PageLookTest(unittest.TestCase):
     def test_a_round_answer_that_failed_on_the_server_offers_try_again(self) -> None:
         reason = "GitHub had a problem and did not take the answer."
         (snap, again) = render([
-            START, {"frame": frame([Q0, Q1])},
-            {"respond": {"status": 502, "text": reason}},
-            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
-            {"click": "try-again"}, {"snapshot": True},
+            START, {"frame": frame([Q0, Q1])}, {"respond": {"status": 502, "text": reason}},
+            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}, {"click": "try-again"}, {"snapshot": True},
         ])
         self.assertIn("Could not send: " + reason, full(snap["inbox"]))
         self.assertEqual(len([n for n in nodes(snap["inbox"]) if has_class(n, "try-again")]), 1)
@@ -5516,11 +5495,9 @@ class PageLookTest(unittest.TestCase):
         self.assertEqual(first["body"], second["body"])
 
     def test_a_refused_round_answer_offers_no_try_again(self) -> None:
-        (snap,) = render([
-            START, {"frame": frame([Q0, Q1])},
+        (snap,) = render([START, {"frame": frame([Q0, Q1])},
             {"respond": {"status": 409, "text": "this question is already answered"}},
-            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
-        ])
+            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}])
         self.assertEqual([n for n in nodes(snap["inbox"]) if has_class(n, "try-again")], [])
 
 
@@ -5536,10 +5513,8 @@ class PageConsequentialTest(unittest.TestCase):
         return card
 
     def test_a_consequential_question_opens_with_nothing_picked_and_enter_sends_nothing(self) -> None:
-        (opened, after) = render([
-            START, {"frame": frame([self.asked()])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+        (opened, after) = render([START, {"frame": frame([self.asked()])}, {"snapshot": True}, {"key": "Enter"},
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(picked(opened), [])
         self.assertEqual(count(opened, "rec"), 1)
         self.assertIs(field(opened, "send")["disabled"], True)
@@ -5548,10 +5523,8 @@ class PageConsequentialTest(unittest.TestCase):
     def test_a_marked_question_with_a_recommendation_still_opens_with_nothing_picked(self) -> None:
         marked = question(0, "May the release run now?", ["Run it now", "Wait for Monday"],
                           "Run it now", consequential=True)
-        (opened, after) = render([
-            START, {"frame": frame([marked])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+        (opened, after) = render([START, {"frame": frame([marked])}, {"snapshot": True}, {"key": "Enter"},
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(picked(opened), [])
         self.assertIs(field(opened, "send")["disabled"], True)
         self.assertEqual(round_posts(after), [])
@@ -5559,11 +5532,9 @@ class PageConsequentialTest(unittest.TestCase):
     def test_an_upgrade_to_consequential_drops_the_cached_recommended_pick(self) -> None:
         older = question(0, "May the release run now?", ["Run it now", "Wait for Monday"],
                          "Run it now")
-        (before, after, sent) = render([
-            START, {"frame": frame([older])}, {"snapshot": True},
+        (before, after, sent) = render([START, {"frame": frame([older])}, {"snapshot": True},
             {"frame": frame([self.asked()])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(len(picked(before)), 1)
         self.assertTrue(picked(before)[0].endswith("Run it now"))
         self.assertEqual(picked(after), [])
@@ -5573,20 +5544,16 @@ class PageConsequentialTest(unittest.TestCase):
     def test_an_upgrade_keeps_a_pick_the_owner_made(self) -> None:
         older = question(0, "May the release run now?", ["Run it now", "Wait for Monday"],
                          "Run it now")
-        (after,) = render([
-            START, {"frame": frame([older])}, {"click": "opt", "nth": 1},
-            {"frame": frame([self.asked()])}, {"snapshot": True},
-        ])
+        (after,) = render([START, {"frame": frame([older])}, {"click": "opt", "nth": 1},
+            {"frame": frame([self.asked()])}, {"snapshot": True}])
         self.assertEqual(len(picked(after)), 1)
         self.assertTrue(picked(after)[0].endswith("Wait for Monday"))
 
     def test_a_look_card_opens_with_nothing_picked_whatever_it_recommends(self) -> None:
         open_card = question(0, "May this merge?", ["approve", "ask for changes"], "ask for changes",
                              look=look_of("open", "Choosing approve records it."))
-        (opened, after) = render([
-            START, {"frame": frame([open_card])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+        (opened, after) = render([START, {"frame": frame([open_card])}, {"snapshot": True}, {"key": "Enter"},
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(picked(opened), [])
         self.assertIs(field(opened, "send")["disabled"], True)
         self.assertEqual(round_posts(after), [])
@@ -5883,11 +5850,10 @@ class PageSprintReportTest(unittest.TestCase):
             fold = detail(opened)
             self.assertTrue(fold["open"])
             for expected in ("#12", "building task 2 of 4", "#13", "landed",
-                             "Next: start the resume slice", "Milestone: Importer resumes"):
+                             "Next: start the resume slice", "Task list: Importer resumes"):
                 self.assertIn(expected, full(fold))
-            last = fold["children"][-1]
-            self.assertEqual((last["tag"], last["cls"], full(last)),
-                             ("a", "tracker", "Open on the tracker"))
+            last = fold["children"][-2]
+            self.assertEqual((last["tag"], last["cls"], full(last)), ("a", "tracker", "Open on the tracker"))
             self.assertEqual(full(fold["children"][0]), "Show the report")
 
     def test_a_reported_sprint_line_reads_state_progress_status_and_age(self) -> None:
@@ -5899,10 +5865,10 @@ class PageSprintReportTest(unittest.TestCase):
             {"frame": with_sprints([quiet])}, {"snapshot": True},
         ])
         (line,) = sprint_lines(snap)
-        for expected in ("manager working", "3 of 7", "two slices are building", "4 min ago"):
+        for expected in ("manager working", "two slices are building", "4 min ago"):
             self.assertIn(expected, top_text(line))
         self.assertNotIn("on track", top_text(line))
-        self.assertIn("3 of 7 landed, 2 in delivery, 2 queued", full(detail(line)))
+        self.assertNotIn(REPORTED["progress_text"], full(detail(line)))
         (line,) = sprint_lines(stuck)
         self.assertIn("nothing running, may be stuck", top_text(line))
         self.assertNotIn("quiet for 16 min", top_text(line))
@@ -5930,7 +5896,7 @@ class PageSprintReportTest(unittest.TestCase):
         (snap,) = render([START, {"frame": with_sprints([SPRINT])}, {"snapshot": True}])
         (line,) = sprint_lines(snap)
         (fold,) = detail_nodes(line)
-        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full"])
+        self.assertEqual([c["cls"] for c in fold["children"]], ["", "sprint-goal-full", "sprint-more"])
         self.assertEqual(full(fold["children"][0]), "Show the goal")
         for cls in ("progress", "status", "report-status"):
             self.assertEqual([n for n in nodes(line) if has_class(n, cls)], [])
@@ -5944,7 +5910,7 @@ class PageSprintReportTest(unittest.TestCase):
             {"frame": with_sprints([closing])}, {"snapshot": True}])
         (fold,) = detail_nodes(sprint_lines(open_sprint)[0])
         self.assertEqual([c["cls"] for c in fold["children"]],
-                         ["", "sprint-goal-full", "permission"])
+                         ["", "sprint-goal-full", "permission", "sprint-more"])
         self.assertEqual(full(fold["children"][2]),
                          "Permission mode bypass: production rules in place")
         (closed_fold,) = detail_nodes(sprint_lines(closed_sprint)[0])
@@ -6082,7 +6048,7 @@ class PageSprintBlockTest(unittest.TestCase):
         a = running_sprint("a")
         b = running_sprint("b", retry=True)
         (snap,) = render([
-            START, {"frame": two_projects([a], [b])}, {"open": "more:" + "a" * 16},
+            START, {"frame": two_projects([a], [b])}, {"open": "sprint:" + "a" * 16}, {"open": "more:" + "a" * 16},
             {"snapshot": True},
         ])
         projects = snap["projects"]
@@ -6145,7 +6111,7 @@ class PageSprintBlockTest(unittest.TestCase):
         self.assertFalse(of_class(closed["projects"], "details", "finished-list")[0]["open"])
         rows = of_class(opened["projects"], "li", "finished-line")
         self.assertEqual(len(rows), 4)
-        expected = [("Sprint c", "2 landed"), ("Sprint e", "done"),
+        expected = [("Sprint c", "2 landed, 0 dropped"), ("Sprint e", "done"),
                     ("Sprint d", "stopped by you"), ("Sprint f", "done")]
         for row, (title, outcome) in zip(rows, expected):
             (summary,) = [n for n in nodes(row) if n["tag"] == "summary"]
@@ -6223,30 +6189,25 @@ class PageSprintBlockTest(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright is not installed")
 
-        def with_milestone(state, text):
-            return dataclasses.replace(state, report=dataclasses.replace(state.report, milestone=text))
-
-        def sentence(state):
-            return view_entry(view_line(state, T0_MS + MIN))["now_text"]
+        def sentence(state, titles=None):
+            return view_entry(view_line(state, T0_MS + MIN, issue_titles={state.project_id: titles or {}}))["now_text"]
 
         five = ((1, "building"), (2, "building"), (3, "queued"), (4, "queued"), (5, "queued"))
-        fit_stage = sentence(with_milestone(
-            reported(started(A), T0_MS, issues=five), "the upload form"))
-        self.assertEqual(fit_stage, "building 2 of 5: the upload form")
+        fit_stage = sentence(reported(started(A), T0_MS, issues=five), {1: "Resume uploads", 2: "Show retry"})
+        self.assertEqual(fit_stage, "Working on: \u201cResume uploads\u201d and \u201cShow retry\u201d")
         asked = dataclasses.replace(reported(started(A), T0_MS), questions=(Question(
             1, 0, iso(T0_MS), False, "Which store should the checkpoint use?",
             "the first slice", ("the database", "a file"), "the database"),))
         fit_question = sentence(asked)
         self.assertEqual(fit_question,
                          "waiting for your answer: Which store should the checkpoint use?")
-        fit_long = sentence(with_milestone(
-            reported(started(A), T0_MS, issues=five),
-            "the importer that resumes a broken transfer from its last good part"))
-        self.assertEqual(fit_long, "building 2 of 5: the importer that resumes a broken "
-                                   "transfer from its last good part")
+        fit_long = sentence(reported(started(A), T0_MS, issues=five), {
+            1: "Resume a broken transfer", 2: "Show the retry button", 3: "Count parts"})
+        self.assertEqual(fit_long, "Working on: \u201cResume a broken transfer\u201d and \u201cShow the retry button\u201d\n"
+                                   "Next: \u201cCount parts\u201d")
         clamped_words = " ".join(["word"] * 80)
-        clamped = sentence(with_milestone(reported(started(A), T0_MS), clamped_words))
-        self.assertEqual(clamped, "building 1 of 7: " + clamped_words)
+        clamped = sentence(reported(started(A), T0_MS), {4: clamped_words})
+        self.assertEqual(clamped, f"Working on: \u201c{clamped_words}\u201d and 1 more")
         texts = (fit_stage, fit_question, fit_long, clamped)
         frame = with_sprints([
             {**LIFE_SPRINT, "sprint_id": c * 16, "now_text": text, "messages": [],
@@ -6513,7 +6474,7 @@ class PageSprintEndTest(unittest.TestCase):
         self.assertEqual(
             [(full(n), n["cls"]) for n in of_class(row, "p", "closing-landed")
              + of_class(row, "p", "closing-held") + of_class(row, "p", "closing-dropped")],
-            [("Landed: #12, #14", "closing-landed"), ("Held: #15", "closing-held"),
+            [("Went in: #12, #14", "closing-landed"), ("Merged, not yet proven: #15", "closing-held"),
              ("Dropped: #13", "closing-dropped")])
         (link,) = of_class(row, "a", "tracker")
         self.assertEqual(link["href"], "https://github.com/o/p/milestone/3")
@@ -6580,7 +6541,7 @@ class PageSprintEndTest(unittest.TestCase):
         (fold,) = of_class(line, "details", "sprint-detail")
         shown = visible_text(fold)
         for expected in (CLOSING["summary"], "Next time: cut smaller slices",
-                         "1 landed, 1 dropped", "Landed: #12, #14", "Held: #15"):
+                         "1 landed, 1 dropped", "Went in: #12, #14", "Merged, not yet proven: #15"):
             self.assertIn(expected, shown)
         self.assertEqual(len(of_class(fold, "a", "tracker")), 1)
         (label,) = [c for c in fold["children"] if c["tag"] == "summary"]
@@ -6641,16 +6602,16 @@ class PageSprintGlanceTest(unittest.TestCase):
     def test_a_reported_sprint_shows_one_pip_per_issue_by_stage_group(self) -> None:
         staged = {**REPORTED,
                   "progress": {"landed": 1, "in_delivery": 2, "queued": 1, "held": 1, "total": 5},
-                  "progress_text": "1 of 5 landed, 2 in delivery, 1 queued, 1 held",
+                  "progress_text": "1 done, 2 in work, 1 waiting to start, 1 waiting for a check",
                   "issues": [
                       {"issue": 11, "stage": "landed", "stage_text": "landed"},
                       {"issue": 12, "stage": "building", "stage_text": "building task 2 of 4"},
-                      {"issue": 13, "stage": "held", "stage_text": "held"},
+                      {"issue": 13, "stage": "held", "stage_text": "merged, not yet proven"},
                       {"issue": 14, "stage": "queued", "stage_text": "queued"},
                       {"issue": 15, "stage": "closed out", "stage_text": "closed out"}]}
         empty = {**REPORTED,
                  "progress": {"landed": 0, "in_delivery": 0, "queued": 0, "held": 0, "total": 0},
-                 "progress_text": "0 of 0 landed", "issues": []}
+                 "progress_text": "0 done", "issues": []}
         first, second, third = render([
             START, {"frame": with_sprints([staged])}, {"snapshot": True},
             {"frame": with_sprints([SPRINT])}, {"snapshot": True},
@@ -6661,14 +6622,14 @@ class PageSprintGlanceTest(unittest.TestCase):
         self.assertEqual([c["cls"] for c in pips["children"]],
                          ["pip pip-landed", "pip pip-delivery", "pip pip-held", "pip pip-queued",
                           "pip pip-delivery"])
-        self.assertEqual(pips["title"], staged["progress_text"])
-        self.assertEqual([full(n) for n in top(line) if has_class(n, "pip-count")], ["1 of 5"])
+        self.assertNotEqual(pips.get("title"), staged["progress_text"])
+        self.assertEqual([n for n in nodes(line) if has_class(n, "pip-count")], [])
         (mark,) = [n for n in top(line) if has_class(n, "sic")]
         self.assertEqual([c["tag"] for c in mark["children"]], ["svg"])
-        self.assertIn("1 of 5 landed, 2 in delivery, 1 queued, 1 held", full(detail(line)))
+        self.assertNotIn(staged["progress_text"], full(detail(line)))
         for snap in (second, third):
             (line,) = sprint_lines(snap)
-            for cls in ("pips", "pip", "pip-count"):
+            for cls in ("pips", "pip", "pip-legend"):
                 self.assertEqual([n for n in nodes(line) if has_class(n, cls)], [])
             self.assertEqual(len([n for n in nodes(line) if has_class(n, "sic")]), 1)
 
@@ -6732,7 +6693,7 @@ class PageSprintGlanceTest(unittest.TestCase):
             **REPORTED,
             "progress": {"landed": 0, "in_delivery": 0, "queued": MAX_REPORT_ISSUES, "held": 0,
                          "total": MAX_REPORT_ISSUES},
-            "progress_text": f"0 of {MAX_REPORT_ISSUES} landed, {MAX_REPORT_ISSUES} queued",
+            "progress_text": f"{MAX_REPORT_ISSUES} waiting to start",
             "issues": [{"issue": n, "stage": "queued", "stage_text": "queued"}
                        for n in range(1, MAX_REPORT_ISSUES + 1)]}
         (snap,) = render([START, {"frame": with_sprints([full_report])}, {"snapshot": True}])
@@ -6740,8 +6701,7 @@ class PageSprintGlanceTest(unittest.TestCase):
         (pips,) = [n for n in top(line) if has_class(n, "pips")]
         self.assertEqual(len([c for c in pips["children"] if has_class(c, "pip")]),
                          MAX_REPORT_ISSUES)
-        self.assertEqual([full(n) for n in top(line) if has_class(n, "pip-count")],
-                         [f"0 of {MAX_REPORT_ISSUES}"])
+        self.assertEqual([n for n in nodes(line) if has_class(n, "pip-count")], [])
 
     def test_an_unknown_sprint_ball_fails_loud(self) -> None:
         for ball in ("bogus", "constructor", None):
@@ -7041,7 +7001,7 @@ KEY_B = "brief:" + "b" * 16
 APPROVING_TEXT = "Approving in five seconds."
 APPROVED_TEXT = "Approved, the sprint is starting"
 REPLIED_TEXT = "Reply sent, waiting for a new brief"
-LABELS = ("What done looks like", "Excluded", "Slices", "Risks", "What I expect to ask")
+LABELS = ("What done looks like", "Excluded", "Steps", "Risks", "What I expect to ask")
 
 
 def approvals(snap: dict) -> list:
@@ -7119,7 +7079,7 @@ class PageBriefTest(unittest.TestCase):
                 following = after(label)
                 self.assertEqual(following["tag"], "p")
                 self.assertEqual(full(following), "None")
-        slices = after("Slices")
+        slices = after("Steps")
         self.assertEqual(slices["tag"], "ul")
         self.assertEqual([full(li) for li in slices["children"]], ["checkpoint", "resume"])
         self.assertEqual([n for n in nodes(card) if n["tag"] == "ul" and n["children"] == []], [])
@@ -7960,15 +7920,12 @@ class AccountNamePageTest(unittest.TestCase):
         after = self.two("a@example.invalid", "a@example.invalid")
         one, two = render([START, {"frame": before}, {"click": "cap"}, {"snapshot": True},
                            {"frame": after}, {"snapshot": True}])
-        self.assertEqual(len([n for n in strip(one) if has_class(n, "cap-acct")]), 2)
+        self.assertEqual([n for n in nodes(one["capacity"]) if n["tag"] == "b"], [])
         self.assertEqual(self.texts(panel(one), "acct-same"), [])
         self.assertEqual(self.texts(row_of(two, "p2"), "acct-account"), ["a@example.invalid"])
         self.assertEqual(self.texts(row_of(two, "p1"), "acct-same"), ["same account as p2"])
         self.assertEqual(self.texts(row_of(two, "p2"), "acct-same"), ["same account as p1"])
-        on_strip = [full(n) for n in nodes(two["capacity"]) if n["tag"] == "b"]
-        self.assertEqual(on_strip, [p["profile"] for p in after["capacity"]["profiles"]
-                                    if p["duplicate_of"] is None])
-        self.assertEqual(on_strip, ["p1"])
+        self.assertEqual([n for n in nodes(two["capacity"]) if n["tag"] == "b"], [])
 
     def test_the_all_out_panel_names_a_shared_account_once(self) -> None:
         signed = ("signed_in", NOW_S + 20 * 86400)
@@ -7991,27 +7948,6 @@ class StripPageTest(unittest.TestCase):
         (snap,) = render([START, {"frame": {**view([]), "capacity": cap}}, {"snapshot": True}])
         return snap
 
-    def test_each_entry_is_its_name_bar_figure_and_quiet_word(self) -> None:
-        cap = real_capacity(NOW_S, [
-            {"name": "a", "week": .35, "five": .6, "week_reset": NOW_S + 4 * 86400,
-             "signin": ("signed_in", NOW_S + 12 * 86400)},
-            {"name": "b", "week": .7, "week_reset": NOW_S + 5 * 86400},
-            {"name": "c", "week": .5, "week_reset": NOW_S + 2 * 86400, "refused": True},
-        ], excluded=("b",), pinned="a")
-        snap = self.shown(cap)
-        a, b, c = [n for n in strip(snap) if has_class(n, "cap-acct")]
-        shape = lambda n: [(k["tag"], k["cls"]) for k in n["children"]]
-        self.assertEqual(shape(a), [("b", ""), ("span", "cap-pin-mark"), ("span", "meter"), ("span", "cap-pc")])
-        self.assertEqual(full(a["children"][-1]), "65%")
-        self.assertEqual(shape(b), [("b", ""), ("span", "cap-excl"), ("span", "meter"), ("span", "cap-pc")])
-        self.assertEqual(full(b["children"][-1]), "30%")
-        self.assertEqual([k["tag"] for k in c["children"]], ["b", "span", "span"])
-        (out_until,) = [p["out_until"] for p in cap["profiles"] if p["profile"] == "c"]
-        self.assertEqual(full(c["children"][-1]), "out until " + weekday(out_until))
-        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-when")], [])
-        self.assertEqual([n for n in nodes(snap["capacity"])
-                          if has_class(n, "acct-pin") or has_class(n, "cap-pin")], [])
-
     def test_a_row_of_a_profile_a_colleague_added_offers_no_sign_in_but_keeps_the_owners_other_actions(self) -> None:
         """#1361: the service refuses the owner that sign-in, so the row offers none."""
         cap = real_capacity(NOW_S, [{"name": "a", "week": .5, "signin": ("signed_out", None), "ever": True},
@@ -8033,14 +7969,13 @@ class StripPageTest(unittest.TestCase):
             {"name": "d", **reading},
         ])}
         snap = opened(frame_)
-        self.assertEqual(
-            [full(n) for n in nodes(snap["capacity"]) if has_class(n, "cap-signin")],
-            ["signed in, ends in 3 days", "signed out"])
+        self.assertEqual(full(snap["capacity"]), "fine, 2 need sign-in")
+        self.assertEqual(classes(snap), ["cap-state cap-fine", "cap-need"])
         self.assertEqual(
             [full(n) for n in nodes(panel(snap)) if has_class(n, "acct-signin-words")],
             ["signed in, ends in 3 days", "signed in, ends in 3 days", "signed out", "sign-in unknown"])
 
-    def test_a_profile_with_no_reading_is_in_the_note_unless_it_asks_or_is_marked(self) -> None:
+    def test_profiles_with_no_reading_add_only_their_sign_in_need(self) -> None:
         cap = real_capacity(NOW_S, [
             {"name": "a", "week": .5, "week_reset": NOW_S + 86400},
             {"name": "b"},
@@ -8049,9 +7984,10 @@ class StripPageTest(unittest.TestCase):
             {"name": "e", "signin": ("signed_in", NOW_S + 20 * 86400)},
         ], pinned="d")
         snap = self.shown(cap)
-        self.assertEqual([n["text"] for n in nodes(snap["capacity"]) if n["tag"] == "b"], ["a", "c", "d"])
         self.assertTrue(cap["no_reading"])
-        self.assertEqual(full(part(snap, "cap-none")), cap["no_reading"])
+        self.assertEqual(full(snap["capacity"]), "fine, 1 needs sign-in")
+        self.assertEqual([n for n in nodes(snap["capacity"]) if n["tag"] == "b"], [])
+        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-none")], [])
 
     def test_three_accounts_fit_one_line_at_1440(self) -> None:
         worst = real_capacity(NOW_S, [
@@ -8105,6 +8041,8 @@ class StripPageTest(unittest.TestCase):
           return {
             tops: [...new Set([...cap.children].map((e) => e.offsetTop))].length,
             kids: kids.length,
+            text: cap.textContent,
+            flush: kids.length === 2 && Math.abs(kids[1].left - kids[0].right) < 1,
             inside: kids.every((r) => r.left >= box.left && r.right <= box.right),
             fits: cap.scrollWidth <= cap.clientWidth,
             beside: box.top < bar.bottom && bar.top < box.bottom,
@@ -8127,85 +8065,13 @@ class StripPageTest(unittest.TestCase):
                 got = page.evaluate(measure)
             finally:
                 browser.close()
-        self.assertGreater(got["kids"], 3)
+        self.assertEqual(got["kids"], 2, got)
+        self.assertEqual(got["text"], "fine, 1 needs sign-in", got)
+        self.assertTrue(got["flush"], got)
         self.assertEqual(got["tops"], 1, got)
         self.assertTrue(got["inside"], got)
         self.assertTrue(got["fits"], got)
         self.assertTrue(got["beside"], got)
-
-    def test_an_excluded_accounts_bar_is_dimmed(self) -> None:
-        snap = self.shown(real_capacity(NOW_S, [
-            {"name": "a", "week": .35}, {"name": "b", "week": .7}], excluded=("b",)))
-        _, b = [n for n in strip(snap) if has_class(n, "cap-acct")]
-        self.assertEqual([(k["tag"], k["cls"]) for k in b["children"]],
-                         [("b", ""), ("span", "cap-excl"), ("span", "meter"), ("span", "cap-pc")])
-        self.assertEqual(full(b["children"][1]), "excluded")
-
-    def test_at_1440_an_excluded_accounts_bar_is_dimmed_and_keeps_its_word(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
-        worst = real_capacity(NOW_S, [
-            {"name": "work-main", "week": .35, "week_reset": NOW_S + 4 * 86400,
-             "signin": ("signed_in", NOW_S + 2 * 86400)},
-            {"name": "personal", "week": .7, "week_reset": NOW_S + 5 * 86400},
-            {"name": "spare-one", "week": .88, "week_reset": NOW_S + 3 * 86400},
-        ], excluded=("personal",), pinned="work-main")
-        fakes = (
-            "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
-            " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
-            "window.fetch = () => Promise.resolve(new Response(null, {status: 204}));")
-        measure = """() => {
-          const fill = (sel) => getComputedStyle(document.querySelector(sel)).backgroundColor;
-          const word = document.querySelector('.cap-excluded .cap-excl');
-          return {
-            excluded: fill('.cap-excluded .meter i'),
-            other: fill('.cap-acct:not(.cap-excluded) .meter i'),
-            word: word.textContent,
-            display: getComputedStyle(word).display,
-          };
-        }"""
-        html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
-        with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
-            try:
-                page = browser.new_page(viewport={"width": 1440, "height": 900})
-                page.add_init_script(fakes)
-                page.route("http://console.test/", lambda route: route.fulfill(
-                    body=html, content_type="text/html"))
-                page.goto("http://console.test/")
-                page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})",
-                              {**view([]), "capacity": worst})
-                got = page.evaluate(measure)
-            finally:
-                browser.close()
-        self.assertEqual(got["excluded"], "rgb(91, 96, 120)", got)
-        self.assertEqual(got["other"], "rgb(165, 173, 203)", got)
-        self.assertEqual(got["word"], "excluded", got)
-        self.assertNotEqual(got["display"], "none", got)
-
-    def test_at_480_only_the_summary_word_and_the_tightest_account_show(self) -> None:
-        def rows_(*extra) -> list:
-            return [{"name": "a", "week": .35, "week_reset": NOW_S + 86400},
-                    {"name": "b", "week": .88, "week_reset": NOW_S + 86400},
-                    {"name": "c", "week": .5, "week_reset": NOW_S + 86400}, *extra]
-
-        def kept(snap: dict) -> list:
-            return [n for n in strip(snap) if not has_class(n, "cap-extra")]
-
-        snap = self.shown(real_capacity(NOW_S, rows_()))
-        self.assertEqual([n["cls"] for n in kept(snap)], ["cap-state cap-fine", "cap-acct cap-tightest"])
-        self.assertEqual(kept(snap)[1]["children"][0]["text"], "b")
-        out = self.shown(real_capacity(NOW_S, rows_(
-            {"name": "d", "week": .5, "week_reset": NOW_S + 86400, "refused": True})))
-        self.assertEqual(kept(out)[1]["children"][0]["text"], "d")
-        none = self.shown(real_capacity(NOW_S, [{"name": "a"}, {"name": "b"}]))
-        self.assertEqual(
-            [n for n in nodes(none["capacity"]) if has_class(n, "cap-extra") or has_class(n, "cap-tightest")], [])
 
     def test_an_empty_strip_still_opens_the_panel(self) -> None:
         snap = opened({**view([]), "capacity": console_capacity.EMPTY})
@@ -8376,9 +8242,7 @@ class SigninPageTest(unittest.TestCase):
             {"name": "e", **reading, "signin": ("unknown", None)},
         ])}
         snap = opened(frame_)
-        self.assertEqual(
-            [full(n) for n in nodes(snap["capacity"]) if has_class(n, "cap-signin")],
-            ["signed in, ends in 1 day", "signed in, ends today"])
+        self.assertEqual(full(snap["capacity"]), "fine, 2 need sign-in")
         self.assertEqual(
             [full(n) for n in nodes(panel(snap)) if has_class(n, "acct-signin-words")],
             ["signed in, ends in 12 days", "signed in, ends in 1 day", "signed in, ends today",
@@ -8391,36 +8255,26 @@ class SigninPageTest(unittest.TestCase):
             {"name": "b", "signin": ("signed_in", NOW_S + 2 * 86400)},
             {"name": "c", "signin": ("unknown", None)},
         ]))
-        self.assertEqual(classes(snap), [
-            "cap-state cap-fine", "cap-acct cap-tightest", "cap-acct cap-no-reading cap-extra",
-            "cap-none cap-extra"])
-        b = strip(snap)[2]
-        self.assertIn("b", full(b))
-        self.assertIn("signed in, ends in 2 days", full(b))
-        self.assertEqual([n["text"] for n in nodes(snap["capacity"]) if n["tag"] == "b"], ["a", "b"])
-        self.assertEqual(bars(b), [])
+        self.assertEqual(classes(snap), ["cap-state cap-fine", "cap-need"])
+        self.assertEqual(full(snap["capacity"]), "fine, 1 needs sign-in")
 
-    def test_a_signed_out_profile_is_listed_as_signed_out(self) -> None:
-        snap = capacity_snap(real_capacity(NOW_S, [
+    def test_a_signed_out_profile_is_a_sign_in_need_and_its_row_says_signed_out(self) -> None:
+        cap = real_capacity(NOW_S, [
             {"name": "a", "week": .4, "week_reset": NOW_S + 86400,
              "signin": ("signed_in", NOW_S + 20 * 86400)},
             {"name": "default", "signin": ("signed_out", None)},
-        ]))
-        self.assertEqual(classes(snap), [
-            "cap-state cap-fine", "cap-acct cap-tightest", "cap-acct cap-signed-out cap-extra"])
-        out = strip(snap)[2]
-        self.assertIn("default", full(out))
-        self.assertIn("signed out", full(out))
-        self.assertEqual(bars(out), [])
+        ])
+        snap = capacity_snap(cap)
+        self.assertEqual(full(snap["capacity"]), "fine, 1 needs sign-in")
         self.assertNotIn("no reading yet", full(snap["capacity"]))
+        shown = opened({**view([]), "capacity": cap})
+        self.assertEqual(details(row_of(shown, "default"))[0], "signed out")
 
     def test_a_signed_out_profile_with_an_old_reading_drives_nothing(self) -> None:
-        snap = capacity_snap(signed_out_pair())
-        self.assertEqual(classes(snap)[0], "cap-state cap-out")
-        self.assertEqual(full(strip(snap)[0]), "out")
-        (default,) = [n for n in accounts(snap) if "default" in full(n)]
-        self.assertEqual(default["cls"], "cap-acct cap-signed-out cap-extra")
-        self.assertEqual(bars(default), [])
+        cap = signed_out_pair()
+        snap = capacity_snap(cap)
+        self.assertEqual(classes(snap), ["cap-state cap-out", "cap-need"])
+        self.assertEqual(full(strip(snap)[0]), "out until " + weekday(cap["resumes_at"]))
         text = full(snap["capacity"])
         self.assertNotIn("80%", text)
         self.assertNotIn(weekday(datetime.fromtimestamp(NOW_S + 2 * 86400, timezone.utc).isoformat()), text)
@@ -8429,7 +8283,7 @@ class SigninPageTest(unittest.TestCase):
     def test_a_signed_out_profile_with_an_old_reading_never_makes_the_strip_fine(self) -> None:
         cap = signed_out_pair()
         snap = capacity_snap(cap, NOW_MS)
-        self.assertEqual(full(strip(snap)[0]), "out")
+        self.assertTrue(full(strip(snap)[0]).startswith("out until "), full(strip(snap)[0]))
         self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-when")], [])
         statement = render_page({**view([]), "capacity": cap}, NOW_MS)["statement"]
         self.assertIn("Resumes " + weekday(cap["resumes_at"]), full(statement))
@@ -8443,35 +8297,52 @@ class SigninPageTest(unittest.TestCase):
         self.assertEqual(full(default), "default signed out")
 
     def test_a_signed_out_colleague_profile_waits_for_him_and_the_owners_own_says_signed_out(self) -> None:
-        """#1361, ADR-console-087: the strip says whose sign-in a signed-out account waits for."""
-        snap = capacity_snap(capacity([
+        """#1361, ADR-console-087: the panel row says whose sign-in a signed-out account waits for."""
+        cap = capacity([
             profile("work", "unknown", signin=si("signed_out", None, ask=True), owner=None),
             profile("colleague-1", "unknown", signin=si("signed_out", None, ask=True),
-                    owner="ana@corp.invalid")]))
-        by_name = {next(c["text"] for c in nodes(n) if c["tag"] == "b"): n for n in accounts(snap)}
-        self.assertEqual([full(n) for n in nodes(by_name["work"]) if has_class(n, "cap-signin")],
-                         ["signed out"])
-        self.assertEqual([full(n) for n in nodes(by_name["colleague-1"]) if has_class(n, "cap-signin")],
+                    owner="ana@corp.invalid")])
+        snap = capacity_snap(cap)
+        self.assertEqual(classes(snap), ["cap-need"])
+        self.assertEqual(full(snap["capacity"]), "1 needs sign-in")
+        shown = opened({**view([]), "capacity": cap})
+        words = lambda name: [full(n) for n in nodes(row_of(shown, name)) if has_class(n, "acct-signin-words")]
+        self.assertEqual(words("colleague-1"), ["waits for ana@corp.invalid to sign in"])
+        self.assertEqual(words("work"), ["signed out"])
+
+    def test_a_pool_of_only_a_colleagues_signed_out_profile_waits_for_a_sign_in_not_for_a_reading(self) -> None:
+        cap = capacity([
+            profile("colleague-1", "ok", week_left=40, signin=si("signed_out", None, ask=True),
+                    owner="ana@corp.invalid")])
+        self.assertEqual(full(capacity_snap(cap)["capacity"]), "waits for a sign-in")
+        shown = opened({**view([]), "capacity": cap})
+        row = row_of(shown, "colleague-1")
+        self.assertEqual([full(n) for n in nodes(row) if has_class(n, "acct-owner")], ["ana@corp.invalid"])
+        self.assertEqual([full(n) for n in nodes(row) if has_class(n, "acct-signin-words")],
                          ["waits for ana@corp.invalid to sign in"])
+        mixed = capacity_snap(capacity([
+            *cap["profiles"], profile("b", "unknown")], no_reading="1 with no reading yet"))
+        self.assertEqual(full(mixed["capacity"]), "1 with no reading yet")
 
     def test_only_signed_out_profiles_show_without_a_state_word(self) -> None:
         snap = capacity_snap(capacity([
             profile("default", "unknown", signin=si("signed_out", None))]))
-        self.assertEqual(classes(snap), ["cap-acct cap-signed-out"])
+        self.assertEqual(classes(snap), ["cap-need"])
+        self.assertEqual(full(snap["capacity"]), "1 needs sign-in")
 
     def test_a_signed_out_profile_with_an_old_reading_alone_gives_no_state_word_or_reset(self) -> None:
         snap = capacity_snap(capacity([
             profile("default", "ok", week_left=80, next_reset="2026-11-16T05:00:00+00:00",
                     signin=si("signed_out", None))]))
-        self.assertEqual(classes(snap), ["cap-acct cap-signed-out"])
+        self.assertEqual(classes(snap), ["cap-need"])
         self.assertNotIn("resets", full(snap["capacity"]))
 
     def test_a_view_from_before_sign_in_adds_no_words(self) -> None:
         snap = capacity_snap(capacity(
             [profile("a", "ok", week_left=60), profile("b", "unknown")],
             no_reading="1 with no reading yet"))
-        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-signin")], [])
-        self.assertEqual(classes(snap), ["cap-state cap-fine", "cap-acct cap-tightest", "cap-none cap-extra"])
+        self.assertEqual([n for n in nodes(snap["capacity"]) if has_class(n, "cap-need")], [])
+        self.assertEqual(classes(snap), ["cap-state cap-fine"])
 
     def test_a_sign_in_ask_is_a_card_with_the_sign_in_action(self) -> None:
         f = frame([SIGNIN])
@@ -8736,7 +8607,7 @@ class SigninPageTest(unittest.TestCase):
         (headline,) = of_class(card, "p", "q")
         self.assertEqual(full(headline), ADOPTION_ITEM["headline"])
         (link,) = of_class(card, "a", "pr-link")
-        self.assertEqual(full(link), "Open the pull request")
+        self.assertEqual(full(link), "Open the proposed change on GitHub")
         self.assertEqual(link["href"], ADOPTION_ITEM["url"])
 
     def test_a_ready_adoption_card_offers_merge_and_posts_its_card(self) -> None:
@@ -9931,10 +9802,7 @@ class LapsedResetPageTest(unittest.TestCase):
         strip_snap, panel_snap = (
             render([self.at_now, {"frame": self.frame_read_before(1800)}, {"snapshot": True}])[0],
             opened_at(self.frame_read_before(1800)))
-        (acct,) = accounts(strip_snap)
-        self.assertEqual(full(part(strip_snap, "cap-acct")), "p1reset, not yet used")
-        self.assertEqual(bars(acct), [])
-        self.assertNotIn("65%", full(strip_snap["capacity"]))
+        self.assertEqual(full(strip_snap["capacity"]), "fine")
         (row,) = rows(panel_snap)
         self.assertEqual(details(row), ["reset, not yet used", "sign-in unknown"])
         self.assertEqual([n for n in nodes(row) if has_class(n, "acct-reset")], [])
@@ -9957,8 +9825,7 @@ class LapsedResetPageTest(unittest.TestCase):
         self.assertIn("65% of the week left", details(row))
         (late,) = rows(after)
         self.assertEqual(details(late), ["reset, not yet used", "sign-in unknown"])
-        self.assertIn("reset, not yet used", full(after["capacity"]))
-        self.assertNotIn("65%", full(after["capacity"]))
+        self.assertEqual(full(after["capacity"]), "fine")
 
     def refused_frame(self, reset_in_s: int) -> dict:
         """An hour before the page's clock, p1 refused until `reset_in_s` after that and p2 had room."""
@@ -9975,9 +9842,7 @@ class LapsedResetPageTest(unittest.TestCase):
         strip_snap, panel_snap = (
             render([self.at_now, {"frame": self.refused_frame(1800)}, {"snapshot": True}])[0],
             opened_at(self.refused_frame(1800)))
-        (acct,) = accounts(strip_snap)
-        self.assertEqual(full(part(strip_snap, "cap-acct")), "p1reset, not yet used")
-        self.assertNotIn("out until", full(strip_snap["capacity"]))
+        self.assertEqual(full(strip_snap["capacity"]), "fine")
         self.assertNotIn("out until", full(panel(panel_snap)))
         self.assertNotIn("Resumes", full(strip_snap["statement"]))
         self.assertEqual(text(strip_snap["promoted"]), "")
@@ -9993,8 +9858,7 @@ class LapsedResetPageTest(unittest.TestCase):
         self.assertEqual(details(row)[0][:9], "out until")
         (late,) = rows(after)
         self.assertEqual(details(late), ["reset, not yet used", "sign-in unknown"])
-        self.assertIn("reset, not yet used", full(after["capacity"]))
-        self.assertNotIn("out until", full(after["capacity"]))
+        self.assertEqual(full(after["capacity"]), "fine")
 
 
 def opened_at(frame: dict) -> dict:
@@ -10145,7 +10009,7 @@ CONFIRM_ITEM = {
     "values": ["register", "not_now"], "items": [], "answers": [], "answered": False,
     "waiting_since": "2026-11-15T08:00:00+00:00"}
 
-BEHIND_HEADLINE = "r is 1 commit behind its remote, which already has a project contract."
+BEHIND_HEADLINE = "r is 1 change behind its remote, which already has a project contract."
 BEHIND_WHY = "Choose Update it to bring the checkout up to its remote; the console then plans from it."
 BEHIND_ITEM = {
     **CONFIRM_ITEM, "reason": "register_behind",
@@ -10312,8 +10176,8 @@ class RegisterControlTest(unittest.TestCase):
         self.assertNotIn("adopt-project apply", shown)
 
     def test_an_open_or_ready_adoption_is_one_sentence_with_no_lines_link_or_close(self) -> None:
-        for sentence in ("The pull request of r is not ready to merge yet.",
-                         "The pull request of r is ready to merge."):
+        for sentence in ("The proposed change of r is not ready to merge yet.",
+                         "The proposed change of r is ready to merge."):
             with self.subTest(sentence=sentence):
                 (snap,) = render([
                     START, {"frame": {**frame([]), "registration": {
@@ -10328,7 +10192,7 @@ class RegisterControlTest(unittest.TestCase):
                 self.assertTrue(has_class(drawn[0], "register-line"))
 
     def test_an_adoption_with_a_drafted_contract_draws_no_draft_rows(self) -> None:
-        sentence = "The pull request of r is not ready to merge yet."
+        sentence = "The proposed change of r is not ready to merge yet."
         (snap,) = render([
             START, {"frame": {**frame([]), "registration": {
                 **READY_SHOWN, "approve": None, "lines": [], "draft": None, "draft_more": None,
@@ -11400,18 +11264,9 @@ class RegisterApplyPageTest(unittest.TestCase):
         self.assertEqual(post["url"], "/api/plan-defer")
         self.assertEqual(posted(post), {"plan_id": PLAN_A})
 
-    def test_turn_signed_commits_off_posts_the_draft_change(self) -> None:
-        item = {**APPLY_ITEM, "questions": [{**APPLY_ITEM["questions"][0], "options": [
-            "Apply it again", "Turn signed commits off", "Not now"]}],
-            "values": ["apply", "signing_off", "not_now"]}
-        (snap,) = render([START, {"frame": cards([item], READY_SHOWN)},
-                          {"respond": {"status": 204, "text": ""}}, {"key": "2"},
-                          {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}])
-        (post,) = snap["posts"]
-        self.assertEqual(post["url"], "/api/plan-answer")
-        self.assertEqual(posted(post), {"plan_id": item["plan_id"], "id": "contract-draft",
-                                        "subject": "commit-signed", "value": "no"})
-        self.assertIn("Answered, turning signed commits off", full(snap["inbox"]))
+    def test_the_apply_card_has_no_turn_signing_off_path(self) -> None:
+        self.assertNotIn("signing_off", PAGE_TEXT)
+        self.assertNotIn("turning signing off", PAGE_TEXT)
 
     def test_a_failed_step_card_offers_try_again(self) -> None:
         (snap,) = render([START, {"frame": cards([TRY_ITEM], FAILED_SHOWN)}, {"snapshot": True}])
@@ -11693,16 +11548,16 @@ class PageSpendFigureTest(unittest.TestCase):
         found = figures(snap["projects"])
         self.assertEqual(len(found), 3)
         (sprint,) = figures(of_class(snap["projects"], "li", "sprint")[0])
-        self.assertEqual(full(sprint), "1.2M tokens, about $3.40")
+        self.assertEqual(full(sprint), "about $3.40")
         self.assertEqual(sprint["href"], "/spend#sprint=" + "a" * 16)
         self.assertEqual(sprint["title"], "Estimated at API list prices")
         (parent,) = [n for n, above in with_ancestors(snap["projects"]) if sprint in n["children"]]
         self.assertEqual((parent["tag"], parent["cls"]), ("p", "sp-spend"))
         (run,) = figures(of_class(snap["projects"], "li", "run")[0])
-        self.assertEqual(full(run), "12.3k tokens, about $0.07")
+        self.assertEqual(full(run), "about $0.07")
         self.assertEqual(run["href"], "/spend#run=wf_a")
         (ended,) = figures(of_class(snap["projects"], "li", "finished-line")[0])
-        self.assertEqual(full(ended), "2.5M tokens, about $1,234.50")
+        self.assertEqual(full(ended), "about $1,234.50")
         self.assertEqual(ended["href"], "/spend#sprint=" + "d" * 16)
 
     def test_an_approximate_figure_says_so_in_its_title(self) -> None:
@@ -11796,7 +11651,7 @@ class PageSpendFigureTest(unittest.TestCase):
         self.assertEqual(role(snap["active"]), "tell")
         self.assertEqual(snap["field"]["value"], "keep the schema")
         (sprint,) = figures(of_class(snap["projects"], "li", "sprint")[0])
-        self.assertEqual(full(sprint), "1.3M tokens, about $5.15")
+        self.assertEqual(full(sprint), "about $5.15")
 
 
 SPEND_FRAME_WITHOUT = {k: v for k, v in SPEND_FRAME.items() if k != "spend"}
@@ -11855,7 +11710,7 @@ class WaitingLinePageTest(unittest.TestCase):
 
 
 class PageOverlapTest(unittest.TestCase):
-    TEXT = ("Fix a and Fix b both fix a live fault in python/agent_tools/console/page.html; "
+    TEXT = ("Fix a and Fix b both fix a fault users meet now in production in python/agent_tools/console/page.html; "
             "the rule could not decide which lands first")
 
     def ov(self, x: str, y: str) -> dict:
@@ -12041,7 +11896,7 @@ FAULT_ENTRY = {
     "id": 41, "issue": 12, "observed": "saving the settings form drops the billing address",
     "when": "12:10 UTC today", "proven": "a saved form read back from the production database",
     "at": "2026-11-12T10:00:00+00:00",
-    "text": "Live fault in production on #12: saving the settings form drops the billing address, "
+    "text": "Fault users meet now in production on #12: saving the settings form drops the billing address, "
             "seen 12:10 UTC today, proven by a saved form read back from the production database",
 }
 
@@ -12077,7 +11932,7 @@ class PageLiveFaultTest(unittest.TestCase):
     def test_withdraw_posts_the_fault_and_a_refusal_says_why(self) -> None:
         (snap,) = render([
             START, {"frame": fault_frame([FAULT_ENTRY])},
-            {"respond": {"status": 409, "text": "this live fault is already withdrawn\n"}},
+            {"respond": {"status": 409, "text": "this fault was already withdrawn\n"}},
             {"click": "live-fault-withdraw"}, {"snapshot": True},
         ])
         (post,) = snap["posts"]
@@ -12087,7 +11942,7 @@ class PageLiveFaultTest(unittest.TestCase):
         self.assertIn("X-Console-Token", post["headers"])
         (line,) = of_class(snap["projects"], "li", "live-fault")
         (fail,) = of_class(line, "span", "fail")
-        self.assertEqual(full(fail), "Could not withdraw: this live fault is already withdrawn")
+        self.assertEqual(full(fail), "Could not withdraw: this fault was already withdrawn")
 
     def test_a_refused_withdraw_of_a_finished_sprint_shows_its_reason_on_the_row_a_frame_replaced(self) -> None:
         ended = {**ended_sprint("b", 60_000), "live_faults": [FAULT_ENTRY]}
@@ -12095,13 +11950,13 @@ class PageLiveFaultTest(unittest.TestCase):
             START, {"frame": with_sprints([ended])}, {"hold": True},
             {"click": "live-fault-withdraw"},
             {"frame": with_sprints([{**ended, "title": "Sprint b again"}])},
-            {"release": {"status": 409, "text": "this live fault is already withdrawn\n"}},
+            {"release": {"status": 409, "text": "this fault was already withdrawn\n"}},
             {"snapshot": True},
         ])
         (row,) = of_class(snap["projects"], "li", "finished-line")
         (fault,) = of_class(row, "li", "live-fault")
         (fail,) = of_class(fault, "span", "fail")
-        self.assertEqual(full(fail), "Could not withdraw: this live fault is already withdrawn")
+        self.assertEqual(full(fail), "Could not withdraw: this fault was already withdrawn")
         (button,) = [n for n in nodes(fault) if n["tag"] == "button"]
         self.assertIs(button["disabled"], False)
 

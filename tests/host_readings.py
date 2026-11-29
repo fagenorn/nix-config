@@ -194,6 +194,7 @@ PARTS: dict[str, Part] = {
         }""", DARWIN_HOSTS, needs="darwin-machine"),
     "console": Part("""c: u: {
       command = u.agentConsole.command;
+      lockBump = u.agentConsole.lockBump;
       launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
       home = u.home.homeDirectory;
       path = u.agentConsole.path;
@@ -207,19 +208,21 @@ PARTS: dict[str, Part] = {
     }""", ("anis-desktop",), needs="x86_64-linux-builder"),
     "console-darwin": Part("""c: u: {
       command = u.agentConsole.command;
+      lockBump = u.agentConsole.lockBump;
       launcher = "${c.home-manager.extraSpecialArgs.inputs.self.packages.${c.nixpkgs.hostPlatform.system}.agent-platform.launchers.console}";
       path = u.agentConsole.path;
       home = u.home.homeDirectory;
       tailscaleClient = if c.services.tailscale.enable then "${c.services.tailscale.package}/bin/tailscale" else null;
       profile = u.home.profileDirectory;
       user = u.home.username;
+      enabled = c.ownerServices.console;
       atBoot = c.ownerServices.atBoot;
       agentCommand = if c.launchd.user.agents ? agent-console then c.launchd.user.agents.agent-console.command else null;
       daemonCommand = if c.launchd.daemons ? agent-console then c.launchd.daemons.agent-console.command else null;
       inUserAgents = c.environment.userLaunchAgents ? "org.nixos.agent-console.plist";
       inDaemons = c.environment.launchDaemons ? "org.nixos.agent-console.plist";
       homeAgent = u.launchd.agents ? agent-console;
-      plist = (c.environment.userLaunchAgents // c.environment.launchDaemons)."org.nixos.agent-console.plist".text;
+      plist = let p = c.environment.userLaunchAgents // c.environment.launchDaemons; in if p ? "org.nixos.agent-console.plist" then p."org.nixos.agent-console.plist".text else null;
     }""", DARWIN_HOSTS),
     "user-launchd": Part("""c: u: {
           text = c.system.activationScripts.userLaunchd.text;
@@ -248,6 +251,10 @@ PARTS: dict[str, Part] = {
       pre = c.system.activationScripts.preActivation.text;
       launchdText = c.system.activationScripts.launchd.text;
     }""", DARWIN_HOSTS),
+    "proof-run": Part("""c: u: {
+      command = c.launchd.daemons.proof-run.command;
+      plist = c.environment.launchDaemons."org.nixos.proof-run.plist".text;
+    }""", ("eleven-m5",)),
     "owner-activation": Part("""c: u: {
           pre = c.system.activationScripts.preActivation.text;
           activate = c.system.activationScripts.script.text;
@@ -289,6 +296,9 @@ PARTS: dict[str, Part] = {
   serve = o.serve;
   reload = o.reload;
   restart = o.restart;
+  killReactive = o.killReactive;
+  kill = o.kill;
+  serverUser = c.launchd.daemons.omlx.serviceConfig.UserName;
   launchd = c.system.activationScripts.launchd.text;
   hold = o.hold;
   unhold = o.unhold;

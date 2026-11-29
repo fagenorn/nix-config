@@ -23,14 +23,18 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
 - P2. A live engine ends any step past its bound, so a live engine is moving and no step bound is read.
 - P3. Waits are keyed by the ledger's `WAITS`; the `checks` and `lock` waits keep the sprint wording.
 - P4. The reading is the first that holds of: done, stopped, not running (no live engine), waiting, moving.
-- P5. Engine run states live in memory and are not logged; a restart reads each ledger once from its start.
+- P5. Engine run states live in memory and are not logged (but for the ending of P10); a restart reads each ledger once from its start.
 - P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces>, needs <need words>`; a need but `nothing` counts in the heading.
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions.
+- P10. A shown run that ended (read done, or stopped with need `nothing`) is logged once as `engine_run.ended`
+  (`ENGINE_RUN_ENDED`, project column the run's project, payload `{"run_id", "issue", "stage", "done"}`), so the digest
+  names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
+  a run already hidden a day after it ended is never logged.
 
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
@@ -42,16 +46,25 @@ from typing import BinaryIO, Callable, Collection, Iterable, Mapping
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import spend as spend_module, sprints
+from agent_tools.console.deliveries import stage_words
+from agent_tools.console.event_log import Event
 from agent_tools.delivery import engine_ledger
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
+
+ENGINE_RUN_ENDED = "engine_run.ended"
 
 READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-slot": "waiting for a free session slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
-NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your look", "retry": "a retry",
+NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the pictures", "retry": "a retry",
              "nothing": "nothing"}
-NOT_RUNNING_TEXT = "the engine is not running"
+# The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
+STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
+             "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
+             "look-not-on-engine": "a check of the pictures it cannot run",
+             "standard-not-on-engine": "a task it cannot run"}
+NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 EVENTS_NAME = "events.jsonl"
 
@@ -60,7 +73,7 @@ def stage_text(state: RunState) -> str | None:
     """The stage in words, with the task of a fan-out; None before the first step."""
     if state.stage == "building" and state.fanout:
         return f"building task {state.fanout['task']} of {state.fanout['tasks']}"
-    return state.stage
+    return stage_words(state.stage) if state.stage else state.stage
 
 
 def reading(state: RunState) -> str:
@@ -85,7 +98,7 @@ def line_text(state: RunState) -> str:
     if kind == "done":
         return "done"
     if kind == "stopped":
-        name = state.stop["name"].replace("-", " ")  # type: ignore[index]
+        name = STOP_TEXT.get(state.stop["name"], state.stop["name"].replace("-", " "))  # type: ignore[index]
         return f"stopped at {name}, needs {NEED_TEXT[state.stop['need']]}"  # type: ignore[index]
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
@@ -118,6 +131,30 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
             "spend": spend_module.run_figure(spend, state.run)}
 
 
+def ended_changes(states: Iterable[RunState], recorded: Collection[str],
+                  now_ms: int) -> list[tuple[str, str, dict]]:
+    """The `engine_run.ended` rows to append: one per shown run that ended (see P10) and is not in `recorded`."""
+    changes = []
+    for state in states:
+        entry = engine_entry(state, now_ms)
+        if entry is None or state.run in recorded or not _ended(state, entry["reading"]):
+            continue
+        changes.append((ENGINE_RUN_ENDED, state.project,
+                        {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))
+    return changes
+
+
+def ended_runs(events: Iterable[Event], known: Collection[str] = frozenset()) -> frozenset[str]:
+    """The run ids the log holds an `engine_run.ended` row of, added to `known`."""
+    found = set(known)
+    for event in events:
+        if event.kind == ENGINE_RUN_ENDED and isinstance(event.payload, dict):
+            run = event.payload.get("run_id")
+            if isinstance(run, str):
+                found.add(run)
+    return frozenset(found)
+
+
 def project_lines(states: Iterable[RunState], now_ms: int | None,
                   spend: Mapping | None = None) -> dict[str, list[dict]]:
     """Each project's shown entries in (issue, run id) order; a project with none is absent."""
@@ -133,13 +170,16 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 
 @dataclass(frozen=True)
 class SprintEngine:
-    """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown."""
+    """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
+    and `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
     sessions: frozenset[str] = frozenset()
     issues: frozenset[int] = frozenset()
     limit_until: str | None = None
+    stages: tuple[tuple[int, str, str], ...] = ()
+    stopped: bool = False
 
     @property
     def moves(self) -> bool:
@@ -172,7 +212,7 @@ NO_ENGINE = SprintEngine()
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
                   now_ms: int | None) -> SprintEngine:
     """The reading of the runs of `project` whose issue is in `issues`; see P9."""
-    moving, waits, sessions, shown, limits = False, set(), set(), set(), []
+    moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     for state in states:
         if state.project != project or state.issue not in issues:
             continue
@@ -181,13 +221,17 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
             continue
         shown.add(state.issue)
         kind = reading(state)
+        if kind in ("moving", "waiting"):
+            stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
+        stopped = stopped or (kind == "stopped" and state.stop["need"] != "nothing")  # type: ignore[index]
         if kind == "waiting":
             waits.add(state.wait["wait"])  # type: ignore[index]
             if state.wait["wait"] == "usage-limit" and state.wait["until"] is not None:  # type: ignore[index]
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
-                        min(limits, key=lambda until: parse_rfc3339_utc(until), default=None))
+                        min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
+                        tuple(sorted(stages)), stopped)
 
 
 @dataclass(frozen=True)

@@ -29,7 +29,10 @@ nothing and creates no directory:
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
   an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>]` runs `<dir>/deliver.json` (a procedure of
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline]` runs `<dir>/deliver.json`, or
+`<dir>/outline.json` with `--plan outline`, the entry procedure a new run records in its `run.json`
+(`--plan` absent or `blueprint` is `deliver`; any other value is a usage error); an open run
+continues on the procedure its `run.json` records, whatever `--plan` says (a procedure of
 `command`, `agent`, `decide`, `group` and `call` steps; an agent step runs as one headless session through the
 account launcher, graded by its structured reply unless a bound fires, its files kept under the
 run's `sessions/`; a step with no valid structured answer is asked once more on the same session and
@@ -39,15 +42,17 @@ current directory belongs to, to `done` or a stop, or continues the issue's open
 ends that run `superseded`, need `nothing`, and the same call starts a new run from `<dir>`), and prints one line of compact sorted-key
 JSON when it ends (`engine_shell` is the contract). Once its run exists it drops the history
 lines older than 180 days and deletes the run directories of issues closed more than 14 days
-ago, never changing its own exit; a run that ends in `done` or a stop appends one line to
-`~/.agents/state/engine/history.jsonl`. A `group` step runs
+ago, never changing its own exit; a run that ends in `done`, a stop or a fault, and each child run
+likewise, appends one line to `~/.agents/state/engine/history.jsonl`, its steps carrying role, turns,
+start-up, procedure and the bounds of their role. A `group` step runs
 its members beside each other; a `call` step runs a child procedure once per item as child runs of
 their own (a `run.json` with a `parent`), never more than `parallel` at once, and admits no further
 child once one faults; `engine status` reads the root run, never a child:
 
 - exit 0: `{"detail", "end": "done", "need": null, "run"}`;
 - exit 3: `{"detail", "end": <stop name>, "need": <stop need>, "run"}`; the end may be the
-  engine's own stop `quota-wait` (need `retry`), when every account is out of usage, or
+  engine's own stop `quota-wait` (need `retry`), when every account is out of usage,
+  `tool-denied` (need `owner-decision`), when a session was denied a tool call, or
   `stopped-by-request` (need `retry`), when `engine stop` ended the step in progress;
 - exit 4: `{"detail", "end": null, "need": null, "process": {"pid", "started"}, "run"}`,
   another deliver of the issue holds its run's lock; nothing is written;
@@ -80,6 +85,7 @@ from pathlib import Path
 from agent_tools.delivery import engine_check, engine_ledger, engine_shell, procedure_terms
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
+PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
 
 
 def compact(value: object) -> str:
@@ -124,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a procedure of command, agent, decide, group and call steps to done or a stop")
     deliver_parser.add_argument("issue", type=_issue_number)
     deliver_parser.add_argument("--procedures", type=Path, default=PROCEDURES_DIR)
+    deliver_parser.add_argument("--plan", choices=tuple(PLAN_ENTRIES), default="blueprint")
     return parser
 
 
@@ -177,9 +184,9 @@ def _stop_run(issue: int, project: str | None) -> int:
     return 1
 
 
-def _deliver(issue: int, procedures: Path) -> int:
+def _deliver(issue: int, procedures: Path, plan: str) -> int:
     try:
-        code, line = engine_shell.deliver(issue, procedures)
+        code, line = engine_shell.deliver(issue, procedures, entry=PLAN_ENTRIES[plan])
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -202,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return _stop_run(args.issue, args.project)
     if args.command == "deliver":
-        return _deliver(args.issue, args.procedures)
+        return _deliver(args.issue, args.procedures, args.plan)
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:

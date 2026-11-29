@@ -35,9 +35,14 @@ commit to `main` and fail as not up to date; `merge_policy` makes each of the fi
 on the base branch policy, after which one read of `mergeStateStatus` answers `BLOCKED`. A pull
 request's `mergeStateStatus` is `BEHIND` while `main` is not an ancestor of its head, else `CLEAN`.
 The environment always sets `LANDING_BOUND_SECONDS` to 0 (no wait on a lock or a pending check).
-The replies' `merge`, `same_head`, `leave` and `upstream` effects (see the launcher stand-in) are given the
+The replies' `merge`, `same_head`, `leave`, `switch` and `upstream` effects (see the launcher stand-in) are given the
 run's worktree and bare origin when they name none. `extra_files` (relative path to text) is passed to
 `FixtureProject`: each file is committed on `main` after the adoption, outside every branch diff.
+A resumed session that answered replays its recorded answer and runs no effect again. `deliver_until(cut)` starts
+`engine deliver` and kills its process group once `cut()` holds; an entry's `sleep` keeps a session open until then.
+`deliver` and `deliver_until` take `plan=` and pass `--plan <plan>`; the stand-in's `<step>#<k>` entries, `reads` and
+`result` effects are described in its docstring.
+`end_started()` kills every process a run recorded as started that is still that process, and `run_dirs()` lists every run directory.
 `answer(step, entry)` sets `replies[step]` to `entry` with its effects filled the same way and rewrites
 the scenario file (`self.scenario`) the stub reads, so the next `deliver()` answers `step` with `entry`.
 
@@ -54,14 +59,17 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.claims import forge_markers
-from agent_tools.delivery import issue_branch
+from agent_tools.delivery import engine_stop, issue_branch
 from agent_tools.delivery.engine_guard import payload
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_guards import script, standin_guard, write_settings
@@ -134,6 +142,7 @@ class StubbedRun:
         self.test = test_case
         self.issue = issue
         self.title = title
+        self.body = body
         self.world = GuardPolicyWorld(test_case)
         self.companion_log = self.world.tmp / "companion.log"
         if review_code is not None:
@@ -209,6 +218,7 @@ class StubbedRun:
                                           ("merge", "worktree", self.worktree_path),
                                           ("same_head", "worktree", self.worktree_path),
                                           ("leave", "worktree", self.worktree_path),
+                                          ("switch", "worktree", self.worktree_path),
                                           ("upstream", "bare", self.bare)):
                 if isinstance(entry.get(effect), dict) and member not in entry[effect]:
                     entry[effect][member] = str(value)
@@ -276,18 +286,71 @@ class StubbedRun:
         declaration.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO_ROOT / "home/common/agent-skills/host-declaration.json", declaration)
         (home / ".claude/agents").mkdir(parents=True, exist_ok=True)
-        for name in ("implementer", "reviewer", "reviewer-lite"):
+        for name in ("planner", "implementer", "reviewer", "reviewer-lite"):
             shutil.copy(ROLES / f"{name}.md", home / ".claude/agents" / f"{name}.md")
 
-    def deliver(self, procedures: Path | None = None, *,
+    def deliver(self, procedures: Path | None = None, *, plan: str | None = None,
                 validator_unimportable: bool = False) -> subprocess.CompletedProcess:
-        """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given.
+        """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given
+        and `--plan <plan>` when `plan` is.
 
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
         """
+        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan),
+                              cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
+
+    def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
+                     plan: str | None = None) -> list[str]:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
+        extra += ["--plan", plan] if plan is not None else []
         entry = ["-c", VALIDATOR_UNIMPORTABLE_ENGINE] if validator_unimportable else ["-m", "agent_tools.delivery.engine"]
-        return subprocess.run([sys.executable, *entry, "deliver", str(self.issue), *extra],
+        return [sys.executable, *entry, "deliver", str(self.issue), *extra]
+
+    def park(self) -> None:
+        """From now on every read of the issue answers it with the `parked` label."""
+        self.forge.respond_json("gh", ["api", f"repos/{self.fixture.slug}/issues/{self.issue}"],
+                                {"number": self.issue, "title": self.title, "state": "open",
+                                 "labels": [{"name": "parked"}], "body": self.body})
+
+    def asleep(self, step: str) -> bool:
+        """Whether the launcher stand-in has reached the wait before its answer for the first launch of `step`
+        (it has then logged that launch): the point from which a kill leaves the session open."""
+        return (Path(f"{self.log}.slept") / step).exists()
+
+    def deliver_until(self, cut: Callable[[], bool], procedures: Path | None = None, *, plan: str | None = None,
+                      wait: float = 120, poll: float = 0.05) -> None:
+        """Start `engine deliver`, kill its process group with SIGKILL once `cut()` holds, and wait for it to end.
+
+        The processes the run's steps started are left to the next `deliver()`, which ends them as a continue does;
+        the test's cleanup kills any that are still alive."""
+        engine = subprocess.Popen(self._engine_argv(procedures, plan=plan), cwd=self.fixture.root, env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.test.addCleanup(self.end_started)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and engine.poll() is None and not cut():
+            time.sleep(poll)
+        try:
+            os.killpg(engine.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        engine.communicate()
+
+    def end_started(self) -> None:
+        """SIGKILL every process any run started that is still the process it recorded (the cleanup of
+        `deliver_until`): a group id the host has since given to another process is left alone."""
+        with mock.patch.dict(os.environ, {"PATH": self.env["PATH"]}):  # the fake forge leaves `ps` off this process's
+            for run in self.run_dirs():
+                for event in self.events(run):
+                    if (event["event"] == "process_started"
+                            and engine_stop.same_process(event["pid"], event["started"])):
+                        try:
+                            os.killpg(event["pid"], signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+
+    def status(self) -> subprocess.CompletedProcess:
+        """`engine status <issue>` in the fixture checkout."""
+        return subprocess.run([sys.executable, "-m", "agent_tools.delivery.engine", "status", str(self.issue)],
                               cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
 
     def slot_history(self) -> list[dict]:
@@ -304,7 +367,7 @@ class StubbedRun:
             raise AssertionError(f"expected one result line, got {done.stdout!r} ({done.stderr!r})")
         return json.loads(lines[0])
 
-    def _run_dirs(self) -> list[Path]:
+    def run_dirs(self) -> list[Path]:
         root = self.world.home / ".agents/state/engine/runs"
         if not root.is_dir():
             return []
@@ -315,10 +378,10 @@ class StubbedRun:
         return json.loads((run / "run.json").read_text(encoding="utf-8")).get("parent")
 
     def runs(self) -> list[Path]:
-        return [run for run in self._run_dirs() if self._parent(run) is None]
+        return [run for run in self.run_dirs() if self._parent(run) is None]
 
     def children(self, run: Path) -> list[Path]:
-        return [child for child in self._run_dirs() if self._parent(child) == run.name]
+        return [child for child in self.run_dirs() if self._parent(child) == run.name]
 
     @staticmethod
     def events(run: Path) -> list[dict]:
@@ -328,7 +391,7 @@ class StubbedRun:
     def visited_steps(self) -> set[tuple[str, str]]:
         """The (procedure, step) of every `step_entered` and `transition_taken` event of every run, root and child."""
         return {(json.loads((run / "run.json").read_text(encoding="utf-8"))["procedure"], event["step"])
-                for run in self._run_dirs() for event in self.events(run)
+                for run in self.run_dirs() for event in self.events(run)
                 if event["event"] in ("step_entered", "transition_taken")}
 
     def visited(self) -> set[str]:

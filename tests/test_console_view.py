@@ -198,16 +198,15 @@ class FoldTableTest(unittest.TestCase):
 class StatementTest(unittest.TestCase):
     def test_the_statement_says_nothing_needs_you(self):
         table = [
-            (0, "No project is registered yet."),
-            (1, "1 registered project, and nothing is waiting on you."),
-            (5, "5 registered projects, and nothing is waiting on you."),
+            (0, "Nothing needs you", "No project is registered yet."),
+            *((n, "You're done for now", "No sprint is working; we'll put anything that needs you here.") for n in (1, 5)),
         ]
-        for n, sentence in table:
+        for n, headline, sentence in table:
             with self.subTest(projects=n):
                 result = derive_view(state(f"p{i}", i) for i in range(n))
                 self.assertEqual(result["statement"], {
                     "inbox_items": 0,
-                    "headline": "Nothing needs you",
+                    "headline": headline,
                     "sentence": sentence,
                     "stale": False,
                 })
@@ -262,8 +261,8 @@ class RegistryChangesTest(unittest.TestCase):
 
 class SessionViewTest(unittest.TestCase):
     NO_SESSION_STATEMENT = {
-        "inbox_items": 0, "headline": "Nothing needs you",
-        "sentence": "1 registered project, and nothing is waiting on you.",
+        "inbox_items": 0, "headline": "You're done for now",
+        "sentence": "No sprint is working; we'll put anything that needs you here.",
         "stale": False}
 
     def test_a_projects_sessions_form_its_outside_sprints_line(self):
@@ -518,7 +517,7 @@ class DeliveryViewTest(unittest.TestCase):
         table = [
             ((IssueStage(1, "landing"), IssueStage(2, "working"),
               IssueStage(3, "working"), IssueStage(4, "queued")), 16 * 60_000,
-             "4 issues in delivery: 1 landing, 2 working, 1 queued, quiet for 16 min"),
+             "4 issues in delivery: 1 going in, 2 working, 1 queued, quiet for 16 min"),
             ((IssueStage(856, "building", 3, 5),), 0,
              "1 issue in delivery: 1 building, moved just now"),
             ((IssueStage(5, "planning"), IssueStage(6, "done"),
@@ -571,13 +570,13 @@ class DeliveryViewTest(unittest.TestCase):
         self.assertEqual(
             delivery_changes(states, {("s1", "wf_1"): moved}, {"s1"}, owner),
             [(DELIVERY_SEEN, "owner/p00", seen_payload(moved))])
-        self.assertEqual(
-            delivery_changes(states, {}, {"s1"}, owner),
-            [(DELIVERY_GONE, "owner/p00", {"session_id": "s1", "run_id": "wf_1"})])
+        gone_1 = {"session_id": "s1", "run_id": "wf_1", "project": None,
+                  "issues": [{"issue": 858, "stage": "building", "task": 1, "tasks": 3, "locking": False}]}
+        gone_2 = {"session_id": "s2", "run_id": "wf_2", "project": None, "issues": []}
+        self.assertEqual(delivery_changes(states, {}, {"s1"}, owner), [(DELIVERY_GONE, "owner/p00", gone_1)])
         self.assertEqual(
             delivery_changes(states, {}, {"s1", "s2"}, owner),
-            [(DELIVERY_GONE, "owner/p00", {"session_id": "s1", "run_id": "wf_1"}),
-             (DELIVERY_GONE, "owner/p00", {"session_id": "s2", "run_id": "wf_2"})])
+            [(DELIVERY_GONE, "owner/p00", gone_1), (DELIVERY_GONE, "owner/p00", gone_2)])
         self.assertEqual(seen_payload(a), {
             "session_id": "s1", "run_id": "wf_1", "moved_ms": 10,
             "issues": [{"issue": 858, "stage": "building", "task": 1, "tasks": 3, "locking": False}]})
@@ -778,7 +777,7 @@ class InboxStatementTest(unittest.TestCase):
         self.assertIsNone(result["open"][0]["answered_at"])
 
     def test_the_headline_counts_open_items(self):
-        table = [(0, "Nothing needs you"), (1, "1 thing needs you"),
+        table = [(0, "You're done for now"), (1, "1 thing needs you"),
                  (3, "3 things need you")]
         for n, headline in table:
             with self.subTest(open=n):
@@ -852,7 +851,7 @@ class InboxStatementTest(unittest.TestCase):
         self.assertIs(fresh["stale"], False)
         self.assertEqual(fresh["read_at"], "r2")
         quiet = derive_view(states, None, healthy)["statement"]
-        self.assertEqual(quiet["headline"], "Nothing needs you")
+        self.assertEqual(quiet["headline"], "You're done for now")
         self.assertIs(quiet["stale"], False)
 
     def test_items_of_unregistered_projects_are_not_shown(self):
@@ -1147,7 +1146,7 @@ class BriefViewTest(unittest.TestCase):
         self.assertNotEqual(sprint_ball(stopping, T0_MS, 0, ()), "owner")
         self.assertEqual(sprint_ball(briefed(sprint(sid)), T0_MS, 0, ()), "owner")
         self.assertEqual(view["statement"]["inbox_items"], 0)
-        self.assertEqual(view["statement"]["headline"], "Nothing needs you")
+        self.assertEqual(view["statement"]["headline"], "You're done for now")
 
     def test_a_brief_of_a_closed_or_stopped_sprint_is_no_item(self):
         a, b = "a" * 16, "b" * 16
@@ -1163,7 +1162,7 @@ class BriefViewTest(unittest.TestCase):
             b: briefed(sprint(b), decision=CHANGES, reply="shrink it"),
             c: briefed(sprint(c, pid="p09"))})
         self.assertEqual(view["inbox"]["open"], [])
-        self.assertEqual(view["statement"], derive_view([state("p00", 1)])["statement"])
+        self.assertEqual(view["statement"]["sentence"], "2 sprints are working; we'll put anything that needs you here.")
 
     def test_an_approved_brief_makes_the_sprint_starting(self):
         sid = "a" * 16
@@ -1428,7 +1427,7 @@ def permission_item(sid=A, prompt=7, title="make the importer resumable"):
 
 
 class HeadingCountsOwnerBallTest(unittest.TestCase):
-    """The heading never says "Nothing needs you" beside a sprint whose ball is the owner's (#1247)."""
+    """The heading never says "You're done for now" beside a sprint whose ball is the owner's (#1247)."""
 
     def shown(self, sprint_state, sessions=(), records=None, prompts=()):
         return derive_view([state("p00", 1)], records, sprints={A: sprint_state},
@@ -1482,7 +1481,7 @@ class PermissionPromptViewTest(unittest.TestCase):
                 shown = self.shown(waiting)
                 self.assertNotEqual(entry(shown)["ball"], "owner")
                 self.assertEqual(shown["statement"]["inbox_items"], 0)
-                self.assertEqual(shown["statement"]["headline"], "Nothing needs you")
+                self.assertEqual(shown["statement"]["headline"], "You're done for now")
                 self.assertNotIn("permission", entry(shown)["now_text"])
                 self.assertNotIn("answer", entry(shown)["now_text"])
 
@@ -1616,7 +1615,7 @@ class PermissionPromptViewTest(unittest.TestCase):
                 shown = self.shown(waiting, sprint_state=stopping)
                 self.assertEqual(entry(shown)["now_text"], view.NOW_STOPPING_TEXT)
                 self.assertEqual(shown["statement"]["inbox_items"], 0)
-                self.assertEqual(shown["statement"]["headline"], "Nothing needs you")
+                self.assertEqual(shown["statement"]["headline"], "You're done for now")
 
     def test_a_deaf_manager_beside_an_open_card_reads_both(self):
         B = "b" * 16
@@ -1636,7 +1635,7 @@ class PermissionPromptViewTest(unittest.TestCase):
         shown = self.shown("working")
         self.assertEqual(entry(shown)["ball"], "manager")
         self.assertEqual(shown["statement"]["inbox_items"], 0)
-        self.assertEqual(shown["statement"]["headline"], "Nothing needs you")
+        self.assertEqual(shown["statement"]["headline"], "You're done for now")
 
 
 class SprintReportViewTest(unittest.TestCase):
@@ -1656,7 +1655,7 @@ class SprintReportViewTest(unittest.TestCase):
         shown = entry(line(it, T0_MS + 5 * MIN))
         self.assertEqual(shown["progress"],
                          {"landed": 3, "in_delivery": 2, "queued": 2, "held": 0, "total": 7})
-        self.assertEqual(shown["progress_text"], "3 of 7 landed, 2 in delivery, 2 queued")
+        self.assertEqual(shown["progress_text"], "3 done, 2 in work, 2 waiting to start")
         self.assertEqual(shown["state_text"], "on track")
         self.assertEqual(shown["status"], "two slices are building")
         self.assertEqual(shown["status_at"], iso(R))
@@ -1666,7 +1665,7 @@ class SprintReportViewTest(unittest.TestCase):
         held = reported(started(A), R, issues=SEVEN[:6] + ((7, "held"),))
         shown = entry(line(held, T0_MS + 5 * MIN))
         self.assertEqual(shown["progress_text"],
-                         "3 of 7 landed, 2 in delivery, 1 queued, 1 held")
+                         "3 done, 2 in work, 1 waiting to start, 1 waiting for a check")
         self.assertEqual(shown["progress"]["held"], 1)
 
     def test_state_drafting_the_brief(self):
@@ -1717,7 +1716,7 @@ class SprintReportViewTest(unittest.TestCase):
                 shown = entry(line(HELD_SPRINT, R + 4 * MIN, records))
                 self.assertEqual((shown["ball"], shown["ball_text"]),
                                  ("manager", "manager working"))
-                self.assertEqual(shown["now_text"], "building 1 of 3: Importer resumes")
+                self.assertEqual(shown["now_text"], "Working on 1 issue.")
                 self.assertEqual(shown["waiting"], 0)
                 self.assertEqual(shown["state"], "on_track")
 
@@ -1858,8 +1857,8 @@ class SprintReportViewTest(unittest.TestCase):
                       IssueStage(16, "final review"))
         shown = entry(line(it, R + 4 * MIN))
         self.assertEqual(shown["issues"], [
-            {"issue": 14, "stage": "held", "stage_text": "held"},
-            {"issue": 15, "stage": "landed", "stage_text": "landed"},
+            {"issue": 14, "stage": "held", "stage_text": "merged, not yet proven"},
+            {"issue": 15, "stage": "landed", "stage_text": "went in"},
             {"issue": 16, "stage": "final review", "stage_text": "final review"}])
         self.assertEqual(shown["progress"],
                          {"landed": 1, "in_delivery": 1, "queued": 0, "held": 1, "total": 3})
@@ -2092,7 +2091,7 @@ class SprintMovementViewTest(unittest.TestCase):
         shown = entry(line(self.base, now, sessions=[working_session]))
         self.assertEqual((shown["state"], shown["state_text"]), ("on_track", "on track"))
         self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
-        self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "Working on 2 issues.")
 
     def test_a_folded_run_on_an_unreported_issue_keeps_the_sprint_moving(self):
         rows = [
@@ -2113,7 +2112,7 @@ class SprintMovementViewTest(unittest.TestCase):
                 shown = entry(line(folded, now))
                 self.assertEqual(shown["state"], "on_track")
                 self.assertEqual(shown["ball"], "manager")
-                self.assertEqual(shown["now_text"], "building 1 of 2: Importer resumes")
+                self.assertEqual(shown["now_text"], "Working on 1 issue.")
 
     def test_the_state_the_ball_and_the_last_seen_prefix_agree_over_every_movement_signal(self):
         now, recent = R + 20 * MIN, R + 18 * MIN
@@ -2148,7 +2147,7 @@ class SprintMovementViewTest(unittest.TestCase):
                          ("quiet", "quiet for 20 min \u2014 may be stuck"))
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
-        self.assertEqual(shown["now_text"], "last seen building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
 
     def test_a_failed_launch_drops_only_the_goals_freshness(self):
         now = R + 20 * MIN
@@ -2163,13 +2162,13 @@ class SprintMovementViewTest(unittest.TestCase):
             with self.subTest(label):
                 shown = entry(line(s, now))
                 self.assertEqual((shown["state"], shown["ball"]), ("on_track", "manager"))
-                self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+                self.assertEqual(shown["now_text"], "Working on 2 issues.")
         with self.subTest("nothing moved for twenty minutes"):
             shown = entry(line(failed_at(reported(started(A), R), R + 5 * MIN), now))
             self.assertEqual((shown["state"], shown["state_text"]),
                              ("quiet", "quiet for 20 min \u2014 may be stuck"))
             self.assertEqual(shown["ball"], "nobody")
-            self.assertEqual(shown["now_text"], "last seen building 1 of 7: Importer resumes")
+            self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
         with self.subTest("drafting, a failed start is the owner's card"):
             fresh = failed_at(sprint(A), T0_MS)
             at = T0_MS + MIN
@@ -2210,7 +2209,7 @@ class SprintWaitViewTest(unittest.TestCase):
         shown = self.shown(movement)
         self.assertEqual(shown["state"], "on_track")
         self.assertEqual((shown["ball"], shown["ball_text"]), ("manager", "manager working"))
-        self.assertEqual(shown["now_text"], "waiting for CI on its pull request")
+        self.assertEqual(shown["now_text"], "waiting for GitHub's automatic checks on the proposed change")
         self.assertNotIn("may be stuck", json.dumps(shown))
         with self.subTest("not the sprint's pull request"):
             other = reported(with_manager(started(A)), R, issues=((1, "landed"), (2, "building")))
@@ -2230,7 +2229,7 @@ class SprintWaitViewTest(unittest.TestCase):
                 shown = self.shown(movement)
                 self.assertEqual(shown["state"], "on_track")
                 self.assertEqual(shown["ball"], "manager")
-                self.assertEqual(shown["now_text"], "a delivery is committing")
+                self.assertEqual(shown["now_text"], "a delivery is saving its changes")
         with self.subTest("a branch of another issue"):
             self.assertEqual(
                 self.shown(moving(branches=((99, now - 5 * MIN),)))["state"], "quiet")
@@ -2281,7 +2280,7 @@ class SprintWaitViewTest(unittest.TestCase):
                                      ("quiet", "quiet for 16 min \u2014 may be stuck"))
                     self.assertEqual(shown["ball"], "nobody")
                     self.assertEqual(shown["now_text"],
-                                     "last seen building 1 of 7: Importer resumes")
+                                     "last seen working on 2 issues.")
                 else:
                     self.assertEqual(shown["ball"], "manager")
                     self.assertEqual(shown["now_text"], "waiting its turn to merge")
@@ -2315,7 +2314,7 @@ class SprintWaitViewTest(unittest.TestCase):
                                      ("quiet", "quiet for 20 min \u2014 may be stuck"))
                     self.assertEqual(shown["ball_text"], "nothing running, may be stuck")
                     self.assertEqual(shown["now_text"],
-                                     "last seen building 1 of 7: Importer resumes")
+                                     "last seen working on 2 issues.")
 
     def test_the_wait_sentence_follows_ci_then_committing_then_release_then_the_land_lock(self):
         now = self.now
@@ -2323,10 +2322,10 @@ class SprintWaitViewTest(unittest.TestCase):
         cases = (
             ("all four", moving(pulls=(pull,), read_ms=now - MIN, release_ms=now - MIN,
                                 locks=((4, now - MIN),)),
-             "waiting for CI on its pull request"),
+             "waiting for GitHub's automatic checks on the proposed change"),
             ("no CI", moving(pulls=(dataclasses.replace(pull, running_ms=None),),
                              read_ms=now - MIN, release_ms=now - MIN),
-             "a delivery is committing"),
+             "a delivery is saving its changes"),
             ("only a release", moving(release_ms=now - MIN), "waiting for a release step"),
             ("a release and a lock wait", moving(release_ms=now - MIN, locks=((4, now - MIN),)),
              "waiting for a release step"),
@@ -2338,7 +2337,7 @@ class SprintWaitViewTest(unittest.TestCase):
     def test_the_wait_sentence_shows_only_while_nothing_else_moves(self):
         now = self.now
         movement = moving(release_ms=now - MIN)
-        stage = "building 1 of 7: Importer resumes"
+        stage = "Working on 2 issues."
         with self.subTest("a working session"):
             self.assertEqual(self.shown(movement, sessions=[working_session])["now_text"], stage)
         with self.subTest("a fresh report"):
@@ -2357,7 +2356,7 @@ class SprintWaitViewTest(unittest.TestCase):
                           read_ms=now - MIN)
         shown = self.shown(movement, sessions=[], sprint_state=failed_at(self.base, R + 5 * MIN))
         self.assertEqual(shown["ball"], "manager")
-        self.assertEqual(shown["now_text"], "waiting for CI on its pull request")
+        self.assertEqual(shown["now_text"], "waiting for GitHub's automatic checks on the proposed change")
 
     def test_a_signal_that_disappears_keeps_moving_the_sprint_for_the_window(self):
         now = self.now
@@ -2365,12 +2364,12 @@ class SprintWaitViewTest(unittest.TestCase):
         cases = (
             ("a merged pull request after CI",
              (PullRequest(40, frozenset({4}), True, None),), LocalReading((), False),
-             "waiting for CI on its pull request"),
+             "waiting for GitHub's automatic checks on the proposed change"),
             ("a merged pull request after a commit",
              (PullRequest(40, frozenset({4}), False, seen),), LocalReading((), False),
-             "a delivery is committing"),
+             "a delivery is saving its changes"),
             ("a deleted branch", (), LocalReading(((5, seen),), False),
-             "a delivery is committing"),
+             "a delivery is saving its changes"),
             ("a finished release", (), LocalReading((), True), "waiting for a release step"))
         for label, pulls, local, sentence in cases:
             with self.subTest(label):
@@ -2412,26 +2411,26 @@ class SprintRunLineViewTest(unittest.TestCase):
             ("a land lock wait", moving(locks=((4, now - MIN),)), "waiting its turn to merge"),
             ("CI on its pull request",
              moving(pulls=(PullMovement(40, frozenset({4}), now - MIN, None),), read_ms=now - MIN),
-             "waiting for CI on its pull request"),
+             "waiting for GitHub's automatic checks on the proposed change"),
             ("a commit on its branch", moving(branches=((4, now - 5 * MIN),)),
-             "a delivery is committing"),
+             "a delivery is saving its changes"),
             ("a release step", moving(release_ms=now - MIN), "waiting for a release step"),
             ("the order, CI first",
              moving(pulls=(pull,), read_ms=now - MIN, release_ms=now - MIN,
-                    locks=((4, now - MIN),)), "waiting for CI on its pull request"),
+                    locks=((4, now - MIN),)), "waiting for GitHub's automatic checks on the proposed change"),
             ("the order, release before the lock",
              moving(release_ms=now - MIN, locks=((4, now - MIN),)),
              "waiting for a release step"),
             ("committing before release and lock",
              moving(branches=((4, now - MIN),), release_ms=now - MIN, locks=((4, now - MIN),)),
-             "a delivery is committing"))
+             "a delivery is saving its changes"))
         for label, movement, sentence in cases:
             with self.subTest(label):
                 view = self.shown(movement)
                 r = self.run_line(view)
                 self.assertEqual((r["quiet"], r["moved_text"]), (False, sentence))
                 self.assertEqual(r["wait_text"], sentence)
-                self.assertEqual(r["summary"], "1 issue in delivery: 1 landing, " + sentence)
+                self.assertEqual(r["summary"], "1 issue in delivery: 1 going in, " + sentence)
                 for word in ("quiet", "stuck", "stalled"):
                     self.assertNotIn(word, r["moved_text"])
                     self.assertNotIn(word, r["summary"])
@@ -2482,7 +2481,7 @@ class SprintRunLineViewTest(unittest.TestCase):
             r = self.run_line(self.shown(None))
             self.assertEqual((r["quiet"], r["moved_text"], r["wait_text"]),
                              (True, "quiet for 45 min", None))
-            self.assertEqual(r["summary"], "1 issue in delivery: 1 landing, quiet for 45 min")
+            self.assertEqual(r["summary"], "1 issue in delivery: 1 going in, quiet for 45 min")
         with self.subTest("a lock wait last seen 16 minutes ago"):
             view = self.shown(moving(locks=((4, now - 16 * MIN),)))
             r = self.run_line(view)
@@ -2565,7 +2564,7 @@ class DeafManagerViewTest(unittest.TestCase):
                          (sprints_module.NOW_PERMISSION_TEXT, "owner"))
         shown = self.shown(False, "working")
         self.assertEqual((shown["now_text"], shown["ball"]),
-                         ("building 1 of 7: Importer resumes", "manager"))
+                         ("Working on 2 issues.", "manager"))
 
     def test_a_question_wait_without_a_card_reads_as_the_manager(self):
         shown = self.shown(False, "waiting_answer")
@@ -2577,14 +2576,14 @@ class DeafManagerViewTest(unittest.TestCase):
         shown = entry(line(self.base, self.now, sessions=[working_session, delivery],
                            movement=moving(sessions=(
                                SessionMovement("d1", A, None, None, None, self.now - MIN, True),))))
-        self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "Working on 2 issues.")
         other = entry(line(self.base, self.now, sessions=[working_session], movement=moving(
             sessions=(SessionMovement("s1", "b" * 16, None, None, None, self.now - MIN, True),))))
-        self.assertEqual(other["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(other["now_text"], "Working on 2 issues.")
 
     def test_no_movement_reading_never_reads_deaf(self):
         shown = entry(line(self.base, self.now, sessions=[working_session], movement=None))
-        self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "Working on 2 issues.")
 
 
 class SessionSignalViewTest(unittest.TestCase):
@@ -2602,10 +2601,10 @@ class SessionSignalViewTest(unittest.TestCase):
         now = self.now
         shown = self.shown(moving(sessions=(SessionMovement("s1", A, now - 5 * MIN, None, None),)))
         self.assertEqual((shown["state"], shown["ball"]), ("on_track", "manager"))
-        self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "Working on 2 issues.")
         shown = self.shown(moving(sessions=(SessionMovement("s1", A, now - 5 * MIN, None, None),),
                                   release_ms=now - MIN))
-        self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "Working on 2 issues.")
 
     def test_a_running_check_moves_a_sprint_whose_manager_failed(self):
         now = self.now
@@ -2671,7 +2670,7 @@ class SessionSignalViewTest(unittest.TestCase):
             pulls=(PullMovement(1, frozenset({4}), now - 3 * MIN, now - 5 * MIN),),
             release_ms=now - 7 * MIN,
             sessions=(SessionMovement("s1", A, now - 5 * MIN, None, None),)))
-        self.assertEqual(shown["now_text"], "building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "Working on 2 issues.")
         self.assertEqual(shown["movement"]["waits"], {
             "ci_at": utc(now - 3 * MIN), "commit_at": utc(now - 5 * MIN),
             "release_at": utc(now - 7 * MIN), "lock_at": None})
@@ -2734,7 +2733,7 @@ class SprintEndViewTest(unittest.TestCase):
         self.assertEqual(shown["closing"], {
             "at": iso(C), "summary": SUMMARY, "first_line": "Importer resumes after a crash",
             "differently": "cut smaller slices", "landed": [12], "held": [14], "dropped": [13],
-            "counts_text": "1 landed, 1 held for verification, 1 dropped"})
+            "counts_text": "1 went in, 1 merged, not yet proven, 1 dropped"})
         self.assertIs(shown["stoppable"], False)
         self.assertEqual(shown["ended_at"], iso(C))
         self.assertIsNone(shown["stop_text"])
@@ -2753,11 +2752,11 @@ class SprintEndViewTest(unittest.TestCase):
         self.assertEqual(shown["milestone"], it.report.milestone)
         self.assertEqual(shown["tracker_url"], it.report.tracker_url)
         self.assertEqual(shown["issues"], [
-            {"issue": 12, "stage": "landed", "stage_text": "landed"},
+            {"issue": 12, "stage": "landed", "stage_text": "went in"},
             {"issue": 13, "stage": "dropped", "stage_text": "dropped"},
-            {"issue": 14, "stage": "held", "stage_text": "held for verification"}])
+            {"issue": 14, "stage": "held", "stage_text": "merged, not yet proven"}])
         self.assertEqual(shown["closing"]["counts_text"],
-                         "1 landed, 1 held for verification, 1 dropped")
+                         "1 went in, 1 merged, not yet proven, 1 dropped")
 
     def test_a_done_sprint_folds_into_finished_sprints_after_24_hours(self):
         C = R + 5 * MIN
@@ -2935,13 +2934,13 @@ class SprintViewTest(unittest.TestCase):
             "type": "sprint", "sprint_id": "a" * 16,
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting", "state_text": "drafting the brief",
-            "ball": "manager", "ball_text": "manager working", "now_text": "drafting the brief",
+            "ball": "manager", "ball_text": "manager working", "held_since": None, "now_text": "drafting the brief",
             "now_until": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
             "manager_state": "none", "manager_until": None, "retry": True, "move": False,
-            "progress": None, "progress_text": None, "status": None, "status_at": None,
+            "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
-            "checks": [], "waits": [], "live_faults": [],
+            "checks": [], "waits": [], "live_faults": [], "now_titled": False, "legend": None,
             "sessions": [], "messages": [], "approval": None, "reach_text": None,
             "tell_text": "The manager picks it up at its next turn.",
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
@@ -3083,7 +3082,7 @@ class NoticeViewTest(unittest.TestCase):
              "kind_text": "Heads-up", "text": "sprint ask gains a dry run", "what": None,
              "until_text": None, "to_text": None, "at": at_min(5), "owner": False},
             {"id": 3, "sprint_id": A, "poster": "Fix the settings page", "kind": "claim",
-             "kind_text": "Claim", "text": "the page fold",
+             "kind_text": "Files in use", "text": "the page fold",
              "what": "python/agent_tools/console/page.html",
              "until_text": "until the board fold lands", "to_text": None, "at": at_min(3),
              "owner": False}])
@@ -3111,7 +3110,7 @@ class NoticeViewTest(unittest.TestCase):
         self.assertEqual(with_["statement"], without["statement"])
         self.assertEqual(with_["inbox"], without["inbox"])
         self.assertEqual(with_["statement"]["inbox_items"], 0)
-        self.assertEqual(with_["statement"]["headline"], "Nothing needs you")
+        self.assertEqual(with_["statement"]["headline"], "You're done for now")
 
         owner = {"p00": (Notice(9, at_min(9), "heads-up", "routes are frozen until Friday"),)}
         owned = derive_view([state("p00", 1)], sprints={A: sa}, owner_notices=owner,
@@ -3159,7 +3158,7 @@ class NoticeViewTest(unittest.TestCase):
             issue=issue, live_fault=live_fault))
 
     def line(self, sa, sb):
-        return (sprint_title(sa) + " and " + sprint_title(sb) + " both fix a live fault in "
+        return (sprint_title(sa) + " and " + sprint_title(sb) + " both fix a fault users meet now in production in "
                 + self.PATH + "; the rule could not decide which lands first")
 
     def overlaps(self, states, projects=(("p00", 1),)):
@@ -3423,7 +3422,7 @@ class SigninViewTest(unittest.TestCase):
                              ends_at="2026-12-13T09:00:00+00:00")
         shown = derive_view([state("p00", 1)], capacity=signin_capacity(home, fresh))
         self.assertEqual(shown["inbox"]["open"], [])
-        self.assertEqual(shown["statement"]["headline"], "Nothing needs you")
+        self.assertEqual(shown["statement"]["headline"], "You're done for now")
 
     def test_a_signed_out_profile_a_colleague_added_raises_no_sign_in_item(self):
         """#1361, ADR-console-087: signing a colleague's account in is his, never the owner's."""
@@ -3435,7 +3434,7 @@ class SigninViewTest(unittest.TestCase):
         self.assertEqual(shown["statement"]["inbox_items"], 2)
         alone = derive_view([state("p00", 1)], capacity=signin_capacity(his))
         self.assertEqual(alone["inbox"]["open"], [])
-        self.assertEqual(alone["statement"]["headline"], "Nothing needs you")
+        self.assertEqual(alone["statement"]["headline"], "You're done for now")
 
     def test_a_never_signed_in_profile_is_offered_sign_in_not_sign_in_again(self):
         fresh = signin_entry("fresh", "signed_out", True, since="t1")
@@ -3776,7 +3775,7 @@ class ApplyItemViewTest(unittest.TestCase):
 class ProposedEnvironmentViewTest(unittest.TestCase):
     """The view the owner sees for a ready plan whose checkout proposes a commit environment."""
 
-    LINE = "commits run in its development shell: devenv shell (found in its files)"
+    LINE = "changes are saved in its development shell: devenv shell (found in its files)"
     LATEST = {"root": "/srv/sample-app", "plan_id": PID, "state": "ready",
               "at": "2026-11-15T08:00:00+00:00", "project_id": None, "result": "planned",
               "outcome": "changes", "headline": "What adopting sample-app would change.",
@@ -3980,7 +3979,7 @@ class RegisterFailureViewTest(unittest.TestCase):
         entry = register.view_entry(None, latest, adoption=adoption, approve=None)
         shown = derive_view([], registration=entry)
         self.assertEqual(shown["registration"]["line"],
-                         "The pull request of sample-app is not ready to merge yet.")
+                         "The proposed change of sample-app is not ready to merge yet.")
         self.assertEqual(shown["registration"]["adoption"]["lines"], [])
         self.assertEqual(shown["registration"]["adoption"]["url"],
                          "https://github.com/o/sample-app/pull/7")
@@ -4029,7 +4028,7 @@ class WaitingLineTest(unittest.TestCase):
     def test_a_waiting_check_is_a_line_under_its_sprint_and_not_counted(self):
         shown = self.view_of(self.waiting())
         self.assertEqual(shown["statement"]["inbox_items"], 0)
-        self.assertEqual(shown["statement"]["headline"], "Nothing needs you")
+        self.assertEqual(shown["statement"]["headline"], "You're done for now")
         self.assertEqual(shown["inbox"]["open"], [])
         self.assertEqual(entry(shown)["waits"], [{
             "key": "k-wait", "issue": 619, "url": "https://example.test/k-wait", "until": self.UNTIL,
@@ -4067,7 +4066,7 @@ class WaitingLineTest(unittest.TestCase):
         second = read([hold, window], datetime(2026, 11, 18, 9, 1, tzinfo=timezone.utc))
         self.assertEqual(second["statement"]["inbox_items"], 0)
         self.assertEqual([(w["until"], w["text"]) for w in entry(second)["waits"]],
-                         [(None, "Due now: the next verification pass asks you here")])
+                         [(None, "Due now: the next check that it works in real use asks you here")])
         third = read([hold, window, prompt], datetime(2026, 11, 18, 9, 16, tzinfo=timezone.utc))
         self.assertEqual(third["statement"]["inbox_items"], 1)
         self.assertEqual(third["inbox"]["open"][0]["key"], f"{WAIT_SLUG}#619/12")
@@ -4084,11 +4083,11 @@ class WaitingLineTest(unittest.TestCase):
     def test_an_undated_wait_reads_its_reason(self):
         texts = {
             "not_released": "Waiting for the release to be seen: no release yet includes its merge",
-            "no_when": "Waiting with no date: its wording states a wait, but its verify block has no when field "
+            "no_when": "Waiting with no date: its wording states a wait, but its check after release names no date "
                        "for that wait",
-            "due": "Due now: the next verification pass asks you here",
-            "due_command": "Due now: the next verification pass asks you here, "
-                           "unless it refuses the command as not a verification command"}
+            "due": "Due now: the next check that it works in real use asks you here",
+            "due_command": "Due now: the next check that it works in real use asks you here, "
+                           "unless it refuses the command as not one of its own"}
         shown = self.view_of(*(self.waiting(key=f"k-{reason}", reason=reason, until=None) for reason in texts))
         self.assertEqual({w["key"]: (w["until"], w["text"]) for w in entry(shown)["waits"]},
                          {f"k-{reason}": (None, text) for reason, text in texts.items()})
@@ -4096,9 +4095,9 @@ class WaitingLineTest(unittest.TestCase):
         self.assertEqual(set(WAIT_TEXT), {"window_opening", "not_released", "not_deployed", "ci_not_passed",
                                           "unknown", "no_when", "due", "due_command"})
         self.assertEqual(WAIT_TEXT["window_opening"],
-                         "Waiting for the next verification pass to start its wait: what it waits for has been seen")
+                         "Waiting for the next check that it works in real use to start its wait: what it waits for has been seen")
         self.assertEqual(WAIT_TEXT["not_deployed"], "Waiting for the deploy to be seen: no deploy is known to include its merge")
-        self.assertEqual(WAIT_TEXT["ci_not_passed"], "Waiting for a CI run to pass at its commit")
+        self.assertEqual(WAIT_TEXT["ci_not_passed"], "Waiting for GitHub's automatic checks to pass on the latest version of the change")
         self.assertEqual(WAIT_TEXT["unknown"], "Waiting: the tracker could not say whether it is due yet")
 
     def test_a_wait_no_sprint_owns_is_under_its_project(self):

@@ -446,3 +446,176 @@ class MutatingContinueTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         self.assertEqual((project.calls("effect"), project.calls("checks")), (1, 0))
+
+
+class CallContinueTest(unittest.TestCase):
+    """A call a killed engine left interrupted is walked again in place."""
+
+    def fan(self) -> dict:
+        return {"id": "fan", "stage": "landing", "kind": "call", "holds": "run", "procedure": "fan-child",
+                "on": {"done": "done", "child-stop": "needs-owner"}}
+
+    def test_a_call_result_published_but_never_recorded_is_recorded_from_the_file_not_stored_twice(self):
+        project = EngineProject(self)
+        child = {"steps": [step("m", "count-a", "done", failed="child-stop")], "inputs": ["issue"],
+                 "stops": {"child-stop": {"need": "retry", "reenter": "m"}}}
+        procedures = project.procedures([self.fan()], children={"fan-child": child})
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        root = next(run for run in project.runs() if "parent" not in engine_ledger.read_run(run))
+        lines = (root / "events.jsonl").read_text().splitlines(keepends=True)
+        cut = next(i for i, line in enumerate(lines) if json.loads(line)["event"] == "result_stored")
+        (root / "events.jsonl").write_text("".join(lines[:cut]), encoding="utf-8")  # published, never recorded
+        published = (root / "results/fan.1.json").read_bytes()
+        runs = project.runs()
+
+        second = project.deliver(procedures)
+
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(json.loads(second.stdout)["end"], "done")
+        self.assertEqual(project.runs(), runs)
+        self.assertEqual(project.calls("a"), 1)
+        self.assertEqual((root / "results/fan.1.json").read_bytes(), published)
+        after = project.events(root)[cut:]
+        self.assertEqual(shape(after), [
+            ("result_stored", "fan", 1), ("outcome_graded", "fan", 1), ("transition_taken", "fan", 1),
+            ("run_done", None, None)])
+        self.assertEqual((after[0]["result"], after[0]["outcome"]), ("results/fan.1.json", "done"))
+
+    def test_a_second_kill_in_a_rewound_calls_child_still_checks_what_the_first_walk_may_have_done(self):
+        project = EngineProject(self)
+
+        def mutates(id: str, ok: str, arguments: list[str]) -> dict:
+            document = step(id, "standin-effect", ok, failed="child-stop", mutates=True)
+            document.update({"in": arguments, "check": {"command": "standin-effect-check"}})
+            return document
+
+        issue, repo = "run.issue", "run.repo"
+        reads = step("k", "standin-effect", "m2", failed="child-stop")
+        reads["in"] = [issue, repo]  # not mutating: the kill the test arranges strikes here
+        child = {"steps": [mutates("m1", "k", [issue]), reads, mutates("m2", "s", [repo]),
+                           step("s", "standin-fail", "done", failed="child-stop")],
+                 "inputs": ["issue", "repo"], "stops": {"child-stop": {"need": "retry", "reenter": "m1"}}}
+        procedures = project.procedures([self.fan()], children={"fan-child": child}, inputs=("issue", "repo"),
+                                        stops={"needs-owner": {"need": "owner-decision", "reenter": "fan"}})
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        m1, k, m2 = project.argvs("effect")
+        self.assertEqual(len({json.dumps(argv) for argv in (m1, k, m2)}), 3)
+        (project.tmp / "kill-before").write_text("go", encoding="utf-8")
+        second = project.deliver(procedures)  # the rewound call's new child: killed at k, before m2
+        self.assertEqual(second.returncode, -signal.SIGKILL, second.stdout + second.stderr)
+        self.assertEqual(project.argvs("checks"), [m1])
+
+        third = project.deliver(procedures)
+
+        self.assertEqual(third.returncode, 3, third.stdout + third.stderr)
+        self.assertEqual(project.argvs("effect"), [m1, k, m2, k])
+        self.assertEqual(project.argvs("checks"), [m1, m2])
+
+
+def cut_ledger(root: Path, event: str, *, keep: bool, step_id: str) -> int:
+    """Truncate the root's ledger at the first `event` line of `step_id` (before it, or after it with `keep`)."""
+    lines = (root / "events.jsonl").read_text().splitlines(keepends=True)
+    found = next(i for i, line in enumerate(lines)
+                 if json.loads(line)["event"] == event and json.loads(line).get("step") == step_id)
+    cut = found + 1 if keep else found
+    (root / "events.jsonl").write_text("".join(lines[:cut]), encoding="utf-8")
+    return cut
+
+
+def drop_result(root: Path, step_id: str) -> None:
+    for name in (f"{step_id}.1.json", f"{step_id}.1.event.json"):
+        (root / "results" / name).unlink()
+
+
+class StagedResultContinueTest(unittest.TestCase):
+    """A result file a killed engine published before it appended `result_stored` is recorded as staged."""
+
+    def holding(self, project: EngineProject) -> Path:
+        a = step("a", "count-a", "b")
+        a["holds"] = "head"
+        return project.procedures([a, step("b", "count-b", "done")])
+
+    def test_a_command_result_published_but_never_recorded_is_recorded_from_its_staged_event_and_not_run_again(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "count-a", "done")])
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        (root,) = project.runs()
+        cut = cut_ledger(root, "result_stored", keep=False, step_id="a")
+
+        second = project.deliver(procedures)
+
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(json.loads(second.stdout)["end"], "done")
+        self.assertEqual(project.calls("a"), 1)
+        after = project.events(root)[cut:]
+        self.assertEqual(shape(after), [
+            ("result_stored", "a", 1), ("outcome_graded", "a", 1), ("transition_taken", "a", 1),
+            ("run_done", None, None)])
+        self.assertEqual(after[0]["outcome"], "ok")
+
+    def moved_or_not(self, moved: bool) -> tuple[EngineProject, str, list[dict]]:
+        project = EngineProject(self)
+        procedures = self.holding(project)
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        (root,) = project.runs()
+        recorded = heads(project.events(root), "a")[0]
+        self.assertEqual(recorded, head(project))
+        cut = cut_ledger(root, "result_stored", keep=False, step_id="a")
+        drop_result(root, "b")
+        if moved:
+            project.world.git(project.root, "commit", "--quiet", "--allow-empty", "-m", "moved")
+        second = project.deliver(procedures)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        return project, recorded, project.events(root)[cut:]
+
+    def test_a_head_holding_command_adopted_after_the_head_moved_is_redone(self):
+        project, recorded, after = self.moved_or_not(True)
+        self.assertEqual((after[0]["event"], after[0]["step"], after[0]["head"]), ("result_stored", "a", recorded))
+        self.assertNotEqual(recorded, head(project))
+        self.assertIn("a", [e["step"] for e in run_continued(after)])
+        self.assertEqual((project.calls("a"), project.calls("b")), (2, 2))
+
+    def test_a_head_holding_command_adopted_on_an_unmoved_head_is_not_run_again(self):
+        project, recorded, after = self.moved_or_not(False)
+        self.assertEqual((after[0]["event"], after[0]["step"], after[0]["head"]), ("result_stored", "a", recorded))
+        self.assertEqual(project.calls("a"), 1)
+
+
+class InPlaceContinueTest(unittest.TestCase):
+    """A read that answers as it did leaves the pending action where it is; one that changed rewinds."""
+
+    def delivered_and_cut(self) -> tuple[EngineProject, Path, Path, int]:
+        project = EngineProject(self)
+        read = step("r", "standin-gate", None, on={"ok": "a", "failed": "a"}, holds="read")
+        procedures = project.procedures([read, step("a", "count-a", "b"), step("b", "count-b", "done")])
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        (root,) = project.runs()
+        cut = cut_ledger(root, "transition_taken", keep=True, step_id="a")
+        drop_result(root, "b")
+        return project, procedures, root, cut
+
+    def test_a_continue_after_a_graded_step_re_reads_an_unchanged_read_and_does_not_rewind(self):
+        project, procedures, root, cut = self.delivered_and_cut()
+
+        second = project.deliver(procedures)
+
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(json.loads(second.stdout)["end"], "done")
+        self.assertEqual([project.calls(n) for n in ("gate", "a", "b")], [2, 1, 2])
+        self.assertEqual(run_continued(project.events(root)[cut:]), [])
+
+    def test_a_continue_whose_read_answers_differently_rewinds_to_it(self):
+        project, procedures, root, cut = self.delivered_and_cut()
+        (project.tmp / "gate-open").write_text("go", encoding="utf-8")
+
+        second = project.deliver(procedures)
+
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(project.events(root)[cut:])],
+                         [("r", 1)])
+        self.assertEqual(project.calls("a"), 2)

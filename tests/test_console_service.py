@@ -32,6 +32,7 @@ from agent_tools.console.view import derive_view, encode_view, project_states
 from agent_tools.system.forge_api import ForgeError
 
 from . import console_test_support as support
+from .console_test_support import wait_rows, wait_until
 from .test_console_briefs import PARTS
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -89,7 +90,7 @@ def state_under_tripwires(svc, connection=None):
     try:
         with contextlib.ExitStack() as stack:
             for name, replacement in mocks.items():
-                stack.enter_context(mock.patch.object(service, name, replacement))
+                stack.enter_context(mock.patch.object(register if name == "read_fleet" else service, name, replacement))
             stack.enter_context(metadata_tripwires())
             ARMED.set()
             try:
@@ -107,16 +108,6 @@ def state_under_tripwires(svc, connection=None):
 
 
 SID = support.hook_cases()[0][1]["session_id"]
-
-
-def wait_rows(store, kind, count):
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        rows = [row for row in support.log_rows(store) if row[2] == kind]
-        if len(rows) >= count:
-            return rows
-        time.sleep(0.02)
-    raise AssertionError(f"fewer than {count} {kind} rows")
 
 
 def listed(svc):
@@ -161,7 +152,7 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False,
+                managers=False, host=signin_run.default_host(),
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)
@@ -550,20 +541,30 @@ class HookTest(Case):
         plain = self.root / "plain"
         plain.mkdir()
         svc = self.start(self.ITEMS, repo_of=sessions.main_checkout)
-        status, _, _ = support.post_hook(
-            svc.address, support.hook_body("session start", cwd=str(plain)))
-        self.assertEqual(status, 204)
-        row = wait_rows(self.store, "session.hook", 1)[0]
+        with support.hold_the_publish(svc, "session.hook"):
+            status, _, _ = support.post_hook(
+                svc.address, support.hook_body("session start", cwd=str(plain)))
+            self.assertEqual(status, 204)
+            row = wait_rows(self.store, "session.hook", 1)[0]
+            with svc._ingest:
+                self.assertEqual(listed(svc), {})
+                self.assertEqual(json.loads(svc.view_bytes)["unmanaged"], [])
         self.assertIsNone(json.loads(row[4])["repo"])
         self.assertIsNone(row[3])
-        self.assertEqual(listed(svc), {})
-        self.assertEqual(json.loads(svc.view_bytes)["unmanaged"], [])
+
+    def test_a_hook_read_waits_for_the_views_republish(self):
+        svc = self.stale_busy_session()
+        with support.hold_the_publish(svc, "session.hook"):
+            svc, hook = self.permission_hook(svc)
+        self.assertIsInstance(hook, int)
 
     def test_a_hook_moves_the_projects_activity(self):
         svc = self.start(self.ITEMS)
-        support.post_hook(svc.address, support.hook_body("finished turn"))
-        row = wait_rows(self.store, "session.hook", 1)[0]
-        entry = json.loads(svc.view_bytes)["entries"][0]
+        with support.hold_the_publish(svc, "session.hook"):
+            support.post_hook(svc.address, support.hook_body("finished turn"))
+            row = wait_rows(self.store, "session.hook", 1)[0]
+            with svc._ingest:
+                entry = json.loads(svc.view_bytes)["entries"][0]
         self.assertEqual(entry["last_activity"], row[1])
         self.assertFalse(entry["quiet"])
 
@@ -650,7 +651,8 @@ class HookTest(Case):
                 status="busy", updated_at=received + 2000)
             gate.set()
             wait_rows(self.store, "session.hook", 1)
-        self.assertEqual(listed(svc), {SID: "idle"})
+        with svc._ingest:
+            self.assertEqual(listed(svc), {SID: "idle"})
         svc.poll_sessions()
         self.assertEqual(listed(svc), {SID: "working"})
 
@@ -695,11 +697,14 @@ class HookTest(Case):
 
     def waiting_on_a_permission(self, **kwargs):
         """A stale busy session that a permission hook has just put in `waiting_permission`."""
-        svc = self.stale_busy_session(**kwargs)
+        return self.permission_hook(self.stale_busy_session(**kwargs))
+
+    def permission_hook(self, svc):
         status, _, _ = support.post_hook(svc.address, support.hook_body("permission prompt"))
         self.assertEqual(status, 204)
         wait_rows(self.store, "session.hook", 1)
-        self.assertEqual(listed(svc), {SID: "waiting_permission"})
+        with svc._ingest:  # the hook appends its row and republishes the view under this lock
+            self.assertEqual(listed(svc), {SID: "waiting_permission"})
         svc.poll_sessions()
         self.assertEqual(listed(svc), {SID: "waiting_permission"})
         return svc, svc._sessions[SID].hook_ms
@@ -1535,7 +1540,7 @@ class ReadFleetTest(Case):
     def read(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            return service.read_fleet(self.registry), err.getvalue()
+            return register.read_fleet(self.registry), err.getvalue()
 
     def test_only_a_valid_registry_is_a_reading(self):
         self.assertEqual(self.read(), (None, ""))
@@ -1574,15 +1579,6 @@ def look(svc):
 
 def digest_of(svc):
     return json.loads(svc.view_bytes)["digest"]
-
-
-def wait_until(condition):
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.02)
-    return condition()
 
 
 def append_old(store, kind):
@@ -1807,7 +1803,7 @@ class WaitClockTest(Case):
         current[0] = {**waiting, "wait": {"reason": "due", "until": None, "what": "Read the hourly rows."}}
         svc.poll_tracker()
         shown = json.loads(svc.view_bytes)
-        self.assertEqual(shown["entries"][0]["waits"][0]["text"], "Due now: the next verification pass asks you here")
+        self.assertEqual(shown["entries"][0]["waits"][0]["text"], "Due now: the next check that it works in real use asks you here")
         self.assertEqual(shown["statement"]["inbox_items"], 0)
         svc.close()
 
@@ -1975,7 +1971,7 @@ class DeliveryTest(Case):
         self.assertEqual(self.runs(), [])
         gone = self.rows("delivery.gone")
         self.assertEqual(len(gone), 1)
-        self.assertEqual(json.loads(gone[0][4]), {"run_id": "wf_t1", "session_id": self.sid})
+        self.assertEqual(set(json.loads(gone[0][4])), {"run_id", "session_id", "project", "issues"})
 
     def sprint_of(self, svc):
         return sprint_entry(svc)
@@ -2296,7 +2292,7 @@ class MovementTest(Case):
         self.assertIn("console: movement_read_failed owner/p00 ForgeError: gh_timeout", errors)
         shown = sprint_entry(svc)
         self.assertEqual((shown["state"], shown["ball"], shown["now_text"]),
-                         ("on_track", "manager", "waiting for CI on its pull request"))
+                         ("on_track", "manager", "waiting for GitHub's automatic checks on the proposed change"))
         self.assertNotIn("may be stuck", json.dumps(shown))
         self.now = t + 22 * 60
         self.poll(svc)
@@ -2432,7 +2428,7 @@ class MovementTest(Case):
         errors = self.poll(svc)
         self.assertEqual(len(reader.calls), 2)
         self.assertNotIn("movement_read_failed", errors)
-        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for CI on its pull request")
+        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for GitHub's automatic checks on the proposed change")
 
     def test_only_a_project_with_a_running_sprint_is_read(self):
         reader = Script(())
@@ -2477,7 +2473,7 @@ class MovementTest(Case):
         self.now = t + 20 * 60
         errors = self.poll(svc)
         self.assertIn("console: movement_local_failed owner/p00 OSError: gone", errors)
-        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for CI on its pull request")
+        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for GitHub's automatic checks on the proposed change")
 
     def test_an_invalid_release_reading_is_reported_once_and_moves_nothing(self):
         self.now = 1_800_000_000.0

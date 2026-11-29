@@ -40,6 +40,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .btn-option { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 14px; width: 100%; min-height: 44px; padding: 9px 14px; color: var(--text); border-color: transparent; }
 .btn-option kbd { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1px solid var(--s2); border-radius: 6px; font: inherit; font-size: .75rem; font-weight: 600; color: var(--sub1); }
 .btn-bare { padding: 0; border-color: transparent; background: none; }
+summary { min-height: 24px; }
 .field-line, .field-area, .field-code { min-height: 32px; padding: 5px 10px; font: 400 .875rem/1.4 var(--ui); color: var(--text); background: var(--mantle); border: 1px solid var(--s1); border-radius: 8px; }
 .field-area { display: block; width: 100%; min-height: 4.5rem; resize: vertical; }
 .field-code { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; letter-spacing: .06em; }
@@ -75,22 +76,16 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .guest-kind { display: inline-flex; gap: 7px; font-weight: 600; color: var(--lav); }
 .brand { font-weight: 600; color: var(--sub1); white-space: nowrap; letter-spacing: -.005em; }
 .conn { color: var(--ov2); font-size: .8125rem; }
-.nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; }
+.nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 24px; }
 .nav:hover { color: var(--text); }
-.cap { display: flex; flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; align-items: center; gap: 4px 16px; margin-left: auto; min-width: 0; max-width: 100%; padding: 0; background: none; font: inherit; font-size: .8125rem; color: var(--sub0); text-align: left; cursor: pointer; }
+.cap { display: flex; flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; align-items: center; gap: 0; margin-left: auto; min-width: 0; max-width: 100%; padding: 0; background: none; font: inherit; font-size: .8125rem; color: var(--sub0); text-align: left; cursor: pointer; }
 .cap > * { flex: none; }
 .cap-state { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
 .cap-fine { color: var(--green); }
 .cap-tight { color: var(--yellow); }
 .cap-out { color: var(--red); }
-.cap-acct { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; min-width: 0; max-width: 100%; }
-.cap-acct b { font-weight: 600; color: var(--sub1); max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meter { display: block; flex: none; width: 34px; height: 4px; border-radius: 2px; background: var(--s1); overflow: hidden; }
-.meter i { display: block; height: 100%; background: var(--sub0); }
-.cap-excluded .meter i { background: var(--s2); }
-.cap-pc { color: var(--sub1); }
-.cap-signin, .cap-no-reading, .cap-signed-out { color: var(--ov2); }
-.cap-excluded, .cap-excl, .cap-pin-mark { color: var(--ov2); }
+.cap-signed-out { color: var(--ov2); }
+.cap-excluded { color: var(--ov2); }
 .acct-panel { position: absolute; top: calc(100% + 6px); right: 16px; z-index: 20; width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 6rem); overflow-y: auto; padding: 12px 16px; background: var(--base); border: 1px solid var(--s1); border-radius: 12px; box-shadow: 0 28px 48px -24px rgba(8, 9, 16, .9); font-size: .84375rem; color: var(--sub0); }
 .acct-panel[hidden] { display: none; }
 .acct-panel:focus-visible { outline: none; }
@@ -106,7 +101,11 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .acct-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; font-size: .8125rem; }
 .acct-remove-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin-top: 6px; font-size: .8125rem; color: var(--sub1); }
 #accounts .account-add { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hair); }
-.share-open { flex: 0 0 auto; }
+.share-open, .alerts-open { flex: 0 0 auto; }
+.alerts-line, .alerts-problem, .alerts-chats-text, .alerts-result { margin-top: 6px; }
+.alerts-find-row, .alerts-form, .alerts-test-row, .alerts-switch, .alerts-chats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; }
+.alerts-switch { padding-top: 10px; border-top: 1px solid var(--hair); }
+.alerts-refused { color: var(--sub0); }
 .share-name, .share-line, .share-outside, .share-last, .share-none { margin-top: 6px; }
 .share-switch, .share-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hair); }
 .share-people { list-style: none; }
@@ -130,7 +129,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .more { font-size: .8125rem; color: var(--ov2); }
 .card .more { display: block; margin-top: 4px; }
 .card .context { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--sub0); overflow-wrap: anywhere; }
-.action-command { margin: 6px 0 0; direction: ltr; unicode-bidi: bidi-override; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: .875rem; }
+.action-command { margin: 6px 0 0; padding-left: 2ch; text-indent: -2ch; overflow-x: auto; direction: ltr; unicode-bidi: bidi-override; white-space: pre-wrap; overflow-wrap: normal; font-family: ui-monospace, monospace; font-size: .875rem; } .action-word { white-space: nowrap; } /* Each run of non-spaces is one nowrap .action-word, so the exact command wraps only at a space; a continued line hangs 2ch in, and a word wider than the card scrolls (#1715). */
 .card .look-line, .card .action-line { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .card .opts { margin-top: 6px; padding-left: 18px; list-style: disc; color: var(--sub0); font-size: .84375rem; }
 .rest .opts, .done .opts { flex-basis: 100%; margin: 0; padding-left: 18px; list-style: disc; color: var(--sub0); font-size: .84375rem; }
@@ -221,15 +220,19 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
 .sp-who { display: flex; flex-direction: column; min-width: 0; }
 .sp-project { font-size: .75rem; color: var(--ov2); }
-.sp-now { flex: 1 0 100%; grid-column: 2 / -1; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.sp-now, .finished-line .wrap-up { flex: 1 0 100%; grid-column: 2 / -1; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.sp-work { flex: 1 0 100%; grid-column: 2 / -1; min-width: 0; color: var(--text); }
+.work-line { display: flex; min-width: 0; white-space: pre; }
+.work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
 .sp-head { flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
-.sp-prog { display: flex; align-items: flex-start; justify-content: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
+.sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
-.pip-count { flex: none; white-space: nowrap; }
+.pip-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 10px; }
+.legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .pip { display: block; width: 9px; height: 9px; border-radius: 2px; flex: none; }
 .pip.pip-landed { background: var(--sub0); }
 .pip.pip-delivery { border: 1.5px solid var(--green); background: var(--green); box-shadow: inset 0 0 0 1.5px var(--base); }
@@ -244,11 +247,11 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .sprint-checks { flex: 1 0 100%; list-style: none; margin: 0; padding: 0 0 0 28px; }
 .sprint-check { padding: 2px 0; font: inherit; font-size: .8125rem; color: var(--ov2); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .sprint-detail { flex: 1 0 100%; font-size: .8125rem; }
-.sprint-detail summary { cursor: pointer; color: var(--ov2); }
+.sprint-detail > summary { cursor: pointer; color: var(--ov2); }
 .sprint-detail ul { margin-top: 2px; padding: 0 0 0 16px; }
 .sprint-detail li { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--sub0); }
 .sprint-detail p { color: var(--sub0); }
-.sprint-detail .tracker { color: var(--lav); text-underline-offset: 3px; }
+.sprint-detail .tracker { display: inline-flex; align-items: center; min-height: 24px; color: var(--lav); text-underline-offset: 3px; }
 .sprint-sessions { flex: 1 0 100%; list-style: none; padding: 0 0 0 16px; }
 .sprint-session { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .sprint-messages { flex: 1 0 100%; list-style: none; padding: 0 0 0 16px; }
@@ -264,7 +267,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .pool-yours b { color: var(--lav); }
 .pool-remove-box { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; padding-left: 16px; color: var(--sub1); }
 .pool-remove-box p { flex-basis: 100%; margin: 0; }
-.cap-owner, .acct-owner { color: var(--ov2); overflow-wrap: anywhere; margin-right: 6px; }
+.acct-owner { color: var(--ov2); overflow-wrap: anywhere; margin-right: 6px; }
 .own-account { margin-bottom: 24px; font-size: .8125rem; color: var(--sub0); }
 .guest-account { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; }
 .guest-account p { flex-basis: 100%; margin: 0; }
@@ -298,7 +301,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .sprint-tell .tell-send { align-self: flex-start; }
 .sprint-acts { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 10px; }
 .sprint-acts .sprint-tell { flex: 1 0 100%; }
-.sprint-more { margin-left: auto; font-size: .8125rem; }
+.sprint-more { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--hair); font-size: .8125rem; }
 .sprint-more summary { list-style: none; }
 .sprint-more summary::-webkit-details-marker { display: none; }
 .tell { width: 100%; box-sizing: border-box; min-height: 3.5rem; resize: vertical; }
@@ -313,13 +316,13 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .finished-list > summary { cursor: pointer; color: var(--ov2); }
 .finished-list > ul { margin-top: 4px; }
 .finished-line summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 3px 0; cursor: pointer; color: var(--sub0); }
-.finished-line .title-line { color: var(--text); overflow-wrap: anywhere; }
+.finished-line .title-line, .finished-line .wrap-up { color: var(--text); overflow-wrap: anywhere; }
 .finished-line .ended { color: var(--ov2); }
 .message-text { color: var(--lav); }
 .closing-report { margin-left: 4px; border-left: 1px solid var(--hair); padding: 2px 0 8px 16px; color: var(--sub0); overflow-wrap: anywhere; }
 .closing-report p { margin-top: 4px; white-space: pre-wrap; }
 .closing-report .closing-counts { color: var(--ov2); }
-.closing-report .tracker { display: inline-block; margin-top: 4px; color: var(--lav); text-underline-offset: 3px; }
+.closing-report .tracker { display: inline-flex; align-items: center; min-height: 24px; margin-top: 4px; color: var(--lav); text-underline-offset: 3px; }
 #digest { margin-top: 40px; max-width: 44rem; }
 #digest:empty { margin-top: 0; }
 .sec-h { font: 600 .9375rem/1.4 var(--ui); color: var(--text); }
@@ -334,7 +337,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .earlier summary::-webkit-details-marker { display: none; }
 .earlier summary:hover { background: rgba(202, 211, 245, .05); }
 .earlier summary b { font-weight: 600; color: var(--sub0); }
-.answer:not([class*="btn-"]) { color: var(--lav); text-underline-offset: 3px; }
+.answer:not([class*="btn-"]) { display: inline-flex; align-items: center; min-height: 24px; color: var(--lav); text-underline-offset: 3px; }
 .side { margin-top: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 10px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
@@ -452,19 +455,19 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .outside li.engine .stage { flex: 1 1 0; min-width: 0; }
 .run .moved { color: var(--ov2); }
 .sp-spend { flex: 1 0 100%; margin: 0; font-size: .8125rem; color: var(--ov2); }
-a.spend { color: var(--ov2); text-decoration: none; }
+a.spend { color: var(--ov2); text-decoration: none; display: inline-flex; align-items: center; min-height: 24px; }
 a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
 .cap-none { color: var(--ov2); }
 .signin-run { margin: 6px 0 0; color: var(--sub0); }
 .signin-failed { color: var(--red); }
-.signin-link { color: var(--blue); overflow-wrap: anywhere; }
+.signin-link, .account-add-link { display: inline-flex; align-items: center; min-height: 24px; color: var(--blue); overflow-wrap: anywhere; }
 .signin-code { flex: 1 1 14rem; max-width: 24rem; }
 .signin-route { flex-basis: 100%; margin: 0; color: var(--sub0); }
 .signin-forward { font: 500 .8125rem/1.4 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; padding: 0 4px; background: var(--mantle); border-radius: 4px; overflow-wrap: anywhere; user-select: all; }
 .account-add { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--sub0); }
 .account-name, .account-code { flex: 1 1 10rem; max-width: 16rem; }
 .account-add-note { margin: 0; color: var(--text); }
-.account-add-link { color: var(--blue); }
+.pr-link { display: inline-flex; align-items: center; min-height: 24px; }
 .account-add-reason { color: var(--sub0); }
 .register { margin-top: 24px; font-size: .8125rem; color: var(--sub0); }
 .register-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -550,10 +553,10 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .statement h1 { font-size: 2rem; }
   .top-in { flex-wrap: wrap; }
   .cap { margin-left: 0; }
-  .cap-extra { display: none; }
   .sprint-check { display: flex; align-items: flex-start; min-height: 44px; }
   .sprint-checks .wait { min-height: 44px; }
   .sprint-checks .live-fault { min-height: 44px; }
+  .sprint-acts .tell-open, #inbox :is(.card, .row) :is(button, a, summary):is(.btn-primary, .btn-quiet, .btn-danger, .btn-option):not(.btn-bare) { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
@@ -561,7 +564,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="desk-grid">
 <main>
 <div class="statement" id="statement"></div>
@@ -605,6 +608,14 @@ function el(tag, cls, text) {
 function markBusy(node, busy) {
   if (busy) node.setAttribute("aria-busy", "true");
   else node.removeAttribute("aria-busy");
+}
+// One line per line of the work words: each quoted title in a heavier weight, cut with an ellipsis before the line wraps.
+function workLines(node, text) {
+  for (const line of text.split("\n")) {
+    const parts = line.split(/(\u201c[^\u201d]*\u201d)/).filter(Boolean);
+    node.appendChild(phrase("span", "work-line", ...parts.map((p) => p.startsWith("\u201c") ? el("span", "work-title", p) : p)));
+  }
+  return node;
 }
 function pathWords(node, text) {
   const value = String(text);
@@ -691,18 +702,13 @@ function spendIndex(spend) {
   }
   return index;
 }
-function spendCount(n) {
-  if (n < 1000) return String(Math.round(n));
-  const scale = n < 1e6 ? [1e3, "k"] : n < 1e9 ? [1e6, "M"] : [1e9, "B"];
-  return (n / scale[0]).toFixed(1).replace(/\.0$/, "") + scale[1];
-}
 function spendDollars(dollars) {
   const parts = dollars.toFixed(2).split(".");
   return parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "." + parts[1];
 }
 function spendFigure(kind, id, found = spendNow[kind].get(id)) {
   if (!found || !(found.tokens > 0)) return null;
-  const link = el("a", "spend", spendCount(found.tokens) + " tokens, about $" + spendDollars(found.dollars));
+  const link = el("a", "spend", "about $" + spendDollars(found.dollars));
   link.href = "/spend#" + kind + "=" + encodeURIComponent(id);
   link.setAttribute("title", "Estimated at API list prices" + (found.approximate ? ", approximate" : ""));
   return link;
@@ -730,7 +736,7 @@ function lineFold(key, nameNode, words, outside, root, engineRuns) {
   if (engineRuns.length > 0) {
     const engineList = el("ul");
     for (const run of engineRuns) engineList.appendChild(phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage", run.text, ...engineUntil(run)), spendFigure("run", run.run_id, run.spend || null)));
-    fold.appendChild(phrase("div", "outside", el("h3", "", "Engine runs"), engineList));
+    fold.appendChild(phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList));
   }
   if (outside.sessions.length === 0) return fold;
   const list = el("ul");
@@ -781,9 +787,6 @@ function sprintDetail(sprint) {
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (typeof sprint.progress_text === "string") {
-    fold.appendChild(el("p", "progress", sprint.progress_text));
-  }
   if (reported) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
@@ -809,7 +812,7 @@ function sprintDetail(sprint) {
   const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
   if (reportPictures !== null) fold.appendChild(reportPictures);
   if (typeof sprint.milestone === "string") {
-    fold.appendChild(el("p", "milestone", "Milestone: " + sprint.milestone));
+    fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
   }
   if (closed) {
     fold.appendChild(closingReport(sprint));
@@ -1056,9 +1059,7 @@ function drawSprint(item, entry, sprint) {
   item.dataset.sprintId = sprint.sprint_id;
   const before = Array.from(item.children).find((c) => c.className === "sprint-detail");
   const wasOpen = before !== undefined && before.open === true;
-  const acts = Array.from(item.children).find((c) => c.className === "sprint-acts");
-  const moreBefore = acts === undefined ? undefined
-    : Array.from(acts.children).find((c) => c.className === "sprint-more");
+  const moreBefore = before === undefined ? undefined : Array.from(before.children).find((c) => c.className === "sprint-more");
   const moreWasOpen = moreBefore !== undefined && moreBefore.open === true;
   const earlierBefore = Array.from(item.children).find((c) => c.className === "sprint-earlier");
   const earlierWasOpen = earlierBefore !== undefined && earlierBefore.open === true;
@@ -1078,30 +1079,26 @@ function drawSprint(item, entry, sprint) {
     const pips = el("span", "pips");
     pips.setAttribute("role", "img");
     pips.setAttribute("aria-label", sprint.progress_text);
-    pips.setAttribute("title", sprint.progress_text);
-    for (const issue of sprint.issues || []) {
-      pips.appendChild(el("i", "pip pip-" + pipGroup(issue.stage)));
-    }
+    for (const issue of sprint.issues || []) pips.appendChild(el("i", "pip pip-" + pipGroup(issue.stage)));
     prog.appendChild(pips);
-    prog.appendChild(el("span", "pip-count", progress.landed + " of " + progress.total));
+    const key = (sprint.legend || []).map((p) => phrase("span", "legend-item", el("i", "pip pip-" + p.group), p.text));
+    prog.appendChild(phrase("span", "pip-legend", ...key));
     head.appendChild(prog);
   }
-  const nowYours = nowSteers(sprint);
-  const nowText = nowWords(sprint.now_text, nowYours);
+  const titled = sprint.now_titled === true;
+  const work = titled ? sprint.now_text : sprint.work_text;
+  if (typeof work === "string") head.appendChild(workLines(el("p", "sp-work"), work));
+  const nowText = nowWords(sprint.now_text, nowSteers(sprint));
   const now = typeof sprint.now_until === "string"
     ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"))
     : el("p", "sp-now", nowText);
   now.setAttribute("title", typeof sprint.now_until === "string"
     ? nowText + " " + timeWords("weekday", sprint.now_until) : nowText);
-  head.appendChild(now);
+  if (!titled) head.appendChild(now);
   const words = el("p", "sp-status");
   words.appendChild(el("span", "sprint-ball " + look.tone, ballWords(sprint.ball_text, yours)));
-  if (typeof sprint.state_until === "string") {
-    words.appendChild(timeEl("weekday", sprint.state_until, "until"));
-  }
-  if (typeof sprint.status_at === "string") {
-    words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
-  }
+  if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
+  if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
   const age = el("span", "age");
   age.appendChild(el("span", "", "goal set "));
   age.appendChild(timeEl("ago", sprint.stated_at, ""));
@@ -1126,10 +1123,16 @@ function drawSprint(item, entry, sprint) {
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
     item.appendChild(list);
   }
-  if (sprint.manager_text !== null && sprint.manager_text !== undefined) {
-    item.appendChild(el("span", "manager", sprint.manager_text));
-  }
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) item.appendChild(el("span", "manager", sprint.manager_text));
   if (typeof sprint.manager_until === "string") item.appendChild(timeEl("weekday", sprint.manager_until, "until"));
+  // Tell the manager keeps one place, directly under the status lines, open report or closed.
+  const controls = el("div", "sprint-acts");
+  const hasControls = !guestDoor || sprint.steer === true;
+  if (hasControls) {
+    controls.appendChild(tellBox(item, entry, sprint));
+    if (guestDoor) controls.dataset.steer = "1";
+    item.appendChild(controls);
+  }
   const retrying = retries.get(sprint.sprint_id);
   const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
     : sprint.move === true ? ["move", "Move to another account"] : [null, null];
@@ -1143,9 +1146,7 @@ function drawSprint(item, entry, sprint) {
     item.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
   }
   const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") {
-    item.appendChild(el("span", "stop-fail", sprint.stop_text));
-  }
+  if (typeof sprint.stop_text === "string") item.appendChild(el("span", "stop-fail", sprint.stop_text));
   const fold = sprintDetail(sprint);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
@@ -1153,17 +1154,8 @@ function drawSprint(item, entry, sprint) {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
   messageLife(item, sprint, earlierWasOpen);
-  if (typeof sprint.reach_text === "string") {
-    item.appendChild(el("span", "unreachable", sprint.reach_text));
-  }
-  if (guestDoor && sprint.steer !== true) return;
-  const controls = el("div", "sprint-acts");
-  controls.appendChild(tellBox(item, entry, sprint));
-  if (guestDoor) {
-    controls.dataset.steer = "1";
-    item.appendChild(controls);
-    return;
-  }
+  if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
+  if (guestDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
   if (moreWasOpen) more.open = true;
@@ -1173,14 +1165,13 @@ function drawSprint(item, entry, sprint) {
   if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
   markBusy(button, state !== undefined && state.phase === "sending");
   more.appendChild(button);
-  controls.appendChild(more);
-  item.appendChild(controls);
+  fold.appendChild(more);
 }
 function stopControls(item, entry, sprint) {
   const id = sprint.sprint_id;
   const state = stops.get(id);
   const asking = state !== undefined && (state.phase === "confirming" || state.phase === "sending");
-  // The Stop and report button sits under "End the sprint" beside Drop the sprint; the confirmation it opens stays on the sprint's line.
+  // The Stop and report button sits under "End the sprint", inside the sprint's fold, beside Drop the sprint; the confirmation it opens stays on the sprint's line.
   let button = null;
   if (!asking) {
     button = actionButton("stop btn-quiet", "Stop and report", () => {
@@ -1428,6 +1419,19 @@ function stallHeaders() {
 function stallBody(item) {
   return JSON.stringify({ project_id: item.project_id, sprint_id: item.sprint_id });
 }
+function stallAct(pairs) {
+  const act = el("div", "act");
+  for (const [button, state] of pairs) {
+    const sending = state !== undefined && state.phase === "sending";
+    if (sending) button.setAttribute("disabled", "");
+    markBusy(button, sending);
+    act.appendChild(button);
+  }
+  for (const [, state] of pairs) {
+    if (state !== undefined && state.phase === "failed") act.appendChild(el("span", "fail", state.failure + state.reason));
+  }
+  return act;
+}
 function stallCard(item) {
   const card = el("article", "card stall");
   card.appendChild(el("p", "q", item.headline));
@@ -1438,23 +1442,11 @@ function stallCard(item) {
     () => stallPost(item, "again", "Could not try again: ", () => fetch("/api/retry-manager", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  if (again !== undefined && again.phase === "sending") retry.setAttribute("disabled", "");
-  markBusy(retry, again !== undefined && again.phase === "sending");
-  const act = el("div", "act");
-  act.appendChild(retry);
   const withdrawn = actionButton("stall-withdraw btn-danger", "Drop the sprint",
     () => stallPost(item, "withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  if (away !== undefined && away.phase === "sending") withdrawn.setAttribute("disabled", "");
-  markBusy(withdrawn, away !== undefined && away.phase === "sending");
-  act.appendChild(withdrawn);
-  for (const state of [again, away]) {
-    if (state !== undefined && state.phase === "failed") {
-      act.appendChild(el("span", "fail", state.failure + state.reason));
-    }
-  }
-  card.appendChild(act);
+  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
   return card;
 }
 function isFailedStart(item) {
@@ -1470,23 +1462,11 @@ function failedStartCard(item) {
     () => stallPost(item, "start-retry", "Could not retry: ", () => fetch("/api/retry-manager", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  if (again !== undefined && again.phase === "sending") retry.setAttribute("disabled", "");
-  markBusy(retry, again !== undefined && again.phase === "sending");
-  const act = el("div", "act");
-  act.appendChild(retry);
   const withdrawn = actionButton("start-withdraw btn-danger", "Drop the sprint",
     () => stallPost(item, "start-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  if (away !== undefined && away.phase === "sending") withdrawn.setAttribute("disabled", "");
-  markBusy(withdrawn, away !== undefined && away.phase === "sending");
-  act.appendChild(withdrawn);
-  for (const state of [again, away]) {
-    if (state !== undefined && state.phase === "failed") {
-      act.appendChild(el("span", "fail", state.failure + state.reason));
-    }
-  }
-  card.appendChild(act);
+  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
   return card;
 }
 function isProgress(item) {
@@ -1543,7 +1523,7 @@ function adoptionCard(item) {
     card.appendChild(act);
   }
   if (isHttps(item.url)) {
-    const link = el("a", "pr-link", "Open the pull request");
+    const link = el("a", "pr-link", "Open the proposed change on GitHub");
     link.href = item.url;
     link.rel = "noreferrer";
     card.appendChild(link);
@@ -1628,8 +1608,8 @@ function commandSummary(summary) {
   if (!readable) { line("summary-unread", "The console could not read what this command does: read it in full below before you answer."); return box; }
   if (summary.runs.length > 0) line("summary-runs", "Runs " + summaryList(summary.runs));
   line("summary-writes", summary.writes.length > 0 ? "Writes or deletes " + summaryList(summary.writes) : "No write the console recognises");
-  for (const script of summary.scripts) line("summary-script", "Runs a " + script.program + " script of " + script.lines + (script.lines === 1 ? " line" : " lines") + " the console does not read" + (script.paths.length > 0 ? "; it names " + summaryList(script.paths) : ""));
-  if (summary.outside.length > 0) line("summary-outside", "Outside the worktree: " + summaryList(summary.outside));
+  for (const script of summary.scripts) line("summary-script", script.lines === null ? "Runs a " + script.program + " script whose text the console does not know" : "Runs a " + script.program + " script of " + script.lines + (script.lines === 1 ? " line" : " lines") + " the console does not read" + (script.paths.length > 0 ? "; it names " + summaryList(script.paths) : ""));
+  if (summary.outside.length > 0) line("summary-outside", "Outside its own copy of the project: " + summaryList(summary.outside));
   return box;
 }
 function permissionCard(item) {
@@ -1682,23 +1662,19 @@ function progressCard(item) {
     () => stallPost(item, "continue", "Could not continue: ", () => fetch("/api/continue", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  if (going !== undefined && going.phase === "sending") onward.setAttribute("disabled", "");
-  markBusy(onward, going !== undefined && going.phase === "sending");
-  const act = el("div", "act");
-  act.appendChild(onward);
   const withdrawn = actionButton("progress-withdraw btn-danger", "Drop the sprint",
     () => stallPost(item, "progress-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  if (away !== undefined && away.phase === "sending") withdrawn.setAttribute("disabled", "");
-  markBusy(withdrawn, away !== undefined && away.phase === "sending");
-  act.appendChild(withdrawn);
-  for (const state of [going, away]) {
-    if (state !== undefined && state.phase === "failed") {
-      act.appendChild(el("span", "fail", state.failure + state.reason));
-    }
-  }
-  card.appendChild(act);
+  card.appendChild(stallAct([[onward, going], [withdrawn, away]]));
+  return card;
+}
+function isHeldSprint(item) { return item.reason === "held_sprint"; }
+function heldSprintCard(item) {
+  const card = el("article", "card held-sprint");
+  card.appendChild(el("p", "q", item.headline));
+  card.appendChild(el("span", "reason", item.last_status));
+  card.appendChild(phrase("p", "meta", "nothing has moved since ", timeEl("since", item.waiting_since, "")));
   return card;
 }
 function signinWords(s) {
@@ -3140,7 +3116,7 @@ function questionsFold(entry, afterLine) {
 function renderStatement(view) {
   const box = document.getElementById("statement");
   const h1 = el("h1", view.statement.inbox_items > 0 ? "needs" : "", view.statement.headline);
-  const nodes = [h1, el("p", "sub", view.statement.sentence)];
+  const nodes = [h1, el("p", "sub", view.statement.sentence), ...(view.statement.inbox_items === 0 && view.next_expected ? [phrase("p", "sub next-expected", "Next update expected ", timeEl("weekday", view.next_expected, ""))] : [])];
   const cap = view.capacity ? settledCapacity(view.capacity) : view.capacity;
   if (cap && cap.all_out && cap.resumes_at) nodes.push(phrase("p", "sub", "Resumes ", timeEl("weekday", cap.resumes_at, "")));
   for (const stopped of Array.isArray(view.unstopped) ? view.unstopped : []) {
@@ -3290,89 +3266,35 @@ function ownerMark(cls, p) {
 function renderCapacity(view) {
   const box = document.getElementById("capacity");
   const cap = settledCapacity(view.capacity);
-  const known = (v) => v !== null && v !== undefined;
-  const readings = cap.profiles.filter((p) => counted(p) && p.state !== "unknown" && !signedOut(p));
-  const eligible = readings.filter((p) => !excludedProfile(p));
-  const asks = (p) => p.signin !== null && typeof p.signin === "object" && p.signin.ask === true;
-  const listed = cap.profiles.filter((p) => counted(p) && (readings.includes(p) || signedOut(p)
-    || excludedProfile(p) || pinnedProfile(p) || asks(p)));
+  const eligible = cap.profiles.filter((p) => counted(p) && p.state !== "unknown" && !signedOut(p) && !excludedProfile(p));
+  // The sign-in need is the inbox's set: the owner's own accounts that ask, or are signed out. A colleague's waits for him.
+  const need = cap.profiles.filter((p) => !(typeof p.owner === "string" && p.owner !== "")
+    && (signedOut(p) || (p.signin !== null && typeof p.signin === "object" && p.signin.ask === true))).length;
   const nodes = [];
-  let tightest = null;
-  for (const p of eligible) {
-    if (tightest === null) tightest = p;
-    else if (tightest.state !== "out") {
-      if (p.state === "out") tightest = p;
-      else if (known(p.week_left) && (!known(tightest.week_left) || p.week_left < tightest.week_left)) tightest = p;
-    }
-  }
   if (eligible.length) {
     const [tone, word, mark] = cap.all_out ? ["cap-out", "out", "stop-icon"]
       : cap.tight ? ["cap-tight", "tight", "clock-icon"] : ["cap-fine", "fine", "tick-icon"];
     const state = el("span", "cap-state " + tone);
     state.appendChild(icon(mark));
-    state.appendChild(el("span", "", word));
+    if (cap.all_out && typeof cap.resumes_at === "string" && Number.isFinite(Date.parse(cap.resumes_at))) {
+      state.appendChild(phrase("span", "", "out until ", timeEl("weekday", cap.resumes_at, "")));
+    } else state.appendChild(el("span", "", word));
     nodes.push(state);
-  }
-  for (const p of listed) {
-    if (signedOut(p) || !readings.includes(p)) {
-      const acct = el("span", (signedOut(p) ? "cap-acct cap-signed-out" : "cap-acct cap-no-reading")
-        + (excludedProfile(p) ? " cap-excluded" : "") + (pinnedProfile(p) ? " cap-pinned" : ""));
-      const who = el("b", "", p.profile);
-      who.setAttribute("title", p.profile);
-      acct.appendChild(who);
-      const owner = ownerMark("cap-owner", p);
-      if (owner !== null) acct.appendChild(owner);
-      if (excludedProfile(p)) acct.appendChild(el("span", "cap-excl", "excluded"));
-      if (pinnedProfile(p)) acct.appendChild(el("span", "cap-pin-mark", "pinned"));
-      if (signedOut(p)) {
-        const waits = typeof p.owner === "string" && p.owner !== "";
-        acct.appendChild(el("span", "cap-signin", waits ? "waits for " + p.owner + " to sign in" : "signed out"));
-      }
-      else if (asks(p)) acct.appendChild(el("span", "cap-signin", signinWords(p.signin)));
-      nodes.push(acct);
-      continue;
-    }
-    const acct = el("span", (p.state === "out" ? "cap-acct cap-out" : "cap-acct")
-      + (excludedProfile(p) ? " cap-excluded" : "") + (pinnedProfile(p) ? " cap-pinned" : "")
-      + (p === tightest ? " cap-tightest" : ""));
-    const shares = [known(p.week_left) ? p.week_left + "% of the week left" : "week unknown"];
-    if (known(p.five_hour_left)) shares.push(p.five_hour_left + "% of 5 hours");
-    acct.setAttribute("title", shares.join(", "));
-    const name = el("b", "", p.profile);
-    name.setAttribute("title", p.profile);
-    acct.appendChild(name);
-    const owner = ownerMark("cap-owner", p);
-    if (owner !== null) acct.appendChild(owner);
-    if (excludedProfile(p)) acct.appendChild(el("span", "cap-excl", "excluded"));
-    if (pinnedProfile(p)) acct.appendChild(el("span", "cap-pin-mark", "pinned"));
-    if (known(p.week_left)) {
-      const meter = el("span", "meter");
-      meter.setAttribute("aria-hidden", "true");
-      const fill = el("i");
-      fill.style.width = p.week_left + "%";
-      meter.appendChild(fill);
-      acct.appendChild(meter);
-    }
-    if (p.state === "out") acct.appendChild(outWords(p, ""));
-    else if (p.state === "reset") acct.appendChild(el("span", "cap-pc", "reset, not yet used"));
-    else acct.appendChild(el("span", "cap-pc", known(p.week_left) ? p.week_left + "%" : "week unknown"));
-    if (asks(p)) acct.appendChild(el("span", "cap-signin", signinWords(p.signin)));
-    nodes.push(acct);
-  }
-  if (cap.profiles.some(excludedProfile) && cap.profiles.every((p) => excludedProfile(p) || signedOut(p))) {
+  } else if (cap.profiles.some(excludedProfile) && cap.profiles.every((p) => excludedProfile(p) || signedOut(p))) {
     nodes.push(el("span", "cap-none", "every profile excluded"));
+  } else if (need === 0) {
+    // Only signed-out profiles stand in the pool (a colleague's, since the owner's would count in need): the pool waits on a sign-in, it is not unread.
+    const standing = cap.profiles.filter((p) => counted(p) && !excludedProfile(p));
+    nodes.push(el("span", "cap-none", cap.no_reading ? cap.no_reading
+      : standing.length && standing.every(signedOut) ? "waits for a sign-in"
+      : cap.profiles.some(counted) ? "no reading yet" : "no accounts"));
   }
-  if (cap.no_reading) nodes.push(el("span", "cap-none", cap.no_reading));
-  if (!nodes.length) nodes.push(el("span", "cap-none", "no accounts"));
-  if (eligible.length) {
-    for (const n of nodes.slice(1)) {
-      if (!/(^| )cap-tightest( |$)/.test(n.className)) n.className += " cap-extra";
-    }
+  if (need > 0) {
+    nodes.push(el("span", "cap-need", (nodes.length ? ", " : "") + need + (need === 1 ? " needs sign-in" : " need sign-in")));
   }
   box.replaceChildren(...nodes);
 }
 let accountsOpen = false;
-let accountsReturn = null;
 function accountRow(shown, view) {
   const p = settled(shown);
   const known = (v) => v !== null && v !== undefined;
@@ -3390,16 +3312,16 @@ function accountRow(shown, view) {
   const out = p.state === "out";
   if (signedOut(p)) detail.appendChild(el("span", "acct-week", "signed out"));
   else if (p.state === "unknown") detail.appendChild(el("span", "acct-week", "no reading yet"));
-  else if (out) {
-    detail.appendChild(outWords(p, "acct-week"));
+  else if (out || p.state === "reset") {
+    detail.appendChild(out ? outWords(p, "acct-week") : el("span", "acct-week", "reset, not yet used"));
     if (known(p.week_left)) detail.appendChild(el("span", "acct-week-left", p.week_left + "% of the week left"));
-  } else if (p.state === "reset") detail.appendChild(el("span", "acct-week", "reset, not yet used"));
-  else detail.appendChild(el("span", "acct-week", known(p.week_left) ? p.week_left + "% of the week left" : "week unknown"));
+  } else detail.appendChild(el("span", "acct-week", known(p.week_left) ? p.week_left + "% of the week left" : "week unknown"));
   if (known(p.five_hour_left)) detail.appendChild(el("span", "acct-five", p.five_hour_left + "% of 5 hours"));
   if (known(p.next_reset) && !out && Number.isFinite(Date.parse(p.next_reset))) {
     detail.appendChild(phrase("span", "acct-reset", "resets ", timeEl("weekday", p.next_reset, "")));
   }
-  const words = signinWords(p.signin);
+  const words = signedOut(p) && typeof p.owner === "string" && p.owner !== ""
+    ? "waits for " + p.owner + " to sign in" : signinWords(p.signin);
   if (words !== "") detail.appendChild(el("span", "acct-signin-words", words));
   if (typeof p.account === "string" && p.account !== "") {
     const account = el("span", "acct-account", p.account);
@@ -3482,7 +3404,7 @@ function renderAccounts(view) {
   removeFields = new Map();
   const head = el("div", "acct-head");
   head.appendChild(el("h2", "sec-h", "Accounts"));
-  head.appendChild(actionButton("acct-close btn-quiet", "Close", closeAccounts));
+  head.appendChild(actionButton("acct-close btn-quiet", "Close", () => closeTop("accounts")));
   const list = el("ul", "acct-rows");
   for (const p of cap.profiles) list.appendChild(accountRow(p, view));
   const parts = [head, list];
@@ -3513,38 +3435,57 @@ function anySigninLive() {
   const runs = lastView.signin_runs !== null && typeof lastView.signin_runs === "object" ? lastView.signin_runs : {};
   return Object.values(runs).some((run) => run !== null && typeof run === "object" && run.state === "running");
 }
-function openAccounts() {
+let sharingOpen = false;
+let alertsOpen = false;
+// The three top-bar panels share one open, close, toggle and Escape path: one is open at a time, and focus goes back to where it was.
+// blurLost: a panel opened with no page focus lets go of whatever holds it now (a field the inbox rebuild focused).
+const TOP_PANELS = {
+  accounts: {
+    button: "capacity", panel: "accounts", back: null, blurLost: true,
+    isOpen: () => accountsOpen, set: (on) => { accountsOpen = on; },
+    draw: (view) => {
+      if (anySigninLive()) renderInbox(view);
+      renderAccounts(view);
+    },
+  },
+  sharing: {
+    button: "sharing-open", panel: "sharing", back: null, blurLost: false,
+    isOpen: () => sharingOpen, set: (on) => { sharingOpen = on; }, draw: (view) => renderSharing(view),
+  },
+  alerts: {
+    button: "host-alerts-open", panel: "host-alerts", back: null, blurLost: false,
+    isOpen: () => alertsOpen, set: (on) => { alertsOpen = on; }, draw: (view) => renderHostAlerts(view),
+  },
+};
+function openTop(name) {
   if (lastView === null) return;
-  if (sharingOpen) closeSharing();
-  accountsReturn = document.activeElement;
-  accountsOpen = true;
-  if (anySigninLive()) renderInbox(lastView);
-  renderAccounts(lastView);
-  document.getElementById("accounts").focus();
+  for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
+  const panel = TOP_PANELS[name];
+  panel.back = document.activeElement;
+  panel.set(true);
+  panel.draw(lastView);
+  document.getElementById(panel.panel).focus();
 }
-function closeAccounts() {
-  accountsOpen = false;
-  if (lastView !== null) {
-    if (anySigninLive()) renderInbox(lastView);
-    renderAccounts(lastView);
-  }
-  const back = accountsReturn;
-  accountsReturn = null;
-  if (back === null || back === document.body) {
-    // The page had no focus at opening: whatever holds it now (a field the inbox rebuild focused) lets go.
+function closeTop(name) {
+  const panel = TOP_PANELS[name];
+  panel.set(false);
+  if (lastView !== null) panel.draw(lastView);
+  const back = panel.back;
+  panel.back = null;
+  if (panel.blurLost && (back === null || back === document.body)) {
     const now = document.activeElement;
     if (now !== null && now !== undefined && now !== document.body) now.blur();
-    document.getElementById("accounts").blur();
+    document.getElementById(panel.panel).blur();
     return;
   }
-  (back.isConnected ? back : document.getElementById("capacity")).focus();
+  (back !== null && back.isConnected ? back : document.getElementById(panel.button)).focus();
 }
-document.getElementById("capacity").addEventListener("click", () => {
-  if (accountsOpen) closeAccounts();
-  else openAccounts();
-});
-let sharingOpen = false;
-let sharingReturn = null;
+for (const [name, panel] of Object.entries(TOP_PANELS)) {
+  document.getElementById(panel.button).addEventListener("click", () => {
+    if (panel.isOpen()) closeTop(name);
+    else openTop(name);
+  });
+}
 let loginDraft = "";
 const sharePicks = new Set();
 const sharePosts = new Map();
@@ -3585,31 +3526,40 @@ function shareLast(r) {
 function shareSwitch(shared) {
   return fetch("/api/share-tailnet", { method: "POST", headers: ownerHeaders(), body: JSON.stringify({ shared }) });
 }
-async function postShare(key, send, done, cls) {
-  const current = sharePosts.get(key);
+// One post at a time per key, for a top-bar panel: its post map, how to redraw it and the class of its refusal line.
+const SHARE_PANEL = { posts: sharePosts, draw: () => renderSharing(lastView), refused: "share-refused" };
+// A post whose answer is 200 with a JSON body (not 204) goes through jsonAnswer, and done receives its synthetic answer.
+async function jsonAnswer(response) {
+  if (response.status !== 200) return response;
+  return { status: 204, json: JSON.parse(await response.text()) };
+}
+async function postPanel(panel, key, send, done, cls) {
+  const current = panel.posts.get(key);
   if (current !== undefined && current.phase === "sending") return;
   const state = { phase: "sending", reason: "", cls };
-  sharePosts.set(key, state);
-  renderSharing(lastView);
+  panel.posts.set(key, state);
+  panel.draw();
   let reason;
+  let answer = null;
   try {
-    reason = await ownerAnswer(await send());
+    answer = await send();
+    reason = await ownerAnswer(answer);
   } catch (error) {
     console.error(error);
     reason = "the console did not answer";
   }
-  if (sharePosts.get(key) !== state) return;
+  if (panel.posts.get(key) !== state) return;
   if (reason === null) {
-    sharePosts.delete(key);
-    done();
+    panel.posts.delete(key);
+    done(answer);
   } else {
     state.phase = "failed";
     state.reason = reason;
   }
-  renderSharing(lastView);
+  panel.draw();
 }
-function shareAct(parent, key, cls, label, onClick, off) {
-  const state = sharePosts.get(key);
+function panelAct(panel, parent, key, cls, label, onClick, off) {
+  const state = panel.posts.get(key);
   const button = actionButton(cls, label, onClick);
   const sending = state !== undefined && state.phase === "sending";
   button.disabled = off;
@@ -3618,7 +3568,7 @@ function shareAct(parent, key, cls, label, onClick, off) {
   markBusy(button, sending && state.cls === cls.split(" ")[0]);
   parent.appendChild(button);
   if (state !== undefined && state.phase === "failed" && state.cls === cls.split(" ")[0]) {
-    parent.appendChild(el("span", "share-refused", "The console refused: " + state.reason + "."));
+    parent.appendChild(el("span", panel.refused, "The console refused: " + state.reason + "."));
   }
 }
 function findShare(node, row, login, cls, project) {
@@ -3652,12 +3602,12 @@ function renderSharing(view) {
   }
   const head = el("div", "acct-head");
   head.appendChild(el("h2", "sec-h", "Sharing"));
-  head.appendChild(actionButton("share-close btn-quiet", "Close", closeSharing));
+  head.appendChild(actionButton("share-close btn-quiet", "Close", () => closeTop("sharing")));
   const row = el("div", "share-switch");
   if (sharing.shared === true) {
-    shareAct(row, "sharing", "share-off btn-danger", "Turn sharing off", () => postShare("sharing", () => shareSwitch(false), () => {}, "share-off"), false);
+    panelAct(SHARE_PANEL, row, "sharing", "share-off btn-danger", "Turn sharing off", () => postPanel(SHARE_PANEL, "sharing", () => shareSwitch(false), () => {}, "share-off"), false);
   } else {
-    shareAct(row, "sharing", "share-on btn-quiet", "Turn sharing on", () => postShare("sharing", () => shareSwitch(true), () => {}, "share-on"), false);
+    panelAct(SHARE_PANEL, row, "sharing", "share-on btn-quiet", "Turn sharing on", () => postPanel(SHARE_PANEL, "sharing", () => shareSwitch(true), () => {}, "share-on"), false);
   }
   const parts = [head];
   if (shareName(sharing) !== null) parts.push(el("p", "share-name", shareName(sharing)));
@@ -3681,7 +3631,7 @@ function renderSharing(view) {
         const field = findShare(body, "", "", "share-login field-line", "");
         if (field !== null) field.focus({ preventScroll: true });
       }));
-      shareAct(item, "login\n" + c.login, "share-remove btn-danger", "Remove", () => postShare("login\n" + c.login, () => fetch("/api/share-remove", {
+      panelAct(SHARE_PANEL, item, "login\n" + c.login, "share-remove btn-danger", "Remove", () => postPanel(SHARE_PANEL, "login\n" + c.login, () => fetch("/api/share-remove", {
         method: "POST", headers: ownerHeaders(), body: JSON.stringify({ login: c.login }),
       }), () => {}, "share-remove"), false);
       list.appendChild(item);
@@ -3707,10 +3657,10 @@ function renderSharing(view) {
   }
   const name = loginDraft.trim().toLowerCase();
   const listed = sharing.colleagues.some((c) => c.login === name);
-  shareAct(form, "login\n" + name, "share-add btn-quiet", listed ? "Save projects" : "Add", () => {
+  panelAct(SHARE_PANEL, form, "login\n" + name, "share-add btn-quiet", listed ? "Save projects" : "Add", () => {
     const sent = loginDraft;
     const picks = [...sharePicks].sort();
-    postShare("login\n" + name, () => fetch("/api/share-colleague", {
+    postPanel(SHARE_PANEL, "login\n" + name, () => fetch("/api/share-colleague", {
       method: "POST", headers: ownerHeaders(), body: JSON.stringify({ login: sent.trim(), projects: picks }),
     }), () => {
       if (loginDraft === sent && [...sharePicks].sort().join("\n") === picks.join("\n")) {
@@ -3727,25 +3677,130 @@ function renderSharing(view) {
     if (again.tagName === "INPUT") again.setSelectionRange(kept.start, kept.end);
   }
 }
-function openSharing() {
-  if (lastView === null) return;
-  if (accountsOpen) closeAccounts();
-  sharingReturn = document.activeElement;
-  sharingOpen = true;
-  renderSharing(lastView);
-  document.getElementById("sharing").focus();
+let alertToken = "";
+let alertChat = null;
+let alertChats = null;
+let alertResult = null;
+const alertPosts = new Map();
+const ALERTS_PANEL = { posts: alertPosts, draw: () => renderHostAlerts(lastView), refused: "alerts-refused" };
+function findAlert(node, cls, chat) {
+  if (node.className === cls && (node.dataset === undefined || (node.dataset.chat || "") === chat)) return node;
+  for (const child of node.children || []) {
+    const found = findAlert(child, cls, chat);
+    if (found !== null) return found;
+  }
+  return null;
 }
-function closeSharing() {
-  sharingOpen = false;
-  if (lastView !== null) renderSharing(lastView);
-  const back = sharingReturn;
-  sharingReturn = null;
-  (back !== null && back.isConnected ? back : document.getElementById("sharing-open")).focus();
+// The Host alerts panel: the typed token lives only in alertToken and the token field's value, and is emptied once a save is answered.
+function renderHostAlerts(view) {
+  const entry = view.host_alerts !== null && typeof view.host_alerts === "object" ? view.host_alerts : null;
+  const body = document.getElementById("host-alerts-body");
+  if (entry === null && alertsOpen) {
+    alertsOpen = false;
+    TOP_PANELS.alerts.back = null;
+  }
+  document.getElementById("host-alerts-open").hidden = entry === null;
+  document.getElementById("host-alerts").hidden = !alertsOpen;
+  document.getElementById("host-alerts-open").setAttribute("aria-expanded", alertsOpen ? "true" : "false");
+  if (!alertsOpen) {
+    alertToken = "";
+    alertChat = null;
+    alertChats = null;
+    alertResult = null;
+    alertPosts.clear();
+    body.replaceChildren();
+    return;
+  }
+  let kept = null;
+  for (let n = document.activeElement; n; n = n.parentNode) {
+    if (n !== body) continue;
+    const at = document.activeElement;
+    kept = { cls: at.className, chat: at.dataset.chat || "", start: at.selectionStart, end: at.selectionEnd };
+    break;
+  }
+  const hasChat = typeof entry.chat_id === "string" && entry.chat_id !== "";
+  const ready = entry.token_set === true && hasChat;
+  const chat = alertChat !== null ? alertChat : typeof entry.chat_id === "string" ? entry.chat_id : "";
+  const head = el("div", "acct-head");
+  head.appendChild(el("h2", "sec-h", "Host alerts"));
+  head.appendChild(actionButton("alerts-close btn-quiet", "Close", () => closeTop("alerts")));
+  const parts = [head,
+    el("p", "alerts-line", entry.token_set === true ? "A bot token is saved." : "No bot token is saved yet."),
+    el("p", "alerts-line", hasChat ? "Alerts go to chat " + entry.chat_id + "." : "No chat is chosen yet."),
+    el("p", "alerts-line", entry.enabled === true ? "Alerts are on." : "Alerts are off: this computer records them in its log only.")];
+  if (typeof entry.problem === "string") parts.push(el("p", "alerts-problem", entry.problem));
+  const token = el("input", "alerts-token field-line");
+  token.type = "password";
+  token.autocomplete = "off";
+  token.spellcheck = false;
+  token.setAttribute("aria-label", "Bot token from BotFather");
+  token.setAttribute("placeholder", entry.token_set === true ? "Saved; type a new one to replace it" : "123456:ABC...");
+  token.value = alertToken;
+  token.addEventListener("input", () => {
+    alertToken = token.value;
+    renderHostAlerts(lastView);
+  });
+  const find = el("div", "alerts-find-row");
+  find.appendChild(token);
+  panelAct(ALERTS_PANEL, find, "chats", "alerts-find btn-quiet", "Find chats", () => {
+    const typed = alertToken.trim();
+    postPanel(ALERTS_PANEL, "chats", () => fetch("/api/host-alerts-chats", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify(typed === "" ? {} : { bot_token: typed }),
+    }).then(jsonAnswer), (answer) => { alertChats = answer.json; }, "alerts-find");
+  }, false);
+  parts.push(find);
+  if (alertChats !== null) {
+    const picks = el("div", "alerts-chats");
+    for (const c of alertChats.chats) {
+      const pick = actionButton("alerts-chat btn-quiet", c.title + " (" + c.id + ")", () => {
+        alertChat = c.id;
+        renderHostAlerts(lastView);
+      });
+      pick.dataset.chat = c.id;
+      pick.setAttribute("aria-pressed", chat.trim() === c.id ? "true" : "false");
+      picks.appendChild(pick);
+    }
+    parts.push(picks);
+    if (typeof alertChats.text === "string") parts.push(el("p", "alerts-chats-text", alertChats.text));
+  }
+  const chatField = accountField("alerts-chat-id field-line", "Chat id", "Chat id");
+  chatField.value = chat;
+  chatField.addEventListener("input", () => {
+    alertChat = chatField.value;
+    renderHostAlerts(lastView);
+  });
+  const save = el("div", "alerts-form");
+  save.appendChild(chatField);
+  panelAct(ALERTS_PANEL, save, "save", "alerts-save btn-quiet", "Save", () => {
+    const sent = alertToken.trim();
+    const sentChat = chat.trim();
+    postPanel(ALERTS_PANEL, "save", () => fetch("/api/host-alerts-save", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify(sent === "" ? { chat_id: sentChat } : { chat_id: sentChat, bot_token: sent }),
+    }), () => { if (alertToken.trim() === sent) alertToken = ""; }, "alerts-save");
+  }, chat.trim() === "" || (alertToken.trim() === "" && entry.token_set !== true));
+  parts.push(save);
+  const test = el("div", "alerts-test-row");
+  panelAct(ALERTS_PANEL, test, "test", "alerts-test btn-quiet", "Send test", () => {
+    postPanel(ALERTS_PANEL, "test", () => fetch("/api/host-alerts-test", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({}),
+    }).then(jsonAnswer), (answer) => { alertResult = answer.json.text; }, "alerts-test");
+  }, !ready);
+  parts.push(test);
+  if (typeof alertResult === "string") parts.push(el("p", "alerts-result", alertResult));
+  const row = el("div", "alerts-switch");
+  const other = entry.enabled !== true;
+  panelAct(ALERTS_PANEL, row, "switch", other ? "alerts-on btn-quiet" : "alerts-off btn-danger", other ? "Turn alerts on" : "Turn alerts off",
+    () => postPanel(ALERTS_PANEL, "switch", () => fetch("/api/host-alerts-switch", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ enabled: other }),
+    }), () => {}, other ? "alerts-on" : "alerts-off"), !ready);
+  parts.push(row);
+  body.replaceChildren(...parts);
+  const again = kept === null ? null : findAlert(body, kept.cls, kept.chat);
+  if (again !== null) {
+    again.focus({ preventScroll: true });
+    if (again.tagName === "INPUT") again.setSelectionRange(kept.start, kept.end);
+  }
 }
-document.getElementById("sharing-open").addEventListener("click", () => {
-  if (sharingOpen) closeSharing();
-  else openSharing();
-});
 function renderPromoted(view) {
   const box = document.getElementById("promoted");
   const cap = settledCapacity(view.capacity);
@@ -3922,9 +3977,9 @@ function lookOf(item) {
   return isQuestion(item) && item.look !== null && typeof item.look === "object" ? item.look : null;
 }
 function lookLine(node, item) {
-  const look = lookOf(item), action = isQuestion(item) ? item.action : null;
+  const look = lookOf(item), action = isQuestion(item) ? item.action : null, words = (text) => text.split(/( +)/).reduce((pre, part) => (pre.appendChild(el("span", part.startsWith(" ") ? "" : "action-word", part)), pre), el("pre", "action-command"));
   if (look !== null && typeof look.line === "string") node.appendChild(el("p", "look-line", look.line));
-  if (action && typeof action.line === "string" && typeof action.command === "string") [el("p", "action-line", action.line), el("pre", "action-command", action.command)].forEach((part) => node.appendChild(part));
+  if (action && typeof action.line === "string" && typeof action.command === "string") [el("p", "action-line", action.line), words(action.command)].forEach((part) => node.appendChild(part));
 }
 function isLookCard(item) {
   return item.answered === true && lookOf(item) !== null;
@@ -4363,19 +4418,16 @@ function planBusy(item, state) {
   }
   return false;
 }
-function needsWords(question, index) {
-  return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index);
-}
+function needsWords(question, index) { return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index); }
 function startQuestion(item, state) {
   const words = draftOf(wordsKey(item)).value;
   const typed = words.trim() !== "";
   const pick = state.picks[0];
   const picked = typeof pick === "number";
   if (!picked && !typed) return false;
-  if (picked && !typed && needsWords(item.questions[0], pick)) {
-    state.notice = WORDS_NEEDED_NOTICE;
-    return true;
-  }
+  const refusal = picked && (typed ? (lookOf(item) || {}).approve_index === pick && LOOK_WORDS_NOTICE
+    : needsWords(item.questions[0], pick) && WORDS_NEEDED_NOTICE);
+  if (refusal) { state.notice = refusal; return true; }
   state.headline = item.headline;
   const answer = {};
   if (picked) answer.choice = pick;
@@ -4394,10 +4446,6 @@ function start(item, state) {
     const value = item.values[state.picks[0]];
     if (value === "apply") return begin(item, state, { adopt: true, body, words: "Answered, applying" });
     if (value === "retry") return begin(item, state, { adopt: true, body, words: "Answered, trying again" });
-    if (value === "signing_off") {
-      const change = { plan_id: item.plan_id, id: "contract-draft", subject: "commit-signed", value: "no" };
-      return begin(item, state, { plan: true, body: change, words: "Answered, turning signed commits off" });
-    }
     return begin(item, state, { defer: true, body, words: "Set aside until the plan changes" });
   }
   if (isConfirm(item)) {
@@ -4461,6 +4509,7 @@ function postPlanAnswer(body) {
 }
 const NO_REASON = "the console did not say why.";
 const WORDS_NEEDED_NOTICE = "Say what to change.";
+const LOOK_WORDS_NOTICE = "Nothing was sent: the approve option takes no words beside it. Clear the words to approve as shown, or choose the fix or changes option to send them.";
 function trackerAnswer(state) {
   return state.pending !== undefined && state.pending !== null
     && !state.pending.retry && !state.pending.plan;
@@ -4705,7 +4754,7 @@ function drawBrief(rec, item, lead) {
   const gallery = pictureGallery(briefId(item), item.pictures);
   rec.parts.replaceChildren(
     el("p", "meta", "What done looks like"), el("p", "", parts.done),
-    ...listPart("Excluded", parts.excluded), ...listPart("Slices", parts.slices),
+    ...listPart("Excluded", parts.excluded), ...listPart("Steps", parts.slices),
     ...listPart("Risks", parts.risks), ...listPart("What I expect to ask", parts.asks),
     ...(gallery === null ? [] : [gallery]),
   );
@@ -4795,7 +4844,7 @@ function statusLine(act, state, item) {
       const look = lookOf(item);
       if (look === null || look.state !== "moved" || look.line !== state.reason) act.appendChild(el("span", "fail", "Could not send: " + state.reason));
       if (state.again === true && trackerAnswer(state)) {
-        act.appendChild(actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
+        act.appendChild(state.againButton = actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
       }
     }
     if (state.notice) act.appendChild(el("span", "", state.notice));
@@ -4845,7 +4894,7 @@ function actionLine(item, state, lead, card) {
 }
 const ANSWER_LABELS = {
   "manual-check": { passed: "Passed", failed: "Failed" },
-  verdict: { passed: "Accept as passed", failed: "Close as not verified" },
+  verdict: { passed: "Accept as passed", failed: "Close without proof it works" },
   approval: { approve: "Approve" },
   "paid-approval": { approve: "Approve" },
   "stale-check": { keep: "Keep waiting", drop: "Accept without the host" },
@@ -4887,6 +4936,8 @@ function noteBox(item, state, box) {
 function wordsBox(item, state, box, card) {
   const area = typedArea("words-text field-area", "Answer in your own words", "Answer in your own words");
   box.appendChild(draftField(area, wordsKey(item), () => {
+    // A retry resends the words the failed answer carried, so a changed draft withdraws it: the owner sends the new words with Send.
+    if (state.phase === "failed" && state.again === true) { state.again = false; state.againButton?.remove(); }
     if (card.send !== null) card.send.disabled = questionSendOff(item, state);
   }));
   area.disabled = !choosable(state);
@@ -5187,6 +5238,7 @@ function drawInbox(view, guest = null) {
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
+  const heldSprints = open.filter(isHeldSprint);
   const signins = open.filter(isSignin);
   const signinRuns = guest === null && view.signin_runs !== null && typeof view.signin_runs === "object" ? view.signin_runs : {};
   for (const [profile, run] of Object.entries(signinRuns)) {
@@ -5197,7 +5249,7 @@ function drawInbox(view, guest = null) {
     signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
       headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
   }
-  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
+  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
     const id = key.split("\n")[1];
@@ -5285,6 +5337,7 @@ function drawInbox(view, guest = null) {
   for (const item of stalls) section.appendChild(stallCard(item));
   for (const item of starts) section.appendChild(failedStartCard(item));
   for (const item of progress) section.appendChild(progressCard(item));
+  for (const item of heldSprints) section.appendChild(heldSprintCard(item));
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
     if (present.has(id) || !keptWords(state)) continue;
@@ -5444,7 +5497,7 @@ function closingReport(sprint) {
     box.appendChild(el("p", "differently", "Next time: " + closing.differently));
   }
   if (typeof closing.counts_text === "string") box.appendChild(el("p", "closing-counts", closing.counts_text));
-  for (const [label, key] of [["Landed", "landed"], ["Held", "held"], ["Dropped", "dropped"]]) {
+  for (const [label, key] of [["Went in", "landed"], ["Merged, not yet proven", "held"], ["Dropped", "dropped"]]) {
     const numbers = Array.isArray(closing[key]) ? closing[key] : [];
     if (numbers.length > 0) {
       box.appendChild(el("p", "closing-" + key, label + ": " + numbers.map((n) => "#" + n).join(", ")));
@@ -5475,12 +5528,11 @@ function finishedLine(sprint, projectId) {
   fold.dataset.key = "ended:" + sprint.sprint_id;
   const summary = el("summary");
   summary.appendChild(el("span", "title-line", sprint.title));
-  const closing = sprint.closing;
-  const counted = closing !== null && typeof closing === "object" && typeof closing.counts_text === "string";
-  summary.appendChild(el("span", "outcome", counted ? closing.counts_text : ownerWords(sprint.state_text)));
+  summary.appendChild(el("span", "outcome", typeof sprint.closing?.counts_text === "string" ? sprint.closing.counts_text.replace(/(?<!dropped)$/, ", 0 dropped") : ownerWords(sprint.state_text)));
   summary.appendChild(phrase("span", "ended", "ended ", timeEl("ago", sprint.ended_at, "")));
   if (typeof sprint.started_by === "string") summary.appendChild(el("span", "started-by", "started by " + sprint.started_by));
   if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+  if (sprint.closing?.first_line) summary.appendChild(el("span", "wrap-up", sprint.closing.first_line));
   fold.appendChild(summary);
   const spendBox = spendLine("sprint", sprint.sprint_id);
   if (spendBox !== null) fold.appendChild(spendBox);
@@ -6495,10 +6547,10 @@ function renderGoal() {
 // The register's fold keeps its own state per repository (registerMore), so the key-wide restore below leaves it out.
 const draftMoreKey = "draft-more";
 function render(view) {
-  if (guestDoor) {
-    renderGuest(view);
-    return;
-  }
+  if (guestDoor) return renderGuest(view);
+  const who = document.getElementById("top-who");
+  who.textContent = view.host || "";
+  who.hidden = !view.host;
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
     const wasOpen = new Set();
@@ -6514,6 +6566,7 @@ function render(view) {
     renderInbox(view);
     renderAccounts(view);
     renderSharing(view);
+    renderHostAlerts(view);
     renderDigest(view);
     renderProjects(view);
     renderUnmanaged(view);
@@ -6543,7 +6596,7 @@ const GUEST_TOP = "The owner's console, shared with you";
 const STALE_LEAD = "The tracker could not be read for ";
 const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check"]);
 const OWNER_PARTS = ["spend-link", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
-  "sharing", "sharing-body", "promoted", "digest", "unmanaged", "register"];
+  "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
 const guestDoor = document.getElementById("console-door").content !== "owner";
 if (guestDoor) {
   for (const id of OWNER_PARTS) {
@@ -7015,17 +7068,11 @@ document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.repeat || lastView === null) return;
   if (viewerKey(event)) return;
   if (guestDoor) return;
-  if (accountsOpen) {
+  const shown = Object.keys(TOP_PANELS).find((name) => TOP_PANELS[name].isOpen());
+  if (shown !== undefined) {
     if (event.key === "Escape") {
       event.preventDefault();
-      closeAccounts();
-    }
-    return;
-  }
-  if (sharingOpen) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeSharing();
+      closeTop(shown);
     }
     return;
   }
@@ -7051,7 +7098,7 @@ document.addEventListener("keydown", (event) => {
   if (["A", "BUTTON", "SUMMARY", "INPUT", "TEXTAREA", "SELECT", "ARTICLE", "LI"].includes(focused)) return;
   if (event.target && event.target.isContentEditable === true) return;
   if (event.key === "a") {
-    openAccounts();
+    openTop("accounts");
     event.preventDefault();
     return;
   }
@@ -7119,4 +7166,4 @@ source.onerror = () => {
 };
 </script>
 </body>
-</html>
+</html> <!-- suppress-standard:B17 the console page is one served file, so its top-bar panels are drawn in it -->

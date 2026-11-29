@@ -1,4 +1,5 @@
 """Shared helpers of the console service suites (#855): registries, log rows, requests, a started service."""
+import contextlib
 import http.client
 import json
 import os
@@ -6,8 +7,10 @@ import shutil
 import socket
 import sqlite3
 import tempfile
+import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.console import manager as console_manager
 from agent_tools.console import peer
@@ -62,6 +65,67 @@ def log_rows(store):
             "SELECT seq, at, kind, project, payload FROM events ORDER BY seq").fetchall()
     finally:
         connection.close()
+
+
+def wait_rows(store, kind, count):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        rows = [row for row in log_rows(store) if row[2] == kind]
+        if len(rows) >= count:
+            return rows
+        time.sleep(0.02)
+    raise AssertionError(f"fewer than {count} {kind} rows")
+
+
+def wait_until(condition):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return condition()
+
+
+@contextlib.contextmanager
+def hold_the_publish(svc, kind, wait=5):
+    """Hold a hook's republish, under `svc._ingest`, until the reading thread is at the ingest lock.
+
+    A view read outside the lock sees the stale view and one made inside it sees the republish.
+    The publisher gives the reader `wait` seconds, then goes on; leaving the block then fails the test.
+    """
+    reader = threading.current_thread()
+    arrived = threading.Event()
+    settled = threading.Event()
+    waited = []
+    real = svc._ingest
+    append = EventLog.append
+
+    class Fence:
+        def __enter__(self):
+            if threading.current_thread() is reader:
+                arrived.set()
+            real.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            real.release()
+            return False
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    def late(log, entries):
+        rows = append(log, entries)
+        if any(entry[0] == kind for entry in entries):
+            waited.append(arrived.wait(wait))
+            settled.set()
+        return rows
+
+    with mock.patch.object(svc, "_ingest", Fence()), mock.patch.object(EventLog, "append", late):
+        yield
+        if not settled.wait(wait + 5) or waited != [True]:
+            raise AssertionError(
+                f"the publish of a {kind} row was not held until the reader reached the lock: {waited}")
 
 
 def request(address, method, path, host=None):
@@ -167,7 +231,7 @@ def hook_body(name, **overrides):
 
 
 class Launches:
-    """A `launcher` stand-in: records each launch; `fail` is consumed per call (a str is a failure).
+    """A `launcher` stand-in: records each launch; `fail` is consumed per call (a str fails, an exception is raised).
 
     `ids` is consumed per successful call and is what the launch printed (None once it runs out).
     """
@@ -180,6 +244,8 @@ class Launches:
     def __call__(self, launch):
         self.calls.append(launch)
         reason = self.fail.pop(0) if self.fail else None
+        if isinstance(reason, Exception):
+            raise reason
         if reason is not None:
             raise console_manager.LaunchFailed(reason)
         return self.ids.pop(0) if self.ids else None
@@ -206,6 +272,24 @@ class Queued:
 
     def run_next(self):
         self.jobs.pop(0)()
+
+
+PROC_PID_DOMAIN = "linux:21b1c3eb3a554a8792391e610443b8b8:pid:[4026532224]"
+
+
+def fake_proc(root):
+    """A procfs under `root` for pid 2164 (`procStart` 976) in the pid domain `PROC_PID_DOMAIN`.
+
+    Returns the `proc` and `machine_id` keywords `process_matches` and `liveness_unreadable` take.
+    """
+    root = Path(root)
+    (root / "proc" / "self" / "ns").mkdir(parents=True)
+    (root / "proc" / "self" / "stat").write_text("1 (x) S")
+    os.symlink("pid:[4026532224]", root / "proc" / "self" / "ns" / "pid")
+    (root / "proc" / "2164").mkdir()
+    (root / "proc" / "2164" / "stat").write_text("2164 (a) S " + " ".join(["0"] * 18) + " 976 0 0\n")
+    (root / "machine-id").write_text("21b1c3eb3a554a8792391e610443b8b8\n")
+    return dict(proc=root / "proc", machine_id=root / "machine-id")
 
 
 def profile_dir(store, name):

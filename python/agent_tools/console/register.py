@@ -64,7 +64,7 @@ pure function of the document. `summary(root, plan, report=None, draft=None)` is
 `bootstrap` or `reconcile` plan carries its header's `plan_id` and `state`, its
 `plan_questions.questions`, and its answered decisions as `{id, subject, value}` (ADR-console-029
 D1) and the `draft` it was given (the drafted contract's fields, ADR-console-031); every other row
-carries `DEFAULTS` (None, None, `[]`, `[]`, None). `hooks_noted(payload, cancel=None)` puts one line first in the lines of a planned row whose checkout `contract_draft.hooks_missing` finds uninstalled devenv hooks, once, and returns every other payload as it is: `HOOKS_LINE` where Apply has a commit environment to install them in (a drafted contract, which is schema 3 and takes the platform's `commit-environment`; an amendment proposing one; otherwise the contract's own binding as `contract_draft.binds_environment` reads it, a schema-3 contract always binding one), `HOOKS_LEFT_LINE` where it has none (a contract that is not schema 3, binds none and gets none, or an unreadable one). A ready plan's note is `The plan
+carries `DEFAULTS` (None, None, `[]`, `[]`, None). `hooks_noted(payload, cancel=None)` puts lines first in the lines of a planned row whose checkout `contract_draft.hooks_missing` finds uninstalled devenv hooks, once (a row whose first line is one of `NOTED_LINES` is returned as it is), and returns every other payload as it is: for a drafted contract (a non-empty draft list that is not an amendment; always schema 3, whose commit environment is the platform's `commit-environment`) `contract_draft.DRAFTED_ENVIRONMENT_LINE` then `HOOKS_LINE`; otherwise one line, `HOOKS_LINE` where Apply has a commit environment to install them in (an amendment proposing one, or the contract's own binding as `contract_draft.binds_environment` reads it, a schema-3 contract always binding one), `HOOKS_LEFT_LINE` where it has none (a contract that is not schema 3, binds none and gets none, or an unreadable one). A ready plan's note is `The plan
 is ready.` with no command and no plan id (#1065; ADR-console-030 keeps it, the page offers Approve beside it). A `no_change` plan with no report is
 `not_registered` and says `waiting_headline(name)`, `<name> is already adopted and is not registered
 yet.`, with the note `CONFIRM_NOTE`, `Choose Register it to register it.` (#1078, ADR-console-034):
@@ -84,8 +84,9 @@ absolute path) finds any in it: a child's raw message is shown only through it, 
 `could not be made.` or `was not registered.`. `next_step(root, error, verb)` reads the
 error's `repair_id`: `adopt.manifest.*` with the not-found message says to run `just switch` on this computer to
 install the agent platform's files and to choose Try again (`MANIFEST_STEP`, which does not repeat the
-cause the headline gave; `LEGACY_NOTES` shows a stored note in the earlier words as it is today and `latest`
-applies it, never rewriting the log); `adopt.registration.no_remote`
+cause the headline gave; `LEGACY_NOTES` shows a stored note in the earlier words as it is today, and
+`current_headline` a stored behind headline that counts commits as one that counts changes, and `latest`
+applies both, never rewriting the log); `adopt.registration.no_remote`
 says to add the origin remote; `remote_default_unknown` (an origin that exists but advertises no
 default branch) says the origin needs a published default branch, not another origin;
 `adopt.git.remote_unreachable` and
@@ -117,8 +118,8 @@ the row's headline, `why` its note, options `TRY_OPTION` then `LATER_OPTION`, va
 a confirmation for a root that is not the waiting one.
 
 Behind row (#1233, ADR-console-070). `RESULTS` ends with `behind`. `behind(root, count, contract)` is
-the row of a checkout that is `count` commits behind its remote: `result` `behind`, `plan_id` None,
-`lines` and `questions` empty, `note` `BEHIND_NOTE`, `headline` `<name> is <N> commit(s) behind its
+the row of a checkout that is `count` changes behind its remote: `result` `behind`, `plan_id` None,
+`lines` and `questions` empty, `note` `BEHIND_NOTE`, `headline` `<name> is <N> change(s) behind its
 remote, which already has a project contract.` or `... which has no project contract yet.` by `contract`.
 `behind_waiting(latest)` is true when the latest row's `result` is `behind` and its note is `BEHIND_NOTE`
 (`dismissed` sets `LATER_NOTE`, so `Not now` ends it). A behind row is neither `waiting` nor `failing`:
@@ -203,12 +204,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.console import contract_draft, event_log, folder_trust, manager, plan_questions
+from agent_tools.project_contract import agent_platform
 from agent_tools.system import siblings
 
 ENDED = event_log.REGISTRATION_ENDED
@@ -228,7 +231,8 @@ OUTCOME_TEXT = {
     "reconcile": "it has agent files or a contract to bring up to date",
 }
 HOOKS_LINE = "installs its git hooks on this host (not installed now)"
-HOOKS_LEFT_LINE = "leaves its git hooks uninstalled on this host (no commit environment to install them in)"
+HOOKS_LEFT_LINE = "leaves its git hooks uninstalled on this host (no environment for saving changes to install them in)"
+NOTED_LINES: tuple[str, ...] = (contract_draft.DRAFTED_ENVIRONMENT_LINE, HOOKS_LINE, HOOKS_LEFT_LINE)
 MEMBERS = {"by", "root", "project_id", "result", "outcome", "headline", "lines", "note"}
 EXTRA = {"plan_id", "state", "questions", "answered"}
 EXTENDED = MEMBERS | EXTRA | {"draft", "remote"}
@@ -252,6 +256,8 @@ LEGACY_NOTES = {
     "Switch this computer to its current configuration to install them, then choose Try again.":
         MANIFEST_STEP,
 }
+# The earlier count of a checkout behind its remote, which a stored behind row still says.
+LEGACY_BEHIND = re.compile(r"\b(\d+) commits? behind its remote\b")
 DISCARD_STEP = ("Choose Try again to remove the copy the last attempt left on this computer and "
                 "plan again.")
 VERB_WORDS = {"plan": "plan the adoption of", "register": "register",
@@ -389,6 +395,13 @@ def refusal(path: str, entries: Iterable[Mapping], *, home: str,
 
 def _count(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def current_headline(headline: object) -> object:
+    """A stored headline in the words of today: a behind row counts changes, not commits."""
+    if not isinstance(headline, str):
+        return headline
+    return LEGACY_BEHIND.sub(lambda m: f"{_count(int(m.group(1)), 'change')} behind its remote", headline)
 
 
 def _named(paths: Sequence[str]) -> str:
@@ -578,24 +591,25 @@ def summary(root: str, plan: Mapping, report: Mapping | None = None,
 def hooks_noted(payload: dict | None, cancel: threading.Event | None = None) -> dict | None:
     if not isinstance(payload, dict) or payload.get("result") != "planned":
         return payload
-    if payload["lines"][:1] in ([HOOKS_LINE], [HOOKS_LEFT_LINE]):
+    if payload["lines"] and payload["lines"][0] in NOTED_LINES:
         return payload
     if not contract_draft.hooks_missing(payload["root"], cancel):
         return payload
-    line = HOOKS_LINE if _installs_hooks(payload["root"], payload.get("draft")) else HOOKS_LEFT_LINE
+    draft = payload.get("draft")
+    if isinstance(draft, list) and draft and not contract_draft.amends(draft):
+        return {**payload, "lines": [contract_draft.DRAFTED_ENVIRONMENT_LINE, HOOKS_LINE, *payload["lines"]]}
+    line = HOOKS_LINE if _installs_hooks(payload["root"], draft) else HOOKS_LEFT_LINE
     return {**payload, "lines": [line, *payload["lines"]]}
 
 
 def _installs_hooks(root: str, draft: object) -> bool:
     """Whether Apply has a commit environment to install the hooks in.
 
-    An amendment has the one it proposes or else the contract's own binding; a drafted contract (always schema 3)
-    has the platform's; with no draft it is the contract's own binding.
+    An amendment has the one it proposes or else the contract's own binding; with no draft it is the contract's
+    own binding. A drafted contract never reaches here: `hooks_noted` names its dev shell first.
     """
     if contract_draft.amends(draft):
         return contract_draft.environment(draft) is not None or contract_draft.binds_environment(root)
-    if isinstance(draft, list) and draft:
-        return True
     return contract_draft.binds_environment(root)
 
 
@@ -608,7 +622,7 @@ def failed(root: str, kind: str, verb: str = "plan") -> dict:
 
 def behind(root: str, count: int, contract: bool) -> dict:
     """The row of a checkout behind its remote: the one Update card asks before the console updates it."""
-    headline = (f"{name_of(root)} is {_count(count, 'commit')} behind its remote, which "
+    headline = (f"{name_of(root)} is {_count(count, 'change')} behind its remote, which "
                 + ("already has a project contract." if contract else "has no project contract yet."))
     return _row(root, None, "behind", None, headline, [], BEHIND_NOTE)
 
@@ -678,6 +692,7 @@ def _row_of(event: event_log.Event) -> tuple[dict | None, dict | None]:
     found = {**DEFAULTS, **payload, "at": event.at}
     if isinstance(found["note"], str) and found["note"] in LEGACY_NOTES:
         found["note"] = LEGACY_NOTES[found["note"]]
+    found["headline"] = current_headline(found["headline"])
     if isinstance(found["draft"], list) and isinstance(found["root"], str):
         stale = contract_draft.retired_in_use(found["draft"])
         refreshed = contract_draft.refresh(found["root"], found["draft"])
@@ -1020,3 +1035,32 @@ class Adopter:
 
 def adopter_for(platform: str) -> Adopter | None:
     return Adopter() if manager.supported(platform) else None
+
+
+def signature(path: Path) -> tuple[int, int, int] | None:
+    """What the registry file looks like now; None when it cannot be statted."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+
+def read_fleet(path: Path) -> list[dict] | None:
+    """The registered entries, or None when the registry is not a reading."""
+    try:
+        document = json.loads(Path(path).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        return _unreadable(f"{type(error).__name__}: {error}")
+    violations = agent_platform.validate_registry(document)
+    if violations:
+        first = violations[0]
+        return _unreadable(f"{first['pointer']}: {first['message']}")
+    return list(document["projects"])
+
+
+def _unreadable(reason: str) -> None:
+    print(f"console: registry_unreadable {reason}", file=sys.stderr)
+    return None

@@ -101,6 +101,8 @@
         else
           inputs.nixpkgs.legacyPackages.${system};
 
+      dotnetSolution = system: import ./lib/agent-tools-dotnet.nix { pkgs = platformPkgs system; };
+
       myvars = import ./vars;
       stateVersion = "25.05";
       libx = import ./lib {
@@ -125,6 +127,7 @@
             lastModified = self.lastModified;
           };
         };
+        agent-tools-dotnet = (dotnetSolution system).package;
       });
 
       checks = inputs.nixpkgs.lib.genAttrs [ "aarch64-darwin" "x86_64-linux" ] (
@@ -142,8 +145,16 @@
           agent-platform = import ./lib/agent-platform-check.nix {
             inherit pkgs;
             platform = self.packages.${system}.agent-platform;
+            dotnet = self.packages.${system}.agent-tools-dotnet;
             standards = ./home/common/agent-skills/standards;
             manifest = ./home/common/agent-skills/platform-manifest.json;
+          };
+          agent-tools-dotnet-tests = (dotnetSolution system).tests;
+          agent-tools-dotnet-prebuilt-sdk = import ./lib/agent-tools-dotnet-sdk-check.nix {
+            inherit pkgs;
+            package = self.packages.${system}.agent-tools-dotnet;
+            tests = (dotnetSolution system).tests;
+            dotnetTools = self.packages.${system}.agent-platform.dotnet-tools;
           };
           # Required through the `Nix Eval` job: the global agent corpus stays project-agnostic.
           agnostic-lint = pkgs.runCommand "agnostic-lint" { nativeBuildInputs = [ pkgs.python3 ]; } ''

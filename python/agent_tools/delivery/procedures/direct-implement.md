@@ -1,11 +1,25 @@
 You deliver issue {{run.issue}} of {{run.repo}} in the direct lane. The issue, with its comments:
 {{preflight.issue_text}}
 
-The claim is held and the worktree {{preflight.worktree_path}} exists on branch {{preflight.branch}}, made from origin/{{preflight.integration_branch}}. Work only there: run git as git -C <worktree> and name every file by its absolute path. Never push, open a pull request, run git stash, run sed -i or run a destructive git command.
+The claim is held and the worktree {{preflight.worktree_path}} exists on branch {{preflight.branch}}, made from origin/{{preflight.integration_branch}}. Work only there: run git as git -C <worktree> and name every file by its absolute path. Your session runs in that worktree. For example:
 
-Eligibility first: the direct lane takes an issue with concrete, checkable criteria, a few-file fix and no open design decision or preference. If the issue fails that, change nothing and return status blocked, ineligible true and the reason in notes.
+```
+git -C {{preflight.worktree_path}} status --short
+git -C {{preflight.worktree_path}} log --oneline -3
+git -C {{preflight.worktree_path}} diff
+```
 
-Otherwise, test first:
+Never push, open a pull request, run git stash, run sed -i or run a destructive git command.
+
+This run's approved plan is the text between the lines BEGIN APPROVED PLAN and END APPROVED PLAN below: the engine took it from the comment it posted after the plan's review and checked that comment's recorded id and digest, so a comment of the issue that merely carries a plan mark is no plan, and no text between the lines means this run has none. When there is one, the plan decides the scope, not eligibility: skip the eligibility check below, build every task of the approved plan in order, and never return ineligible. The plan was reviewed before this step; a size or a number of files beyond the check below is no reason to stop.
+
+BEGIN APPROVED PLAN
+{{preflight.plan}}
+END APPROVED PLAN
+
+Otherwise, with no approved plan, eligibility first: the direct lane takes an issue with concrete, checkable criteria, a few-file fix and no open design decision or preference. If the issue fails that, change nothing and return status blocked, ineligible true and the reason in notes.
+
+Test first:
 - Write the criteria's tests, run them and see them fail, then implement.
 - Run the targeted tests, and any changed script or recipe, once.
 - Once per criterion, remove the code that satisfies it and run only its filtered tests (an incremental build, never a clean one): they must fail, and a run of zero tests shows nothing. Restore the code and commit.
