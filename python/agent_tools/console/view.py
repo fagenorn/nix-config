@@ -119,6 +119,14 @@ once, and each held sprint card (`held_sprint`). A manager's waiting state alone
 counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
+A tracker item that is not ready (#1805) is an unanswered, non-waiting item whose `blocked_by` (the open issues that
+block it, `inbox.read_items`) is a non-empty list; a missing or malformed `blocked_by` reads as ready. It is kept out
+of `inbox_items`, the headline, every sentence branch below, `inbox.open`, the project entries' open records and so
+every sprint's `waiting` and `ball`, and is listed in `inbox.coming_up`, ordered like the open tracker items, each entry
+the `_inbox_entry` plus `"not_ready": {"text", "issues"}`: `issues` are the blockers ascending, and `text` is
+"Not ready yet; the <sprint title> sprint will tell you." naming the first live drafted sprint of the item's project
+whose report names a blocker (`_named_issues`), else "Not ready yet; #<n> comes first." with the smallest blocker.
+Nothing is stored: the list is derived on each read, so a blocker that closes drops the line on the next tracker read.
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`
@@ -1044,6 +1052,8 @@ ADOPTION_SENTENCE = "Merge the adoption from its card; when it cannot be merged 
 REGISTER_TITLE = "Register {name}"
 REGISTER_SENTENCE = "Choose an option with its number and press Enter."
 REGISTER_STEP_SENTENCE = "Each one says what to do next."
+NOT_READY_SPRINT_TEXT = "Not ready yet; the {title} sprint will tell you."
+NOT_READY_ISSUE_TEXT = "Not ready yet; #{issue} comes first."
 ADOPTING_SENTENCE = "An adoption is under way; nothing is waiting on you."
 ASKING_REASONS = ("register_failed", "register_apply", "register_retry", "register_confirm",
                   "register_behind")
@@ -2307,6 +2317,24 @@ def _shown_registration(registration: Mapping | None, states: list[ProjectState]
     return dict(registration)
 
 
+def _blockers(item: Mapping) -> list[int]:
+    """The open issues that block a tracker item, ascending; `[]` when the member is missing or malformed."""
+    found = item.get("blocked_by")
+    if not isinstance(found, list):
+        return []
+    return sorted({n for n in found if isinstance(n, int) and not isinstance(n, bool)})
+
+
+def _not_ready(item: Mapping, drafted: Iterable[SprintState]) -> dict:
+    """The not-ready line of a blocked item: the first live drafted sprint of its project whose report names a
+    blocker is the one that will tell the owner, else the smallest blocker comes first."""
+    blockers = _blockers(item)
+    sprint = next((s for s in drafted if ended_at(s) is None and not _named_issues(s).isdisjoint(blockers)), None)
+    text = (NOT_READY_SPRINT_TEXT.format(title=sprint_title(sprint)) if sprint is not None
+            else NOT_READY_ISSUE_TEXT.format(issue=blockers[0]))
+    return {"text": text, "issues": blockers}
+
+
 def _headline(open_count: int, stale: bool, all_out: bool, registered: int) -> str:
     if open_count == 1:
         return "1 thing needs you"
@@ -2355,9 +2383,11 @@ def derive_view(
     registered = {s.project_id for s in states}
     health = health or {}
     shown = [r for r in (records or {}).values() if r.item.get("project_id") in registered]
-    open_items = sorted((r for r in shown if not r.item["answered"] and not is_waiting(r.item)),
+    unanswered = sorted((r for r in shown if not r.item["answered"] and not is_waiting(r.item)),
                         key=lambda r: (-r.item["held_work"], r.waiting_since, r.item["key"],
                                        r.item["project_id"]))
+    open_items = [r for r in unanswered if not _blockers(r.item)]
+    not_ready = [r for r in unanswered if _blockers(r.item)]
     waiting_items = [r for r in shown if is_waiting(r.item)]
     answered = sorted((r for r in shown if r.item["answered"]),
                       key=lambda r: (r.waiting_since, r.item["key"], r.item["project_id"]))
@@ -2574,7 +2604,10 @@ def derive_view(
                           + confirms
                           + failures
                           + [_inbox_entry(r, health) for r in open_items],
-                  "answered": [_inbox_entry(r, health) for r in answered]},
+                  "answered": [_inbox_entry(r, health) for r in answered],
+                  "coming_up": [{**_inbox_entry(r, health),
+                                 "not_ready": _not_ready(r.item, drafted.get(r.item["project_id"], ()))}
+                                for r in not_ready]},
         "signin_runs": signin_runs,
         "accounts_added": sorted(set(accounts_added)),
         "registration": shown_registration,

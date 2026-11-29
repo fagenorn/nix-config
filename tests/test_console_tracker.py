@@ -206,7 +206,7 @@ class StaleTest(Case):
         svc = self.open(tracker)
         svc.poll_tracker()
         self.assertFalse([k for k in self.kinds() if k.startswith("inbox.")])
-        self.assertEqual(view_of(svc)["inbox"], {"open": [], "answered": []})
+        self.assertEqual(view_of(svc)["inbox"], {"open": [], "answered": [], "coming_up": []})
 
 
 class WaitingLineReadTest(Case):

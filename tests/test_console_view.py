@@ -210,7 +210,7 @@ class StatementTest(unittest.TestCase):
                     "sentence": sentence,
                     "stale": False,
                 })
-                self.assertEqual(result["inbox"], {"open": [], "answered": []})
+                self.assertEqual(result["inbox"], {"open": [], "answered": [], "coming_up": []})
                 if n == 0:
                     self.assertEqual(result["entries"], [])
 
@@ -859,7 +859,7 @@ class InboxStatementTest(unittest.TestCase):
         result = derive_view([state("p", 1)], records,
                              {"q": ReadState(False, "r1")})
         self.assertEqual(result["statement"]["inbox_items"], 0)
-        self.assertEqual(result["inbox"], {"open": [], "answered": []})
+        self.assertEqual(result["inbox"], {"open": [], "answered": [], "coming_up": []})
         self.assertIs(result["statement"]["stale"], False)
 
 
@@ -908,7 +908,7 @@ class HeldVerificationViewTest(unittest.TestCase):
         quiet_comments = [owner_comment(100 + n, body) for n, body in enumerate(quiet)]
         quiet_comments.append(owner_comment(200, fm.end_body(105, "resolved")))
         held = inbox_view(held_node(21, quiet_comments))
-        self.assertEqual(held["inbox"], {"open": [], "answered": []})
+        self.assertEqual(held["inbox"], {"open": [], "answered": [], "coming_up": []})
         self.assertEqual(held["statement"]["inbox_items"], 0)
         live = inbox_view(held_node(22, [*quiet_comments[:5], owner_comment(105, ask_prompt())]))
         self.assertEqual([i["kind"] for i in live["inbox"]["open"]], ["manual-check"])

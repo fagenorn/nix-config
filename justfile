@@ -406,6 +406,7 @@ agent-workflow-tests *args:
     tests/test_console_view_lock_place.py \
     tests/test_console_work_sentence.py \
     tests/test_console_done_for_now.py \
+    tests/test_console_view_coming_up.py \
     tests/test_console_view_held_sprint.py \
     tests/test_console_draft_facts.py \
     tests/test_console_failed_start.py \
