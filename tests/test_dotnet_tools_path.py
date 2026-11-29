@@ -31,18 +31,20 @@ TEST_TIMEOUT = 1800
 
 
 def copy_solution(source_root, destination):
-    """Copy the solution and the guide its tests read, leaving out every `bin` and `obj`.
+    """Copy the solution and the files its tests read, leaving out every `bin` and `obj`.
 
-    The solution tests find the guide at `../docs/guides/architecture.md` from the solution
-    root, so both land at the same relative paths and a run builds clean.
+    The solution tests find the guide at `../docs/guides/architecture.md` and the recorded
+    forge fixture at `../tests/fixtures/forge-issue-dependencies.json` from the solution
+    root, so each lands at the same relative path and a run builds clean.
     """
     shutil.copytree(
         source_root / "dotnet", destination / "dotnet",
         ignore=shutil.ignore_patterns("bin", "obj"),
     )
-    guide = Path("docs/guides/architecture.md")
-    (destination / guide).parent.mkdir(parents=True)
-    shutil.copy2(source_root / guide, destination / guide)
+    for read in (Path("docs/guides/architecture.md"),
+                 Path("tests/fixtures/forge-issue-dependencies.json")):
+        (destination / read).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_root / read, destination / read)
 
 
 class CopySolutionTest(unittest.TestCase):
@@ -51,6 +53,7 @@ class CopySolutionTest(unittest.TestCase):
             source, copy = Path(scratch, "source"), Path(scratch, "copy")
             for name in ("dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
                          "docs/guides/architecture.md",
+                         "tests/fixtures/forge-issue-dependencies.json",
                          "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
                          "dotnet/obj/project.assets.json"):
                 (source / name).parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +64,8 @@ class CopySolutionTest(unittest.TestCase):
                 p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file()
             )
             self.assertEqual(
-                ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs"],
+                ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
+                 "tests/fixtures/forge-issue-dependencies.json"],
                 found,
             )
 
