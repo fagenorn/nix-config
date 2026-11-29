@@ -36,14 +36,22 @@ def tearDownModule() -> None:
     STEPS.finish(sys.modules[__name__], Scenario)
 
 
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Scenario)
+
+
 PASS = {"verdict": "pass", "findings": []}
 FINDINGS = {"verdict": "findings", "findings": [FINDING]}
 STOPS = ["land", "claim-lost", "claim", "head-moved", "checks", "checks-fix", "checks-fix-review",
          "checks-pending", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-         "unreleased-lock"]
+         "unreleased-lock", "awaiting-look"]
 RETRY = ("claim", "land-contended", "sync-contention", "checks-pending")
+
+
+def need_of(stop: str) -> str:
+    return "retry" if stop in RETRY else "owner-look" if stop == "awaiting-look" else "owner-decision"
 PROMPTS = ("land-sync", "land-resolve", "land-sync-review", "land-sync-fix", "land-sync-rereview",
-           "land-ci-fix", "land-ci-review", "land-stale")
+           "land-ci-fix", "land-ci-review", "land-stale", "look-fix", "look-review")
 FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
 RERAN = {"reply": {"status": "done", "notes": "runner lost", "tests": [], "declines": []}, "same_head": {}}
 PRESYNCED = {"reply": {"status": "done", "notes": "n", "tests": ["checks/check_greet.py"]}, "merge": {}}
@@ -61,7 +69,8 @@ def steps_of(name: str) -> dict[str, dict]:
 
 class Landing(Scenario):
     def land_run(self, run: StubbedRun) -> Path:
-        return self.child(run, "land")
+        """The latest land run: a continue re-enters the verification, which calls the landing again."""
+        return self.child(run, "land", last=True)
 
     def attempt(self, run: StubbedRun) -> Path:
         """The last child of the land run that runs `land-attempt`."""
@@ -296,6 +305,16 @@ class PendingTest(Landing):
         self.assertEqual(walk.count(("gate", "pending")), 3)
         self.assertNotIn("lock", {step for step, _ in walk})
 
+    def test_a_pull_request_closed_between_two_attempts_stops_at_land_and_opens_no_other(self):
+        run = self.stubbed(rollup=[])
+        self.finish(run, "checks-pending", "retry")
+        run.close_pull(run.pulls()[0]["number"])
+
+        self.finish(run, "land", "owner-decision")
+
+        self.assertIn(("find-pull", "closed"), self.walk(run))
+        self.assertEqual(len(run.pulls()), 1)
+
     def test_a_passed_poll_naming_no_passing_check_counts_as_pending(self):
         run = self.stubbed(rollup=OTHER)
 
@@ -493,7 +512,8 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(len(procedure("land-attempt")["steps"]), size_caps.PROCEDURE_STEPS)
 
     def test_every_counted_step_is_a_step_of_the_attempt(self):
-        self.assertLessEqual(set(land_tally.COUNTED_STEPS) - {land_tally.ATTEMPT}, set(steps_of("land-attempt")))
+        look_only = {land_tally.ATTEMPT, "required"}
+        self.assertLessEqual(set(land_tally.COUNTED_STEPS) - look_only, set(steps_of("land-attempt")))
 
     def test_a_red_check_fix_is_entered_only_through_the_release(self):
         steps = steps_of("land-attempt")
@@ -518,7 +538,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(steps["release"]["in"], ["run.repo_root", "run.issue", "run.repo", "run.holder",
                                                   "attempt.items"])
         for name in STOPS:
-            need = "retry" if name in RETRY else "owner-decision"
+            need = need_of(name)
             self.assertEqual(wrapper["stops"][name], {"need": need, "reenter": "attempt"}, name)
             self.assertEqual(attempt["stops"][name], {"need": need, "reenter": "renew"}, name)
 
@@ -538,12 +558,19 @@ class ShapeTest(unittest.TestCase):
     def test_the_landing_step_maps_every_land_stop_to_the_deliver_stop_of_the_same_name(self):
         deliver = procedure("deliver")
         landing_step = next(step for step in deliver["steps"] if step["id"] == "landing")
-        self.assertEqual(landing_step["on"], {"done": "closing", **{name: name for name in STOPS}})
+        # `exhausted` is mapped because `landing` and `looking` are on a cycle: land hands a head it moved to the look;
+        # its stop asks the owner about the head and a continue starts the look again.
+        self.assertEqual(landing_step["on"], {"done": "closing", "exhausted": "awaiting-look",
+                                              **{name: name for name in STOPS}, "awaiting-look": "looking"})
         for name in STOPS:
             stop = deliver["stops"][name]
-            self.assertEqual(stop["reenter"], "landing" if name not in ("claim", "claim-lost") else "start", name)
-            self.assertEqual(stop["need"], "retry" if name in RETRY else "owner-decision", name)
-        for name in ("merge", "unreleased-lock"):
+            # a stop after a merge-less change is verified again; a pinned one follows an effect nothing may redo
+            wanted = ("start" if name in ("claim", "claim-lost") else
+                      "looking" if name == "awaiting-look" else
+                      "landing" if stop.get("pinned") else "verification")
+            self.assertEqual(stop["reenter"], wanted, name)
+            self.assertEqual(stop["need"], need_of(name), name)
+        for name in ("merge", "unreleased-lock", "awaiting-look"):
             self.assertTrue(deliver["stops"][name]["pinned"], name)
         for gone in ("checks-not-green", "merge-not-landed"):
             self.assertNotIn(gone, landing_step["on"])
@@ -559,7 +586,7 @@ class ShapeTest(unittest.TestCase):
                     else:
                         self.assertEqual(step["holds"], "live")
 
-    def test_no_land_prompt_names_a_lifecycle_or_lock_command(self):
+    def test_no_land_or_look_prompt_names_a_lifecycle_or_lock_command(self):
         for name in PROMPTS:
             text = (PROCEDURES / f"{name}.md").read_text("utf-8")
             for word in ("git push", "gh pr create", "gh pr merge", "forge-claim"):

@@ -240,19 +240,23 @@ let
           serve = serveText;
           reload = reloadText;
           restart = restartText;
+          killReactive = killReactiveText;
+          kill = killText;
           hold = holdText;
           unhold = unholdText;
           inherit holdReason;
         };
       });
-  # The kill omlx-restart runs once the gate allows a restart; launchd's KeepAlive brings the
-  # server back. pkill exits 1 when no server runs, which leaves nothing to restart.
-  killServer = pkgs.writeShellScript "omlx-kill" ''
-    /usr/bin/pkill -U "$(id -u)" -x omlx-server
-    status=$?
-    [ "$status" -le 1 ] && exit 0
-    exit "$status"
-  '';
+  # The kill omlx-restart runs once the gate allows a restart, given the uid of the user the server
+  # runs as (the caller's own uid under sudo is root's, which owns no server); launchd's KeepAlive
+  # brings the server back. It keeps pkill's status: 1 means no server process matched, which
+  # omlx-restart reports as nothing restarted.
+  killText = "exec /usr/bin/pkill -U \"$1\" -x omlx-server\n";
+  killServer = pkgs.writeShellScript "omlx-kill" killText;
+  # The reactive restart keeps pkill's own status: 1 means no server process matched.
+  killReactiveText = "exec /usr/bin/pkill -U \"$(id -u)\" -x omlx-server\n";
+  killReactive = pkgs.writeShellScript "omlx-kill-reactive" killReactiveText;
+  pinnedModels = lib.attrNames (lib.filterAttrs (_: v: v.is_pinned or false) adminModels);
   # A kill only relaunches the job definition launchd holds, so a changed plist needs an unload and
   # load. A failed load keeps the root, because launchd may still hold the old definition.
   heldRoot = "/nix/var/nix/gcroots/omlx-held-serve";
@@ -306,11 +310,28 @@ let
     }'
   '';
   unholdText = "unset -f launchctl omlx_hold_record omlx_hold_root\n";
+  # The reactive branch reads the status key through sops into the program's stdin, so the key is
+  # in no argv and no environment. It runs only for exactly `--reactive` and passes fixed
+  # arguments, so no caller can point the key at another URL.
   restartText = ''
+    if [ "$#" -eq 1 ] && [ "$1" = --reactive ]; then
+      SOPS_AGE_KEY_FILE=${home}/.config/sops/age/keys.txt \
+        ${lib.getExe pkgs.sops} -d --extract '["omlx_api_key"]' ${../../../secrets/secrets.yaml} |
+        ${lib.getExe pkgs.python3} ${./omlx-restart.py} \
+          --state-dir ${home}/.omlx \
+          --restart-bin ${killReactive} \
+          --reload-bin ${reloadServer} \
+          --health-url http://127.0.0.1:8000/health \
+          --status-url http://127.0.0.1:8000/api/status \
+          ${lib.concatMapStringsSep " " (m: "--pinned-model ${m}") pinnedModels} \
+          --reactive
+      exit
+    fi
     exec ${lib.getExe pkgs.python3} ${./omlx-restart.py} \
       --state-dir ${home}/.omlx \
       --restart-bin ${killServer} \
       --reload-bin ${reloadServer} \
+      --server-user ${username} \
       --health-url http://127.0.0.1:8000/health "$@"
   '';
   # Restarts the server for the pending marker only while it is idle; --now skips that check.
@@ -322,6 +343,7 @@ in
     restart
   ];
   system.build.omlxConfigure = configure;
+  system.build.omlxRestart = restart;
 
   # oMLX finds the Splash launcher in /opt/homebrew/bin itself (Splash needs macOS 26.4+, M3+).
   homebrew.brews = [

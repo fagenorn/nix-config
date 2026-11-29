@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agent_tools.delivery import comment_lint, comment_syntax, never_rise, rule_ids
 from agent_tools.delivery.comment_syntax import Block
+from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.never_rise import Rise, Snapshot, Violation
 from tests.test_never_rise import commit_all, fixture_env, git, mark_base, repo, write
 
@@ -608,6 +609,21 @@ class CommandTest(unittest.TestCase):
             done = run_command("--repo-root", str(root))
             self.assertEqual((done.returncode, done.stdout), (0, ""))
 
+    def test_a_planted_csharp_placeholder_under_the_solution_root_counts_and_zero_once_fixed(self):
+        fixtures = REPO_ROOT / "tests/fixtures/dotnet-lint"
+        path = f"{SOLUTION_ROOT}/Planted/Placeholder.cs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, path, (fixtures / "Placeholder.cs.fixture").read_text("utf-8"))
+            commit_all(root)
+            planted = run_command("--repo-root", str(root))
+            write(root, path, (fixtures / "PlaceholderFixed.cs.fixture").read_text("utf-8"))
+            commit_all(root)
+            fixed = run_command("--repo-root", str(root))
+        self.assertEqual(
+            (planted.returncode, planted.stdout), (1, f"B20 {path}:5\nB20 {path}:8\n"))
+        self.assertEqual((fixed.returncode, fixed.stdout), (0, ""))
+
     def test_violations_print_in_rule_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.committed(tmp, "x = 1\n# TODO #12\n")
@@ -629,6 +645,33 @@ class CommandTest(unittest.TestCase):
         self.assertIn('"comment-lint" = "delivery.comment_lint";', table)
         verdicts = REPO_ROOT / "python/agent_tools/delivery/command_verdicts.json"
         self.assertIsNone(json.loads(verdicts.read_text("utf-8"))["comment-lint"])
+
+
+class ConsoleCommentsStayShortTest(unittest.TestCase):
+    """The comments the console titles work wrote stay within the cap of `standard:B19`."""
+
+    DOCSTRINGS = (
+        ("python/agent_tools/console/movement.py", "The titles of the smallest `MAX_TITLES_PER_CALL`"),
+        ("python/agent_tools/console/service.py", "`read()` with retries:"),
+        ("python/agent_tools/console/view.py", "What a running sprint is doing right now as one sentence"),
+    )
+    PAGE = ("tests/test_console_page.py", "Raised from 75776 by the Host alerts panel")
+
+    def flagged(self, path, anchor):
+        text = (REPO_ROOT / path).read_text("utf-8")
+        physical = text.split("\n")
+        hit = next(n for n, line in enumerate(physical, 1) if anchor in line)
+        block = next(b for b in comment_syntax.blocks(path, text) if b.first <= hit <= b.last)
+        return hit, comment_lint._length_lines(block, physical)
+
+    def test_each_new_docstring_is_a_short_block(self):
+        for path, anchor in self.DOCSTRINGS:
+            with self.subTest(path=path):
+                self.assertEqual(self.flagged(path, anchor)[1], [])
+
+    def test_the_page_size_note_has_no_line_over_the_cap(self):
+        hit, flagged = self.flagged(*self.PAGE)
+        self.assertNotIn(hit, flagged)
 
 
 if __name__ == "__main__":

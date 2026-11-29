@@ -97,6 +97,47 @@ to the landed time. Otherwise it is `not_yet` (75) while the verifier's clock is
 session. A malformed `--repo` or `--since` is a usage error (2) before any read; an unreadable log, git or forge
 is 2.
 
+`engine-direct-past-implement --since SHA [--runs-root DIR] [--log PATH] [--repo-root DIR]`
+(`verify_checks.engine_direct_past_implement`) is met when the first direct-lane engine delivery after activation
+entered a step other than `preflight` and `implement` within two days of the activation. The anchor is found as
+`console-manager-merge` finds it (none: `not_yet`, 75). The runs are those under `--runs-root` (default the engine's
+runs root) whose `run.json` has procedure `direct` and a `started` at or after the anchor; one counts unless its
+`results/implement.1.json` is `ineligible`. Only the first such run by `(started, id)` is judged, whatever step it
+reached (a run that never entered `implement` is judged too, and no later run stands in for it): a first `outcome_graded` of `implement` that is not `done` is not met (1);
+else the first `step_entered` after that grade, at or before anchor plus two days, is met (0), a later one not met;
+with none it is not met once the clock is past that bound, else `not_yet`. The report is `{"met", "verdict",
+"anchor", "run", "implement", "entered", "at"}`.
+
+`engine-deliver-past-setup --since SHA [--runs-root DIR] [--log PATH] [--repo-root DIR]`
+(`verify_checks.engine_deliver_past_setup`) is met when the first direct-lane engine delivery after activation had a
+direct child run enter a step within two days of the activation. The anchor is found as `engine-direct-past-implement`
+finds it (none: `not_yet`, 75). The roots are the runs under `--runs-root` whose `run.json` has procedure `deliver`, no
+`parent` and a `started` at or after the anchor's whole second, by `(started, id)`. A root whose first `lane` transition (a decide step's grade) is `standard` or
+whose last `stop_reached` is `standard-not-on-engine` or `look-not-on-engine` is skipped; the first other root is
+judged and no later root stands in for it. With lane `direct`, the first `step_entered` among the root's direct child
+runs (`parent` the root, procedure `direct`) whose entry has the step, visit and stage the ledger requires, at or before anchor plus two days, is
+met (0), a later one not met (1); with none it is not met once the clock is past that bound, else `not_yet`; with
+no root to judge at all it is likewise not met once the clock is past that bound. A root with no lane grade (it stopped in
+setup, or is still before the grade) is `not_yet` (75) while it has no stop and the clock is inside the window, else
+`lane_unknown` (75), since the record cannot tell a direct issue from a standard one. The report is `{"met",
+"verdict", "anchor", "run", "lane", "stop", "child", "entered", "at"}`. Runs and events are read as the engine's
+ledger reads them (`engine_run_evidence`): a runs root that cannot be listed (an absent one holds none), or a run
+named at or after the anchor's second that does not read as a run, is exit 2 (`runs_unreadable`, `run_unreadable`),
+never a verdict; a root whose events the ledger would not replay has no lane.
+
+`engine-direct-delivered --since SHA [--runs-root DIR] [--log PATH] [--repo-root DIR]`
+(`verify_checks.engine_direct_delivered`) is met when a direct-lane engine delivery after activation ended
+done with its pull request merged within 14 days of the activation. The anchor is found as `engine-direct-past-implement`
+finds it (none: `not_yet`, 75, with `anchor` null). A root counts when its `run.json` has procedure `deliver`, no `parent`
+and a `started` at or after the anchor's whole second, its first `lane` transition is `direct`, it has a `landing`
+transition with outcome `done` (the merge) and a `run_done` event, and that `run_done` is at or before anchor plus 14
+days; and it is the newest root of its issue by `sequence` (then run id), the one `engine status` reads, so an older
+success under a newer root never counts. Any such root meets it (0), not only the first. With none, it is not met (1)
+once the clock is past anchor plus 14 days, else `not_yet` (75). A root whose events the ledger's reader would refuse
+(every member validated as `engine_run_evidence.event` does) is skipped, never a verdict, and a runs root that cannot
+be listed is exit 2 (`runs_unreadable`). The report is `{"met", "verdict", "anchor", "run", "issue",
+"at"}`.
+
 `console-notice-lists --port N --notice PROJECT=N1,N2,... [--notice ...]` (`verify_checks.console_notice_lists`,
 issue 1291) reads `GET http://127.0.0.1:N/api/state` (no answer, a status other than 200 or a body that is not a
 JSON object is `unreachable`, exit 75) and looks up each wanted project among the entries of `"type": "project"`,
@@ -150,6 +191,7 @@ from agent_tools.project_contract import agent_platform
 from agent_tools.project_contract.adopt_apply import run_leashed
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.claims import forge_markers, forge_owner_action
+from agent_tools.verification import engine_run_evidence
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_answer, verify_issues
 
@@ -799,6 +841,235 @@ def console_manager_merge(repo: str, since: str, *, log: Path | None = None,
     return 1, {"met": False, "verdict": "not_met", **_MANAGER_MERGE_EMPTY}
 
 
+PAST_IMPLEMENT_WINDOW = timedelta(days=2)
+
+
+def _past_implement_events(run_dir: Path) -> list[tuple[str, str, datetime | None, dict]]:
+    """The (event, step, time, whole line) of each parsing line of a run's `events.jsonl`, in file order."""
+    found = []
+    try:
+        text = (run_dir / "events.jsonl").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return found
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+            continue
+        try:
+            at = parse_rfc3339_utc(event.get("at"))
+        except ValueError:
+            at = None
+        found.append((event["event"], event.get("step"), at, event))
+    return found
+
+
+def _past_implement_runs(runs_root: Path, anchor: datetime) -> list[tuple[datetime, str, Path]]:
+    """The (started, id, directory) of each direct run started at or after `anchor`, earliest first."""
+    runs = []
+    try:
+        names = sorted(path for path in runs_root.iterdir() if path.is_dir())
+    except OSError:
+        return runs
+    for run_dir in names:
+        try:
+            document = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+            started = parse_rfc3339_utc(document["started"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(document, dict) and document.get("procedure") == "direct" and started >= anchor:
+            runs.append((started, run_dir.name, run_dir))
+    return sorted(runs)
+
+
+def _implement_ineligible(run_dir: Path) -> bool:
+    try:
+        reply = json.loads((run_dir / "results" / "implement.1.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(reply, dict) and reply.get("ineligible") is True
+
+
+def past_implement_verdict(runs_root: Path, anchor: datetime, now: datetime) -> tuple[int, dict]:
+    """The first direct engine run from `anchor` on, ineligible ones aside, got past `implement` in time."""
+    report = {"met": False, "verdict": "not_yet", "anchor": _stamp(anchor), "run": None,
+              "implement": None, "entered": None, "at": None}
+    for started, run_id, run_dir in _past_implement_runs(runs_root, anchor):
+        events = _past_implement_events(run_dir)
+        if _implement_ineligible(run_dir):
+            continue
+        report["run"] = run_id
+        grade = next((index for index, (kind, step, _, _) in enumerate(events)
+                      if kind == "outcome_graded" and step == "implement"), None)
+        graded = events[grade][3].get("outcome") if grade is not None else None
+        report["implement"] = graded if isinstance(graded, str) else None
+        if graded is not None and graded != "done":
+            return 1, {**report, "verdict": "not_met"}
+        end = anchor + PAST_IMPLEMENT_WINDOW
+        for kind, step, at, _ in (events[grade:] if grade is not None else ()):
+            if kind == "step_entered" and step not in ("preflight", "implement"):
+                report.update(entered=step, at=None if at is None else _stamp(at))
+                if at is not None and at <= end:
+                    return 0, {**report, "met": True, "verdict": "met"}
+                return 1, {**report, "verdict": "not_met"}
+        if now > end:
+            return 1, {**report, "verdict": "not_met"}
+        return 75, report
+    return 75, report
+
+
+def engine_direct_past_implement(since: str, *, runs_root: Path | None = None, log: Path | None = None,
+                                 repo_root: Path = Path("."), now: datetime | None = None) -> tuple[int, dict]:
+    """The first direct engine delivery after activation of `since` got past `implement` within two days."""
+    store = log if log is not None else agent_platform.state_root() / "console" / "events.sqlite3"
+    anchor = _manager_merge_anchor(_log_rows(store, ("activation.finished",)), since, repo_root)
+    if anchor is None:
+        return 75, {"met": False, "verdict": "not_yet", "anchor": None, "run": None,
+                    "implement": None, "entered": None, "at": None}
+    return past_implement_verdict(runs_root if runs_root is not None else agent_platform.engine_runs_root(), anchor,
+                                  now if now is not None else _utcnow())
+
+
+NOT_DIRECT_STOPS = ("standard-not-on-engine", "look-not-on-engine")
+
+
+def _root_lane_and_stop(run_dir: Path) -> tuple[str | None, str | None]:
+    """The outcome of a run's first `lane` grade and the `stop` of its last `stop_reached`, each None if absent.
+
+    Both None when the ledger would not replay the run (`engine_run_evidence.event` refuses a line)."""
+    try:
+        events = [engine_run_evidence.event(line) for line in engine_run_evidence.lines(run_dir)]
+    except ValueError:
+        return None, None
+    lane = next((event["outcome"] for event in events
+                 if event["event"] == "transition_taken" and event["step"] == "lane"), None)  # a decide step
+    stops = [event["stop"] for event in events if event["event"] == "stop_reached"]  # writes no grade
+    return lane, (stops[-1] if stops else None)
+
+
+def past_setup_verdict(runs_root: Path, anchor: datetime, now: datetime) -> tuple[int, dict]:
+    """The first direct-lane delivery from `anchor` on had a direct child run enter a step in time."""
+    report = {"met": False, "verdict": "not_yet", "anchor": _stamp(anchor), "run": None, "lane": None,
+              "stop": None, "child": None, "entered": None, "at": None}
+    end = anchor + PAST_IMPLEMENT_WINDOW
+    whole_second = anchor.replace(microsecond=0)  # the ledger keeps a run's start to the second
+    runs = engine_run_evidence.runs(runs_root, whole_second)
+    for started, run_id, run_dir, document in runs:
+        if document.get("procedure") != "deliver" or "parent" in document or started < whole_second:
+            continue
+        lane, stop = _root_lane_and_stop(run_dir)
+        if lane == "standard" or stop in NOT_DIRECT_STOPS:
+            continue
+        report.update(run=run_id, lane=lane, stop=stop)
+        if lane != "direct":
+            if stop is None and now <= end:
+                return 75, report
+            return 75, {**report, "verdict": "lane_unknown"}
+        for _, child_id, child_dir, child in runs:
+            if child.get("parent") != run_id or child.get("procedure") != "direct":
+                continue
+            entered = _first_step_entered(child_dir)
+            if entered is not None:
+                at = parse_rfc3339_utc(entered["at"])
+                report.update(child=child_id, entered=entered["step"], at=_stamp(at))
+                if at <= end:
+                    return 0, {**report, "met": True, "verdict": "met"}
+                return 1, {**report, "verdict": "not_met"}
+        if now > end:
+            return 1, {**report, "verdict": "not_met"}
+        return 75, report
+    if now > end:
+        return 1, {**report, "verdict": "not_met"}
+    return 75, report
+
+
+def _first_step_entered(run_dir: Path) -> dict | None:
+    """The first `step_entered` a run's events hold, as the ledger validates an event; else None.
+
+    None when a line up to it is one the ledger would refuse (`engine_run_evidence.event`: a `step_entered`
+    needs a step, a visit and a stage, and no other member): `engine status` cannot show a run whose ledger
+    does not replay."""
+    for line in engine_run_evidence.lines(run_dir):
+        try:
+            event = engine_run_evidence.event(line)
+        except ValueError:
+            return None
+        if event["event"] == "step_entered":
+            return event
+    return None
+
+
+def engine_deliver_past_setup(since: str, *, runs_root: Path | None = None, log: Path | None = None,
+                              repo_root: Path = Path("."), now: datetime | None = None) -> tuple[int, dict]:
+    """The first direct engine delivery after activation of `since` got past setup within two days."""
+    store = log if log is not None else agent_platform.state_root() / "console" / "events.sqlite3"
+    anchor = _manager_merge_anchor(_log_rows(store, ("activation.finished",)), since, repo_root)
+    if anchor is None:
+        return 75, {"met": False, "verdict": "not_yet", "anchor": None, "run": None, "lane": None,
+                    "stop": None, "child": None, "entered": None, "at": None}
+    return past_setup_verdict(runs_root if runs_root is not None else agent_platform.engine_runs_root(), anchor,
+                              now if now is not None else _utcnow())
+
+
+DELIVERED_WINDOW = timedelta(days=14)
+
+
+def _direct_done_at(run_dir: Path) -> datetime | None:
+    """When a direct-lane run ended done with its landing merged, else None.
+
+    None when the ledger would not replay the run (`engine_run_evidence.event` refuses a line)."""
+    try:
+        events = [engine_run_evidence.event(line) for line in engine_run_evidence.lines(run_dir)]
+    except ValueError:
+        return None
+    transitions = [event for event in events if event["event"] == "transition_taken"]
+    lane = next((event["outcome"] for event in transitions if event["step"] == "lane"), None)
+    landed = any(event["step"] == "landing" and event["outcome"] == "done" for event in transitions)
+    done = next((event for event in events if event["event"] == "run_done"), None)
+    if lane != "direct" or not landed or done is None:
+        return None
+    return parse_rfc3339_utc(done["at"])
+
+
+def delivered_verdict(runs_root: Path, anchor: datetime, now: datetime) -> tuple[int, dict]:
+    """An issue's newest root, as `engine status` reads it, took the direct lane from `anchor` on and ended done
+    with its pull request merged within the window; an older root of an issue never counts."""
+    report = {"met": False, "verdict": "not_yet", "anchor": _stamp(anchor), "run": None, "issue": None,
+              "at": None}
+    end = anchor + DELIVERED_WINDOW
+    whole_second = anchor.replace(microsecond=0)  # the ledger keeps a run's start to the second
+    newest: dict = {}  # per issue the root `engine status` reads: the greatest sequence, then run id
+    for run in engine_run_evidence.runs(runs_root, whole_second):
+        document = run[3]
+        if "parent" not in document:
+            key = (document["sequence"], run[1])
+            if document["issue"] not in newest or key > newest[document["issue"]][0]:
+                newest[document["issue"]] = (key, run)
+    for _, (started, run_id, run_dir, document) in sorted(newest.values(), key=lambda pair: pair[1][:2]):
+        if document.get("procedure") != "deliver" or started < whole_second:
+            continue
+        done_at = _direct_done_at(run_dir)
+        if done_at is not None and done_at <= end:
+            return 0, {**report, "met": True, "verdict": "met", "run": run_id, "issue": document.get("issue"),
+                       "at": _stamp(done_at)}
+    if now > end:
+        return 1, {**report, "verdict": "not_met"}
+    return 75, report
+
+
+def engine_direct_delivered(since: str, *, runs_root: Path | None = None, log: Path | None = None,
+                            repo_root: Path = Path("."), now: datetime | None = None) -> tuple[int, dict]:
+    """A direct engine delivery after activation of `since` ended done with its pull request merged in time."""
+    store = log if log is not None else agent_platform.state_root() / "console" / "events.sqlite3"
+    anchor = _manager_merge_anchor(_log_rows(store, ("activation.finished",)), since, repo_root)
+    if anchor is None:
+        return 75, {"met": False, "verdict": "not_yet", "anchor": None, "run": None, "issue": None, "at": None}
+    return delivered_verdict(runs_root if runs_root is not None else agent_platform.engine_runs_root(), anchor,
+                             now if now is not None else _utcnow())
+
+
 def _proxy_answers(port: int, timeout: float) -> bool:
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -1094,6 +1365,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     manager_merge.add_argument("--since", type=_merge_sha, required=True)
     manager_merge.add_argument("--log", type=Path)
     manager_merge.add_argument("--repo-root", type=Path, default=Path("."))
+    past_implement = checks.add_parser(
+        "engine-direct-past-implement",
+        help="the first direct engine delivery after activation entered a step after implement in time")
+    past_implement.add_argument("--since", type=_merge_sha, required=True)
+    past_implement.add_argument("--runs-root", type=Path)
+    past_implement.add_argument("--log", type=Path)
+    past_implement.add_argument("--repo-root", type=Path, default=Path("."))
+    past_setup = checks.add_parser(
+        "engine-deliver-past-setup",
+        help="the first direct engine delivery after activation had a direct child run enter a step in time")
+    past_setup.add_argument("--since", type=_merge_sha, required=True)
+    past_setup.add_argument("--runs-root", type=Path)
+    past_setup.add_argument("--log", type=Path)
+    past_setup.add_argument("--repo-root", type=Path, default=Path("."))
+    direct_delivered = checks.add_parser(
+        "engine-direct-delivered",
+        help="a direct-lane engine delivery after activation ended done with its pull request merged within 14 days")
+    direct_delivered.add_argument("--since", type=_merge_sha, required=True)
+    direct_delivered.add_argument("--runs-root", type=Path)
+    direct_delivered.add_argument("--log", type=Path)
+    direct_delivered.add_argument("--repo-root", type=Path, default=Path("."))
     notices = checks.add_parser(
         "console-notice-lists",
         help="issue 1291: the owner's notice for each project names every one of its issues")
@@ -1133,6 +1425,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         except forge_api.ForgeError as error:
             print(f"verify-checks: forge_error: {error.code}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, sort_keys=True))
+        return code
+    if args.check == "engine-direct-past-implement":
+        try:
+            code, report = engine_direct_past_implement(args.since, runs_root=args.runs_root, log=args.log,
+                                                        repo_root=args.repo_root)
+        except (ToolError, GitError) as error:
+            print(f"verify-checks: {getattr(error, 'kind', 'git_error')}: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, sort_keys=True))
+        return code
+    if args.check == "engine-deliver-past-setup":
+        try:
+            code, report = engine_deliver_past_setup(args.since, runs_root=args.runs_root, log=args.log,
+                                                     repo_root=args.repo_root)
+        except (ToolError, GitError, engine_run_evidence.EvidenceError) as error:
+            print(f"verify-checks: {getattr(error, 'kind', 'git_error')}: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, sort_keys=True))
+        return code
+    if args.check == "engine-direct-delivered":
+        try:
+            code, report = engine_direct_delivered(args.since, runs_root=args.runs_root, log=args.log,
+                                                   repo_root=args.repo_root)
+        except (ToolError, GitError, engine_run_evidence.EvidenceError) as error:
+            print(f"verify-checks: {getattr(error, 'kind', 'git_error')}: {error}", file=sys.stderr)
             return 2
         print(json.dumps(report, sort_keys=True))
         return code

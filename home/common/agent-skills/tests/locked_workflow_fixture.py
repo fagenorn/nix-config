@@ -69,7 +69,13 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v4
+        uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore the .NET job's Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', 'docs/guides/architecture.md') }}
+          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-
+          save: false
       - name: Run conformance
         run: nix shell .#agent-platform --command conformance run --purpose ci --lint-times
       - name: Read the contract with the base platform

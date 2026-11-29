@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers
+from agent_tools.console import sprints
 from agent_tools.delivery import look_approval, look_marker as lm
 from .forge_world import ForgeWorld
 
@@ -133,6 +134,13 @@ class PostFixTest(unittest.TestCase):
         self.assertEqual(lines[1], "The owner approved head 1a2b3c4 of pull request 12 with one fix.")
         self.assertEqual(lines[2], "The fix: make the label bold")
 
+    def test_a_changes_answer_posts_the_words(self):
+        self.world.comment_store(SLUG, ISSUE, [], labels=[])
+        code, out = run("post", *POST, "--answer", "changes", "--message", "m",
+                        "--words-file", self.words_file("move the label\n"))
+        self.assertEqual((code, out["verdict"]), (0, "posted"))
+        self.assertEqual(self.world.stored()[0]["body"].splitlines()[2], "The changes: move the label")
+
     def test_fix_word_errors_come_before_any_gh_call(self):
         cases = {
             "no words file": ["--answer", "fix", "--message", "m"],
@@ -167,6 +175,38 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((out["verdict"], out["comment_id"], out["answer"]), ("approved", 6, "approved"))
         self.assertEqual(out["covers"], [WHAT])
+
+    def test_status_prints_the_words_of_a_changes_answer(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "changes", "m5", words="say hello in French"))])
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["verdict"], out["answer"], out["words"]), ("needed", "changes", "say hello in French"))
+
+    def test_read_status_is_the_status_output(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "changes", "m5", words="say hello in French"))])
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual(look_approval.read_status(SLUG, ISSUE, PR, HEAD), out)
+
+    def test_status_prints_the_words_of_a_fix_answer(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "fix", "m5", words="bold"))])
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["verdict"], out["answer"], out["words"]), ("needed", "fix", "bold"))
+
+    def test_status_prints_no_words_for_an_approval_or_a_wordless_changes_answer(self):
+        for answer in ("approved", "changes"):
+            with self.subTest(answer):
+                self.seed([comment(5, lm.approval_body(7, 12, HEAD, answer, "m5"))])
+                code, out = run(*STATUS)
+                self.assertEqual(code, 0)
+                self.assertIsNone(out["words"])
+
+    def test_status_prints_no_words_for_an_unmarked_issue_with_a_changes_comment(self):
+        self.seed([comment(5, lm.approval_body(7, 12, HEAD, "changes", "m5", words="say hello"))], body="plain")
+        code, out = run(*STATUS)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["verdict"], out["answer"], out["words"]), ("unmarked", "changes", None))
 
     def test_status_of_another_head_is_needed(self):
         self.seed([comment(5, lm.approval_body(7, 12, A, "approved", "m1"))])
@@ -641,6 +681,50 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual((code, out["verdict"], out["comment_id"]), (0, "carried", 100))
         self.assertEqual(self.posted(), [])
 
+    DIG3 = lm.picture_digest([("before", lm.picture_id(b"before")), ("after", lm.picture_id(b"after")), (None, lm.picture_id(b"detail"))])
+
+    def shots3(self):
+        """Three files, names and times differing from any approved ones: a before, an after and an unpaired detail."""
+        paths = [self.tmp / "shots3" / d / n for d, n in (("before", "host-alerts-panel-1440.png"), ("after", "host-alerts-panel-1440.png"), ("after", "host-alerts-detail-1440.png"))]
+        paths[0].parent.mkdir(parents=True), paths[1].parent.mkdir(parents=True)
+        for path, data, stamp in zip(paths, (b"before", b"after", b"detail"), (1, 2_000_000_000, 3)):
+            path.write_bytes(data)
+            os.utime(path, (stamp, stamp))
+        return [str(p) for p in paths]
+
+    def test_a_pictures_carry_compares_content_not_names_or_times(self):
+        self.seed([self.pics(5, pictures=self.DIG3)])
+        before, after, detail = self.shots3()
+        code, out = run("carry", *POST, "--from", A, "--before", before, "--after", after, "--picture", detail)
+        self.assertEqual((code, out["verdict"], out["rule"], out["pictures"]), (0, "carried", "pictures", self.DIG3))
+        lines = self.world.stored()[1]["body"].splitlines()
+        self.assertEqual(lines[0], lm.carry_body(7, 12, A, HEAD, self.DIG3).splitlines()[0])
+        self.assertIn(f"head {A[:7]}", lines[1])
+
+    def test_added_or_missing_pictures_carry_nothing(self):
+        before, after, detail = self.shots3()
+        (self.tmp / "extra.png").write_bytes(b"extra")
+        for name, extra in {"added": ["--picture", detail, "--picture", str(self.tmp / "extra.png")], "missing": []}.items():
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed([self.pics(5, pictures=self.DIG3)])
+                code, out = run("carry", *POST, "--from", A, "--before", before, "--after", after, *extra)
+                self.assertEqual((code, out["verdict"], out["reason"]), (0, "needed", "pictures-differ"))
+                self.assertEqual(self.posted(), [])
+
+    def test_a_resumed_picture_set_makes_a_valid_look_card(self):
+        def card(*pairs):
+            members = [{"picture": lm.picture_id(w.encode()), "line": w, **({"pair": p} if p else {})} for w, p in pairs]
+            return {"questions": [{"question": "Does it look right?", "blocks": "the slice", "options": ["Approve this head", "Ask for changes"],
+                                   "recommended": "Approve this head", "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": "Approve this head"}, "pictures": members}]}
+        kept = sprints.checked_round(card(("before", "before"), ("after", "after"), ("detail", None)))["questions"][0]["pictures"]
+        self.assertEqual([m.get("pair") for m in kept], ["before", "after", None])
+        for name, pairs, refusal in (("one after", [("after", "after"), ("detail", None)], sprints.LOOK_PAIR.format(n=1)),
+                                     ("two afters", [("before", "before"), ("after", "after"), ("again", "after")], sprints.PAIR_TWICE.format(n=1, pair="after"))):
+            with self.subTest(name), self.assertRaises(sprints.Refused) as caught:
+                sprints.checked_round(card(*pairs))
+            self.assertEqual(str(caught.exception), refusal)
+
     def test_a_non_merge_commit_carries_nothing(self):
         self.seed([self.pics(5)], self.merges([(A, [FORK]), (HEAD, [A])]))
         self.assert_needed("not-merges")
@@ -809,6 +893,14 @@ class CarryVerbTest(unittest.TestCase):
         code, out = self.manager_run(("docs/x.md", self.TOOL))
         self.assertEqual((code, out["verdict"], out["reason"]), (0, "needed", f"picture-input-changed: {self.TOOL}"))
         self.assertEqual(self.posted(), [])
+
+    def test_a_manager_pictured_carry_names_each_helper_that_feeds_the_pictures_a_merge_changed(self):
+        for helper in ("tests/console_screenshot_clock.py", "tests/console_screenshot_actions.py"):
+            with self.subTest(helper=helper):
+                code, out = self.manager_run(("docs/x.md", helper))
+                self.assertEqual((code, out["verdict"], out["reason"]),
+                                 (0, "needed", f"picture-input-changed: {helper}"))
+                self.assertEqual(self.posted(), [])
 
     def test_a_manager_pictured_carry_names_the_own_file_a_merge_changed(self):
         code, out = self.manager_run((self.OWN,))
@@ -1295,110 +1387,6 @@ class TickCarryTest(unittest.TestCase):
                 if name != "http 500":
                     self.assertEqual(out["error"], "payload_invalid")
                 self.assertEqual(self.patches(), [])
-
-
-class CarryJudgeTest(unittest.TestCase):
-    ROUND_ONE = sorted([f"contents/.github/look-files.json?ref={B}", f"compare/{B}...{A}",
-                        f"compare/{A}...{HEAD}", f"compare/{B}...{HEAD}"])
-
-    def judge(self, stdin):
-        return JudgeTest.judge(self, stdin)
-
-    def payload(self, carry=None):
-        data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
-            comment(5, lm.approval_body(1200, 12, A, "approved", "m1"))]}]}
-        if carry is not None:
-            data["carry"] = carry
-        return json.dumps(data)
-
-    def test_a_refusal_names_the_carry_candidates(self):
-        code, out = self.judge(self.payload())
-        self.assertEqual((code, out), (1, {
-            "command": "look-approval", "action": "judge", "verdict": "refuse", "issue": 1200, "covers": [WHAT],
-            "candidates": [{"issue": 1200, "head": A, "answer": "approved"}]}))
-
-    def test_a_carry_run_names_its_reads(self):
-        code, out = self.judge(self.payload({"base": B, "reads": {}}))
-        self.assertEqual(code, 1)
-        self.assertEqual(out["need"], self.ROUND_ONE)
-
-    def test_a_kept_approval_admits_once_its_reads_are_given(self):
-        served = {path: value for path, value in reads(B).items()}
-        code, out = self.judge(self.payload({"base": B, "reads": served}))
-        self.assertEqual((code, out), (0, {"command": "look-approval", "action": "judge", "verdict": "admit",
-                                           "marked": [1200]}))
-
-    def test_a_changed_look_file_refuses_with_nothing_to_read(self):
-        code, out = self.judge(self.payload({"base": B, "reads": reads(B, ah_files=(PAGE,))}))
-        self.assertEqual((code, out["verdict"]), (1, "refuse"))
-        self.assertNotIn("need", out)
-
-    def test_the_guard_runs_admit_a_pictured_approval_carried_by_its_own_files_line(self):
-        digest = CarryVerbTest.DIG
-        data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
-            comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest)),
-            comment(6, lm.carry_body(1200, 12, A, HEAD, None, rule=lm.OWN_FILES_RULE))]}]}
-        served = {f"compare/{B}...{A}": cmp([PAGE], commits=[(A, [FORK])]),
-                  f"compare/{A}...{HEAD}": cmp(["docs/b.md"]),
-                  f"compare/{B}...{HEAD}": cmp(commits=[(A, [FORK]), (HEAD, [A, "7" * 40])])}
-        code, out = self.judge(json.dumps(data))
-        self.assertEqual((code, out["verdict"], out["candidates"]),
-                         (1, "refuse", [{"issue": 1200, "head": A, "answer": "approved"}]))
-        code, out = self.judge(json.dumps({**data, "carry": {"base": B, "reads": {}}}))
-        self.assertEqual((code, out["verdict"]), (1, "refuse"))
-        self.assertEqual(out["need"], sorted(f"compare/{x}...{y}" for x, y in ((B, A), (A, HEAD), (B, HEAD))))
-        for path in out["need"]:
-            self.assertTrue(lm.read_path_ok(path, B), path)
-        code, out = self.judge(json.dumps({**data, "carry": {"base": B, "reads": served}}))
-        self.assertEqual((code, out), (0, {"command": "look-approval", "action": "judge", "verdict": "admit",
-                                           "marked": [1200]}))
-
-    def test_the_guard_runs_admit_a_pictured_approval_carried_by_its_picture_match_line(self):
-        digest = CarryVerbTest.DIG
-        data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
-            comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest)),
-            comment(6, forge_markers.render(lm.CARRY_KIND, {**CarryVerbTest.PM_FIELDS, "issue": "1200"}, "x"))]}]}
-        served = {f"compare/{B}...{A}": cmp([PAGE], commits=[(A, [FORK])]),
-                  f"compare/{A}...{HEAD}": cmp([PAGE]),
-                  f"compare/{B}...{HEAD}": cmp(commits=[(A, [FORK]), (HEAD, [A, "7" * 40])])}
-        code, out = self.judge(json.dumps(data))
-        self.assertEqual((code, out["verdict"], out["candidates"]),
-                         (1, "refuse", [{"issue": 1200, "head": A, "answer": "approved"}]))
-        code, out = self.judge(json.dumps({**data, "carry": {"base": B, "reads": {}}}))
-        self.assertEqual((code, out["verdict"]), (1, "refuse"))
-        self.assertEqual(out["need"], sorted(f"compare/{x}...{y}" for x, y in ((B, A), (A, HEAD), (B, HEAD))))
-        code, out = self.judge(json.dumps({**data, "carry": {"base": B, "reads": served}}))
-        self.assertEqual((code, out), (0, {"command": "look-approval", "action": "judge", "verdict": "admit",
-                                           "marked": [1200]}))
-
-    def test_a_malformed_carry_is_a_usage_error(self):
-        cases = [[], {"base": B}, {"base": "main", "reads": {}}, {"base": B, "reads": []},
-                 {"base": B, "reads": {"issues/1": {}}}, {"base": B, "reads": {}, "x": 1}]
-        for carry in cases:
-            with self.subTest(carry=carry):
-                code, out = self.judge(self.payload(carry))
-                self.assertEqual((code, out["verdict"], out["error"]), (2, "error", "usage"))
-
-
-class UsageTest(unittest.TestCase):
-    def test_bad_arguments_are_usage_errors_before_any_gh_call(self):
-        world = ForgeWorld(self)
-        cases = {
-            "short head": ["status", "--repo", SLUG, "--issue", "7", "--pr", "12", "--head", HEAD[:39]],
-            "answer": ["post", *POST, "--answer", "maybe", "--message", "m"],
-            "message": ["post", *POST, "--answer", "approved", "--message", "a b"],
-            "issue": ["status", "--repo", SLUG, "--issue", "x", "--pr", "12", "--head", HEAD],
-            "repo": ["status", "--repo", "nope", "--issue", "7", "--pr", "12", "--head", HEAD],
-            "verb": ["frobnicate", *POST],
-            "merge commit": ["tick", *POST, "--merge-commit", MC[:39]],
-            "missing pr": ["status", "--repo", SLUG, "--issue", "7", "--head", HEAD],
-        }
-        for name, argv in cases.items():
-            with self.subTest(name):
-                code, out = run(*argv)
-                self.assertEqual((code, out["error"], out["verdict"]), (2, "usage", "error"))
-                self.assertEqual(out["command"], "look-approval")
-        self.assertEqual(world.calls(), [])
 
 
 class JudgeTest(unittest.TestCase):

@@ -8,8 +8,7 @@
     "claimed": {"need": "owner-decision", "reenter": "contract"},
     "claim": {"need": "retry", "reenter": "acquire"},
     "claim-lost": {"need": "owner-decision", "reenter": "contract"},
-    "dirty": {"need": "owner-decision", "reenter": "worktree"},
-    "look-not-on-engine": {"need": "nothing", "reenter": "look"}
+    "dirty": {"need": "owner-decision", "reenter": "worktree"}
   },
   "steps": [
     {"id": "contract", "stage": "setup", "kind": "command", "command": "resolve-project", "subcommand": "resolve",
@@ -42,6 +41,6 @@
             "refused": "claim"}},
     {"id": "look", "stage": "setup", "kind": "command", "command": "look-approval", "subcommand": "marked",
      "holds": "run", "in": ["run.repo", "run.issue"],
-     "on": {"unmarked": "done", "marked": "look-not-on-engine", "error": "setup", "refused": "setup"}}
+     "on": {"unmarked": "done", "marked": "done", "error": "setup", "refused": "setup"}}
   ]
 }

@@ -196,16 +196,14 @@ reads the manager's body and returns `(sprint_id, secret, report, dry_run)`:
                 "tracker_url": "https://<host>/<path>",
                 "issues": [{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "landed"}],
                 "inbox": [12], "next": "<one line>", "pictures": [...],
-                "wait_until": "<ISO 8601 UTC time>", "paused": "<one line>"}}
+                "wait_until": "<ISO 8601 UTC time>", "wait_reason": "<one line>", "paused": "<one line>"}}
 
 It accepts only a UTF-8 JSON object of exactly `sprint_id`, `secret` and `report` (plus an optional
 `"dry_run": true`, as a brief's), a valid sprint id, a string secret and a `report` object whose
 keys are a subset of `REPORT_MEMBERS`, `REPORT_OPTIONAL` and `pictures`; anything
 else, a repeated key, a NaN literal or nesting too deep is `ValueError`. A missing member is not (the
-service answers it with the member). `checked_report(report)` checks the members in `REPORT_MEMBERS`
-order and refuses with `Refused("the report has no valid <member>")` the first that is missing or
-invalid; right after a valid `status` it refuses `STATUS_NUMBER` when the stripped status matches
-`#` and a digit. `checked_report(report, now_ms=None)` takes the clock in milliseconds of the service
+service answers it with the member). `checked_report(report)` checks the members in `REPORT_MEMBERS` order and refuses with `Refused("the report has no valid <member>")` the first that is missing or
+invalid; right after a valid `status` it refuses `STATUS_NUMBER` when the stripped status matches `#` and a digit. `checked_report(report, now_ms=None)` takes the clock in milliseconds of the service
 that judges the report; the fold calls it without one. `status`, `milestone` and `next` are a one-line text (a string, non-empty after stripping,
 no line break, at most `MAX_LINE_CHARS` code points after stripping); `phase` is one of
 `REPORT_PHASES`; `tracker_url` is a string of at most `MAX_LINE_CHARS` code points starting with
@@ -218,25 +216,18 @@ given, plus `"pictures"` on the same rule as a brief's: after the seven members 
 `checked_pictures("report", report["pictures"])` checks a `pictures` list, and the checked members
 are returned only when it is non-empty. `pictures` is not one of `REPORT_MEMBERS`.
 
-A report may state a wait or a pause (#1380), the two `REPORT_OPTIONAL` members, checked after the
-seven members and `STATUS_NUMBER` and before `pictures`, in this order. `wait_until` is a string
-`WAIT_TIME` matches: `YYYY-MM-DDTHH:MM`, optional `:SS` with any number of fractional digits, and a
-UTC zone (`Z`, `+00:00`, `+0000` or `+00`); naive, any other offset (a fractional one included), a
-number, `null` or a word is `REPORT_MEMBER`. Only when `now_ms` is given (an int or a `Fraction`, so
-the service passes its clock without truncating it): a time at or before the clock is `WAIT_PAST` and
-one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared exactly (`_wait_us`,
-a `Fraction` of microseconds: no float, never `_ms`, which truncates to the millisecond). `paused` is a one-line text as `status` is (else `REPORT_MEMBER`),
-stripped, and `PAUSED_NUMBER` when it matches `#` and a digit. A report that states both is
-`WAIT_AND_PAUSE`. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
-microsecond, so `Z` reads `+00:00` and a fractional part is kept to the microsecond) and `"paused"` (stripped) only when given, so a report
-without either is exactly the dict above.
+A report may state a wait or a pause (#1380), the `REPORT_OPTIONAL` members, checked after the seven members and `STATUS_NUMBER` and before `pictures`. `wait_until` is a string
+`WAIT_TIME` matches: `YYYY-MM-DDTHH:MM`, optional `:SS` with any number of fractional digits, and a UTC zone (`Z`, `+00:00`, `+0000` or `+00`); naive, any other offset (a fractional one included), a
+number, `null` or a word is `REPORT_MEMBER`. Only when `now_ms` is given (an int or a `Fraction`, so the service passes its clock without truncating it): a time at or before the clock is `WAIT_PAST` and
+one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared exactly (`_wait_us`, a `Fraction` of microseconds: no float, never `_ms`, which truncates to the millisecond).
+`paused` and `wait_reason` (what the sprint waits for) are each a one-line text as `status` is (else `REPORT_MEMBER`), stripped, and `PAUSED_NUMBER` or `WAIT_REASON_NUMBER` when it matches `#` and a digit.
+After those checks, in this order: a report stating both `wait_until` and `paused` is `WAIT_AND_PAUSE`; a `wait_reason` with no `wait_until` is `WAIT_REASON_ALONE`, clock or not; a `wait_until` with no `wait_reason` is `WAIT_NO_REASON` only when `now_ms` is given, so the fold keeps a stored wait without one. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
+microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
-The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox,
-next_step, pictures, wait_until, paused)`. `sprint.reported` changes an open sprint only when its brief is approved
-(`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
-is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple,
-`next_step` the `next` member, `pictures` the read-back below, `wait_until` and `paused` the checked
-members or None; the fold checks without a clock, so a stored wait whose time has passed folds) and the sprint's observations are
+The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason)`.
+`sprint.reported` changes an open sprint only when its brief is approved (`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
+is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple, `next_step` the `next` member, `pictures` the read-back below, `wait_until`, `paused` and `wait_reason` the checked
+members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it) and the sprint's observations are
 cleared; its movement (`moved_ms`) is kept (#1109). Every other report row changes nothing.
 
 Movement and observations (#1109): a `delivery.seen` row carries no sprint id and is read as the
@@ -256,17 +247,15 @@ the record that the manager delivered an issue outlives the run and its cleanup.
 
 `ago_text(elapsed_ms)` is `just now` under a minute, `<m> min ago` under an hour, `<h> h ago` under
 a day, else `1 day ago` or `<d> days ago`; a negative count is 0. `age_text(elapsed_ms)` is `goal set `
-plus that. `progress_text(landed, total, in_delivery, queued, held)` is `<landed> of <total> landed`
-followed by `, <n> in delivery`, `, <n> queued` and `, <n> held` for each non-zero count, in that
-order. The view states and texts are the constants `ON_TRACK`, `WAITING`, `QUIET`, `CLOSING`,
+plus that. The legend under a sprint's grid is `deliveries.progress_text`. The view states and texts are the constants `ON_TRACK`, `WAITING`, `QUIET`, `CLOSING`,
 `DONE` and their `_TEXT`; `CLOSED_OUT` is the view's stage for a run's `done` (not a report stage).
 A running sprint's ball (#1086) is `BALL_MANAGER`, `BALL_OWNER`, `BALL_NOBODY`, or, while its report
 states a wait or a pause that holds (#1380), `BALL_WAITING` or `BALL_PAUSED`, worded by
 `BALL_TEXT`, and its now-sentence is one of the `NOW_*_TEXT` constants (among them the wait sentences
 `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` (#1110) and `NOW_LOCK_TEXT` (#1184), which reads `NOW_LOCK_POSITION_TEXT` when the sprint's place in the queue is known, #1679)) or
-the stage phrase (`NOW_STAGE_TEXT`, prefixed by `NOW_QUIET_TEXT` when nobody has the ball), never the report's status
+the work sentence (`deliveries.work_sentence`, prefixed by `NOW_QUIET_TEXT` when nobody has the ball), never the report's status
 line and never shortened. A sprint's check line (#1111) reads `CHECK_LINE_TEXT`. The now-sentence of a report whose status marks a refused merge
-(`refused_reason`) is `NOW_REFUSED_TEXT` in place of the stage phrase, shown by `merge_refused` until a later report
+(`refused_reason`) is `NOW_REFUSED_TEXT` in place of the work sentence, shown by `merge_refused` until a later report
 without the marker or a closing clears it (no run observation clears it: the status names no issue); it is the one now-sentence that may equal the status line.
 
 Messages (#889) are what the owner says to a sprint, each one a `Message` kept in `message_id` order
@@ -705,8 +694,8 @@ project, goal, at)` (replacing an earlier one); `manager.stopped` for a pending 
 `manager.stop_failed` for a pending id with a string `reason` sets `reason` and `failed_at`; every
 other row changes nothing, and folding `a + b` equals folding `b` onto the fold of `a`.
 `pending_due(stop, now_ms)` is true when `failed_at` is `None` or `STOP_RETRY_MS` have passed since
-it. `closing_text(landed, held, dropped)` is `<landed> landed` then `, <held> held for
-verification` and `, <dropped> dropped` for each non-zero count. The new texts are `STOP_TEXT`,
+it. `closing_text(landed, held, dropped)` is `<landed> went in` then `, <held> merged, not
+yet proven` and `, <dropped> dropped` for each non-zero count. The new texts are `STOP_TEXT`,
 `STOPPING_TEXT`, `STOPPED_TEXT`, `CLOSING_MEMBER`, `SUMMARY_NUMBER`, `NOT_ENDED`, `ENDED`,
 `ALREADY_STOPPING`, `STOP_FAILED_TEXT` and `UNSTOPPED_TEXT`.
 
@@ -778,7 +767,7 @@ QUOTA_TEXT = MANAGER_WAITING_TEXT
 NO_PROGRESS_TEXT = "the manager has stopped making progress on {title}"
 NOT_STUCK = "this sprint's manager is not waiting for you"
 REPORT_MEMBERS = ("status", "phase", "milestone", "tracker_url", "issues", "inbox", "next")
-REPORT_OPTIONAL = ("wait_until", "paused")
+REPORT_OPTIONAL = ("wait_until", "wait_reason", "paused")
 MAX_WAIT_HOURS = 24
 REPORT_PHASES = ("running", "closing", "done")
 LANDED = "landed"
@@ -854,11 +843,10 @@ NOW_WAIT_TEXT = "waiting until"
 NOW_PAUSED_TEXT = "paused: {reason}"
 NOW_UNREAD_TEXT = "waiting for the manager to read your message"
 NOW_STARTING_TEXT = "starting the work"
-NOW_STAGE_TEXT = "{stage} {count} of {total}: {milestone}"
 NOW_QUIET_TEXT = "last seen {phrase}"
 CHECK_LINE_TEXT = "Your check: {question}"
-NOW_CI_TEXT = "waiting for CI on its pull request"
-NOW_COMMITTING_TEXT = "a delivery is committing"
+NOW_CI_TEXT = "waiting for GitHub's automatic checks on the proposed change"
+NOW_COMMITTING_TEXT = "a delivery is saving its changes"
 NOW_RELEASE_TEXT = "waiting for a release step"
 NOW_LOCK_TEXT = "waiting its turn to merge"
 NOW_LOCK_POSITION_TEXT = "waiting its turn to merge, position {n}"
@@ -881,6 +869,9 @@ PAUSED = "paused"
 WAIT_UNTIL = "wait_until"
 PAUSED_NUMBER = "the pause reason names an issue number"
 WAIT_AND_PAUSE = "a report states a wait_until or a paused reason, not both"
+WAIT_NO_REASON = "the report's wait_until needs a wait_reason: one line saying what the sprint waits for"
+WAIT_REASON_ALONE = "the report's wait_reason needs a wait_until"
+WAIT_REASON_NUMBER = "the wait reason names an issue number"
 CLOSING_MEMBER = "the closing report has no valid {member}"
 SUMMARY_NUMBER = "the summary's first line names an issue number"
 NOT_ENDED = "an issue of this sprint is neither landed nor dropped"
@@ -995,8 +986,8 @@ FAULT_MEMBER = "the live fault has no valid {member}"
 FAULT_TOO_LONG = "the live fault's {member} is over {limit} characters"
 FAULT_NOT_OURS = "the live fault's issue is not an issue of this sprint's latest report"
 FAULT_TWICE = "this issue is already declared a live fault"
-FAULT_UNKNOWN = "this live fault is not known"
-FAULT_WITHDRAWN_ALREADY = "this live fault is already withdrawn"
+FAULT_UNKNOWN = "this fault is not known"
+FAULT_WITHDRAWN_ALREADY = "this fault was already withdrawn"
 _FAULT_LIMITS = {"observed": MAX_FAULT_OBSERVED_CHARS, "when": MAX_FAULT_WHEN_CHARS,
                  "proven": MAX_FAULT_PROVEN_CHARS}
 NOTICE_BLOCK_HEAD = ("Open notices of the other sprints of this project "
@@ -1080,6 +1071,8 @@ class Report:
     pictures: tuple["QuestionPicture", ...] = ()
     wait_until: str | None = None
     paused: str | None = None
+    finished: tuple[int, ...] = ()
+    wait_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1698,15 +1691,20 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
                 raise Refused(WAIT_PAST)
             if wait > (now_ms + MAX_WAIT_HOURS * 3_600_000) * 1000:
                 raise Refused(WAIT_TOO_FAR)
-    paused = None
-    if "paused" in report:
-        if not _line(report["paused"]):
-            raise Refused(REPORT_MEMBER.format(member="paused"))
-        paused = report["paused"].strip()
-        if re.search(r"#\d", paused):
-            raise Refused(PAUSED_NUMBER)
-    if wait is not None and paused is not None:
+    texts = {}
+    for member, number in (("paused", PAUSED_NUMBER), ("wait_reason", WAIT_REASON_NUMBER)):
+        if member in report:
+            if not _line(report[member]):
+                raise Refused(REPORT_MEMBER.format(member=member))
+            texts[member] = report[member].strip()
+            if re.search(r"#\d", texts[member]):
+                raise Refused(number)
+    if wait is not None and "paused" in texts:
         raise Refused(WAIT_AND_PAUSE)
+    if wait is None and "wait_reason" in texts:
+        raise Refused(WAIT_REASON_ALONE)
+    if wait is not None and now_ms is not None and "wait_reason" not in texts:
+        raise Refused(WAIT_NO_REASON)
     pictures = checked_pictures("report", report["pictures"]) if "pictures" in report else []
     checked = {"status": report["status"].strip(), "phase": report["phase"],
                "milestone": report["milestone"].strip(), "tracker_url": report["tracker_url"],
@@ -1715,8 +1713,7 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
                "inbox": sorted(set(report["inbox"])), "next": report["next"].strip()}
     if wait is not None:
         checked["wait_until"] = _wait_text(wait)
-    if paused is not None:
-        checked["paused"] = paused
+    checked.update(texts)
     if pictures:
         checked["pictures"] = pictures
     return checked
@@ -2992,13 +2989,19 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
         checked = checked_report(members)
     except Refused:
         return state
+    rows = tuple((row["issue"], row["stage"]) for row in checked["issues"])
+    landed = {issue for issue, stage in rows if stage == LANDED}
+    before = {} if state.report is None else dict(state.report.issues)
+    finished = tuple(sorted(issue for issue in landed if issue in before and before[issue] != LANDED))
+    if not finished and state.report is not None:
+        finished = tuple(issue for issue in state.report.finished if issue in landed)
     return replace(state, observed=(), idle_nudges=0, no_progress_at=None,
                    report=Report(event.at, checked["status"], checked["phase"],
-                                 checked["milestone"], checked["tracker_url"],
-                                 tuple((row["issue"], row["stage"]) for row in checked["issues"]),
+                                 checked["milestone"], checked["tracker_url"], rows,
                                  tuple(checked["inbox"]), checked["next"],
                                  _read_back_pictures("report", report),
-                                 checked.get("wait_until"), checked.get("paused")))
+                                 checked.get("wait_until"), checked.get("paused"), finished,
+                                 checked.get("wait_reason")))
 
 
 def _folded_stop_request(state: SprintState, event: Event) -> SprintState:
@@ -3245,8 +3248,8 @@ def pending_due(stop: PendingStop, now_ms: int) -> bool:
 
 
 def closing_text(landed: int, held: int, dropped: int) -> str:
-    text = f"{landed} landed"
-    for count, label in ((held, "held for verification"), (dropped, "dropped")):
+    text = f"{landed} went in"
+    for count, label in ((held, "merged, not yet proven"), (dropped, "dropped")):
         if count:
             text += f", {count} {label}"
     return text
@@ -3275,14 +3278,6 @@ def ago_text(elapsed_ms: int) -> str:
 
 def age_text(elapsed_ms: int) -> str:
     return "goal set " + ago_text(elapsed_ms)
-
-
-def progress_text(landed: int, total: int, in_delivery: int, queued: int, held: int) -> str:
-    text = f"{landed} of {total} landed"
-    for count, label in ((in_delivery, "in delivery"), (queued, "queued"), (held, "held")):
-        if count:
-            text += f", {count} {label}"
-    return text
 
 
 def _ms(time: str) -> int:

@@ -20,7 +20,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_tools.hosts.memory_floor import (
@@ -88,7 +88,7 @@ LIMITS = Limits(16 * GIB, 3, 5, 16 * GIB, 2 * GIB, 2, 10, 24 * GIB, 190, GIB)
 KILL_LINE = re.compile(
     r"^2026-11-24T12:33:05\+00:00 memory_kill reason=(floor|run_bound) owner=anis workload=agent:/Users/anis/Projects/jarbird/\.worktrees/w1 root_pid=300"
     r' root="node vitest run" processes=3 tree_gib=\d+\.\d available_before_gib=\d+\.\d'
-    r" available_after_gib=\d+\.\d signals=(term|term\+kill)\n$"
+    r" available_after_gib=\d+\.\d signals=(term|term\+kill) class=agent_run local_processes=\d+\n$"
 )
 
 
@@ -324,12 +324,25 @@ class OwnersCliTest(unittest.TestCase):
 
 
 class KillLineTest(unittest.TestCase):
+    base = {
+        "at": "2026-11-24T12:33:05+00:00", "reason": "run_bound", "owner": "anis", "root_pid": 300,
+        "root_command": "node", "processes": 2, "tree_bytes": 30 * GIB,
+        "available_before_bytes": 50 * GIB, "available_after_bytes": 60 * GIB, "signals": "term",
+    }
+
+    def test_a_classless_entry_renders_as_before(self):
+        self.assertEqual(
+            kill_line(self.base),
+            '2026-11-24T12:33:05+00:00 memory_kill reason=run_bound owner=anis root_pid=300 root="node"'
+            " processes=2 tree_gib=30.0 available_before_gib=50.0 available_after_gib=60.0 signals=term\n",
+        )
+
+    def test_a_class_and_a_local_count_end_the_line(self):
+        line = kill_line({**self.base, "class": "ci_job", "local_processes": 3})
+        self.assertTrue(line.endswith(" signals=term class=ci_job local_processes=3\n"), line)
+
     def test_an_unsafe_workload_name_stays_on_one_line(self):
-        base = {
-            "at": "2026-11-24T12:33:05+00:00", "reason": "run_bound", "owner": "anis", "root_pid": 300,
-            "root_command": "node", "processes": 2, "tree_bytes": 30 * GIB,
-            "available_before_bytes": 50 * GIB, "available_after_bytes": 60 * GIB, "signals": "term",
-        }
+        base = self.base
         rows = {
             "unsafe": (
                 "agent:/Users/anis/Projects/jar\nbird x/.worktrees/w1",
@@ -623,12 +636,69 @@ class UsefulKillTest(unittest.TestCase):
         again.record = json.loads(json.dumps(daemon.record))
         again.loop = restore_loop(again.record)
         again.sample(3)
-        self.assertEqual((again.lines, again.record["floor_unmets"]), ([], 1))
+        started = [line for line in again.lines if " floor_start " in line]
+        self.assertEqual(len(started), 1)
+        self.assertEqual(
+            ([line for line in again.lines if " floor_start " not in line], again.record["floor_unmets"]), ([], 1)
+        )
         again.fake.readings = [40]
         again.sample(1)
         again.fake.readings = [13]
         again.sample(3)
         self.assertEqual(again.record["floor_unmets"], 2)
+
+
+class StartLineTest(unittest.TestCase):
+    def test_a_restarted_daemon_announces_its_class_order_once(self):
+        daemon = Daemon([40], w1_and_w2())
+        daemon.loop = restore_loop({})
+        daemon.sample(2)
+        self.assertEqual(
+            daemon.lines,
+            ["2026-11-24T12:33:05+00:00 floor_start classes=agent_run,verify_run,agent_session,ci_job\n"],
+        )
+
+
+class RecordTest(unittest.TestCase):
+    def test_available_at_moves_only_when_memory_was_read(self):
+        daemon = Daemon([30], w1_and_w2())
+        daemon.sample(1)
+        self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:05+00:00")
+        later = datetime(2026, 11, 24, 12, 33, 35, tzinfo=timezone.utc)
+        daemon.fake.broken.add("available")
+        daemon.io = dataclasses.replace(daemon.io, now=lambda: later)
+        daemon.sample(1)
+        self.assertEqual(daemon.record["at"], "2026-11-24T12:33:35+00:00")
+        self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:05+00:00")
+        self.assertEqual(daemon.record["available_bytes"], 30 * GIB)
+        daemon.fake.broken.discard("available")
+        daemon.fake.readings = [14]
+        daemon.sample(1)
+        self.assertEqual(daemon.record["available_at"], "2026-11-24T12:33:35+00:00")
+        self.assertEqual(daemon.record["available_bytes"], 14 * GIB)
+
+
+    def test_available_at_is_when_the_memory_read_started_not_when_the_sample_ended(self):
+        daemon = Daemon([10, 10, 10, 40], w1_and_w2())
+        clock = {"t": datetime(2026, 11, 24, 12, 0, 0, tzinfo=timezone.utc)}
+        reads = []
+        fake = daemon.fake
+
+        def available():
+            reads.append(clock["t"])
+            value = fake.available()
+            clock["t"] += timedelta(seconds=7)
+            return value
+
+        def table():
+            clock["t"] += timedelta(seconds=3)
+            return fake.table()
+
+        daemon.io = dataclasses.replace(daemon.io, available=available, table=table, now=lambda: clock["t"])
+        daemon.sample(3)
+        self.assertEqual(len(daemon.record["recent"]), 1)
+        self.assertEqual(daemon.record["available_at"], reads[-1].isoformat(timespec="seconds"))
+        self.assertLess(reads[-1].isoformat(), daemon.record["at"])
 
 
 class OmlxPidReadingTest(unittest.TestCase):

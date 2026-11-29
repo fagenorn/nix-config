@@ -1,5 +1,6 @@
 import ast
 import concurrent.futures
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -18,9 +19,13 @@ import unittest
 
 from agent_tools.claims import forge_land_lock as land_lock
 from agent_tools.claims import forge_markers
+from agent_tools.console import permit
 from agent_tools.delivery import look_marker
 
-from .guard_fake_gh import FAKE_DERIVE_SCRIPT, FAKE_GH_SCRIPT, FAKE_GIT_SCRIPT
+from .guard_fake_children import FAKE_DERIVE_SCRIPT, FAKE_GIT_SCRIPT
+from .guard_fake_gh import (
+    FAKE_GH_SCRIPT, FAKE_SHELL_SCRIPT, check_run_accepts, check_run_forge, check_run_permit, check_run_reads, check_run_refusals,
+    check_run_spellings, jobs_facts, rerun_production, run_facts)
 from .guard_land_check import write_land_bin, write_land_gh
 from .guard_policy_world import GuardPolicyWorld
 from .guard_sandbox_git import SandboxGit
@@ -107,6 +112,9 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         cls.fake_gh = Path(cls.fixture_dir.name) / "fake-gh"
         cls.fake_gh.write_text(f"#!{sys.executable}\n" + FAKE_GH_SCRIPT, encoding="utf-8")
         cls.fake_gh.chmod(0o755)
+        cls.fake_shell = Path(cls.fixture_dir.name) / "fake-shell"
+        cls.fake_shell.write_text(f"#!{sys.executable}\n" + FAKE_SHELL_SCRIPT, encoding="utf-8")
+        cls.fake_shell.chmod(0o755)
         rows_path = Path(cls.fixture_dir.name) / "derive-rows.json"
         rows_path.write_text(json.dumps({NODO: NODO_ROW}), encoding="utf-8")
         cls.fake_derive = Path(cls.fixture_dir.name) / "fake-derive"
@@ -174,6 +182,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         if "--land-bin" not in guard_args:
             guard_args = (*guard_args, "--land-bin", str(self.land_bin))
         child_env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        child_env["SHELL"] = str(self.fake_shell)
         child_env.update(env or {})
         return subprocess.run(
             [self.guard, *guard_args], input=raw, text=True, capture_output=True,
@@ -1891,9 +1900,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
     def test_a_rerun_naming_a_projects_own_repository_is_judged_by_that_projects_rules(self):
         """Issue 1375: a `--repo` rerun is judged only against the project that repository
         names, so another project's rerun rule never refuses a pull-request check rerun."""
-        guard_args = self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW})
-        own = self.make_repo(f"git@github.com:{self.OWN}.git")
-        prod = self.make_repo(f"git@github.com:{PROD}.git")
+        guard_args, prod, own, _other = self.rerun_world()
         for cwd in (own, prod):
             for command in (
                     f"gh run rerun 123 --failed --repo {self.OWN}",
@@ -1907,10 +1914,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
 
     def test_a_rerun_naming_a_project_that_declares_reruns_is_refused_from_any_directory(self):
         """Issue 1375: the named project's rule refuses, whichever checkout the call runs in."""
-        guard_args = self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW})
-        own = self.make_repo(f"git@github.com:{self.OWN}.git")
-        prod = self.make_repo(f"git@github.com:{PROD}.git")
-        other = self.make_repo("git@github.com:fagenorn/tool.git")
+        guard_args, prod, own, other = self.rerun_world()
         for cwd in (own, prod, other):
             for command in (
                     f"gh run rerun 9 --failed --repo {PROD}", f"gh run rerun 9 -R {PROD}",
@@ -1930,10 +1934,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
     def test_every_way_gh_reads_a_repository_flag_names_the_project_the_guard_judges(self):
         """Issue 1375 A2: a short flag group (`-dR`), `-R=...`, a redirection glued to the
         value and a later unnamed rerun never hide the project a rerun names."""
-        guard_args = self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW})
-        own = self.make_repo(f"git@github.com:{self.OWN}.git")
-        prod = self.make_repo(f"git@github.com:{PROD}.git")
-        other = self.make_repo("git@github.com:fagenorn/tool.git")
+        guard_args, prod, own, other = self.rerun_world()
         for cwd in (own, prod, other):
             for command in (
                     f"gh run rerun 9 --repo {self.OWN} -dR {PROD}",
@@ -1954,10 +1955,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
     def test_a_repository_flag_inside_an_option_value_names_no_repository(self):
         """Issue 1375 I1: the word after a value-taking option is its value, so a job value
         that spells `--repo=...` never selects another project's rule."""
-        guard_args = self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW})
-        own = self.make_repo(f"git@github.com:{self.OWN}.git")
-        prod = self.make_repo(f"git@github.com:{PROD}.git")
-        other = self.make_repo("git@github.com:fagenorn/tool.git")
+        guard_args, prod, own, other = self.rerun_world()
         for cwd in (own, prod, other):
             for command in (
                     f"gh run rerun 5 --repo {self.OWN} --job '--repo={PROD}'",
@@ -1976,8 +1974,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         substitution, a redirection glued to the flag, an unknown flag or a wildcard in the
         value may hide a later repository flag, so the checkout is judged too and every
         repository the words name is judged."""
-        guard_args = self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW})
-        prod = self.make_repo(f"git@github.com:{PROD}.git")
+        guard_args, prod, _own, _other = self.rerun_world()
         for command in (
                 f"X='-R {PROD}'; gh run rerun 9 --repo {self.OWN} $X",
                 f"gh run rerun 9 --repo {self.OWN} $(echo -R) {PROD}",
@@ -2030,9 +2027,7 @@ class ClaudePermissionGuardTest(unittest.TestCase):
         """Issue 1375: only an explicit `--repo` on a parsed run narrows the rules; every
         other reading keeps judging by the checkout, so a hidden or unnamed rerun still
         refuses in the declaring project's checkout."""
-        guard_args = self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW})
-        own = self.make_repo(f"git@github.com:{self.OWN}.git")
-        prod = self.make_repo(f"git@github.com:{PROD}.git")
+        guard_args, prod, own, _other = self.rerun_world()
         for command in (
                 "gh run rerun 9", f"sh -c 'gh run rerun 9 --repo {self.OWN}'",
                 'gh run rerun 9 --repo "$TARGET"', f"echo 'gh run rerun 9 --repo {self.OWN}' | sh"):
@@ -2044,6 +2039,87 @@ class ClaudePermissionGuardTest(unittest.TestCase):
             with self.subTest(cwd="own", command=command):
                 result = self.run_guard(command, cwd=own, guard_args=guard_args)
                 self.assertEqual(0, result.returncode, result.stderr)
+
+    def rerun_world(self):
+        """`(guard_args, prod, own, other)` for the pull request check rerun tests."""
+        prod, own, other = (self.make_repo(f"git@github.com:{slug}.git")
+                            for slug in (PROD, self.OWN, "fagenorn/tool"))
+        return self.production_args({self.OWN: NODO_ROW, PROD: self.RERUN_ROW}), prod, own, other
+
+    CHECK_RERUN = f"gh run rerun 55 --failed --repo {PROD}"
+    CHECK_HEAD = "c" * 40
+
+    def test_the_permits_rerun_of_an_own_open_pull_request_check_run_at_its_head_is_not_a_production_change(self):
+        """A `gh run rerun <id> --failed --repo <slug>` of a pull request check run of the
+        project's own open issue pull request, at its head, with a failed job, is not a production change,
+        though the project declares a rerun rule; no required check is asked and no branch protection read."""
+        guard_args, prod, _own, other = self.rerun_world()
+        command, log = self.CHECK_RERUN, Path(self.fixture_dir.name) / "rerun.log"
+        two = self.production_args({self.OWN: NODO_ROW, PROD: {**self.RERUN_ROW, "production": rerun_production(("deploy-rerun", ["gh", "run", "rerun"]), ("deploy-rerun-failed", ["gh", "run", "rerun", "--failed"]))}})
+
+        def run(text, cwd=prod, args=guard_args, **changes):
+            log.write_text("", encoding="utf-8")
+            env = {**check_run_forge(PROD, self.CHECK_HEAD), "FAKE_GH_LOG": str(log), **changes}
+            return self.run_guard(text, cwd=cwd, env=env, guard_args=args)
+
+        scenarios = [(name, prefix + command, prod, guard_args, changes)
+                     for name, prefix, changes in check_run_accepts(PROD, self.CHECK_HEAD)]
+        scenarios += [("other checkout", command, other, guard_args, {}), ("two rerun rules", command, prod, two, {})]
+        for name, text, cwd, args, changes in scenarios:
+            with self.subTest(name):
+                result = run(text, cwd, args, **changes)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(check_run_reads(PROD, changes), [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()])
+        with self.subTest("deadline"):
+            result = run(command, args=(*guard_args, "--child-timeout-seconds", "28"))
+            self.assertEqual(2, result.returncode, result.stderr)
+            self.assertIn("invocation deadline leaves too little time", result.stderr)
+            self.assertNotIn(self.RERUN, result.stderr)
+        with self.subTest("nix-config"):
+            result = run(f"gh run rerun 55 --failed --repo {self.OWN}")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("", log.read_text(encoding="utf-8"))
+
+    def test_a_rerun_of_any_other_run_or_an_unread_one_still_meets_the_production_rule(self):
+        """A rerun that is not exactly the permit's form, or whose run, jobs or pull request
+        the forge does not show to be the project's own pull request check run at its head, or
+        that cannot be read, stays a production change."""
+        _args, prod, _own, _other = self.rerun_world()
+        both = rerun_production(("deploy-rerun", ["gh", "run", "rerun"]), ("deploy-run", ["gh", "run"]))
+        default = check_run_forge(PROD, self.CHECK_HEAD)
+
+        def world(also=(), **changes):
+            return {self.OWN: NODO_ROW, PROD: {**self.RERUN_ROW, **changes}, **{k: {**self.RERUN_ROW, **v} for k, v in also}}
+
+        table = [(name, self.CHECK_RERUN, forge, world(**rows), extra, self.RERUN)
+                 for name, forge, rows, extra in check_run_refusals(PROD, self.CHECK_HEAD)]
+        table += [(name, text, default, world(), (), self.RERUN) for name, text in check_run_spellings(PROD)]
+        table.append(("broader gh run rule", self.CHECK_RERUN, default, world(production=both), (),
+                      "changes the production of acme/deployer (production rule deploy-run)"))
+        for name, text, forge, rows, extra, expected in table:
+            with self.subTest(name):
+                result = self.run_guard(text, cwd=prod, env=forge, guard_args=self.production_args(rows) + extra)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertIn(expected, result.stderr)
+
+    def test_an_own_pull_request_rerun_in_a_declaring_project_reaches_the_permit_and_is_allowed_within_the_cap(self):
+        """The guard lets the check rerun through and the console permit then judges it: an
+        allow within the per-head cap, a refusal beyond it; a deploy run stays refused."""
+        guard_args, prod, _own, _other = self.rerun_world()
+        command, head = self.CHECK_RERUN, self.CHECK_HEAD
+        forge, grant = check_run_permit(PROD, head, self.fixture_dir.name)
+        result = self.run_guard(command, cwd=prod, env=check_run_forge(PROD, head), guard_args=guard_args)
+        self.assertEqual(0, result.returncode, result.stderr)
+        allowed = permit.judge(command, grant, forge)
+        self.assertEqual((permit.ALLOW, "rerun", 1), (allowed.decision, allowed.verb, allowed.target["count"]))
+        self.assertEqual(2, permit.judge(command, dataclasses.replace(grant, reruns={head: (permit.Rerun(55),)}), forge).target["count"])
+        one = "run 55 (failing: no members reported)"
+        denied = permit.judge(command, dataclasses.replace(grant, reruns={head: (permit.Rerun(55),) * 2}), forge)
+        self.assertEqual((permit.DENY, permit.RERUN_LIMIT.format(pr=7, head=head, reruns=f"{one} and {one}")), (denied.decision, denied.reason))
+        refused = self.run_guard(command, cwd=prod, guard_args=guard_args, env=check_run_forge(
+            PROD, head, FAKE_RUN_JSON=run_facts(PROD, head, "push", ()), FAKE_JOBS_JSON=jobs_facts(failed=("deploy",))))
+        self.assertEqual(2, refused.returncode, refused.stderr)
+        self.assertIn(self.RERUN, refused.stderr)
 
     def test_a_bad_compiled_policy_adds_no_production_refusal(self):
         """AC3: a compiled policy that does not load never refuses a command."""

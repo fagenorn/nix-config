@@ -90,7 +90,7 @@ def state_under_tripwires(svc, connection=None):
     try:
         with contextlib.ExitStack() as stack:
             for name, replacement in mocks.items():
-                stack.enter_context(mock.patch.object(service, name, replacement))
+                stack.enter_context(mock.patch.object(register if name == "read_fleet" else service, name, replacement))
             stack.enter_context(metadata_tripwires())
             ARMED.set()
             try:
@@ -152,7 +152,7 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False,
+                managers=False, host=signin_run.default_host(),
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)
@@ -1540,7 +1540,7 @@ class ReadFleetTest(Case):
     def read(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            return service.read_fleet(self.registry), err.getvalue()
+            return register.read_fleet(self.registry), err.getvalue()
 
     def test_only_a_valid_registry_is_a_reading(self):
         self.assertEqual(self.read(), (None, ""))
@@ -1803,7 +1803,7 @@ class WaitClockTest(Case):
         current[0] = {**waiting, "wait": {"reason": "due", "until": None, "what": "Read the hourly rows."}}
         svc.poll_tracker()
         shown = json.loads(svc.view_bytes)
-        self.assertEqual(shown["entries"][0]["waits"][0]["text"], "Due now: the next verification pass asks you here")
+        self.assertEqual(shown["entries"][0]["waits"][0]["text"], "Due now: the next check that it works in real use asks you here")
         self.assertEqual(shown["statement"]["inbox_items"], 0)
         svc.close()
 
@@ -1971,7 +1971,7 @@ class DeliveryTest(Case):
         self.assertEqual(self.runs(), [])
         gone = self.rows("delivery.gone")
         self.assertEqual(len(gone), 1)
-        self.assertEqual(json.loads(gone[0][4]), {"run_id": "wf_t1", "session_id": self.sid})
+        self.assertEqual(set(json.loads(gone[0][4])), {"run_id", "session_id", "project", "issues"})
 
     def sprint_of(self, svc):
         return sprint_entry(svc)
@@ -2292,7 +2292,7 @@ class MovementTest(Case):
         self.assertIn("console: movement_read_failed owner/p00 ForgeError: gh_timeout", errors)
         shown = sprint_entry(svc)
         self.assertEqual((shown["state"], shown["ball"], shown["now_text"]),
-                         ("on_track", "manager", "waiting for CI on its pull request"))
+                         ("on_track", "manager", "waiting for GitHub's automatic checks on the proposed change"))
         self.assertNotIn("may be stuck", json.dumps(shown))
         self.now = t + 22 * 60
         self.poll(svc)
@@ -2428,7 +2428,7 @@ class MovementTest(Case):
         errors = self.poll(svc)
         self.assertEqual(len(reader.calls), 2)
         self.assertNotIn("movement_read_failed", errors)
-        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for CI on its pull request")
+        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for GitHub's automatic checks on the proposed change")
 
     def test_only_a_project_with_a_running_sprint_is_read(self):
         reader = Script(())
@@ -2473,7 +2473,7 @@ class MovementTest(Case):
         self.now = t + 20 * 60
         errors = self.poll(svc)
         self.assertIn("console: movement_local_failed owner/p00 OSError: gone", errors)
-        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for CI on its pull request")
+        self.assertEqual(sprint_entry(svc)["now_text"], "waiting for GitHub's automatic checks on the proposed change")
 
     def test_an_invalid_release_reading_is_reported_once_and_moves_nothing(self):
         self.now = 1_800_000_000.0

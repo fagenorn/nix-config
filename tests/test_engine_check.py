@@ -26,6 +26,7 @@ from unittest import mock
 from agent_tools.delivery import engine, engine_reply, procedure_check, procedure_terms
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
+from tests.engine_round_fixtures import ROUND_INPUTS, ROUND_REPLIES
 from tests.engine_walks import reply_schemas, step_outcomes, walk_edges
 from tests.engine_stubbed_world import VALIDATOR_UNIMPORTABLE_ENGINE
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -41,7 +42,7 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 
 
@@ -327,6 +328,21 @@ def _quota_wait_stop(toy: dict) -> None:
     toy["stops"]["quota-wait"] = {"need": "retry", "reenter": "draft"}
 
 
+def _tool_denied_stop(toy: dict) -> None:
+    toy["stops"]["tool-denied"] = {"need": "retry", "reenter": "draft"}
+
+
+def _worktree_on_a_reviewer(toy: dict) -> None:
+    step(toy, "review-a")["in"].append("run.issue")
+    step(toy, "review-a")["worktree"] = {"path": "run.issue", "branch": "run.issue"}
+
+
+def _worktree_of(path: str, branch: str) -> Callable[[dict], None]:
+    def change(toy: dict) -> None:
+        step(toy, "draft")["worktree"] = {"path": path, "branch": branch}
+    return change
+
+
 def _superseded_stop(toy: dict) -> None:
     toy["stops"]["superseded"] = {"need": "retry", "reenter": "draft"}
 
@@ -551,7 +567,17 @@ CASES = [
          [("toy", None, "invalid_field")]),
     Case("stop_named_quota_wait", editing("toy", _quota_wait_stop),
          [("toy", None, "invalid_field")]),
-    Case("stop_named_superseded", editing("toy", _superseded_stop),
+    Case("stop_named_tool_denied", editing("toy", _tool_denied_stop),
+         [("toy", None, "invalid_field")]),
+    Case("worktree_on_a_reviewer_step", editing("toy", _worktree_on_a_reviewer),
+         [("toy", "review-a", "invalid_field")]),
+    Case("worktree_path_not_an_input", editing("toy", _worktree_of("draft.nowhere", "run.issue")),
+         [("toy", "draft", "invalid_field")]),
+    Case("worktree_branch_not_an_input", editing("toy", _worktree_of("run.issue", "draft.nowhere")),
+         [("toy", "draft", "invalid_field")]),
+    Case("worktree_not_an_object", editing("toy", _set(lambda toy: step(toy, "draft"), "worktree", "run.issue")),
+         [("toy", "draft", "invalid_field")]),
+    Case("stop_named_superseded",editing("toy", _superseded_stop),
          [("toy", None, "invalid_field")]),
     Case("no_reply_to_a_reader_of_the_reply", editing("toy", _no_reply_to_review),
          [("toy", "children", "unproduced_input"), ("toy", "review-a", "unproduced_input"),
@@ -584,9 +610,15 @@ CASES = [
     Case("step_without_holds",
          editing("toy", _without(lambda toy: step(toy, "scope"), "holds")),
          [("toy", "scope", "invalid_field")]),
-    Case("holds_outside_the_three_values",
+    Case("holds_outside_the_four_values",
          editing("toy", _set(lambda toy: step(toy, "scope"), "holds", "forever")),
          [("toy", "scope", "invalid_field")]),
+    Case("read_hold_on_an_agent_step",
+         editing("toy", _set(lambda toy: step(toy, "draft"), "holds", "read")),
+         [("toy", "draft", "invalid_field")]),
+    Case("read_hold_on_a_mutating_command",
+         editing("toy-child", _set(lambda toy: step(toy, "claim"), "holds", "read")),
+         [("toy-child", "claim", "invalid_field")]),
     Case("group_member_without_holds",
          editing("toy", _without(lambda toy: step(toy, "review-a"), "holds")),
          [("toy", "review-a", "invalid_field")]),
@@ -668,6 +700,16 @@ class ToyProcedureTest(unittest.TestCase):
         code, out, err = run_check()
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, SHIPPED_OK)
+
+    def test_a_run_saved_before_the_review_spent_edge_still_validates(self):
+        def saved_before_issue_1954(verify: dict) -> None:
+            round_step = step(verify, "round")
+            round_step["subcommand"] = "round"
+            del round_step["on"]["review-spent"]
+            for name in ("narrowing", "narrowing-again"):
+                step(verify, name)["on"]["findings"] = "verify-fix-review"
+        code, out, _ = run_check("--procedures", str(broken_copy(editing("verify", saved_before_issue_1954))))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_command_step_may_map_out_of_bounds(self):
         def map_bound(toy: dict) -> None:
@@ -1180,15 +1222,19 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(len(err.getvalue().splitlines()), 1)
 
 
-SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
+SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", **ROUND_INPUTS}
 
-
-CLEAN = {"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
+CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}
 SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
-    "preflight": ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t"},),
+    **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": ""},)
+       for pre in ("preflight", "plan-preflight")},
+    "plan": ({"evidence": "p", "task_numbers": [1]},),
+    **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
+    "plan-revise": ({"evidence": "p", "declines": [], "task_numbers": [1]},),
+    **{review: ({}, {"findings": []}, UNNAMED) for review in ("plan-review", "plan-rereview")},
     "issue": ({"text": "t", "body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "marked": False,
                "lane_paths": {"secrets": ["secrets/"]}},
               {"text": "t", "body": "", "marked": True, "lane_paths": None}),
@@ -1198,7 +1244,7 @@ SHIPPED_MEMBERS = {
     "escalated": ({}, CLEAN, UNNAMED),
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
-    **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED) for route in ("lite", "escalated", "full")},
+    **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
     "round": ({"head": "h", "clean": True, "problems": [], "start_head": "s", "guards": [], "digest": "d",
                "results": [{"id": "lint", "status": "pass"},
                            {"id": "test", "status": "fail", "named": ["a.json"]}]},),
@@ -1322,12 +1368,14 @@ class ShippedProcedureTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotIn("gh ", (PROCEDURES / name).read_text(encoding="utf-8"))
 
-    def test_only_the_worktree_step_mutates_and_it_names_its_check(self):
+    def test_only_the_worktree_step_and_the_planner_sessions_mutate_and_the_worktree_step_names_its_check(self):
         setup = load(PROCEDURES, "setup")
         self.assertEqual([s["id"] for s in setup["steps"] if s.get("mutates")], ["worktree"])
         self.assertEqual(step(setup, "worktree")["check"],
                          {"command": "issue-setup", "subcommand": "worktree-check"})
-        self.assertEqual([s["id"] for s in load(PROCEDURES, "deliver")["steps"] if s.get("mutates")], [])
+        # only the two planner sessions: they renew the claim before a long session and write no tracked file
+        self.assertEqual([s["id"] for s in load(PROCEDURES, "deliver")["steps"] if s.get("mutates")],
+                         ["plan", "plan-revise"])
 
     def test_each_setup_outcome_reaches_the_programs_stop(self):
         setup = load(PROCEDURES, "setup")
@@ -1342,7 +1390,7 @@ class ShippedProcedureTest(unittest.TestCase):
         worktree = step(setup, "worktree")["on"]
         self.assertEqual((worktree["dirty"], worktree["mismatch"], worktree["error"]),
                          ("dirty", "setup", "claim"))
-        self.assertEqual(step(setup, "look")["on"]["marked"], "look-not-on-engine")
+        self.assertEqual(step(setup, "look")["on"]["marked"], "done")
         self.assertEqual(step(setup, "review")["on"]["blocked"], "review-blocked")
 
     def test_the_lane_outcomes_and_the_setup_stops_map_to_their_deliver_stops(self):
@@ -1352,21 +1400,43 @@ class ShippedProcedureTest(unittest.TestCase):
                          {"read": "lane", "error": "no-lane", "refused": "no-lane"})
         self.assertEqual(step(deliver, "issue")["in"], ["run.repo_root", "run.repo", "run.issue"])
         self.assertEqual(step(deliver, "lane")["on"],
-                         {"direct": "direct-lane", "standard": "standard-not-on-engine"})
+                         {"direct": "direct-lane", "standard": "plan-preflight"})
         for name in setup["stops"]:
             self.assertEqual(step(deliver, "start")["on"][name], name)
         for called, procedure in (("direct-lane", "direct"), ("verification", "verify")):
             mapped = step(deliver, called)["on"]
             self.assertEqual(step(deliver, called)["procedure"], procedure)
-            for name in load(PROCEDURES, procedure)["stops"]:
+            for name in [n for n, s in load(PROCEDURES, procedure)["stops"].items() if "round" not in s]:
                 self.assertEqual(mapped[name], name)
         self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
-        self.assertEqual(step(deliver, "verification")["on"]["done"], "landing")
+        self.assertEqual(step(deliver, "verification")["on"]["done"], "look-gate")
         for name in ("ineligible", "task", "direct-review", "direct-fix", "codex-unavailable", "verify"):
             self.assertIn(name, deliver["stops"])
         self.assertNotIn("needs-design", deliver["stops"])
-        for name in ("standard-not-on-engine", "no-lane", "ineligible"):
+        for name in ("no-lane", "ineligible"):
             self.assertEqual(deliver["stops"][name]["reenter"], "issue", name)
+        self.assertNotIn("standard-not-on-engine", deliver["stops"])
+
+    def test_a_plan_review_is_graded_on_its_findings_and_the_plan_is_posted_by_reference(self):
+        deliver = load(PROCEDURES, "deliver")
+        for review, graded, clear, blocked, read in (
+                ("plan-review", "plan-graded", "plan-note", "plan-revise", "plan-read"),
+                ("plan-rereview", "plan-regraded", "plan-revised-note", "plan-refused", "plan-reread")):
+            with self.subTest(review=review):
+                self.assertEqual(step(deliver, review)["on"]["pass"], graded)
+                self.assertEqual(step(deliver, review)["on"]["findings"], graded)
+                self.assertEqual(step(deliver, graded)["grader"], "plan-settled")
+                self.assertEqual(step(deliver, graded)["on"],
+                                 {"clean": clear, "findings": blocked, "unusable": blocked})
+                # one snapshot: the review reads the text the read step took, the note posts that digest
+                self.assertEqual(step(deliver, read)["subcommand"], "plan-read")
+                self.assertEqual(step(deliver, read)["on"]["read"], review)
+                self.assertIn(f"{read}.text", step(deliver, review)["in"])
+                tasks = "plan.task_numbers" if review == "plan-review" else "plan-revise.task_numbers"  # no stale file
+                self.assertEqual(step(deliver, read)["in"], ["run.issue", "plan-preflight.worktree_path", tasks])
+                self.assertEqual(step(deliver, clear)["in"], ["run.repo", "run.issue", "plan-preflight.worktree_path",
+                                                              "run.holder", f"{read}.digest", tasks])
+        self.assertEqual([step(deliver, n)["subcommand"] for n in ("plan-note", "plan-revised-note")], ["plan-note"] * 2)
 
     def test_the_worktree_mismatch_is_read_before_the_claim(self):
         coverage = shipped_coverage("setup")
@@ -1397,7 +1467,7 @@ class DeclarationTest(unittest.TestCase):
             "acquire": ("acquired", "already_held", "held_by", "lost_to", "error"),
             "release": ("released", "not_held", "error"),
             "renew": ("renewed", "not_held", "error"),
-            "status": ("free", "held_by", "stale", "error")}))
+            "status": ("free", "held_by", "stale", "takeover-eligible", "error")}))
         self.assertEqual(commands["diff-scope"].outcomes(None), ("ok", "failed"))
         self.assertIsNone(commands["diff-scope"].outcomes("x"))
         self.assertEqual(commands["forge-claim"].outcomes("acquire"),

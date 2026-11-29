@@ -66,6 +66,7 @@
         "free",
         "held_by",
         "stale",
+        "takeover-eligible",
         "error"
       ]
     }
@@ -87,6 +88,48 @@
     "subcommands": {
       "note": [
         "posted",
+        "error"
+      ],
+      "outline-built": [
+        "built",
+        "error"
+      ],
+      "outline-note": [
+        "posted",
+        "error"
+      ],
+      "outline-note-check": [
+        "posted",
+        "absent",
+        "error"
+      ],
+      "outline-preflight": [
+        "clear",
+        "error"
+      ],
+      "outline-read": [
+        "read",
+        "error"
+      ],
+      "outline-slice": [
+        "read",
+        "built",
+        "error"
+      ],
+      "plan-note": [
+        "posted",
+        "error"
+      ],
+      "plan-preflight": [
+        "clear",
+        "closed",
+        "parked",
+        "duplicate",
+        "open-pr",
+        "error"
+      ],
+      "plan-read": [
+        "read",
         "error"
       ],
       "preflight": [
@@ -121,11 +164,13 @@
     "subcommands": {
       "prepare": ["ready", "unverified", "error"],
       "pushed": ["pushed", "head-moved", "absent", "error"],
-      "pull": ["open", "absent", "error"],
+      "pull": ["open", "absent", "closed", "error"],
+      "looked": ["first", "open", "closed", "moved", "error"],
       "merged": ["merged", "open", "error"],
       "lock": ["held", "contended", "no-pull", "error"],
       "checks": ["green", "red", "pending", "moved", "error"],
-      "held": ["held", "retaken", "contended", "no-pull", "error"],
+      "required": ["green", "red", "pending", "moved", "closed", "error"],
+      "held": ["held", "retaken", "contended", "no-pull", "look", "look-refused", "error"],
       "pending": ["wait", "spent", "error"],
       "red": ["stale", "presync", "sync", "fix", "checks", "error"],
       "lock-budget": ["again", "spent", "error"],
@@ -140,7 +185,7 @@
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
         "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-        "unreleased-lock", "unreleased"
+        "unreleased-lock", "awaiting-look", "unreleased"
       ]
     }
   },
@@ -150,6 +195,12 @@
       "marked": [
         "marked",
         "unmarked",
+        "error"
+      ],
+      "status": [
+        "unmarked",
+        "approved",
+        "needed",
         "error"
       ]
     }
@@ -169,6 +220,7 @@
   },
   "program-copies": null,
   "promotion": null,
+  "proof-run": null,
   "release": null,
   "release-card": null,
   "resolve-project": {
@@ -192,6 +244,7 @@
   "verify-rounds": {
     "subcommands": {
       "round": ["passed", "retest", "fix", "spent", "verify", "error"],
+      "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
       "fix-range": ["read", "unread", "error"],
       "retested": ["done", "untested", "dirty", "error"]
     }

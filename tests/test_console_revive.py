@@ -3,12 +3,16 @@
 Run: just agent-workflow-tests
 """
 
+import dataclasses
 import unittest
 from datetime import datetime, timezone
 
 from agent_tools.console import event_log, revive, sprints
+from agent_tools.console import deliveries
+from agent_tools.console.deliveries import DELIVERY_SEEN, DeliveryState, IssueStage
 from agent_tools.console.event_log import (MANAGER_FAILED, MANAGER_STARTED, MANAGER_WAITING,
                                            Event)
+from agent_tools.delivery.engine_ledger import RunState
 from tests.test_console_sprints import CLOSING, PARTS, REPORT, SID
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -66,14 +70,25 @@ class Rows:
             payload["reason"] = reason
         return self.row(ms, event_log.MANAGER_WOKEN, payload)
 
-    def report(self, phase="running"):
+    def report(self, phase="running", issues=None):
         self.seq += 1
+        report = {**REPORT, "phase": phase}
+        if issues is not None:
+            report["issues"] = issues
         return Event(self.seq, iso(BASE + 1), event_log.SPRINT_REPORTED, "o/a",
-                     {"sprint_id": SID, "goal": "g", "report": {**REPORT, "phase": phase}})
+                     {"sprint_id": SID, "goal": "g", "report": report})
 
 
 def fold(rows):
     return sprints.sprint_states(rows)[SID]
+
+
+def engine_run(issue, project="p00", engine_alive=True, **members):
+    values = dict(run=f"run-{issue}", project=project, issue=issue, stage="building", step=None,
+                  wait=None, stop=None, done=False, last_event=None, process=None, alive=False,
+                  engine_alive=engine_alive)
+    values.update(members)
+    return RunState(**values)
 
 
 def with_rows(build, session=True, phase="running"):
@@ -189,6 +204,72 @@ class NextStepTest(unittest.TestCase):
         state = with_rows(lambda rows: [], session=False)
         self.assertEqual(revive.next_step(state, 0, BASE, later, True, out=True), "takeover")
 
+    @staticmethod
+    def stating(state, wait, **members):
+        report = dataclasses.replace(state.report, wait_until=iso(wait),
+                                     wait_reason="the daily verification workflow", **members)
+        return dataclasses.replace(state, report=report)
+
+    def test_no_step_while_a_stated_wait_is_ahead_and_the_usual_step_once_it_passes(self):
+        wait = BASE + 3_600_000
+        waiting = self.stating(with_rows(lambda rows: []), wait)
+        self.assertIsNone(revive.next_step(waiting, 0, BASE, wait - 1, True))
+        self.assertIsNone(revive.next_step(waiting, 0, BASE, wait - 1, False))
+        self.assertEqual(revive.next_step(waiting, 0, BASE, wait, True), "wake")
+        last = BASE + 3_000_000
+        stalled = with_rows(lambda r: [r.woken(BASE + 1_000_000, back=True),
+                                       r.woken(BASE + 2_000_000, back=True),
+                                       r.woken(last, back=True)])
+        stalled = self.stating(stalled, last + 180_000)
+        self.assertIsNone(revive.next_step(stalled, 0, BASE, last + 179_999, True))
+        self.assertEqual(revive.next_step(stalled, 0, BASE, last + 180_000, True), revive.STALL)
+        paused = dataclasses.replace(waiting, report=dataclasses.replace(
+            waiting.report, wait_until=None, wait_reason=None,
+            paused="the lead freed the account"))
+        self.assertEqual(revive.next_step(paused, 0, BASE, wait - 1, True), "wake")
+
+    def test_a_stated_wait_holds_no_quota_move_to_an_account_with_room(self):
+        wait = BASE + 3_600_000
+        waiting = self.stating(with_rows(lambda rows: []), wait)
+        now = wait - 1
+        self.assertEqual(
+            revive.next_step(waiting, 0, BASE, now, True, out=True, room_elsewhere=True), "takeover")
+        self.assertIsNone(revive.next_step(waiting, 0, BASE, now, True, out=True))
+        sessionless = self.stating(with_rows(lambda rows: [], session=False), wait)
+        self.assertIsNone(revive.next_step(sessionless, 0, BASE, now, True, out=True))
+        self.assertEqual(
+            revive.next_step(sessionless, 0, BASE, now, True, out=True, room_elsewhere=True),
+            "takeover")
+        self.assertIsNone(revive.next_step(waiting, 0, BASE, now, True))
+
+    def test_a_stated_wait_is_kept_when_the_revival_limit_stops_the_quota_move(self):
+        wait = BASE + 3_600_000
+        recent = [BASE + 1_000_000, BASE + 2_000_000, BASE + 3_000_000]
+        revived = with_rows(lambda r: [r.woken(ms, back=True) for ms in recent])
+        waiting = self.stating(revived, wait)
+        now = BASE + 3_300_000
+        self.assertEqual(
+            revive.next_step(revived, 0, BASE, now, True, out=True, room_elsewhere=True),
+            revive.STALL)
+        for out, room in ((False, False), (True, False), (True, True)):
+            self.assertIsNone(revive.next_step(waiting, 0, BASE, now, True, out, room))
+        self.assertIs(revive.quota_move(waiting, 0, BASE, now, True), False)
+
+    def test_a_takeover_that_only_the_quota_authorizes_is_a_quota_move(self):
+        wait = BASE + 3_600_000
+        now = wait - 1
+        listed = self.stating(with_rows(lambda rows: []), wait)
+        sessionless = self.stating(with_rows(lambda rows: [], session=False), wait)
+        self.assertIs(revive.quota_move(listed, 0, BASE, now, True), True)
+        self.assertIs(revive.quota_move(sessionless, 0, BASE, now, True), True)
+        self.assertIs(revive.quota_move(listed, 0, BASE, now, False), True)
+        for state in (with_rows(lambda rows: [], session=False), with_rows(lambda rows: [])):
+            self.assertIs(revive.quota_move(state, 0, BASE, BASE + 60_000, True), False)
+        plain = with_rows(lambda rows: [], session=False)
+        self.assertIs(revive.quota_move(plain, 0, BASE, BASE + 180_000, True), False)
+        self.assertIs(revive.quota_move(with_rows(lambda rows: []), 0, BASE, BASE + 180_000, True),
+                      True)
+
     def test_two_failed_wakes_in_a_row_mean_a_takeover(self):
         table = [
             ("two failed wakes", lambda r: [r.woken(BASE + 10, ok=False, reason="x"),
@@ -240,6 +321,82 @@ class NextStepTest(unittest.TestCase):
         self.assertEqual(revive.stall_reason(state), revive.GONE_AGAIN_TEXT)
         self.assertEqual(revive.GONE_AGAIN_TEXT,
                          "the manager stopped again after it was brought back")
+
+
+class UnheldTest(unittest.TestCase):
+    def test_a_takeover_names_each_in_work_delivery_no_live_session_holds(self):
+        rows = Rows()
+        stages = [(12, "building"), (13, "landed"), (14, "planning"), (15, "queued"),
+                  (16, "verifying"), (17, "held"), (18, "working"), (19, "building"),
+                  (20, "final review"), (21, "building"), (22, "building"), (23, "building")]
+        state = fold([rows.goal(), *rows.brief(), rows.started(BASE),
+                      rows.report(issues=[{"issue": n, "stage": s} for n, s in stages])])
+        runs = [DeliveryState("s-gone", "r-1", 1, (IssueStage(12, "building"),), project="p00"),
+                DeliveryState("s-live", "r-2", 1, (IssueStage(14, "planning"),), project="p00"),
+                DeliveryState("s-live", "r-3", 1, (IssueStage(16, "verifying"),), project="p01"),
+                DeliveryState("s-live", "r-4", 1, (IssueStage(18, "building"),), project=None)]
+        live = {"s-live"}
+        engine = [engine_run(19), engine_run(20, project="p01"),
+                  engine_run(21, engine_alive=False), engine_run(22, done=True),
+                  engine_run(23, wait={"wait": "usage-limit", "until": None})]
+        found = revive.unheld(state, runs, live, engine)
+        block = revive.unheld_block(found)
+        self.assertEqual(found, ((12, "building"), (16, "verifying"), (18, "working"),
+                                 (20, "final review"), (21, "building"), (22, "building")))
+        self.assertEqual(block, revive.UNHELD_HEAD + "\n- issue 12 at stage building"
+                         "\n- issue 16 at stage verifying\n- issue 18 at stage working"
+                         "\n- issue 20 at stage final review\n- issue 21 at stage building"
+                         "\n- issue 22 at stage building\n" + revive.UNHELD_TAIL)
+        self.assertNotIn("The goal: ", block)
+        self.assertEqual([issue for issue, _ in revive.unheld(state, runs, live)],
+                         [12, 16, 18, 19, 20, 21, 22, 23])
+
+    def test_a_takeover_judges_each_issue_by_the_stage_the_console_shows(self):
+        rows = Rows()
+        stages = [(12, "queued"), (13, "queued"), (14, "building"), (15, "queued"),
+                  (16, "building")]
+        report = rows.report(issues=[{"issue": n, "stage": s} for n, s in stages])
+        base = [rows.goal(), *rows.brief(), rows.started(BASE), report]
+
+        def observed(run, issue, stage, session="s-gone"):
+            state = DeliveryState(session, run, BASE + 60_000, (IssueStage(issue, stage),),
+                                  project="p00")
+            rows.seq += 1
+            return Event(rows.seq, iso(BASE + 60_000), DELIVERY_SEEN, "p00",
+                         deliveries.seen_payload(state))
+
+        state = fold([*base, observed("r-12", 12, "building"), observed("r-14", 14, "queued"),
+                      observed("r-15", 15, "verifying", "s-live"),
+                      observed("r-16", 16, "final review")])
+        runs = [DeliveryState("s-live", "r-15", 1, (IssueStage(15, "verifying"),), project="p00")]
+        found = revive.unheld(state, runs, {"s-live"},
+                              [engine_run(13, stage="verifying")])
+        self.assertEqual(found, ((12, "building"), (16, "final review")))
+        self.assertEqual(revive.unheld_block(found), revive.UNHELD_HEAD
+                         + "\n- issue 12 at stage building\n- issue 16 at stage final review\n"
+                         + revive.UNHELD_TAIL)
+        self.assertEqual(revive.unheld(fold(base), runs, {"s-live"}), ((14, "building"),
+                                                                      (16, "building")))
+
+    def test_a_sprint_with_no_report_or_no_unheld_issue_carries_no_block(self):
+        rows = Rows()
+        no_report = fold([rows.goal(), *rows.brief(), rows.started(BASE)])
+        held = fold([rows.goal(), *rows.brief(), rows.started(BASE), rows.report()])
+        runs = [DeliveryState("s-live", "r-1", 1, (IssueStage(12, "building"),), project="p00")]
+        live = {"s-live"}
+        self.assertEqual(revive.unheld(no_report, runs, live), ())
+        self.assertEqual(revive.unheld(held, runs, live), ())
+        self.assertEqual(revive.unheld_block(()), "")
+
+    def test_the_block_constants_are_the_prompt_texts(self):
+        self.assertEqual(revive.UNHELD_HEAD, "No running session holds these deliveries any more, "
+                         "though your sprint lists them as in work:")
+        self.assertEqual(revive.UNHELD_LINE, "- issue {issue} at stage {stage}")
+        self.assertEqual(revive.UNHELD_TAIL,
+                         "Before anything else, name each of them in your next report: say in its "
+                         "status line, in plain words and without their numbers, that they stopped, "
+                         "and in its next step how you resume each one.")
+        self.assertNotRegex(revive.UNHELD_TAIL, r"#\d")
 
 
 class RetryTest(unittest.TestCase):

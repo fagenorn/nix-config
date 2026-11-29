@@ -1,9 +1,23 @@
-Fix the review findings of issue {{run.issue}} in the worktree {{preflight.worktree_path}} on branch {{preflight.branch}} (origin/{{preflight.integration_branch}} is the base). Work only there: run git as git -C <worktree> and name every file by its absolute path. Never push, open a pull request, run git stash, run sed -i or run a destructive git command.
+Fix the review findings of issue {{run.issue}} in the worktree {{preflight.worktree_path}} on branch {{preflight.branch}} (origin/{{preflight.integration_branch}} is the base). Work only there: run git as git -C <worktree> and name every file by its absolute path. Your session runs in that worktree. For example:
+
+```
+git -C {{preflight.worktree_path}} status --short
+git -C {{preflight.worktree_path}} log --oneline -3
+git -C {{preflight.worktree_path}} diff
+```
+
+Never push, open a pull request, run git stash, run sed -i or run a destructive git command.
 
 The findings to act on are:
 - every critical or important finding of the review: {{full-review.findings}}
 - every critical or important finding of the independent review: {{full-independent.findings}}
 - every code criterion of {{implement.acceptance}} that the review's grading does not show met with evidence: {{full-review.acceptance}}
+
+When the rounds list {{run.rounds}} is not empty, the findings listed above were acted on in an earlier round, and the findings to act on are instead the critical or important ones of its last round; the k-th finding of round r is named round-r:k (for declines).
+
+The owner's answers to earlier stops of this issue are {{run.answers}}, oldest first. Each shows the stop it answered, the answer's text and the findings that stop named (name, file and summary; those names, as round-1:1, refer to the review of the run that stopped, not to this run's rounds). An answer is a binding decision: follow it over any finding it settles, and decline a finding an answer settles, citing the answer in the reason.
+
+A finding that names only criteria of other kinds than code (evidence, human or note) in its restates or summary is dropped by the engine: leave it alone, neither fixing nor declining it.
 
 Fix each real defect with a regression test and commit it in the worktree. A finding that is wrong is declined, not changed in code: list it in declines with finding, its name (full-review:2 is the second finding of the review, full-independent:1 the first of the independent review), and reason, the evidence that it is wrong. A criterion that only lacks evidence: produce the evidence it asks for by running the command it names (or the test that asserts it, written first when none exists) in the worktree, and report in notes, per criterion id, the command, its exit status and its last lines; the focused-tests-only rule does not apply to a command a criterion names. If it fails, fix the cause with a regression test and commit; when nothing has to change, commit nothing and return commit equal to start_head.
 

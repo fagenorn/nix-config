@@ -46,7 +46,7 @@ than `FOLD_AFTER` quiet projects are replaced by one `quiet_group` entry.
 Wire format, one object:
 
     {"statement": {"inbox_items": <open items>, "headline": "<headline>",
-                   "sentence": "<sentence>", "stale": <bool>},
+                   "sentence": "<sentence>", "stale": <bool>}, "next_expected": "<ISO time>" | null,
      "new_replies": [{"project_id", "sprint_id", "title", "message_id", "reply_at"}, ...],
      "new_replies_text": "<text>" | null,
      "capacity": {"tight": <bool>, "all_out": <bool>, "resumes_at": <ISO time> | null,
@@ -65,12 +65,14 @@ Wire format, one object:
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
      "activation": <activation line> | null,
      "spend": <spend view> | null,
+     "host_alerts": {"token_set": <bool>, "chat_id": "<id>" | null, "enabled": <bool>, "problem": "<text>" | null} | null,
      "sharing": {"shared": <bool>, "tailnet": <this host's read name> | null,
                  "colleagues": [{"login", "projects"}, ...],
                  "state": "off" | "unreadable" | "unchecked" | "not_proxying" | "serving",
                  "last_request": <guest-door reading> | null, "socket": <guest socket path> | null,
                  "other_device_seen": <bool>}}
 
+`host_alerts` is null without a panel, is never on a guest's view (`guest.scrub`) and never holds the bot token.
 `sharing` is the owner's access list for the guest door and its Serve state (#1237,
 `guest.sharing_entry`), `SHARING_OFF` when none is given; it is never on a guest's view
 (`guest.scrub`). `last_request` is the last guest-door request's `guest.reading` (counts and flags,
@@ -116,8 +118,8 @@ and its `DEAF_SENTENCE` are all that name it, #1247; and each open permission ca
 once, and each held sprint card (`held_sprint`). A manager's waiting state alone (a session waiting for an answer or a permission)
 counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
-project's tracker cannot be read, else "Nothing needs you". The sentence is `ALL_OUT_SENTENCE`
-when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
+project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
+The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`
 when a manager stopped making progress, else `SIGNIN_SENTENCE`
@@ -134,8 +136,8 @@ can answer it), else
 `REGISTER_STEP_SENTENCE` when only plan questions with no offered answer are open, else
 `NEEDS_SENTENCE` when something is open (`card_entries.HELD_MIXED_SENTENCE` beside a held card), else, with no project registered, `ADOPTING_SENTENCE` ("An adoption is
 under way; nothing is waiting on you.") when the view's `registration` (below) is running or holds
-an adoption, else the registered-project count. The
-all-out promotion never changes `inbox_items`, and the statement keeps exactly its four keys.
+an adoption, else `inbox.done_sentence` (how many sprints are working). The
+all-out promotion never changes `inbox_items`, and the statement keeps exactly its four keys; `next_expected` is `inbox.next_expected`.
 `capacity` is the `capacity_view` the caller passes (`capacity.py` defines its members), else the
 empty capacity, the same bytes as `capacity_view` over no profile. `stale` is true
 when any registered project's last read failed. An inbox item is every stored member
@@ -331,7 +333,7 @@ is given).
 
 The top-level `profile_sessions` member (#1030) maps each profile of the capacity view to the number of
 sessions under it that have not ended (`{}` for an empty capacity; a session with no profile counts for
-none): the page states it before a removal, since a running session keeps running.
+none): the page states it before a removal, since a running session keeps running. The top-level `host` member is the `host` argument, the short name of the machine the console is served from, and null without it; a guest's view is derived without it.
 
 A sprint's `state` is `quota` ("waiting on quota until") when its manager is `started` and the
 capacity view holds an `out` entry for the manager's profile (`manager.quota_wait`), unless the
@@ -521,7 +523,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "state_text": "<text>",
                       "ball": "manager" | "owner" | "nobody" | "waiting" | "paused" | null,
                       "ball_text": "<text>" | null, "held_since": "<ISO time>" | null, "now_text": "<sentence>" | null,
-                      "now_until": "<time>" | null,
+                      "now_until": "<time>" | null, "now_reason": "<text>" | null,
                       "stated_at", "started_by": "<login>" | null, "age_text",
                       "manager_text": <text> | null,
                       "manager_state": "none" | "started" | "missing" | "failed" | "waiting"
@@ -529,7 +531,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "manager_until": "<time>" | null, "retry": <bool>, "move": <bool>,
                       "permission_text": "<bypass|auto>: <reason>" | null,
                       "progress": {"landed", "in_delivery", "queued", "held", "total"} | null,
-                      "progress_text": "<text>" | null,
+                      "progress_text": "<text>" | null, "work_text": "<sentence>" | null,
+                      "now_titled": <bool>, "legend": [{"group", "count", "text"}, ...] | null,
                       "status": "<status line>" | null, "status_at": "<report time>" | null,
                       "next": "<text>" | null, "milestone": "<text>" | null,
                       "tracker_url": "<url>" | null,
@@ -619,7 +622,7 @@ A shown sprint reads its manager's latest report (`SprintState.report`); with no
 `issues` is `[]` and `waiting` is 0. A sprint ended by a closing report (#980) shows its closing
 only: `progress`, `progress_text`, `status`, `status_at` and `next` are null whatever its last report
 said, and each of `issues`, ordered by number, is an issue of the closing with its closing stage
-(`landed`, `held` or `dropped`) and `stage_text` `landed`, `held for verification` or `dropped`;
+(`landed`, `held` or `dropped`) and `stage_text` `went in`, `merged, not yet proven` or `dropped`;
 `milestone` and `tracker_url` stay the report's. The report's pictures are shown only while its
 status is (a report and no closing), as `pictures`, else `[]`. Each reported issue, ordered by number, has an effective
 `stage`: the report's own when it is `landed` or `held` (an outcome the manager reported is kept
@@ -627,7 +630,15 @@ against any run), else the stage of the sprint's observation of that issue (`Spr
 where a run's `done` reads `closed out` and any other run stage is that stage with its
 `stage_text`, else the report's stage. `progress` counts the effective stages: `landed`, `held`,
 `queued`, `in_delivery` (every other stage, `closed out` included) and `total`;
-`progress_text` is `progress_text` of those counts. Observations come only from the sprint's fold,
+`progress_text` is `deliveries.progress_text` of those counts and `legend` is `deliveries.progress_legend` of them
+(null exactly when `progress` is). An issue with no observation takes the stage of its engine run (`SprintEngine.stages`) when
+that is not `landed`, `held`, `queued` or `dropped`. One classification serves the counts, the legend and the work sentence:
+each issue not `dropped` is `landed`, `held`, `queued` or else `delivery`. The work sentence (`deliveries.work_sentence`) names
+by issue title (`issue_titles`, project id to issue number to title, read from the tracker, never from the report) the issues
+in work, those the latest report moved to landed (`Report.finished`) and the next queued one; a title is left out when it
+is missing, names an issue or repeats the sprint's title, and an issue left out is counted, never numbered. `now_text` is that
+sentence (or its `NOW_QUIET_TEXT` form) with `now_titled` true when the sprint is progressing and no earlier rule spoke;
+`work_text` is the sentence when progressing and `now_text` is some other rule's, else null. Observations come only from the sprint's fold,
 never from the `deliveries` mapping: a run leaves that mapping once its final record exists, while
 the fold keeps its last stage and movement, so they outlive the run. `waiting` is the number of
 open inbox items of registered projects whose project is the sprint's and whose issue is one of the
@@ -686,18 +697,15 @@ one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
 `NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; a stated
 pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead (or with no clock),
-`NOW_WAIT_TEXT`, with `now_until` its time (and no `last seen` prefix); an unread message the console delivered
+`NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one; no `last seen` prefix); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; with no merge refusal shown, a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
 smallest `ProjectMovement.positions` is known), where an open engine wait of CI or the lock counts as fresh in the same place
 with the same words, then a usage limit and a free session slot on this host in the words of the run line
 (`engine_runs.wait_text`), a usage limit with `now_until` the earliest end time its runs' lines show (`SprintEngine.later_until`); no report, `NOW_STARTING_TEXT`; else a shown merge refusal (`sprints.merge_refused`),
-`NOW_REFUSED_TEXT` with its reason; else the stage phrase, `NOW_STAGE_TEXT`: the leading stage, its issue count, the total and
-the report's whole milestone (just the milestone when the report names no issue); either prefixed by `NOW_QUIET_TEXT` when the
-ball is `nobody`. The leading stage is the non-final, non-queued stage the most issues hold (a tie goes to the later in
-`REPORT_STAGES`); with none, `queued`; with none, `landed` when any landed, else the most common remaining stage. The sentence
-is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
+`NOW_REFUSED_TEXT` with its reason; else the work sentence (`deliveries.work_sentence`, see the report rules above); prefixed by `NOW_QUIET_TEXT` when the
+ball is `nobody`. The sentence is never the status line but for a merge refusal, and never shortened (the page holds it to two lines).
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
 the sprint has no stop request, is not stopped and has not ended; `stop_text` is `STOP_FAILED_TEXT`
@@ -824,6 +832,7 @@ from types import MappingProxyType
 from agent_tools.console import (
     card_entries, contract_draft, engine_runs as engine_runs_module, inbox,
     project_question, question_records, spend as spend_module)
+from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
 from agent_tools.console.activation_run import LastRun
 from agent_tools.console.capacity import EMPTY, MoveNote
@@ -834,7 +843,7 @@ from agent_tools.console.deliveries import (
     DeliveryState,
     moved_text,
     run_summary,
-    stage_text,
+    stage_text, stage_words,
 )
 from agent_tools.console.event_log import (
     Event, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
@@ -904,7 +913,6 @@ from agent_tools.console.sprints import (
     NOW_QUOTA_TEXT,
     NOW_REFUSED_TEXT,
     NOW_RELEASE_TEXT,
-    NOW_STAGE_TEXT,
     NOW_STALLED_TEXT,
     NOW_STARTING_TEXT,
     NOW_UNREAD_TEXT,
@@ -923,7 +931,6 @@ from agent_tools.console.sprints import (
     QUOTA_TEXT,
     REPLIED,
     REPLIED_TEXT,
-    REPORT_STAGES,
     RETRY_ACTION_TEXT,
     SENT,
     SENT_ENDED_TEXT,
@@ -965,7 +972,6 @@ from agent_tools.console.sprints import (
     pending_looks,
     open_faults,
     open_owner_notices,
-    progress_text,
     sprint_title,
     stated_hold,
     takes_notices,
@@ -982,11 +988,11 @@ NEW_REPLY_TEXT = "New reply from the manager of {title}"
 NEW_REPLIES_TEXT = "{n} new replies from managers"
 HEADLINE = "Nothing needs you"
 OUTSIDE_LABEL = "Outside sprints"
-CLOSING_OUTCOME_TEXT = {LANDED: "landed", HELD: "held for verification", DROPPED: "dropped"}
+CLOSING_OUTCOME_TEXT = {LANDED: "went in", HELD: "merged, not yet proven", DROPPED: "dropped"}
 FINISHED_LABEL = "Finished sprints"
 QUESTIONS_LABEL = "Questions"
 UNMANAGED_LABEL = "Not yet managed"
-LIVE_FAULT_TEXT = "Live fault in production on #{issue}: {observed}, seen {when}, proven by {proven}"
+LIVE_FAULT_TEXT = "Fault users meet now in production on #{issue}: {observed}, seen {when}, proven by {proven}"
 OVERLAP_UNSETTLED_TEXT = card_entries.OVERLAP_UNSETTLED_TEXT
 ASK_WORKING_TEXT = "Working on it"
 ASK_ANSWERED_TEXT = "Answered"
@@ -997,9 +1003,9 @@ ASK_RAN_TEXT = "Ran: {text}"
 ASK_UNKNOWN_TEXT = "Could not find out: {text}"
 ASK_BACK_TEXT = "Question for you: {text}"
 ASK_DEEP_WORKING_TEXT = "Digging deeper"
-ASK_SPENT_TEXT = "Spent {tokens} tokens, about ${dollars}"
+ASK_SPENT_TEXT = "Spent about ${dollars}"
 ASK_DEEP_ESTIMATE_TEXT = ("Dig deeper asks again on a stronger model for up to {minutes} minutes. "
-                          "Earlier deeper answers here spent about {tokens} tokens, ${dollars} each.")
+                          "Earlier deeper answers here spent about ${dollars} each.")
 ASK_DEEP_NO_ESTIMATE_TEXT = ("Dig deeper asks again on a stronger model for up to {minutes} minutes. "
                              "No earlier deeper answer here to estimate its spend from.")
 DEEP_ESTIMATE_COUNT = 5
@@ -1046,15 +1052,15 @@ REGISTER_TYPE_SENTENCE = "Type the answer on its card and press Enter."
 CHOOSE_SENTENCE = "Choose an option with its number and press Enter, or answer on the tracker."
 ANSWER_SENTENCE = "Answer it here, or on the tracker."
 WAIT_TEXT = {
-    "window_opening": "Waiting for the next verification pass to start its wait: what it waits for has been seen",
+    "window_opening": "Waiting for the next check that it works in real use to start its wait: what it waits for has been seen",
     "not_released": "Waiting for the release to be seen: no release yet includes its merge",
     "not_deployed": "Waiting for the deploy to be seen: no deploy is known to include its merge",
-    "ci_not_passed": "Waiting for a CI run to pass at its commit",
+    "ci_not_passed": "Waiting for GitHub's automatic checks to pass on the latest version of the change",
     "unknown": "Waiting: the tracker could not say whether it is due yet",
-    "no_when": "Waiting with no date: its wording states a wait, but its verify block has no when field for that wait",
-    "due": "Due now: the next verification pass asks you here",
-    "due_command": ("Due now: the next verification pass asks you here, "
-                    "unless it refuses the command as not a verification command"),
+    "no_when": "Waiting with no date: its wording states a wait, but its check after release names no date for that wait",
+    "due": "Due now: the next check that it works in real use asks you here",
+    "due_command": ("Due now: the next check that it works in real use asks you here, "
+                    "unless it refuses the command as not one of its own"),
 }
 STALE_SENTENCE = ("The tracker could not be read for {projects}; "
                   "each item shows when it was last read.")
@@ -1066,9 +1072,9 @@ ACTIVATION_TOOLING_TEXT = "A change to the agent tooling merged at {commit} and 
 ACTIVATION_CONFIGURATION_TEXT = "A change to the host configuration merged at {commit} and is not active on this host."
 AGENT_TOOLING = ("python/", "home/common/agent-", "home/common/claude-code/", "home/common/codex/",
                  "patches/agent-plugins/", "lib/agent-")
-ACTIVATING_TEXT = "Activating this host at {commit}. The console may restart before it reports."
-ACTIVATED_TEXT = "Activated this host at {commit}."
-ACTIVATION_FAILED_TEXT = "Activating this host at {commit} failed: {reason}. {next_step}"
+ACTIVATING_TEXT = "Switching this computer to the new version ({commit}). The console may restart before it reports."
+ACTIVATED_TEXT = "Switched this computer to the new version ({commit})."
+ACTIVATION_FAILED_TEXT = "Switching this computer to the new version ({commit}) failed: {reason}. {next_step}"
 ACTIVATE_LABEL = "Activate"
 OUTCOME_MS = 24 * 3600 * 1000
 SHARING_OFF = MappingProxyType({
@@ -1320,13 +1326,19 @@ def _millis(text: str) -> int:
     return int(datetime.fromisoformat(text).timestamp() * 1000)
 
 
-def _effective_stages(state: SprintState) -> list[tuple[int, str, str]]:
+def effective_stages(
+        state: SprintState,
+        engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE) -> list[tuple[int, str, str]]:
     seen = {item.issue: item.stage for item in state.observed}
+    running = {issue: (name, text) for issue, name, text in engine.stages
+               if name not in (LANDED, HELD, QUEUED, DROPPED)}
     rows = []
     for issue, stage in sorted(state.report.issues):
         run = seen.get(issue)
-        if stage in (LANDED, HELD) or run is None:
-            rows.append((issue, stage, stage))
+        if stage in (LANDED, HELD) or (run is None and issue not in running):
+            rows.append((issue, stage, CLOSING_OUTCOME_TEXT.get(stage, stage_words(stage))))
+        elif run is None:
+            rows.append((issue, *running[issue]))
         elif run.stage == RUN_DONE:
             rows.append((issue, CLOSED_OUT, CLOSED_OUT))
         else:
@@ -1345,7 +1357,7 @@ def sprint_open_issues(state: SprintState) -> frozenset[int]:
     with no report."""
     if state.report is None:
         return frozenset()
-    return frozenset(issue for issue, stage, _ in _effective_stages(state)
+    return frozenset(issue for issue, stage, _ in effective_stages(state)
                      if stage not in (LANDED, HELD, DROPPED, CLOSED_OUT))
 
 
@@ -1734,40 +1746,16 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     return BALL_MANAGER if quiet_for is None else BALL_NOBODY
 
 
-def _stage_phrase(stages: Sequence[tuple[int, str, str]], milestone: str) -> str:
-    """The stage a running sprint leads with, its issue count, the total and the whole milestone;
-    just the milestone when the report names no issue. The stage is the non-final, non-queued one
-    held by the most issues (a tie goes to the later in `REPORT_STAGES`, a stage outside it ranks
-    lowest); with none, `queued`; with none, `landed` when any issue landed, else the most common
-    remaining stage (a tie goes to the alphabetically first)."""
-    if not stages:
-        return milestone
-    counts = Counter(stage for _, stage, _ in stages)
-    final = (LANDED, HELD, DROPPED, CLOSED_OUT)
-    leading = [stage for stage in counts if stage not in final and stage != QUEUED]
-    if leading:
-        stage = max(leading, key=lambda name: (
-            counts[name], REPORT_STAGES.index(name) if name in REPORT_STAGES else -1))
-    elif QUEUED in counts:
-        stage = QUEUED
-    elif LANDED in counts:
-        stage = LANDED
-    else:
-        stage = min(counts, key=lambda name: (-counts[name], name))
-    return NOW_STAGE_TEXT.format(stage=stage, count=counts[stage], total=len(stages),
-                                 milestone=milestone)
-
-
 def sprint_now(state: SprintState, quota: Wait | None, listed: Collection[str], waiting: int,
                stages: Sequence[tuple[int, str, str]], ball: str | None,
                wait: str | None = None, failed_start: bool = False,
                deaf: bool = False, prompted: bool = False,
-               hold: tuple[str, str] | None = None) -> str | None:
+               hold: tuple[str, str] | None = None, work: str | None = None) -> str | None:
     """What a running sprint is doing right now as one sentence (#1086), or None once it has
     ended; the first rule that holds, in the order the view docstring gives. `waiting`, `stages`,
     `ball`, `wait` (`sprint_wait`), `failed_start`, `deaf` (the manager holds the console's wake
     behind a prompt no one answers, #1229), `prompted` (an open permission card of its manager,
-    #1424) and `hold` (`sprints.stated_hold`, #1380) are the entry's own."""
+    #1424), `hold` (`sprints.stated_hold`, #1380) and `work` (the last rule's words) are the entry's own."""
     if ended_at(state) is not None:
         return None
     brief, report = state.brief, state.report
@@ -1808,9 +1796,12 @@ def sprint_now(state: SprintState, quota: Wait | None, listed: Collection[str], 
         return wait
     if report is None:
         return NOW_STARTING_TEXT
-    phrase = (NOW_REFUSED_TEXT.format(reason=reason) if reason is not None
-              else _stage_phrase(stages, report.milestone))
-    return NOW_QUIET_TEXT.format(phrase=phrase) if ball == BALL_NOBODY else phrase
+    if reason is not None:
+        phrase = NOW_REFUSED_TEXT.format(reason=reason)
+        return NOW_QUIET_TEXT.format(phrase=phrase) if ball == BALL_NOBODY else phrase
+    if work is not None and ball == BALL_NOBODY:
+        return NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])
+    return work
 
 
 def _is_new(message: Message, looked: str | None) -> bool:
@@ -1878,22 +1869,24 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   movement: ProjectMovement | None = None, wait_lines: Sequence[Mapping] = (),
                   waits_of: Callable[[DeliveryState], WaitSignals | None] = lambda run: None, prompted: bool = False,
                   engine: engine_runs_module.SprintEngine = engine_runs_module.NO_ENGINE,
-                  move: MoveNote | None = None, associated: Sequence[str] = (),
-                  permission_held: bool = False) -> dict:
+                  move: MoveNote | None = None, titles: Mapping[int, str] = EMPTY,
+                  associated: Sequence[str] = (), permission_held: bool = False) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
     closing = state.closing
     stages = (sorted((issue, stage, CLOSING_OUTCOME_TEXT[stage])
                      for issue, stage in closing.issues) if closing is not None
-              else [] if report is None else _effective_stages(state))
+              else [] if report is None else effective_stages(state, engine))
     waiting = sprint_waiting(state, records)
     checks = sprint_checks(state, records)
+    groups = [(issue, stage if stage in (LANDED, HELD, QUEUED) else "delivery")
+              for issue, stage, _ in stages if stage != DROPPED]
     counts = {
-        "landed": sum(stage == LANDED for _, stage, _ in stages),
-        "in_delivery": sum(stage not in (LANDED, HELD, QUEUED) for _, stage, _ in stages),
-        "queued": sum(stage == QUEUED for _, stage, _ in stages),
-        "held": sum(stage == HELD for _, stage, _ in stages),
+        "landed": sum(group == LANDED for _, group in groups),
+        "in_delivery": sum(group == "delivery" for _, group in groups),
+        "queued": sum(group == QUEUED for _, group in groups),
+        "held": sum(group == HELD for _, group in groups),
         "total": len(stages),
     }
     progressing = report is not None and closing is None
@@ -1923,10 +1916,15 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         or engine.stopped or not sprint_open_issues(state)
         or (state.manager is not None and state.manager.state == WAITING))
     hold = stated_hold(state, now_ms)
+    work = (None if report is None
+            else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
     now_text = move.text if move is not None else sprint_now(
         state, quota, listed, waiting, stages, ball, sprint_wait(state, now_ms, listed, waits),
-        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold)
+        failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work)
+    now_titled = (progressing and work is not None and now_text is not None and now_text in (
+        work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
+    stated = hold is not None and hold[0] == WAIT_UNTIL and now_text == NOW_WAIT_TEXT
     return {
         "type": "sprint",
         "sprint_id": state.sprint_id,
@@ -1938,9 +1936,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "ball_text": None if ball is None else BALL_TEXT[ball],
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
-        "now_until": (hold[1] if hold is not None and hold[0] == WAIT_UNTIL
-                      and now_text == NOW_WAIT_TEXT
-                      else engine.later_until if now_text == engine.later else None),
+        "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
+        "now_reason": report.wait_reason if stated else None,
         "stated_at": state.stated_at,
         "started_by": state.started_by,
         "age_text": age_text(elapsed),
@@ -1951,9 +1948,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                           if manager_state == WAITING and state.manager is not None else None),
         "retry": retry, "move": move is not None and move.offer,
         "progress": counts if progressing else None,
-        "progress_text": progress_text(
-            counts["landed"], counts["total"], counts["in_delivery"], counts["queued"],
-            counts["held"]) if progressing else None,
+        "progress_text": work_words.progress_text(counts) if progressing else None,
+        "work_text": work if progressing and not now_titled else None, "now_titled": now_titled,
+        "legend": work_words.progress_legend(counts) if progressing else None,
         "status": report.status if progressing else None,
         "status_at": report.at if progressing else None,
         "next": report.next_step if progressing else None,
@@ -2012,7 +2009,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    waits: Sequence[Mapping] = (), read: ReadState | None = None,
                    questions: Mapping | None = None, prompted: Collection[str] = (),
                    engine_runs: Sequence[Mapping] = (), engine_states: Sequence[engine_runs_module.RunState] = (),
-                   moves: Mapping[str, MoveNote] | None = None,
+                   moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    associated: Mapping[str, Sequence[str]] | None = None,
                    permission_held: Collection[str] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
@@ -2036,7 +2033,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               prompted=s.sprint_id in prompted,
                               engine=engine_runs_module.sprint_engine(
                                   engine_states, s.project_id, sprint_issue_numbers(s), now_ms),
-                              move=(moves or {}).get(s.sprint_id),
+                              move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held)
                 for s in group]
@@ -2150,11 +2147,8 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
                         for group in threads]}
 
 
-def _sentence(count: int, adopting: bool = False) -> str:
-    if count == 0:
-        return ADOPTING_SENTENCE if adopting else "No project is registered yet."
-    noun = "project" if count == 1 else "projects"
-    return f"{count} registered {noun}, and nothing is waiting on you."
+def _sentence(count: int, adopting: bool = False, working: int = 0) -> str:
+    return inbox.done_sentence(working) if count else ADOPTING_SENTENCE if adopting else "No project is registered yet."
 
 
 def item_headline(item: Mapping) -> tuple[str, int]:
@@ -2313,14 +2307,14 @@ def _shown_registration(registration: Mapping | None, states: list[ProjectState]
     return dict(registration)
 
 
-def _headline(open_count: int, stale: bool, all_out: bool) -> str:
+def _headline(open_count: int, stale: bool, all_out: bool, registered: int) -> str:
     if open_count == 1:
         return "1 thing needs you"
     if open_count > 1:
         return f"{open_count} things need you"
     if all_out:
         return ALL_OUT_HEADLINE
-    return STALE_HEADLINE if stale else HEADLINE
+    return STALE_HEADLINE if stale else inbox.DONE_HEADLINE if registered else HEADLINE
 
 
 def derive_view(
@@ -2333,10 +2327,8 @@ def derive_view(
     deliveries: Mapping[tuple[str, str], DeliveryState] | None = None,
     now_ms: int | None = None,
     sprints: Mapping[str, SprintState] | None = None,
-    managers: bool = True,
-    pending: Mapping[str, PendingStop] | None = None,
-    signin_runs: Mapping[str, Mapping] | None = None,
-    accounts_added: Iterable[str] = (),
+    managers: bool = True, pending: Mapping[str, PendingStop] | None = None,
+    signin_runs: Mapping[str, Mapping] | None = None, accounts_added: Iterable[str] = (),
     pin: Mapping | None = None, pin_launches: Iterable[str] = (),
     registration: Mapping | None = None,
     adoption_items: Iterable[Mapping] = (), release_items: Iterable[Mapping] = (),
@@ -2351,7 +2343,8 @@ def derive_view(
     project_questions: Mapping[str, Sequence[project_question.AskedQuestion]] | None = None,
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
-    prompted_sprints: Iterable[str] = (),
+    issue_titles: Mapping[str, Mapping[int, str]] | None = None,
+    prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -2475,13 +2468,15 @@ def derive_view(
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                               engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
+                              titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               associated=associated, permission_held=permission_held)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
                                     nudges=nudges, looked=looked, notices=notices[s.project_id],
                                     notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
-                                    read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted)
+                                    read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
+                                    titles=(issue_titles or {}).get(s.project_id, EMPTY))
                      for s in quiet]
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
     counted.update(s.sprint_id for s, _ in asked)
@@ -2494,6 +2489,8 @@ def derive_view(
                   + len(releases) + len(prompts) + len(asked) + len(retries) + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(open_items) + len(deaf) + len(held) + len(stopped_runs))
     all_out = bool(capacity["all_out"])
+    headline = _headline(open_count, bool(stale_projects), all_out, len(states))
+    next_expected = inbox.next_expected(entries + quiet_entries, headline)
     if all_out:
         sentence = ALL_OUT_SENTENCE
     elif stale_projects:
@@ -2533,7 +2530,7 @@ def derive_view(
     elif open_count:
         sentence = card_entries.HELD_MIXED_SENTENCE if held else NEEDS_SENTENCE
     else:
-        sentence = _sentence(len(states), adopting)
+        sentence = _sentence(len(states), adopting, inbox.working(entries + quiet_entries))
     new_replies = sorted(
         ({"project_id": project["project_id"], "sprint_id": sprint["sprint_id"],
           "title": sprint["title"], "message_id": message["id"], "reply_at": message["reply_at"]}
@@ -2552,9 +2549,9 @@ def derive_view(
             "projects": quiet_entries,
         })
     return {
-        "statement": {"inbox_items": open_count,
-                      "headline": _headline(open_count, bool(stale_projects), all_out),
+        "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},
+        "next_expected": next_expected,
         "new_replies": new_replies,
         "new_replies_text": (None if not new_replies else
                              NEW_REPLY_TEXT.format(title=new_replies[0]["title"])
@@ -2603,8 +2600,8 @@ def derive_view(
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "activation": _activation_line(activation, activation_run, now_ms),
-        "spend": dict(spend) if spend is not None else None,
-        "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing),
+        "spend": dict(spend) if spend is not None else None, "host_alerts": dict(host_alerts) if host_alerts is not None else None,
+        "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing), "host": host,
     }
 
 

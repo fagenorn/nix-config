@@ -1,10 +1,27 @@
 {
   "schema_version": 1,
-  "verify_slots": 2,
+  "verify_slots": 4,
   "verify_budget_seconds": 600,
   "verify_repository_slots": {
     "fagenorn/nix-config": 2,
     "elevenyellow/jarbird": 1
+  },
+  "verify_memory": {
+    "floor_record": "/var/db/memory-watch/floor.json",
+    "default_run_gib": 3,
+    "repository_run_gib": {
+      "elevenyellow/nodocom": 9
+    }
+  },
+  "verify_short_lane": {
+    "slots": 1,
+    "bound_seconds": 30,
+    "commands": {
+      "fagenorn/nix-config": [
+        ["just", "lint"],
+        {"argv": ["just", "conformance"], "bound_seconds": 90}
+      ]
+    }
   },
   "routes": {
     "claude-code": {

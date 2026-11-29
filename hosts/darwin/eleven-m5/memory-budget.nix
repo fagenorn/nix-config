@@ -17,8 +17,10 @@ rec {
     (builtins.fromJSON (
       builtins.readFile ../../../home/common/agent-skills/host-declarations/eleven-m5.json
     )).verify_slots;
-  # One verification run's memory (provisional, checked against the day line); 4 leaves room for agentSessionsGiB.
-  verifyRunGiB = 4;
+  # One verification run's memory (provisional). The per-tree samples show whether one run holds
+  # it; the day line's peak tests only the aggregate budget.
+  # No verify tree passed 1.7 GiB when measured, so 3 pays for four slots.
+  verifyRunGiB = 3;
   # One CI job's memory (provisional, checked against the day line).
   ciJobGiB = 3;
   # What macOS and its daemons take (provisional, checked against the day line).
@@ -54,4 +56,15 @@ rec {
   fseventsdRestartMinutes = 60;
   # Unowned memory (system footprint minus process footprints) over which the watcher alerts.
   unownedAlertGiB = 5;
+  # The whole-tree footprint of one verification run over which the watcher alerts (provisional).
+  verifyAlertGiB = 2.5;
+  # Unowned plus compressor memory over which the watcher counts a sample toward a reactive oMLX restart.
+  omlxRestartTriggerGiB = 25;
+  # Consecutive samples over the trigger before the watcher asks for the restart.
+  omlxRestartSamples = 3;
+  # Available memory a restart needs, provisional: on 26 Nov
+  # 138 of 160 samples over the trigger had at least 16 GiB free (provisional until more days show it).
+  omlxRestartRoomGiB = 16;
+  # The shortest time between the end of one reactive restart and the next.
+  omlxRestartMinMinutes = 30;
 }

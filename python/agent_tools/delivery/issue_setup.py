@@ -5,13 +5,24 @@ Exit 0 carries any verdict but `error`; exit 1 is `error` (`{verdict, error, tra
 detail}`, `error` the closed code, `transient` true for a failure worth retrying); a usage
 error is exit 2 with `error` `usage`.
 
-`preflight --repo-root <path> --issue <n>` prints `{verdict, branch, worktree_path,
-integration_branch, issue_text, pr, detail}`. The branch is `issue-branch`'s (it fetches
+`preflight --repo-root <path> --issue <n> [--holder <h>]` prints `{verdict, branch, worktree_path,
+integration_branch, issue_text, plan, pr, detail}`. The branch is `issue-branch`'s (it fetches
 origin). The verdict is the first gate that refuses, in this order: `closed` (the issue is
 not open), `parked` (it carries the label `needs-verification` or `parked`), `duplicate` (a
 merged pull request whose closing references list the issue; one that only mentions it does
 not count), `open-pr` (an open pull request found by searching the issue number whose head
-is not the branch); else `clear`. `pr` is the number for `duplicate` and `open-pr`.
+is not the branch); else `clear`. `pr` is the number for `duplicate` and `open-pr`. `merged_refs` is
+`[{number, closes}]`, one per merged pull request the search found, in order, `closes` true only when
+its closing references list the issue.
+
+`plan-preflight --repo-root <path> --issue <n> --branch <b> --worktree-path <p>` takes no holder: it runs
+`preflight` (same verdicts, exit codes and forge reads) for the branch and worktree the setup adopted, which
+it is handed and never derives again (a title edited since may select another branch), and prints its members
+but `merged_refs`, plus `routed` and `route_detail`.
+`routed` is `router`'s document at `planning` for the paths the issue text names (the lane rule's path
+grammar after a `:<line>` reference is dropped; a file the issue proposes to create counts), read in the
+issue worktree, never `--repo-root`; it is null, with `route_detail` saying why, when the text names no
+path, the worktree does not exist or the router refuses. Neither changes the verdict.
 
 `worktree --repo-root <path> --branch <b> --worktree-path <p>` prints `{verdict, worktree,
 branch, head, base_sha, status, detail}` after `git fetch origin`. It makes or adopts the
@@ -29,6 +40,66 @@ change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the
 
 `note --repo <owner/name> --issue <n> --evidence <text>` posts `<text>` as one issue
 comment: `{verdict: "posted", comment_id}`.
+
+`plan-read --issue <n> --worktree-path <p> --task-numbers <json>` prints `{verdict: "read", text, digest}`: the plan the
+planner wrote under `<p>/.superpowers/plans/issue-<n>/` (`plan.md`, then `task-<k>.md` for each k of the JSON list of
+distinct positive integers the planner declared, in order of k under `## task-<k>.md`; another task file there, left by
+an earlier plan, is never read) with its edges trimmed, and the first 16 hex digits of the SHA-256 of that text. Each
+directory below `<p>` is opened relative to its parent's descriptor with no-follow semantics and only regular files
+are read (a link on the way is `error` `plan_unsafe`, so is a directory or a pipe named like a plan file); a missing
+`plan.md` or declared task file is `error` `plan_missing`. The files together are bounded by `PLAN_LIMIT` characters
+(one comment's budget): a larger plan is `error` `plan_too_large` before any review. The review reads this text, so the
+plan that is reviewed is the one `plan-note` posts.
+
+`plan-note --repo <owner/name> --issue <n> --worktree-path <p> --holder <h> --digest <d> --task-numbers <json>` reads
+the plan again and refuses with `error` `plan_changed` when its digest is not `<d>` (the files changed after the
+review). Else it posts the text as one comment whose first line is `<!-- engine-plan:<digest> run:<h> -->`, `<h>` the
+holder of the run that approved it: `{verdict: "posted", comment_id}`. The latest comment of the issue that carries
+`<h>` answers a retry only when its whole body is that line and this text, so a retry after an interrupted post adds
+no second comment, and an older plan comment of the run or an edited one never stands for the current one. It then
+records the comment's id, the digest and `<h>` in `approved.json` beside the plan. The plan travels by reference (the
+path), never as an argument, so no word in it reaches the lifecycle guard.
+
+The outline route (D6) keeps the outline in the run store of the root run, never in the worktree, so each of
+`outline-read`, `outline-note`, `outline-preflight`, `outline-slice` and `outline-built` takes `--holder <h>` and
+`--issue <n>` (and nothing longer): no outline or setup text is put on a command line. A holder or issue that names no
+such root run is `error` `run_unknown`; a store lacking what the command reads is `error` `plan_missing`.
+
+`outline-read --holder <h> --issue <n>` prints `{verdict: "read", text, digest}`: the latest outline reply rendered
+(`outline_record.render`) and the digest of that text. It refuses no length: the design review reads any outline.
+
+`outline-note --repo <owner/name> --issue <n> --holder <h> --digest <d>` renders the latest outline again and refuses
+with `error` `plan_changed` when its digest is not `<d>`, and with `error` `plan_too_large` above `PLAN_LIMIT` (the
+forge's limit, applied only at publication); neither posts. Else it posts the text once per run under the plan marker
+(a retry finds the run's own comment) and prints the approved record `{verdict: "posted", comment_id, digest, text,
+outline, reads, ...snapshot}`: the reply, the files the planner sessions read and the setup facts the build is given.
+It writes nothing in the worktree. `outline-note-check` takes the same arguments, posts nothing and prints the same
+record when the run's own comment of this outline exists, else `{verdict: "absent"}` (the check of the mutating
+`outline-note` step: the claim is renewed before the comment is published).
+
+`outline-preflight --holder <h> --issue <n>` prints `{verdict: "clear", worktree_path, branch, integration_branch,
+slices}`, `slices` the approved slices' numbers in order. The location is the approved record's, never derived again.
+
+`outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
+under the approved outline's digest (a build made under an earlier approved outline never counts), else
+`{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
+route_detail, reads, diff}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in the
+worktree); a `k` the approved outline lacks is `error` `slice_unknown`.
+
+`outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
+start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
+commit and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
+assigns it to (none at all for an outline with no criterion); a slice without a done build is `error`
+`slice_unbuilt`, and a criterion whose slice returned no entry for it is `error` `acceptance_missing`. Git output is
+decoded as UTF-8 with undecodable bytes replaced.
+
+`preflight` prints `plan` too: with `--holder <h>`, the text of the plan the run `<h>` approved, else `""`. The
+implementer is given that text, never a comment it picks by its marker: `plan` is the body of the comment
+`approved.json` names, and only while that body still is the marker line of the recorded digest and run followed by
+text of that digest, so a later comment that merely carries a marker and an edit of the approved comment are no plan.
+
+`worktree` also makes git ignore `.superpowers/` in the repository (its `info/exclude`) when no rule does, so the
+planner's untracked files never keep the worktree from being removed after the merge.
 
 `read --repo-root <path> --repo <owner/name> --issue <n>` prints
 `{verdict: "read", text, body, marked, lane_paths}`: `text` is `issue_text(issue, comments)`
@@ -48,22 +119,35 @@ or `..` segment). A missing or malformed file declares no lane paths, so every i
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import issue_branch, lane_rule, look_marker
-from agent_tools.project_contract import resolve_project
+from agent_tools.delivery import issue_branch, lane_rule, look_marker, outline_record, planner_reads, router
+from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
 GIT_TIMEOUT = 120
 STATUS_LINES = 40
 LANE_PATHS = ".github/lane-paths.json"
 PARKED_LABELS = ("needs-verification", "parked")
+PLAN_DIRECTORY = ".superpowers/plans"
+# The characters of plan text one issue comment can hold with its marker line (the forge refuses a body over 65,536).
+PLAN_LIMIT = 60000
+# Beside the plan: which comment holds the plan the run approved (`plan-note` writes it, `preflight` verifies it).
+PLAN_APPROVED = "approved.json"
+APPROVED_LIMIT = 4096
+# The first line of a plan comment, with the digest of the plan text it holds: the implementer's brief names it.
+PLAN_MARKER = "<!-- engine-plan:"
+# Between the digest and the closing of the first line, the run that approved the plan: its holder.
+PLAN_RUN = " run:"
 PR_FIELDS = "number,state,headRefName,closingIssuesReferences"
 # The variables that select another repository than the one `-C` names (a copy of the engine's list).
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
@@ -115,6 +199,22 @@ def judge(issue: Mapping, pulls: Sequence[Mapping], branch: str, number: int) ->
     return "clear", None
 
 
+def merged_refs(pulls: Sequence[Mapping], number: int) -> list[dict]:
+    """Each merged pull request, in list order, with whether its closing references list the issue."""
+    return [{"number": pull.get("number"),
+             "closes": number in {ref.get("number") for ref in pull.get("closingIssuesReferences") or ()}}
+            for pull in pulls if pull.get("state") == "MERGED"]
+
+
+# A `:<line>` or `:<from>-<to>` reference after an extension, which the path grammar would refuse whole.
+LINE_REF = re.compile(r"(\.[A-Za-z][A-Za-z0-9]{0,9}):\d+(?:[-:]\d+)?(?![\w/])")
+
+
+def planning_paths(text: str) -> list[str]:
+    """The paths the issue text names by the lane rule's grammar, line references dropped, no existence test."""
+    return sorted(set(lane_rule.named_paths(LINE_REF.sub(r"\1", text))))
+
+
 def _refusal(refusal: issue_branch.BranchRefusal) -> Failure:
     """`issue-branch`'s refusal as a failure; a forge failure it wrapped keeps its own flag."""
     wrapped = refusal.detail if isinstance(refusal.detail, dict) else {}
@@ -154,6 +254,11 @@ def preflight(args: argparse.Namespace) -> dict:
         derived = issue_branch.derive(args.repo_root, args.issue)
     except issue_branch.BranchRefusal as refusal:
         raise _refusal(refusal) from None
+    return _judged(args, snapshot, derived)
+
+
+def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> dict:
+    """`preflight`'s report for the issue on the `derived` branch and worktree path."""
     slug = snapshot["bindings"]["tracker"]["repo_slug"]
     branch = derived["branch"]
     try:
@@ -166,13 +271,35 @@ def preflight(args: argparse.Namespace) -> dict:
     except forge_api.ForgeError as error:
         raise _forge_failure(error) from None
     verdict, pr = judge(issue, pulls, branch, args.issue)
+    plan = approved_plan(derived["worktree_path"], args.issue, args.holder, comments) if args.holder else ""
     detail = {"clear": "the issue may be delivered", "closed": "the issue is not open",
               "parked": "the issue is parked or awaits verification",
               "duplicate": f"pull request {pr} merged and closes the issue",
               "open-pr": f"pull request {pr} is open for the issue on another branch"}[verdict]
     return {"verdict": verdict, "branch": branch, "worktree_path": derived["worktree_path"],
             "integration_branch": snapshot["bindings"]["vcs"]["integration_branch"],
-            "issue_text": issue_text(issue, comments), "pr": pr, "detail": detail}
+            "issue_text": issue_text(issue, comments), "plan": plan, "pr": pr, "detail": detail,
+            "merged_refs": merged_refs(pulls, args.issue)}
+
+
+def plan_preflight(args: argparse.Namespace) -> dict:
+    adopted = {"branch": args.branch, "worktree_path": args.worktree_path}
+    out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
+    del out["merged_refs"]
+    out["routed"] = None
+    worktree = Path(out["worktree_path"])
+    paths = planning_paths(out["issue_text"])
+    if not paths:
+        out["route_detail"] = "the issue names no path"
+    elif not worktree.is_dir():
+        out["route_detail"] = f"the worktree {worktree} does not exist"
+    else:
+        try:
+            out["routed"] = router.routed(worktree, "planning", paths, agent_platform.standards_dir())
+            out["route_detail"] = ""
+        except (ValueError, OSError) as error:
+            out["route_detail"] = f"router: {error}"
+    return out
 
 
 def read(args: argparse.Namespace) -> dict:
@@ -220,10 +347,10 @@ def lane(args: argparse.Namespace) -> dict:
     return {"verdict": chosen.lane, "reason": chosen.reason}
 
 
-def note(args: argparse.Namespace) -> dict:
+def _post(repo: str, issue: int, body: str) -> dict:
     try:
-        _, out = forge_api.run_gh(["api", "-X", "POST", f"repos/{args.repo}/issues/{args.issue}/comments",
-                                   "-f", f"body={args.evidence}"])
+        _, out = forge_api.run_gh(["api", "-X", "POST", f"repos/{repo}/issues/{issue}/comments",
+                                   "-f", f"body={body}"])
         comment = json.loads(out)
     except forge_api.ForgeError as error:
         raise _forge_failure(error) from None
@@ -234,10 +361,289 @@ def note(args: argparse.Namespace) -> dict:
     return {"verdict": "posted", "comment_id": comment["id"]}
 
 
+def note(args: argparse.Namespace) -> dict:
+    return _post(args.repo, args.issue, args.evidence)
+
+
+def _open_below(parent: int, name: str, flags: int, shown: str, mode: int = 0o644) -> int:
+    """`name` opened relative to the directory descriptor `parent`, never through a symbolic link.
+
+    A name that is absent is `plan_missing`; one that is there but cannot be opened as the kind of file `flags`
+    asks for without following a link (a link, a file where a directory is wanted) is `plan_unsafe`.
+    """
+    try:
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), mode, dir_fd=parent)
+    except OSError as error:
+        try:
+            os.lstat(name, dir_fd=parent)
+        except OSError:
+            raise Failure("plan_missing", f"{shown} cannot be opened: {error}") from None
+        raise Failure("plan_unsafe", f"{shown} is a symbolic link or not the kind of file expected: {error}") from None
+
+
+@contextlib.contextmanager
+def _plan_directory(worktree_path: str, issue: int):
+    """The descriptor of the planner's directory, opened one component at a time below the worktree.
+
+    Each directory is opened relative to its parent's descriptor with no-follow semantics, so a directory
+    replaced by a link after it was checked redirects nothing.
+    """
+    try:
+        held = [os.open(worktree_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))]
+    except OSError as error:
+        raise Failure("plan_missing", f"the worktree {worktree_path} cannot be opened: {error}") from None
+    try:
+        shown = worktree_path
+        for part in (*PLAN_DIRECTORY.split("/"), f"issue-{issue}"):
+            shown = f"{shown}/{part}"
+            held.append(_open_below(held[-1], part, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), shown))
+        yield held[-1]
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+
+
+def _plain_file(directory: int, name: str, limit: int) -> bytes:
+    """At most `limit` + 1 bytes of `name` below the directory descriptor: a regular file, never through a link.
+
+    The type is read from the descriptor before anything wraps it, so a directory or a pipe named like the file
+    is `plan_unsafe`, and a file larger than `limit` is never read whole.
+    """
+    descriptor = _open_below(directory, name, os.O_RDONLY | os.O_NONBLOCK, name)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise Failure("plan_unsafe", f"the plan file {name} is not a regular file")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            return handle.read(limit + 1)
+    except OSError as error:
+        raise Failure("plan_missing", f"the plan file {name} cannot be read: {error}") from None
+    finally:
+        os.close(descriptor)
+
+
+def _too_large(size: int) -> Failure:
+    return Failure("plan_too_large", f"the plan holds more than the {PLAN_LIMIT} characters one issue comment "
+                                     f"takes (at least {size})")
+
+
+def plan_text(worktree_path: str, issue: int, tasks: Sequence[int]) -> str:
+    """`plan.md`, then `task-<n>.md` for each declared n in order of n under `## task-<n>.md`.
+
+    Only declared task files and regular files below real directories are read (a link is `plan_unsafe`); the
+    files together are bounded by `PLAN_LIMIT` characters (at most four bytes each) before any text is built.
+    """
+    budget = PLAN_LIMIT * 4
+    parts: list[str] = []
+    with _plan_directory(worktree_path, issue) as directory:
+        for name, heading in [("plan.md", None), *((f"task-{n}.md", f"## task-{n}.md") for n in sorted(tasks))]:
+            data = _plain_file(directory, name, budget)
+            budget -= len(data)
+            if budget < 0:
+                raise _too_large(PLAN_LIMIT * 4 - budget)
+            try:
+                parts += ([heading] if heading else []) + [data.decode("utf-8")]
+            except ValueError as error:
+                raise Failure("plan_missing", f"the plan file {name} cannot be read: {error}") from None
+    # trimmed: the forge trims a comment's edges, so the posted body is exactly what was digested
+    text = "\n\n".join(parts).strip()
+    if len(text) > PLAN_LIMIT:
+        raise _too_large(len(text))
+    return text
+
+
+def plan_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def plan_read(args: argparse.Namespace) -> dict:
+    """The plan as the files hold it now with its digest: the one text the review reads and `plan-note` posts."""
+    text = plan_text(args.worktree_path, args.issue, args.task_numbers)
+    return {"verdict": "read", "text": text, "digest": plan_digest(text)}
+
+
+def _plan_marker(digest: str, holder: str) -> str:
+    return f"{PLAN_MARKER}{digest}{PLAN_RUN}{holder} -->"
+
+
+def _record_approval(worktree_path: str, issue: int, comment_id: object, digest: str, holder: str) -> None:
+    """Record which comment holds the approved plan, in the planner's directory (never in the issue)."""
+    record = json.dumps({"comment_id": comment_id, "digest": digest, "holder": holder}, sort_keys=True)
+    with _plan_directory(worktree_path, issue) as directory:
+        descriptor = _open_below(directory, PLAN_APPROVED, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PLAN_APPROVED)
+        try:
+            os.write(descriptor, record.encode("utf-8"))
+        except OSError as error:
+            raise Failure("plan_missing", f"the approval record cannot be written: {error}") from None
+        finally:
+            os.close(descriptor)
+
+
+def plan_note(args: argparse.Namespace) -> dict:
+    """Post the plan the review read, once for this run: the files must still hold the text of `--digest`."""
+    text = plan_text(args.worktree_path, args.issue, args.task_numbers)
+    digest = plan_digest(text)
+    if digest != args.digest:
+        raise Failure("plan_changed", f"the plan files hold {digest}, the plan that was reviewed is {args.digest}")
+    posted = _post_plan(args.repo, args.issue, args.holder, digest, text)
+    _record_approval(args.worktree_path, args.issue, posted["comment_id"], digest, args.holder)
+    return posted
+
+
+def _own_plan(repo: str, issue: int, holder: str, body: str) -> dict | None:
+    """The run's own comment of exactly `body` as `{verdict: posted, comment_id}`, else None."""
+    try:
+        comments = _comments(repo, issue)
+    except forge_api.ForgeError as error:
+        raise _forge_failure(error) from None
+    # this run's latest plan comment answers a retry only when it holds exactly this plan (an edited one, or an
+    # older plan of the run, never does)
+    mine = [c for c in comments if "id" in c
+            and (first := str(c.get("body") or "").split("\n", 1)[0].strip()).startswith(PLAN_MARKER)
+            and first.endswith(f"{PLAN_RUN}{holder} -->")]
+    if mine and str(mine[-1].get("body") or "").strip() == body.strip():
+        return {"verdict": "posted", "comment_id": mine[-1]["id"]}
+    return None
+
+
+def _post_plan(repo: str, issue: int, holder: str, digest: str, text: str) -> dict:
+    """Post `text` under the marker of `digest` and `holder` once per run: a retry finds its own comment."""
+    body = f"{_plan_marker(digest, holder)}\n\n{text}"
+    return _own_plan(repo, issue, holder, body) or _post(repo, issue, body)
+
+
+def _approved_slice(record: Mapping, item: int) -> dict:
+    found = next((s for s in record["outline"]["slices"] if s["n"] == item), None)
+    if found is None:
+        raise Failure("slice_unknown", f"the approved outline has no slice {item}")
+    return found
+
+
+def outline_read(args: argparse.Namespace) -> dict:
+    """The outline as the run's store holds it now, rendered, with its digest: the one text the review reads."""
+    text = outline_record.render(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
+    return {"verdict": "read", "text": text, "digest": plan_digest(text)}
+
+
+def outline_note(args: argparse.Namespace) -> dict:
+    """Post the outline the review read, once for this run, and print the record the build is given."""
+    return _outline_record(args, post=True)
+
+
+def outline_note_check(args: argparse.Namespace) -> dict:
+    """`outline-note` without posting: the record when the run's own comment of this outline exists, else `absent`."""
+    return _outline_record(args, post=False)
+
+
+def _outline_record(args: argparse.Namespace, *, post: bool) -> dict:
+    run = outline_record.root_run(args.holder, args.issue)
+    reply = outline_record.outline(run)
+    text = outline_record.render(args.issue, reply)
+    digest = plan_digest(text)
+    if digest != args.digest:
+        raise Failure("plan_changed", f"the outline now renders {digest}, the one that was reviewed is {args.digest}")
+    if len(text) > PLAN_LIMIT:
+        raise _too_large(len(text))
+    if post:
+        posted = _post_plan(args.repo, args.issue, args.holder, digest, text)
+    else:
+        posted = _own_plan(args.repo, args.issue, args.holder, f"{_plan_marker(digest, args.holder)}\n\n{text}")
+        if posted is None:
+            return {"verdict": "absent"}
+    facts = outline_record.snapshot(run)
+    reads = planner_reads.planner_reads(run, planner_reads.projects_roots(os.environ, Path.home()))
+    return {**posted, "digest": digest, "text": text, "outline": reply, "reads": reads, **facts}
+
+
+def outline_preflight(args: argparse.Namespace) -> dict:
+    record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
+    return {"verdict": "clear", "worktree_path": record["worktree_path"], "branch": record["branch"],
+            "integration_branch": record["integration_branch"],
+            "slices": [s["n"] for s in record["outline"]["slices"]]}
+
+
+def _slice_acceptance(record: Mapping, item: int, result: Mapping) -> tuple[list, list]:
+    """(entries, absent ids) of the criteria the approved outline assigns to slice `item`, from that slice's build."""
+    entries = result.get("acceptance")
+    entries = entries if isinstance(entries, list) else []
+    found, absent = [], []
+    for criterion in record["outline"]["criteria"]:
+        if criterion["slice"] != item:
+            continue
+        match = [e for e in entries if isinstance(e, Mapping) and str(e.get("id")).upper() == criterion["id"].upper()]
+        if match:
+            found.append(match[0])
+        else:
+            absent.append(criterion["id"])
+    return found, absent
+
+
+def outline_slice(args: argparse.Namespace) -> dict:
+    run = outline_record.root_run(args.holder, args.issue)
+    record = outline_record.approved(run)
+    # a built slice whose reply left out an assigned criterion is built again: keeping it would fail every build
+    built = outline_record.built(run, record["digest"]).get(args.item)
+    if built is not None and not _slice_acceptance(record, args.item, built)[1]:
+        return {"verdict": "built"}
+    chosen = _approved_slice(record, args.item)
+    path, integration = record["worktree_path"], record["integration_branch"]
+    diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
+    return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": record["branch"],
+            "integration_branch": integration, "slice": chosen, "outline": record["text"],
+            "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
+            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff}
+
+
+def outline_built(args: argparse.Namespace) -> dict:
+    """The slices' builds as one build result: the first slice's start and the last slice's commit.
+
+    The acceptance is each approved criterion's entry from the build of the slice the outline assigns it to, in the
+    outline's order; a criterion whose slice returned none is `error` `acceptance_missing`.
+    """
+    run = outline_record.root_run(args.holder, args.issue)
+    record = outline_record.approved(run)
+    numbers = [s["n"] for s in record["outline"]["slices"]]
+    done = outline_record.built(run, record["digest"])
+    missing = [n for n in numbers if n not in done]
+    if not numbers or missing:
+        raise Failure("slice_unbuilt", f"no built slice {missing or 'in an outline with no slice'}")
+    results = [done[n] for n in numbers]
+    by_slice = {n: _slice_acceptance(record, n, done[n]) for n in numbers}
+    absent = [i for n in numbers for i in by_slice[n][1]]
+    entries = {str(e["id"]).upper(): e for n in numbers for e in by_slice[n][0]}
+    acceptance = [entries[c["id"].upper()] for c in record["outline"]["criteria"] if not absent]
+    if absent:
+        raise Failure("acceptance_missing", f"the build of the slice assigned to {absent} returned no acceptance for it")
+    return {"verdict": "built", "status": "done", "start_head": results[0]["start_head"],
+            "commit": results[-1]["commit"], "acceptance": acceptance,
+            "sensitive": any(r["sensitive"] for r in results), "ineligible": False,
+            "notes": "\n\n".join(r["notes"] for r in results),
+            "tests": list(dict.fromkeys(t for r in results for t in r["tests"]))}
+
+
+def approved_plan(worktree_path: str, issue: int, holder: str, comments: Sequence[Mapping]) -> str:
+    """The text of the plan the run `holder` approved, or "" when it approved none that still stands.
+
+    The run's record (written by `plan-note`) names the comment and the digest; the plan is that comment's body
+    only while it is exactly the marker line of that digest and run followed by text of that digest.
+    """
+    try:
+        with _plan_directory(worktree_path, issue) as directory:
+            record = json.loads(_plain_file(directory, PLAN_APPROVED, APPROVED_LIMIT).decode("utf-8"))
+    except (Failure, ValueError):
+        return ""
+    if not isinstance(record, dict) or record.get("holder") != holder or not isinstance(record.get("digest"), str):
+        return ""
+    comment = next((c for c in comments if c.get("id") == record.get("comment_id")), None)
+    first, _, text = str((comment or {}).get("body") or "").strip().partition("\n\n")
+    if first == _plan_marker(record["digest"], holder) and plan_digest(text) == record["digest"]:
+        return text
+    return ""
+
+
 def _git(root: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_ENV}
     try:
-        done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+        done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=GIT_TIMEOUT, check=False, env=env, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise Failure("git_failed", "timeout") from None
@@ -320,7 +726,32 @@ def worktree_check(args: argparse.Namespace) -> dict:
     return _report(args, verdict, detail, _integration(args))
 
 
+def _ignore_plans(path: str) -> None:
+    """Make git ignore the planner's directory in the worktree at `path` when no rule of the repository does.
+
+    A planner session leaves its files there untracked, and `git worktree remove` refuses such a worktree after
+    the merge. The rule goes into the repository's `info/exclude` (never a tracked file) once.
+    """
+    probe = f"{PLAN_DIRECTORY}/issue-0/plan.md"
+    if _git(path, "check-ignore", "--quiet", probe, check=False).returncode == 0:
+        return
+    exclude = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").stdout.strip())
+    try:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write(f"{PLAN_DIRECTORY.split('/')[0]}/\n")
+    except OSError as error:
+        raise Failure("git_failed", f"cannot write {exclude}: {error}") from None
+
+
 def worktree(args: argparse.Namespace) -> dict:
+    out = _worktree(args)
+    if out["verdict"] in ("made", "adopted"):
+        _ignore_plans(args.worktree_path)
+    return out
+
+
+def _worktree(args: argparse.Namespace) -> dict:
     integration = _integration(args)
     try:
         issue_branch.fetch_origin(args.repo_root)
@@ -356,9 +787,25 @@ def build_parser() -> argparse.ArgumentParser:
             raise argparse.ArgumentTypeError(f"not a positive integer: {text!r}")
         return int(text)
 
+    def task_numbers(text: str) -> list[int]:
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = None
+        if (not isinstance(value, list) or len(set(value)) != len(value)
+                or not all(type(n) is int and n >= 1 for n in value)):
+            raise argparse.ArgumentTypeError(f"not a JSON list of distinct positive integers: {text!r}")
+        return value
+
     sub = commands.add_parser("preflight")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--holder")
+    sub = commands.add_parser("plan-preflight")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--branch", required=True)
+    sub.add_argument("--worktree-path", required=True)
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -368,6 +815,27 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--evidence", required=True)
+    sub = commands.add_parser("plan-read")
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--task-numbers", required=True, type=task_numbers)
+    sub = commands.add_parser("plan-note")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--holder", required=True)
+    sub.add_argument("--digest", required=True)
+    sub.add_argument("--task-numbers", required=True, type=task_numbers)
+    for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-slice",
+                 "outline-built"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--holder", required=True)
+        sub.add_argument("--issue", required=True, type=number)
+        if name.startswith("outline-note"):
+            sub.add_argument("--repo", required=True)
+            sub.add_argument("--digest", required=True)
+        if name == "outline-slice":
+            sub.add_argument("--item", required=True, type=number)
     sub = commands.add_parser("read")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -379,8 +847,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"preflight": preflight, "worktree": worktree, "worktree-check": worktree_check,
-            "note": note, "read": read, "lane": lane}
+COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree": worktree,
+            "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
+            "plan-note": plan_note, "read": read, "lane": lane, "outline-read": outline_read,
+            "outline-note": outline_note, "outline-note-check": outline_note_check,
+            "outline-preflight": outline_preflight,
+            "outline-slice": outline_slice, "outline-built": outline_built}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -390,6 +862,9 @@ def main(argv: list[str] | None = None) -> int:
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
               "detail": failure.detail})
+        return 1
+    except outline_record.RecordError as error:
+        emit({"verdict": "error", "error": error.code, "transient": False, "detail": error.detail})
         return 1
     return 0
 

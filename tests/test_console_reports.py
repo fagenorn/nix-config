@@ -27,16 +27,17 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 REPORT_PATH = "/api/report"
 CLOSE_PATH = "/api/close"
 URL = "https://github.com/owner/p00/milestone/3"
-REPORT = {"status": "two slices are building", "phase": "running", "milestone": "Importer resumes",
+REPORT = {"status": "two steps are building", "phase": "running", "milestone": "Importer resumes",
           "tracker_url": URL,
           "issues": [{"issue": 13, "stage": "landed"}, {"issue": 12, "stage": "building"}],
-          "inbox": [12], "next": "start the resume slice"}
+          "inbox": [12], "next": "start the resume step"}
 CLOSING = {"summary": "Importer resumes after a crash\nwith detail",
            "issues": [{"issue": 12, "stage": "landed"}, {"issue": 13, "stage": "dropped"}],
            "differently": "cut smaller slices"}
 CHECKED = {**REPORT, "issues": [{"issue": 12, "stage": "building"},
                                 {"issue": 13, "stage": "landed"}]}
 NOW = 1_800_000_000  # 2027-01-15T08:00:00Z
+NO_REASON = "the report's wait_until needs a wait_reason: one line saying what the sprint waits for"
 
 
 class ReportRouteTest(Case):
@@ -78,7 +79,7 @@ class ReportRouteTest(Case):
         self.assertEqual((kind, project), ("sprint.reported", "owner/p01"))
         self.assertEqual(json.loads(payload), {
             "sprint_id": sid, "goal": GOAL_TEXT, "report": CHECKED})
-        self.assertEqual(svc._sprints[sid].report.status, "two slices are building")
+        self.assertEqual(svc._sprints[sid].report.status, "two steps are building")
 
     def test_a_malformed_or_unauthorised_report_is_refused_and_appends_nothing(self):
         svc = self.open()
@@ -177,10 +178,12 @@ class ReportRouteTest(Case):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         secret = self.secret(sid)
-        got = self.report(svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z"})
+        got = self.report(svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z",
+                                             "wait_reason": "the daily verification workflow"})
         self.assertEqual(got[0], 200)
         report = json.loads(support.log_rows(self.store)[-1][4])["report"]
-        self.assertEqual(report, {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00"})
+        self.assertEqual(report, {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00",
+                                  "wait_reason": "the daily verification workflow"})
         folded = svc._sprints[sid].report
         self.assertEqual((folded.wait_until, folded.paused),
                          ("2027-01-15T10:00:00+00:00", None))
@@ -198,17 +201,36 @@ class ReportRouteTest(Case):
         return self.assert_unchanged(
             svc, lambda: support.post_page(svc.address, REPORT_PATH, JSON, body))
 
+    def test_a_wait_until_without_a_wait_reason_is_refused_and_one_with_it_is_stored(self):
+        svc = self.open(clock=lambda: NOW)
+        sid = self.started(svc)
+        secret = self.secret(sid)
+        self.refused(svc, lambda: self.report(
+            svc, sid, secret, {**REPORT, "wait_until": "2027-01-15T10:00:00Z"}),
+            409, NO_REASON.encode())
+        got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T10:00:00Z"})
+        self.assertEqual((got[0], got[2]), (409, NO_REASON.encode() + b"\n"))
+        got = self.report(svc, sid, secret, {
+            **REPORT, "wait_until": "2027-01-15T10:00:00Z",
+            "wait_reason": "  the daily verification workflow  "})
+        self.assertEqual(got[0], 200)
+        report = json.loads(support.log_rows(self.store)[-1][4])["report"]
+        self.assertEqual(report, {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00",
+                                  "wait_reason": "the daily verification workflow"})
+        self.assertEqual(svc._sprints[sid].report.wait_reason, "the daily verification workflow")
+
     def test_a_wait_until_in_the_past_unparseable_or_beyond_the_limit_is_refused_with_the_report(self):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         secret = self.secret(sid)
         member = "the report has no valid {}"
+        why = {"wait_reason": "the daily verification workflow"}
         table = [
-            ({"wait_until": "2027-01-15T07:59:59Z"}, sprints.WAIT_PAST),
-            ({"wait_until": "2027-01-15T08:00:00Z"}, sprints.WAIT_PAST),
-            ({"wait_until": "2027-01-16T08:00:01Z"}, sprints.WAIT_TOO_FAR),
-            ({"wait_until": "2027-01-16T08:00:00.000500Z"}, sprints.WAIT_TOO_FAR),
-            ({"wait_until": "2027-01-16T08:00:00.0000001Z"}, sprints.WAIT_TOO_FAR),
+            ({"wait_until": "2027-01-15T07:59:59Z", **why}, sprints.WAIT_PAST),
+            ({"wait_until": "2027-01-15T08:00:00Z", **why}, sprints.WAIT_PAST),
+            ({"wait_until": "2027-01-16T08:00:01Z", **why}, sprints.WAIT_TOO_FAR),
+            ({"wait_until": "2027-01-16T08:00:00.000500Z", **why}, sprints.WAIT_TOO_FAR),
+            ({"wait_until": "2027-01-16T08:00:00.0000001Z", **why}, sprints.WAIT_TOO_FAR),
             ({"wait_until": "tomorrow"}, member.format("wait_until")),
             ({"wait_until": "2027-01-15T10:00:00"}, member.format("wait_until")),
             ({"wait_until": "2027-01-15T12:00:00+02:00"}, member.format("wait_until")),
@@ -223,6 +245,15 @@ class ReportRouteTest(Case):
             ({"paused": "#12 waits"}, sprints.PAUSED_NUMBER),
             ({"wait_until": "2027-01-15T10:00:00Z", "paused": "the lead asked"},
              sprints.WAIT_AND_PAUSE),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": ""}, member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": "a\nb"},
+             member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": "x" * 501},
+             member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": 7}, member.format("wait_reason")),
+            ({"wait_until": "2027-01-15T10:00:00Z", "wait_reason": "#12 lands first"},
+             sprints.WAIT_REASON_NUMBER),
+            ({"wait_reason": "the daily workflow"}, sprints.WAIT_REASON_ALONE),
         ]
         for extra, reason in table:
             with self.subTest(route="send", extra=extra):
@@ -234,7 +265,7 @@ class ReportRouteTest(Case):
                 self.assertEqual((got[0], got[2]), (409, reason.encode() + b"\n"))
         for edge in ("2027-01-16T08:00:00Z", "2027-01-15T08:00:00.000500Z"):
             with self.subTest(edge=edge):
-                got = self.dry(svc, sid, secret, {"wait_until": edge})
+                got = self.dry(svc, sid, secret, {"wait_until": edge, **why})
                 self.assertEqual((got[0], got[2]), (200, b'{"checked":true}'))
 
     def test_a_wait_until_inside_the_clocks_own_millisecond_is_judged_against_the_exact_clock(self):
@@ -243,21 +274,23 @@ class ReportRouteTest(Case):
         secret = self.secret(sid)
         for route in ("send", "dry run"):
             with self.subTest(route=route, past=True):
-                extra = {"wait_until": "2027-01-15T08:00:00.000500Z"}
+                extra = {"wait_until": "2027-01-15T08:00:00.000500Z", "wait_reason": "a build"}
                 if route == "send":
                     self.refused(svc, lambda: self.report(svc, sid, secret, {**REPORT, **extra}),
                                  409, sprints.WAIT_PAST.encode())
                 else:
                     got = self.dry(svc, sid, secret, extra)
                     self.assertEqual((got[0], got[2]), (409, sprints.WAIT_PAST.encode() + b"\n"))
-        got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T08:00:00.001Z"})
+        got = self.dry(svc, sid, secret, {"wait_until": "2027-01-15T08:00:00.001Z",
+                                          "wait_reason": "a build"})
         self.assertEqual((got[0], got[2]), (200, b'{"checked":true}'))
 
     def test_a_wait_until_finer_than_a_microsecond_is_kept_by_rounding_up(self):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         got = self.report(svc, sid, self.secret(sid),
-                          {**REPORT, "wait_until": "2027-01-15T10:00:00.0000001Z"})
+                          {**REPORT, "wait_until": "2027-01-15T10:00:00.0000001Z",
+                           "wait_reason": "a build"})
         self.assertEqual(got[0], 200)
         self.assertEqual(svc._sprints[sid].report.wait_until, "2027-01-15T10:00:00.000001+00:00")
 
@@ -279,6 +312,17 @@ class ReportRouteTest(Case):
             with self.subTest(given=given), self.assertRaises(sprints.Refused):
                 sprints.checked_report({**REPORT, "wait_until": given})
 
+    def test_the_fold_keeps_a_wait_stated_without_a_reason_and_refuses_a_reason_alone(self):
+        stated = {**REPORT, "wait_until": "2027-01-15T10:00:00Z"}
+        self.assertEqual(sprints.checked_report(stated),
+                         {**CHECKED, "wait_until": "2027-01-15T10:00:00+00:00"})
+        with self.assertRaises(sprints.Refused) as raised:
+            sprints.checked_report(stated, now_ms=NOW * 1000)
+        self.assertEqual(str(raised.exception), sprints.WAIT_NO_REASON)
+        with self.assertRaises(sprints.Refused) as raised:
+            sprints.checked_report({**REPORT, "wait_reason": "x"})
+        self.assertEqual(str(raised.exception), sprints.WAIT_REASON_ALONE)
+
     def test_the_fold_keeps_a_wait_until_whose_time_has_passed(self):
         self.assertEqual(sprints.checked_report({**REPORT, "wait_until": "2000-01-01T00:00:00Z"}),
                          {**CHECKED, "wait_until": "2000-01-01T00:00:00+00:00"})
@@ -289,11 +333,26 @@ class ReportRouteTest(Case):
         svc = self.open(clock=lambda: NOW)
         sid = self.started(svc)
         got = self.report(svc, sid, self.secret(sid),
-                          {**REPORT, "wait_until": "2027-01-15T10:00:00Z"})
+                          {**REPORT, "wait_until": "2027-01-15T10:00:00Z", "wait_reason": "a build"})
         self.assertEqual(got[0], 200)
         svc.close()
         second = self.start(clock=lambda: NOW + 3 * 3600)
         self.assertEqual(second._sprints[sid].report.wait_until, "2027-01-15T10:00:00+00:00")
+
+    def test_a_stored_wait_without_a_reason_folds_with_its_deadline_and_still_holds_after_a_restart(self):
+        svc = self.open(clock=lambda: NOW)
+        sid = self.started(svc)
+        legacy = {**REPORT, "wait_until": "2027-01-15T10:00:00+00:00"}
+        with svc._ingest:
+            svc._apply(svc.log.append([("sprint.reported", "owner/p01", {
+                "sprint_id": sid, "goal": GOAL_TEXT, "report": legacy})]))
+        svc.close()
+        second = self.start(clock=lambda: NOW)
+        report = second._sprints[sid].report
+        self.assertEqual((report.wait_until, report.wait_reason),
+                         ("2027-01-15T10:00:00+00:00", None))
+        self.assertEqual(sprints.stated_hold(second._sprints[sid], NOW * 1000),
+                         (sprints.WAIT_UNTIL, "2027-01-15T10:00:00+00:00"))
 
     def test_a_report_survives_a_restart(self):
         svc = self.open()
@@ -304,7 +363,7 @@ class ReportRouteTest(Case):
         second = self.start()
         self.assertEqual(support.log_rows(self.store)[-1], last)
         self.assertEqual(last[2], "sprint.reported")
-        self.assertEqual(second._sprints[sid].report.status, "two slices are building")
+        self.assertEqual(second._sprints[sid].report.status, "two steps are building")
 
 
 class CloseRouteTest(ReportRouteTest):
@@ -421,7 +480,7 @@ class SprintBallViewTest(unittest.TestCase):
         self.assertEqual((shown["ball"], shown["ball_text"]),
                          ("nobody", "nothing running, may be stuck"))
         self.assertNotEqual(shown["state_text"], "on track")
-        self.assertEqual(shown["now_text"], "last seen building 1 of 7: Importer resumes")
+        self.assertEqual(shown["now_text"], "last seen working on 2 issues.")
 
     def test_a_working_manager_session_reads_manager_working_past_the_threshold(self):
         s = reported(with_manager(started(A)), T0_MS)
@@ -488,7 +547,7 @@ class SprintBallViewTest(unittest.TestCase):
         self.assertEqual(NOW_WAIT_TEXT, "waiting until")
         got = self.shown(waiting, T0_MS + 120 * MIN, idle)
         self.assertEqual((got["now_text"], got["now_until"]),
-                         ("last seen building 1 of 7: Importer resumes", None))
+                         ("last seen working on 2 issues.", None))
         got = self.shown(paused, PAST, idle)
         self.assertEqual((got["now_text"], got["now_until"]),
                          ("paused: the lead freed the account", None))
@@ -540,7 +599,7 @@ class SprintBallViewTest(unittest.TestCase):
             (with_manager(started(A)), [], {"capacity": out()}, NOW_QUOTA_TEXT),
             (stopping, [], {}, NOW_STOPPING_TEXT),
             (stopping, [waiting], {}, NOW_STOPPING_TEXT),
-            (reported(started(A), T0_MS), [], {}, "building 1 of 7: Importer resumes"),
+            (reported(started(A), T0_MS), [], {}, "Working on 2 issues."),
         )
         for s, sessions, extra, text in table:
             with self.subTest(text=text, sessions=len(sessions)):
@@ -549,20 +608,20 @@ class SprintBallViewTest(unittest.TestCase):
                 self.assertIn(shown["ball"], BALL_TEXT)
                 self.assertEqual(shown["ball_text"], BALL_TEXT[shown["ball"]])
 
-    def test_the_now_sentence_names_the_leading_stage_its_count_and_the_milestone(self):
+    def test_the_now_sentence_counts_the_issues_in_work_when_no_title_is_known(self):
         run = observed(reported(started(A), T0_MS, issues=((4, "queued"),)), T0_MS + MIN,
                        IssueStage(4, "building"))
         cases = (
             (reported(started(A), T0_MS, issues=((1, "building"), (2, "building"), (3, "queued"))),
-             T0_MS + MIN, "building 2 of 3: Importer resumes"),
+             T0_MS + MIN, "Working on 2 issues."),
             (reported(started(A), T0_MS, issues=((1, "planning"), (2, "building"))),
-             T0_MS + MIN, "building 1 of 2: Importer resumes"),
+             T0_MS + MIN, "Working on 2 issues."),
             (reported(started(A), T0_MS, issues=((1, "queued"), (2, "queued"))),
-             T0_MS + MIN, "queued 2 of 2: Importer resumes"),
+             T0_MS + MIN, "Nothing is being worked on right now."),
             (reported(started(A), T0_MS, issues=((1, "landed"), (2, "held"))),
-             T0_MS + MIN, "landed 1 of 2: Importer resumes"),
-            (reported(started(A), T0_MS, issues=()), T0_MS + MIN, "Importer resumes"),
-            (run, T0_MS + 2 * MIN, "building 1 of 1: Importer resumes"),
+             T0_MS + MIN, "Nothing is being worked on right now."),
+            (reported(started(A), T0_MS, issues=()), T0_MS + MIN, "Nothing is being worked on right now."),
+            (run, T0_MS + 2 * MIN, "Working on 1 issue."),
         )
         for s, now, text in cases:
             with self.subTest(text=text):
@@ -601,15 +660,15 @@ class SprintBallViewTest(unittest.TestCase):
                 self.assertEqual(shown["ball"], ball)
                 self.assertTrue(shown["now_text"])
                 self.assertNotEqual(shown["now_text"], status)
-                self.assertFalse(shown["now_text"].startswith("Working on"))
+                self.assertNotIn("ship the importer", shown["now_text"].lower())
 
-    def test_a_long_milestone_is_kept_whole(self):
+    def test_the_milestone_is_not_on_the_now_line(self):
         milestone = " ".join(["word"] * 80)
         s = reported(started(A), T0_MS)
         s = dataclasses.replace(s, report=dataclasses.replace(s.report, milestone=milestone))
-        text = self.shown(s, T0_MS + MIN)["now_text"]
-        self.assertEqual(text, "building 1 of 7: " + milestone)
-        self.assertNotIn("\u2026", text)
+        shown = self.shown(s, T0_MS + MIN)
+        self.assertNotIn(milestone, shown["now_text"])
+        self.assertEqual(shown["milestone"], milestone)
 
     def test_an_ended_sprint_has_no_ball_and_no_now_sentence(self):
         stopped = dataclasses.replace(started(A), stopped_at=iso(T0_MS))
@@ -641,7 +700,7 @@ class MergeRefusedViewTest(unittest.TestCase):
         later = reported(refused, T0_MS + MIN)
         self.assertEqual(self.shown(refused, T0_MS + MIN)["now_text"], self.REFUSAL)
         self.assertEqual(self.shown(later, T0_MS + 2 * MIN)["now_text"],
-                         "building 1 of 7: Importer resumes")
+                         "Working on 2 issues.")
 
     def test_a_run_that_closes_out_never_clears_the_refusal(self):
         refused = reported(started(A), T0_MS, status=self.REFUSAL)
@@ -655,9 +714,9 @@ class MergeRefusedViewTest(unittest.TestCase):
             ("Merge refused: the pull request is behind its base",
              "merge refused: the pull request is behind its base"),
             ("MERGE REFUSED:   checks are red", "merge refused: checks are red"),
-            ("merge refused:", "building 1 of 7: Importer resumes"),
+            ("merge refused:", "Working on 2 issues."),
             ("two slices building, merge refused: checks are red",
-             "building 1 of 7: Importer resumes"),
+             "Working on 2 issues."),
         )
         for status, now_text in table:
             with self.subTest(status=status):

@@ -52,11 +52,12 @@ class MemoryBudgetTest(unittest.TestCase):
             b["colimaGiB"] + b["colimaOverheadGiB"] + b["verifySlots"] * b["verifyRunGiB"]
             + b["ciRunners"] * b["ciJobGiB"] + b["macosGiB"] + b["agentSessionsGiB"]
         )
+        self.assertEqual(allowances, 50)
         self.assertLessEqual(allowances, b["othersBudgetGiB"])
         for key, value in (
             ("floorSamples", 3), ("floorGraceSeconds", 5), ("fastSampleSeconds", 2), ("slowSampleSeconds", 10),
             ("floorMarginGiB", 16), ("floorFallGiB", 2), ("floorMinTreeGiB", 1), ("runBoundGiB", 24), ("agentSessionsGiB", 5),
-            ("verifyRunGiB", 4),
+            ("verifyRunGiB", 3), ("verifySlots", 4),
         ):
             with self.subTest(key=key):
                 self.assertEqual(b[key], value)
@@ -97,6 +98,11 @@ class MemoryBudgetTest(unittest.TestCase):
         text = self.text("memory-budget.nix")
         self.assertIn("host-declarations/eleven-m5.json", text)
         self.assertNotRegex(text, r"verifySlots\s*=\s*\d")
+
+    def test_the_verify_memory_declaration_matches_the_budget_and_the_floor_record(self):
+        member = json.loads(DECLARATION.read_text(encoding="utf-8"))["verify_memory"]
+        self.assertEqual(member["default_run_gib"], self.budget["verifyRunGiB"])
+        self.assertIn(f"--record {member['floor_record']}", self.text("memory-watch.nix"))
 
     def test_the_budget_counts_every_ci_runner(self):
         self.assertEqual(self.budget["ciRunners"], len(self.got["runners"]))
@@ -162,6 +168,32 @@ class WatcherDeclarationTest(unittest.TestCase):
     def test_the_watcher_passes_the_unowned_alert_line(self):
         self.assertEqual(self.budget["unownedAlertGiB"], 5)
         self.assertIn(f"--unowned-alert-gib {self.budget['unownedAlertGiB']} ", self.watch["command"])
+
+    def test_the_watcher_passes_the_verify_alert_line(self):
+        self.assertEqual(self.budget["verifyAlertGiB"], 2.5)
+        self.assertLess(self.budget["verifyAlertGiB"], self.budget["verifyRunGiB"])
+        match = re.search(r"--verify-alert-gib (\S+) ", self.watch["command"])
+        self.assertIsNotNone(match)
+        self.assertEqual(float(match.group(1)), self.budget["verifyAlertGiB"])
+
+    def test_the_watcher_passes_the_reactive_restart_numbers(self):
+        budget, command = self.budget, self.watch["command"]
+        numbers = tuple(
+            budget[key] for key in
+            ("omlxRestartTriggerGiB", "omlxRestartSamples", "omlxRestartRoomGiB", "omlxRestartMinMinutes"))
+        self.assertEqual(numbers, (25, 3, 16, 30))
+        self.assertRegex(command, r"--restart-command /nix/store/[0-9a-z]{32}-omlx-restart/bin/omlx-restart ")
+        for needle in ("--restart-trigger-gib 25 ", "--restart-samples 3 ", "--restart-room-gib 16 ",
+                       "--restart-min-minutes 30 "):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, command)
+        for needle in ("--now", "--reactive"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, command)
+        lines = (HOST / "memory-budget.nix").read_text(encoding="utf-8").splitlines()
+        index = next(i for i, line in enumerate(lines) if line.strip().startswith("omlxRestartRoomGiB"))
+        self.assertIn("138 of 160", lines[index - 1])
+        self.assertIn("provisional", lines[index - 2] + lines[index - 1])
 
     def test_the_watcher_leaves_the_alert_settings_to_the_shared_module(self):
         for needle in ("--alert-settings", "--alert-log", "--telegram-api", "telegram.json", "sops", "--gh", "--repo"):
@@ -268,13 +300,19 @@ class GuideTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(f"`{key}`", self.section)
 
+    def test_the_guide_states_the_verify_slot_memory_wait(self):
+        budget = self.between(self.section, "## Memory budget", "\n### ")
+        for needle in ("verify_memory", "available_at"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, budget)
+
     def test_the_guide_says_what_to_do_for_a_new_workload(self):
         for needle in ("### When you add a workload", "memory-budget.nix", "tests/test_memory_budget.py", "memory-peaks.jsonl"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.section)
 
     def test_the_guide_marks_the_unmeasured_allowances_provisional(self):
-        for key in ("verifyRunGiB", "ciJobGiB", "macosGiB"):
+        for key in ("verifyRunGiB", "ciJobGiB", "macosGiB", "verifyAlertGiB"):
             with self.subTest(key=key):
                 lines = [line for line in self.section.splitlines() if line.startswith(f"| `{key}` |")]
                 self.assertTrue(lines)
@@ -284,18 +322,35 @@ class GuideTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.section)
 
+    def test_the_guide_tests_one_verify_run_by_tree_samples_not_the_day_line(self):
+        self.assertNotIn("nobody has measured", self.section)
+        row = next(line for line in self.section.splitlines() if line.startswith("| `verifyRunGiB` |"))
+        self.assertIn("tree samples are the evidence", row)
+        self.assertIn("tests only the aggregate others budget", row)
+        paragraph = next(p for p in self.section.split("\n\n") if p.startswith("`verifyRunGiB`, `ciJobGiB`"))
+        flat = " ".join(paragraph.split())
+        self.assertIn("cannot show that one verification run stayed within `verifyRunGiB`", flat)
+        self.assertIn("per-tree samples", flat)
+        nix = (HOST / "memory-budget.nix").read_text()
+        comment = nix.split("verifyRunGiB = 3;")[0].rsplit("One verification run", 1)[1]
+        self.assertNotIn("checked against the day line", comment)
+
     def test_the_guide_names_the_sample_records(self):
         for needle in (
             "~/.omlx/memory/samples/<day>.jsonl", "peak_unowned_gib", "peak_unowned_at", "census_samples",
-            "records_since", "14 days",
+            "records_since", "14 days", "peak_verify_gib", "peak_verify_at", "verify_runs",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.section)
 
+    def test_the_guide_says_a_run_peaked_on_another_day_is_not_counted(self):
+        self.assertIn("whose peak is dated on another day", self.section)
+        self.assertIn("counted in no `verify_runs`", self.section)
+
     def test_the_guide_names_the_recorded_events(self):
         for needle in (
             "ram_disk_attached", "vm_started", "floor_kill", "verify_run", "verify_started", "ci_job_started",
-            "hdiutil info", "vz.pid", "between two samples",
+            "hdiutil info", "vz.pid", "between two samples", "tree_peak_bytes",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.section)
@@ -312,9 +367,33 @@ class GuideTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, self.alerts)
 
-    def test_the_guide_lists_the_unowned_alert(self):
-        self.assertIn("- `unowned_memory`:", self.alerts)
-        self.assertIn("There are nine kinds", self.alerts)
+    def test_the_guide_lists_every_alert_kind(self):
+        kinds = re.findall(r"^- `([a-z_]+)`:", self.alerts, re.MULTILINE)
+        self.assertEqual(kinds, [
+            "jetsam", "low_memory", "fseventsd_restarted", "fseventsd_held", "fseventsd_restart_failed",
+            "memory_kill", "floor_unmet", "jetsam_priority_unset", "unowned_memory", "verify_tree",
+            "omlx_restarted"])
+
+    def test_the_guide_states_the_reactive_restart(self):
+        restart = self.between(self.section, "### Reactive restart", "\n### ")
+        self.assertTrue(restart, "the guide has no `### Reactive restart` subsection")
+        for needle in (
+            "omlx-restart --reactive", "/api/status", "active_requests", "waiting_requests",
+            "~/.omlx/memory/omlx-restart.json", "~/.omlx/memory/omlx-restarts.jsonl", "omlx_restart outcome=",
+            "--now", ".restart-needed",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, restart)
+
+    def test_the_guide_tables_the_reactive_restart_numbers(self):
+        budget = self.got["budget"]
+        for key in ("omlxRestartTriggerGiB", "omlxRestartSamples", "omlxRestartRoomGiB", "omlxRestartMinMinutes"):
+            with self.subTest(key=key):
+                lines = [line for line in self.section.splitlines() if line.startswith(f"| `{key}` | {budget[key]} |")]
+                self.assertEqual(len(lines), 1)
+                if key == "omlxRestartRoomGiB":
+                    self.assertIn("provisional", lines[0])
+                    self.assertIn("138 of 160", lines[0])
 
     def test_the_guide_states_what_makes_fseventsd_grow(self):
         for needle in (
@@ -332,6 +411,8 @@ class GuideTest(unittest.TestCase):
             "memory_kill", "reason=", "owner=", "root_pid=", "tree_gib=", "available_before_gib=",
             "available_after_gib=", "signals=", "launchd ignores", "without a restart",
             "JETSAM_PRIORITY_DEFAULT", "launchd's own", "never lowers", "floor_unmet", "floorMinTreeGiB",
+            "agent_run", "verify_run", "agent_session", "ci_job", "refused_root", "launchd_service",
+            "class=", "local_processes=", "floor_start", "ci-order",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, floor)

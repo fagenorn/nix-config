@@ -1,0 +1,5 @@
+#!/bin/sh
+# Verify check: the .NET Solution job of the first green push run of ci.yaml on --branch, from --merge on, that restored
+# a Nix store saved since --merge (read from the job logs) took under the committed budget.
+# Exit 0 met, 1 not met, 75 not yet, 2 unreadable.
+PYTHONPATH=python exec python3 -B -m agent_tools.delivery.job_time reused "$@"

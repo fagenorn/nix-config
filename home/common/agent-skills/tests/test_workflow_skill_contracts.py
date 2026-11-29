@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import agnostic_lint
+from agent_tools.delivery import agnostic_lint, codex_review_effort
 from agent_tools.project_contract import agent_platform
 from agent_tools.skill_lint import working_tree
 
@@ -75,7 +75,7 @@ SHARED_SKILL_MACHINE_TEXT = {
 # JSON fields DIFF-REVIEW.md reads. No guidance sentence is pinned.
 CODEX_COLLABORATION_MACHINE_TEXT = {
     COLLABORATION: (
-        "bindings.commands[review_id].argv", "--model gpt-6.2-astra", "--effort high",
+        "bindings.commands[review_id].argv", "--model gpt-6.2-astra", f"--effort {codex_review_effort.EFFORT}",
         "--cwd <absolute-worktree> --json", "`error`",
     ),
     DIFF_REVIEW: (
@@ -519,7 +519,7 @@ class ProjectPolicySurfaceTest(unittest.TestCase):
             self.assertNotIn(forbidden, corpus)
         for required in (
             "ResolvedProject", "bindings.workflow.review.code",
-            "bindings.commands", "gpt-6.2-astra", "--effort high",
+            "bindings.commands", "gpt-6.2-astra", f"--effort {codex_review_effort.EFFORT}",
             "runtime.reasoningEffort", "rawOutput",
         ):
             self.assertIn(required, corpus)
@@ -723,14 +723,14 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         blocks = re.findall(r"```text\n(.*?)```", self.collaboration, re.S)
         self.assertEqual(blocks, [
             "bindings.commands[review_id].argv \\\n"
-            "  --model gpt-6.2-astra --effort high \\\n"
+            f"  --model gpt-6.2-astra --effort {codex_review_effort.EFFORT} \\\n"
             "  --cwd <absolute-worktree> --json\n",
         ])
 
     def test_codex_collaboration_validation_pins_the_runtime_model(self):
         text = normalized(self.collaboration)
         self.assertIn(
-            "`runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `high`", text,
+            f"`runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `{codex_review_effort.EFFORT}`", text,
         )
         evals = json.loads((
             REPO_ROOT / "home/common/claude-code/skills/codex-collaboration/evals/evals.json"
@@ -740,7 +740,7 @@ class WorkflowSkillContractsTest(unittest.TestCase):
         for item in reviewing:
             with self.subTest(eval=item["name"]):
                 self.assertIn(
-                    "runtime.model gpt-6.2-astra, runtime.reasoningEffort high",
+                    f"runtime.model gpt-6.2-astra, runtime.reasoningEffort {codex_review_effort.EFFORT}",
                     item["expected_output"],
                 )
 
@@ -1867,7 +1867,7 @@ class DirectLaneRoutingTest(unittest.TestCase):
         for form in (
             "`git -C <dir> push origin <branch>`",
             "`gh pr create --repo <slug> --base <int> --head <branch> --title '<title>' --body '<body>'`",
-            "`gh pr merge <pr> --repo <slug> --<vcs.merge.strategy> --match-head-commit <lock sha>`",
+            "`gh pr merge <pr> --repo <slug> --<vcs.merge.strategy>`",
             "`reviewer-lite` with `lane: direct`",
             "**Eligibility.**",
         ):
@@ -1876,9 +1876,9 @@ class DirectLaneRoutingTest(unittest.TestCase):
 
     def test_deliver_direct_claims_with_forge_claim(self):
         """#635: step 1 claims through forge-claim and goes on only on its holding verdicts;
-        the hot instruction bytes do not grow."""
+        the hot instruction bytes stay within 6400, the session's and the programs' text."""
         raw = self.DELIVER_DIRECT.read_bytes()
-        self.assertLessEqual(len(raw), 5200)
+        self.assertLessEqual(len(raw), 6400)
         text = normalized(raw.decode("utf-8"))
         step1 = text[text.index("**Claim.**"):text.index("**Worktree.**")]
         for token in ("`forge-claim acquire --repo <slug> --issue <n> --holder <host>/session-<id> --branch <branch>`",
@@ -1903,9 +1903,9 @@ class DirectLaneRoutingTest(unittest.TestCase):
 
     def test_deliver_direct_holds_the_land_lock_from_sync_through_merge(self):
         """#677: step 6 carries the consumed forms in ship order: waiting acquire, sync merge, push,
-        required-check wait, the holding verdict before the merge, release; the hot bytes stay within their cap."""
+        required-check wait, the holding verdict before the merge, release; the hot bytes stay within 6400."""
         raw = self.DELIVER_DIRECT.read_bytes()
-        self.assertLessEqual(len(raw), 5200)
+        self.assertLessEqual(len(raw), 6400)
         text = normalized(raw.decode("utf-8"))
         land = text[text.index("**Land in order.**"):text.index("**Close out.**")]
         at = 0

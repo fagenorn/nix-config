@@ -7,8 +7,8 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import lane_rule
-from agent_tools.delivery.engine_graders import GRADERS
+from agent_tools.delivery import acceptance_criteria, lane_rule
+from agent_tools.delivery.engine_graders import GRADERS, NON_CODE_KINDS, dropped
 
 TIER = "fast"
 
@@ -82,12 +82,46 @@ def settled(verdict, findings):
     return {"lite-rereview.verdict": verdict, "lite-rereview.findings": findings}
 
 
+def round_given(findings, review=(NAMED,), rounds=None, acceptance=CRITERIA, verdict="findings"):
+    """The input a round-aware settled step reads: the re-review, the acceptance, the original reviews, the rounds."""
+    given = {"lite-rereview.verdict": verdict, "lite-rereview.findings": findings,
+             "implement.acceptance": acceptance, "lite-review.findings": list(review),
+             "lite-independent.findings": []}
+    if rounds is not None:
+        given["run.rounds"] = rounds
+    return given
+
+
 LANE_RESULTS = {"issue.body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "issue.marked": False,
                 "issue.lane_paths": {"s": ["secrets/"]}}
+
+OUTLINE_ISSUE = ("# t\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n- [ ] [code] two\n\n"
+                 "## Comment 1\n\n- [ ] [code] not a criterion\n")
+COLON_ISSUE = "# t\n\nbody\n\n## Acceptance criteria:\n\n- [ ] [code] one\n"
+TITLED_ISSUE = "# Acceptance criteria\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n"
+S1 = {"n": 1, "change": "c", "files": ["a.py"], "test": "t", "assertion": "a"}
+S2 = dict(S1, n=2, change="d")
+
+
+def mapping(slices, criteria, issue=OUTLINE_ISSUE, step="outline"):
+    return {f"{step}.slices": slices, f"{step}.criteria": criteria, "plan-preflight.issue_text": issue}
+
+
+def on(ids, slice_of=lambda i: 1):
+    return [{"id": cid, "kind": "code", "slice": slice_of(i)} for i, cid in enumerate(ids, 1)]
 
 
 class GraderTest(unittest.TestCase):
     GRADER_CASES = [
+        ("outline-mapped", mapping([S1, S2], on(["AC1", "AC2"], lambda i: i)), "mapped"),
+        ("outline-mapped", mapping([S1], on(["AC1", "AC2"], lambda i: i)), "unmapped"),
+        ("outline-mapped", mapping([S1], [], issue=COLON_ISSUE), "unmapped"),
+        ("outline-mapped", mapping([S1], on(["AC1"]), issue=COLON_ISSUE), "mapped"),
+        ("outline-mapped", mapping([S1], [], issue=TITLED_ISSUE), "unmapped"),
+        ("outline-mapped", mapping([S1], on(["AC1"]), issue=TITLED_ISSUE), "mapped"),
+        ("outline-mapped", mapping([S1], [], issue="# t\n\nno criteria here\n"), "mapped"),
+        ("outline-proven", {"outline.slices": [S1]}, "proven"),
+        ("outline-proven", {"outline.slices": []}, "unproven"),
         ("toy-tally", {"review-a.verdict": "approve", "review-b.verdict": "approve"}, "accept"),
         ("toy-tally", {"review-a.verdict": "approve", "review-b.verdict": "revise"}, "revise"),
         ("review-capability", {"contract.capabilities": {
@@ -102,6 +136,13 @@ class GraderTest(unittest.TestCase):
         ("direct-implemented", implemented(acceptance=[]), "task"),
         ("direct-implemented", implemented(sensitive=True), "full"),
         ("direct-implemented", implemented(), "lite"),
+        ("outline-implemented", implemented(ineligible=True, status="blocked"), "ineligible"),
+        ("outline-implemented", implemented(status="blocked"), "task"),
+        ("outline-implemented", implemented(commit=""), "task"),
+        ("outline-implemented", implemented(acceptance="none"), "task"),
+        ("outline-implemented", implemented(acceptance=[]), "lite"),
+        ("outline-implemented", implemented(acceptance=[], sensitive=True), "full"),
+        ("outline-implemented", implemented(), "lite"),
         ("direct-lite-tally", lite(verdict=None), "no-review"),
         ("direct-lite-tally", lite(findings=[UNNAMED]), "unusable"),
         ("direct-lite-tally", lite(escalate=True), "escalate"),
@@ -135,8 +176,31 @@ class GraderTest(unittest.TestCase):
         ("direct-settled", settled("findings", [MINOR]), "clean"),
         ("direct-settled", settled("findings", [NAMED]), "findings"),
         ("direct-settled", settled("findings", [UNNAMED]), "unusable"),
+        ("plan-settled", settled("findings", []), "unusable"),
+        ("plan-settled", settled("findings", [NAMED]), "findings"),
+        ("plan-settled", settled("findings", [UNNAMED]), "unusable"),
+        ("plan-settled", settled("pass", []), "clean"),
+        ("plan-settled", settled("findings", [MINOR]), "clean"),
+        ("direct-round-settled", settled("findings", [UNNAMED]), "unusable"),
+        ("direct-round-settled", round_given([dict(NAMED, restates="lite-review:1")]), "restated"),
+        ("direct-round-settled", settled("findings", [NAMED]), "findings"),
+        ("direct-round-settled", settled("findings", [MINOR]), "clean"),
         ("lane-rule", LANE_RESULTS, "direct"),
         ("lane-rule", dict(LANE_RESULTS, **{"issue.marked": True}), "standard"),
+        ("look-marked", {"issue.marked": False}, "unmarked"),
+        ("look-marked", {"issue.marked": True}, "marked"),
+        ("look-marked", {"issue.marked": None}, "marked"),
+        ("look-answer", {"reread.answer": "changes", "reread.words": "greet in French"}, "changes"),
+        ("look-answer", {"reread.answer": "fix", "reread.words": "make it bold"}, "fix"),
+        ("look-answer", {"reread.answer": "changes", "reread.words": "  "}, "wordless"),
+        ("look-answer", {"reread.answer": "fix", "reread.words": None}, "wordless"),
+        ("look-answer", {"reread.answer": None, "reread.words": "x"}, "unanswered"),
+        ("look-answer", {"reread.answer": "approved", "reread.words": "x"}, "unanswered"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": []}, "clear"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": [NAMED]}, "findings"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": [MINOR]}, "clear"),
+        ("look-reviewed", {"owner-review.verdict": "findings", "owner-review.findings": []}, "findings"),
+        ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": None}, "findings"),
     ]
 
     def test_the_narrowing_grader_reruns_all_when_any_one_condition_fails(self):
@@ -195,6 +259,7 @@ class GraderTest(unittest.TestCase):
                 self.assertEqual(GRADERS[name].grade(results), expected)
 
     def test_a_rule_a_kind_or_a_decline_never_changes_a_grade(self):
+        # not `direct-round-settled`: a `restates` changes its grade by design (D6)
         review_graders = ("direct-lite-tally", "direct-full-tally", "direct-escalated-tally", "direct-settled")
         exercised = set()
         for name, results, expected in self.GRADER_CASES:
@@ -217,6 +282,13 @@ class GraderTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual({e for n, _, e in self.GRADER_CASES if n == name},
                                  set(GRADERS[name].outcomes))
+
+    def test_a_heading_with_a_trailing_colon_opens_the_acceptance_criteria_section(self):
+        for heading in ("## Acceptance criteria:", "### acceptance criteria :", "## Acceptance criteria: ##"):
+            with self.subTest(heading=heading):
+                body = f"## Problem\n\nx\n\n{heading}\n\n- [ ] [human] One\n"
+                self.assertEqual([c.text for c in acceptance_criteria.acceptance_criteria(body)], ["One"])
+        self.assertEqual(acceptance_criteria.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
 
     def test_the_lite_tally_counts_an_ungraded_code_criterion_as_a_finding(self):
         results = {"lite-review.verdict": "pass", "lite-review.findings": [],
@@ -241,6 +313,308 @@ class GraderTest(unittest.TestCase):
     def test_a_minor_independent_finding_does_not_block(self):
         results = full(ind_verdict="findings", ind_findings=[MINOR])
         self.assertEqual(GRADERS["direct-full-tally"].grade(results), "clean")
+
+
+ACCEPTANCE = [{"id": "AC1", "text": "t", "kind": "code", "result": "r"},
+              {"id": "AC5", "text": "t", "kind": "evidence", "result": "r"}]
+EVIDENCE = {"severity": "important", "file": "python/x.py:340", "failing_input": "gh pr list",
+            "summary": "AC5 is evidence-kind and still has no evidence", "kind": "other", "restates": "AC5"}
+NAMED_KIND = dict(NAMED, kind="other")
+
+
+def rereview(findings, acceptance=ACCEPTANCE, verdict="findings"):
+    results = {"full-rereview.verdict": verdict, "full-rereview.findings": findings}
+    if acceptance is not None:
+        results["implement.acceptance"] = acceptance
+    return results
+
+
+def graded(results):
+    return GRADERS["direct-settled"].grade(results), GRADERS["direct-settled"].drops(results)
+
+
+class DropTest(unittest.TestCase):
+    def test_a_re_review_finding_naming_only_an_evidence_criterion_settles_clean_and_is_listed(self):
+        results = rereview([EVIDENCE])
+
+        grade = GRADERS["direct-settled"].grade(results)
+        drops = GRADERS["direct-settled"].drops(results)
+
+        self.assertEqual(grade, "clean")
+        self.assertEqual(drops, ({"finding": "full-rereview:1", "criteria": ["AC5"]},))
+        self.assertEqual(results["full-rereview.findings"], [EVIDENCE])
+
+    def test_a_finding_that_names_a_code_criterion_an_unknown_kind_or_nothing_is_kept(self):
+        both = dict(EVIDENCE, summary="AC5 and AC1 lack evidence")
+        other = [{"id": "AC5", "text": "t", "kind": "other", "result": "r"}]
+        no_kind = [{"id": "AC5", "text": "t", "result": "r"}]
+        rows = [("code named", rereview([both]), "findings"),
+                ("unknown kind", rereview([EVIDENCE], other), "findings"),
+                ("no kind", rereview([EVIDENCE], no_kind), "findings"),
+                ("no criterion", rereview([NAMED]), "findings")]
+        for label, results, expected in rows:
+            with self.subTest(label):
+                self.assertEqual(graded(results), (expected, ()))
+
+    def test_an_id_matches_only_as_a_whole_token(self):
+        acceptance = [{"id": "AC2", "text": "t", "kind": "evidence", "result": "r"}]
+        kept = dict(EVIDENCE, summary="AC20 is unmet", restates="")
+        self.assertEqual(graded(rereview([kept], acceptance)), ("findings", ()))
+        for summary in ("AC2.", "(AC2) is unmet", "AC2, then more","AC20 and AC2 differ"):
+            with self.subTest(summary=summary):
+                found = dict(EVIDENCE, summary=summary, restates="")
+                self.assertEqual(graded(rereview([found], acceptance)),
+                                 ("clean", ({"finding": "full-rereview:1", "criteria": ["AC2"]},)))
+        for summary in ("AC2x", "_AC2", "1AC2"):
+            with self.subTest(summary=summary):
+                found = dict(EVIDENCE, summary=summary, restates="")
+                self.assertEqual(graded(rereview([found], acceptance)), ("findings", ()))
+
+    def test_the_restates_and_the_summary_name_a_criterion(self):
+        quiet = dict(EVIDENCE, restates="", summary="s", failing_input="x", file="a.py")
+        for member in ("restates", "summary"):
+            with self.subTest(member=member):
+                finding = dict(quiet, **{member: "see AC5"})
+                self.assertEqual(graded(rereview([finding])),
+                                 ("clean", ({"finding": "full-rereview:1", "criteria": ["AC5"]},)))
+
+    def test_a_file_or_a_failing_input_never_names_a_criterion(self):
+        quiet = dict(EVIDENCE, restates="", summary="s", failing_input="x", file="a.py")
+        for member, text in (("file", "tests/AC5/parser.py:8"), ("failing_input", "parse('AC5')")):
+            with self.subTest(member=member):
+                finding = dict(quiet, **{member: text})
+                self.assertEqual(graded(rereview([finding])), ("findings", ()))
+
+    def test_a_finding_restating_an_earlier_finding_is_kept_whatever_criterion_it_names(self):
+        for restates in ("full-review:1", "full-independent:2", "escalated:3"):
+            for extra in ({}, {"file": "tests/AC5/parser.py:8"}, {"kind": "security", "failing_input": "AC5"}):
+                with self.subTest(restates=restates, extra=extra):
+                    finding = dict(EVIDENCE, restates=restates, summary="still unresolved: AC5 crashes", **extra)
+                    self.assertEqual(graded(rereview([finding])), ("findings", ()))
+        for tally, build in (("direct-full-tally", full), ("direct-lite-tally", lite)):
+            with self.subTest(tally=tally):
+                finding = dict(EVIDENCE, restates="full-review:1", summary="AC5 still crashes")
+                results = {**build(acceptance=GRADED, verdict="findings", findings=[finding]),
+                           "implement.acceptance": ACCEPTANCE}
+                self.assertEqual(GRADERS[tally].grade(results), "findings")
+                self.assertEqual(GRADERS[tally].drops(results), ())
+
+    def test_an_id_declared_with_two_kinds_is_ambiguous_and_its_findings_are_kept(self):
+        code = {"id": "AC5", "text": "t", "kind": "code", "result": "r"}
+        evidence = {"id": "AC5", "text": "t", "kind": "evidence", "result": "r"}
+        for label, acceptance in (("code first", [code, evidence]), ("evidence first", [evidence, code]),
+                                  ("evidence code evidence", [evidence, code, evidence])):
+            with self.subTest(label):
+                self.assertEqual(graded(rereview([EVIDENCE], acceptance)), ("findings", ()))
+        same = graded(rereview([EVIDENCE], [evidence, dict(evidence, text="again")]))
+        self.assertEqual(same, ("clean", ({"finding": "full-rereview:1", "criteria": ["AC5"]},)))
+
+    def test_an_id_outside_the_acceptance_names_nothing_and_no_acceptance_drops_nothing(self):
+        unknown = dict(EVIDENCE, summary="AC9 unmet", restates="AC9")
+        self.assertEqual(graded(rereview([unknown])), ("findings", ()))
+        self.assertEqual(graded(rereview([EVIDENCE], None)), ("findings", ()))
+        self.assertEqual(graded(rereview([EVIDENCE], "AC5")), ("findings", ()))
+        plan = {"plan-review.verdict": "findings", "plan-review.findings": [EVIDENCE]}
+        self.assertEqual(GRADERS["plan-settled"].drops(plan), ())
+        self.assertEqual(GRADERS["plan-settled"].grade(plan), "findings")
+
+    def test_a_minor_finding_naming_only_an_evidence_criterion_is_listed_too(self):
+        minor = dict(EVIDENCE, severity="minor")
+        self.assertEqual(graded(rereview([minor])),
+                         ("clean", ({"finding": "full-rereview:1", "criteria": ["AC5"]},)))
+
+    def test_a_dropped_finding_is_never_unusable(self):
+        blank = dict(EVIDENCE, file="", failing_input="", restates="")
+        self.assertEqual(graded(rereview([blank]))[0], "clean")
+        self.assertEqual(graded(rereview([blank], None))[0], "unusable")
+
+    def test_a_drop_names_its_place_in_the_unfiltered_list(self):
+        results = rereview([NAMED_KIND, EVIDENCE])
+        self.assertEqual(graded(results),
+                         ("findings", ({"finding": "full-rereview:2", "criteria": ["AC5"]},)))
+
+    def test_the_criteria_of_a_drop_follow_the_acceptance_order(self):
+        acceptance = [{"id": "AC7", "text": "t", "kind": "human", "result": "r"},
+                      {"id": "AC5", "text": "t", "kind": "evidence", "result": "r"}]
+        finding = dict(EVIDENCE, summary="AC5 and AC7", restates="")
+        self.assertEqual(graded(rereview([finding], acceptance))[1],
+                         ({"finding": "full-rereview:1", "criteria": ["AC7", "AC5"]},))
+
+    def test_the_tallies_filter_both_the_review_and_the_independent_review(self):
+        for name, build, review, independent in (
+                ("direct-full-tally", full, "full-review", "full-independent"),
+                ("direct-lite-tally", lite, "lite-review", "lite-independent"),
+                ("direct-escalated-tally", escalated, "escalated", "lite-independent")):
+            for label, kw, step in (("review", dict(verdict="findings", findings=[EVIDENCE]), review),
+                                    ("independent", dict(ind_verdict="findings", ind_findings=[EVIDENCE]),
+                                     independent)):
+                with self.subTest(name=name, label=label):
+                    results = {**build(acceptance=GRADED, **kw), "implement.acceptance": ACCEPTANCE}
+                    self.assertEqual(GRADERS[name].grade(results), "clean")
+                    self.assertEqual(GRADERS[name].drops(results),
+                                     ({"finding": f"{step}:1", "criteria": ["AC5"]},))
+
+    def test_a_finding_of_a_kind_other_than_other_is_a_code_defect_whatever_criterion_it_names(self):
+        for kind in ("security", "edge-or-failure-path", "weak-test", "missing-test", "contract-mismatch",
+                     "stale-docs", "concurrency", "plan-step-not-executable"):
+            finding = {"severity": "critical", "kind": kind, "file": "fixture/farewell.py:2",
+                       "failing_input": "farewell('$(rm -rf ~)')",
+                       "summary": "new defect: farewell shells out; AC5's evidence run does not exercise it"}
+            with self.subTest(kind=kind):
+                self.assertEqual(graded(rereview([finding])), ("findings", ()))
+                results = {**full(acceptance=GRADED, verdict="findings", findings=[finding]),
+                           "implement.acceptance": ACCEPTANCE}
+                self.assertEqual(GRADERS["direct-full-tally"].grade(results), "findings")
+                self.assertEqual(GRADERS["direct-full-tally"].drops(results), ())
+
+    def test_a_finding_restating_a_dropped_finding_is_dropped_with_its_criteria(self):
+        review = [NAMED_KIND, dict(EVIDENCE, restates="")]
+        for restates in ("full-review:2", "see full-review:2 and AC5"):
+            with self.subTest(restates=restates):
+                results = {**rereview([dict(EVIDENCE, restates=restates, summary="AC5 still has no evidence")]),
+                           "full-review.findings": review}
+                self.assertEqual(graded(results), ("clean", ({"finding": "full-rereview:1", "criteria": ["AC5"]},)))
+        unnamed = dict(EVIDENCE, restates="full-review:2", summary="still unresolved")
+        results = {**rereview([unnamed]), "full-review.findings": review, "full-independent.findings": []}
+        self.assertEqual(graded(results), ("clean", ({"finding": "full-rereview:1", "criteria": ["AC5"]},)))
+
+    def test_a_finding_restating_a_kept_or_unknown_finding_is_kept(self):
+        review = [NAMED_KIND, dict(EVIDENCE, restates="")]
+        for label, restates, earlier in (
+                ("a kept finding", "full-review:1", review),
+                ("a place past the list", "full-review:3", review),
+                ("place 0", "full-review:0", review),
+                ("a place too long to count", "full-review:" + "9" * 5000, review),
+                ("a step not read", "full-independent:2", review),
+                ("a list that is no list", "full-review:2", "x"),
+                ("a finding that is no mapping", "full-review:2", [1, "x"]),
+                ("one dropped and one kept", "full-review:2 full-review:1", review),
+                ("a dropped finding that restates", "full-review:3",
+                 [*review, dict(EVIDENCE, restates="full-review:2")])):
+            with self.subTest(label):
+                results = {**rereview([dict(EVIDENCE, restates=restates, summary="still unresolved")]),
+                           "full-review.findings": earlier}
+                self.assertEqual(graded(results), ("findings", ()))
+
+    def test_a_restatement_naming_a_code_criterion_or_of_another_kind_is_kept_though_its_original_is_dropped(self):
+        review = [dict(EVIDENCE, restates="")]
+        for label, extra in (("code criterion", {"summary": "AC1 test fails on empty input"}),
+                             ("security", {"kind": "security"})):
+            with self.subTest(label):
+                finding = dict(EVIDENCE, restates="full-review:1", **{"summary": "AC5 unmet", **extra})
+                results = {**rereview([finding]), "full-review.findings": review}
+                self.assertEqual(graded(results), ("findings", ()))
+
+    def test_the_earlier_findings_a_settled_step_reads_are_never_listed_as_its_drops(self):
+        results = {**rereview([dict(EVIDENCE, restates="full-review:1", summary="AC5")]),
+                   "full-review.findings": [dict(EVIDENCE, restates="")],
+                   "full-independent.findings": [dict(EVIDENCE, restates="")]}
+        self.assertEqual(graded(results)[1], ({"finding": "full-rereview:1", "criteria": ["AC5"]},))
+        reversed_order = {"full-review.findings": results["full-review.findings"], **results}
+        self.assertEqual(graded(reversed_order), graded(results))
+
+    def test_only_the_review_graders_drop(self):
+        self.assertEqual({n for n, g in GRADERS.items() if g.drops is dropped},
+                         {"direct-lite-tally", "direct-escalated-tally", "direct-full-tally", "direct-settled",
+                          "direct-round-settled"})
+        self.assertEqual(NON_CODE_KINDS, ("evidence", "human", "note"))
+        self.assertEqual(GRADERS["lane-rule"].drops({}), ())
+
+
+class RestatedTest(unittest.TestCase):
+    FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s",
+               "kind": "other"}
+    ACCEPTANCE = [{"id": "AC1", "text": "t", "kind": "code", "result": "r"}]
+
+    def given(self, findings, **over):
+        return round_given(findings, review=[self.FINDING], acceptance=self.ACCEPTANCE, **over)
+
+    def test_a_re_review_restating_a_finding_of_an_earlier_round_settles_restated_and_names_it(self):
+        given = self.given([dict(self.FINDING, restates="round-1:1")],
+                           rounds=[{"round": 1, "findings": [self.FINDING]}])
+
+        self.assertEqual(GRADERS["direct-round-settled"].grade(given), "restated")
+        self.assertEqual(GRADERS["direct-round-settled"].names(given),
+                         ({"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1",
+                           "summary": "s"},))
+
+    def test_a_re_review_restating_an_original_review_finding_settles_restated(self):
+        given = self.given([dict(self.FINDING, restates="lite-review:1")])
+
+        self.assertEqual(GRADERS["direct-round-settled"].grade(given), "restated")
+        self.assertEqual(GRADERS["direct-round-settled"].names(given)[0]["restates"], "lite-review:1")
+
+    def test_a_new_re_review_finding_settles_findings_with_no_names(self):
+        given = self.given([dict(self.FINDING)])
+
+        self.assertEqual(GRADERS["direct-round-settled"].grade(given), "findings")
+        self.assertEqual(GRADERS["direct-round-settled"].names(given), ())
+
+    def test_a_ref_to_no_recorded_finding_is_a_new_finding(self):
+        one_round = [{"round": 1, "findings": [self.FINDING]}]
+        for label, restates, over in (
+                ("a round not run", "round-2:1", {"rounds": one_round}),
+                ("a place past the round", "round-1:2", {"rounds": one_round}),
+                ("a place past the review", "lite-review:3", {}),
+                ("rounds that are no list", "round-1:1", {"rounds": "x"})):
+            with self.subTest(label):
+                given = self.given([dict(self.FINDING, restates=restates)], **over)
+                self.assertEqual(GRADERS["direct-round-settled"].grade(given), "findings")
+                self.assertEqual(GRADERS["direct-round-settled"].names(given), ())
+
+    def test_a_round_number_past_the_integer_digit_limit_is_not_known_and_never_raises(self):
+        one_round = [{"round": 1, "findings": [self.FINDING]}]
+        for digits in (4300, 4301, 5000):
+            with self.subTest(digits=digits):
+                given = self.given([dict(self.FINDING, restates=f"round-{'1' * digits}:1")], rounds=one_round)
+                self.assertEqual(GRADERS["direct-round-settled"].grade(given), "findings")
+                self.assertEqual(GRADERS["direct-round-settled"].names(given), ())
+                self.assertEqual(GRADERS["direct-round-settled"].drops(given), ())
+                self.assertEqual(GRADERS["direct-settled"].grade(given), "findings")
+
+    def test_a_re_review_restating_its_own_step_is_a_new_finding(self):
+        given = self.given([dict(self.FINDING, restates="lite-rereview:1")])
+
+        self.assertEqual(GRADERS["direct-round-settled"].grade(given), "findings")
+
+    def test_a_restated_minor_finding_settles_clean(self):
+        given = self.given([dict(self.FINDING, severity="minor", restates="lite-review:1")])
+
+        self.assertEqual(GRADERS["direct-round-settled"].grade(given), "clean")
+        self.assertEqual(GRADERS["direct-round-settled"].names(given), ())
+
+    def test_a_restated_dropped_evidence_finding_of_a_round_is_dropped_not_restated(self):
+        acceptance = [*self.ACCEPTANCE, {"id": "AC2", "text": "t", "kind": "evidence", "result": "r"}]
+        rounds = [{"round": 1, "findings": [dict(self.FINDING, summary="AC2 has no evidence", restates=""),
+                                            dict(self.FINDING, summary="new code defect")]}]
+        grader = GRADERS["direct-round-settled"]
+
+        dropped_one = round_given([dict(self.FINDING, summary="AC2 still", restates="round-1:1")],
+                                  review=[self.FINDING], rounds=rounds, acceptance=acceptance)
+        kept_one = round_given([dict(self.FINDING, summary="AC2 still", restates="round-1:2")],
+                               review=[self.FINDING], rounds=rounds, acceptance=acceptance)
+
+        self.assertEqual(grader.grade(dropped_one), "clean")
+        self.assertEqual(grader.names(dropped_one), ())
+        self.assertEqual(grader.drops(dropped_one), ({"finding": "lite-rereview:1", "criteria": ["AC2"]},))
+        self.assertEqual(grader.grade(kept_one), "restated")
+
+    def test_an_absent_re_review_settles_unusable_in_the_round_grader_and_findings_in_the_old_ones(self):
+        for grader, step, expected in (("direct-round-settled", "lite", "unusable"),
+                                       ("direct-settled", "lite", "findings"),
+                                       ("plan-settled", "plan", "findings")):
+            with self.subTest(grader):
+                given = {f"{step}-rereview.verdict": None, f"{step}-rereview.findings": None}
+                self.assertEqual(GRADERS[grader].grade(given), expected)
+
+    def test_the_old_settled_graders_keep_their_three_outcomes(self):
+        given = self.given([dict(self.FINDING, restates="lite-review:1")])
+
+        for name in ("direct-settled", "plan-settled"):
+            with self.subTest(name):
+                self.assertEqual(set(GRADERS[name].outcomes), {"unusable", "findings", "clean"})
+        self.assertEqual(GRADERS["direct-settled"].grade(given), "findings")
+        self.assertEqual(GRADERS["direct-settled"].names(given), ())
 
 
 PATHS = {"guard": ["home/x/lifecycle_guard.py"], "release": ["rel/"], "secrets": ["secrets/"]}
@@ -311,6 +685,56 @@ class LaneRuleTest(unittest.TestCase):
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     self.assertFalse(alias.name.startswith("agent_tools.delivery"), alias.name)
+
+
+class OutlineGraderTest(unittest.TestCase):
+    def mapped(self, slices, criteria, **kw):
+        return GRADERS["outline-mapped"].grade(mapping(slices, criteria, **kw))
+
+    def test_outline_mapped_refuses_a_criterion_that_names_no_slice(self):
+        self.assertEqual(self.mapped([S1], on(["AC1", "AC2"], lambda i: i)), "unmapped")
+        self.assertEqual(self.mapped([S1], on(["AC1", "AC2"])), "mapped")
+
+    def test_outline_mapped_refuses_an_issue_criterion_the_outline_omits(self):
+        self.assertEqual(self.mapped([S1], on(["AC1"])), "unmapped")
+        self.assertEqual(self.mapped([S1], on(["AC1", "AC2", "AC3"])), "unmapped")
+        self.assertEqual(self.mapped([S1], on(["AC1", "AC1"])), "unmapped")
+        self.assertEqual(self.mapped([S1], on(["ac1", "ac2"])), "mapped")
+
+    def test_outline_mapped_refuses_slices_that_share_a_number_or_leave_build_order(self):
+        both = on(["AC1", "AC2"])
+        self.assertEqual(self.mapped([S1, dict(S2, n=1)], both), "unmapped")
+        self.assertEqual(self.mapped([S2, S1], both), "unmapped")
+        self.assertEqual(self.mapped([S1, S2], both), "mapped")
+
+    def test_outline_mapped_reads_any_step_by_suffix(self):
+        self.assertEqual(self.mapped([S1], on(["AC1", "AC2"]), step="outline-revise"), "mapped")
+
+    def test_outline_mapped_refuses_a_bool_slice_and_non_lists(self):
+        self.assertEqual(self.mapped([S1], on(["AC1", "AC2"], lambda i: True)), "unmapped")
+        self.assertEqual(self.mapped([S1], None), "unmapped")
+        self.assertEqual(self.mapped(None, on(["AC1", "AC2"])), "unmapped")
+        self.assertEqual(self.mapped([dict(S1, n=True)], on(["AC1", "AC2"])), "unmapped")
+
+    def test_outline_mapped_needs_an_empty_criteria_list_for_an_issue_with_none(self):
+        self.assertEqual(self.mapped([S1], [], issue="# t\n\nbody\n"), "mapped")
+        self.assertEqual(self.mapped([S1], on(["AC1"]), issue="# t\n\nbody\n"), "unmapped")
+
+    def test_outline_proven_needs_a_test_and_an_assertion_on_every_slice(self):
+        grade = GRADERS["outline-proven"].grade
+
+        def proven(slices):
+            return grade({"outline.slices": slices})
+
+        self.assertEqual(proven([dict(S1, test="  ")]), "unproven")
+        self.assertEqual(proven([dict(S1, assertion="")]), "unproven")
+        self.assertEqual(proven([]), "unproven")
+        self.assertEqual(proven([S1, dict(S1, n=2, assertion=None), ]), "unproven")
+        self.assertEqual(proven([S1, S2]), "proven")
+
+    def test_the_outline_graders_declare_their_outcomes(self):
+        self.assertEqual(GRADERS["outline-mapped"].outcomes, ("mapped", "unmapped"))
+        self.assertEqual(GRADERS["outline-proven"].outcomes, ("proven", "unproven"))
 
 
 if __name__ == "__main__":
