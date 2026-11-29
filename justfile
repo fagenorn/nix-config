@@ -688,6 +688,7 @@ agent-installed-skill-tests: build
       tests/test_promotion_installed.py \
       tests/test_impeccable_installed.py \
       tests/test_claude_code_installed.py \
+      tests/test_claude_permission_guard.py \
       tests/test_claude_permission_guard_own_files.py
 
 # Compare the skills activated on this host (~/.claude/skills) with the skill source; run it after a switch, since `test` checks the skills from source only (issue 1580).

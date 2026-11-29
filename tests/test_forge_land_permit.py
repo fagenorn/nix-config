@@ -145,6 +145,12 @@ class LandPermitTest(base.Base):
         now = LIMIT + land_lock.LEASE_LAPSE
         self.assertIsNone(problem(hold(base.A, [waiter(9, 0, 0, base.A)], base.EPOCH + now), base.A))
 
+    def test_a_pull_request_with_no_lease_of_its_own_is_refused_while_another_holds_the_lock_under_one(self):
+        held = hold(base.A, [waiter(9, 0, 50, base.A)], base.EPOCH + 55)
+        self.assertEqual(problem(held, base.A),
+                         f"pull request 11 has no land lease of its own, and pull request 9 holds the lock "
+                         f"at {base.A[:7]} under a lease")
+
     def test_an_unreadable_head_is_refused_only_when_a_lock_exists(self):
         self.lock(base.B)
         argv = ["land", "permit", "--repo", base.SLUG, "--branch", base.BRANCH, "--pr", "11", "--pinned"]
@@ -181,7 +187,7 @@ class LandPermitTest(base.Base):
 
     def test_a_branch_name_git_allows_is_judged_and_one_it_forbids_is_a_usage_error(self):
         self.lock(None)
-        for branch in ("release+next", "rel@x,y=1", "a" * 100):
+        for branch in ("release+next", "rel@x,y=1", "a" * 100, "release next"):
             with self.subTest(branch):
                 code, out = base.run("land", "permit", "--repo", base.SLUG, "--branch", branch, "--pr", "11",
                                      "--sha", base.A, "--pinned")

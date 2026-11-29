@@ -273,7 +273,8 @@ released between its two reads refuses; (3) a HEAD that could not be read (no `-
 a lock not at HEAD refuses, naming the pull request whose effective trusted lease sits at the lock
 when it is another's; (5) an unpinned merge under a lock refuses, since it would merge whatever
 head the forge then has; (6) a pull request with no lease of its own is judged by the lock alone
-and admitted, leases of other pull requests never count; (7) one whose leases are all dated more
+and admitted, unless another pull request's effective trusted lease sits at the lock and has not
+lapsed (its beat at most `LEASE_LAPSE` behind the clock), which refuses and names that pull request; (7) one whose leases are all dated more
 than `QUEUE_SKEW` ahead of the clock refuses; (8) one whose newest trusted lease is not at HEAD
 refuses; (9) one whose newest lease last beat `LEASE_LAPSE - MERGE_MARGIN` seconds ago or more
 refuses, the bound `HOLD_BOUND` being no part of it. A reason shows at most `REF_SHOWN` characters
@@ -1240,6 +1241,10 @@ def merge_problem(hold: Hold, branch: str, pr: int, head: str | None, *, pinned:
         return f"the land lock {shown} is held, so the merge must carry --match-head-commit {head}"
     own = [w for w in hold.leases if w.pr == pr]
     if not own:
+        other = lease_at(hold.leases, lock, now) if now is not None else None
+        if other is not None and lease_late(other, now) != "lapsed":
+            return (f"pull request {pr} has no land lease of its own, and pull request {other.pr} "
+                    f"holds the lock at {head[:7]} under a lease")
         return None
     if now is None:
         raise ValueError("a hold with leases carries the forge's clock")

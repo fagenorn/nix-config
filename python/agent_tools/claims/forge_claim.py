@@ -216,7 +216,7 @@ HOLDER = _pattern(r"[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._-]*", "hold
 BRANCH = _pattern(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", "branch")
 # `land permit` judges a branch the project declares, so it takes any name git allows, not only the
 # names a claim records; the argv is never read by a shell and `read_ref` quotes it into the path.
-PERMIT_BRANCH = _pattern(r"[^\s\x00-\x1f\x7f~^:?*\[\\-][^\s\x00-\x1f\x7f~^:?*\[\\]*", "branch")
+PERMIT_BRANCH = _pattern(r"[^ \x00-\x1f\x7f~^:?*\[\\-][^ \x00-\x1f\x7f~^:?*\[\\]*", "branch")
 SHA = _pattern(r"[0-9a-f]{40}", "sha")
 REASON = _pattern(r"[A-Za-z0-9._:/@+-]+", "reason")
 

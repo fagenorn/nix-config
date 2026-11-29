@@ -77,6 +77,7 @@ import tempfile
 import time
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from email.utils import formatdate
 from pathlib import Path
 from unittest import mock
 
@@ -96,6 +97,7 @@ GH_PULLS = REPO_ROOT / "tests/fixtures/engine-stubbed-run/gh_pulls.py"
 GUARD_GIT = REPO_ROOT / "tests/fixtures/engine-stubbed-run/guard_git.py"
 GUARD_SOURCE = REPO_ROOT / "home/common/claude-code/lifecycle_guard.py"
 LOCKS = "refs/agent-locks/land/"
+FORGE_NOW = 1_800_000_000  # the fake forge's clock, unix seconds, in the `Date` header of its `rate_limit` answer
 GREEN = [{"__typename": "CheckRun", "name": "Fixture Checks", "status": "COMPLETED",
           "conclusion": "SUCCESS", "startedAt": "2026-11-06T10:00:00Z", "workflowName": "Fixture"}]
 ROLES = REPO_ROOT / "home/common/claude-code/agents"
@@ -201,6 +203,8 @@ class StubbedRun:
         self.env["FORGE_WORLD"] = str(self.forge.state)
         self.env["VERIFY_SLOT_DIR"] = str(self.tmp / "verify-slots")
         self.forge.ref_store(slug, {}, **({"refuse_to": ["0" * 40]} if lock_release_fails else {}))
+        self.forge.respond("gh", ["api", "--include", "rate_limit"],
+                           stdout="HTTP/2.0 200 OK\ndate: " + formatdate(FORGE_NOW, usegmt=True) + "\n\n{}")
         self._install_home(pulls_bin / "gh", slug)
 
     def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict) -> Path:

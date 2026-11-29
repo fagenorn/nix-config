@@ -356,6 +356,8 @@ class RecipePathsTest(unittest.TestCase):
             recipe_paths(text, "agent-installed-skill-tests"),
         )
         self.assertIn("tests/console_screenshots.py", recipe_paths(text, "console-screenshots"))
+        self.assertIn("tests/test_claude_permission_guard.py", recipe_paths(text, "agent-installed-skill-tests"))
+        self.assertNotIn("tests/test_claude_permission_guard.py", suite)
 
 
 class CandidatesTest(unittest.TestCase):

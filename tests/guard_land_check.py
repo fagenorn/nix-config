@@ -4,7 +4,8 @@
 with the guard's arguments, optionally with a stand-in `gh` first on PATH. `write_land_gh` writes that
 `gh`; `LAND_GH_SCRIPT` answers only the reads `land permit` makes, from `FAKE_LAND_REFS` (a JSON object
 of full ref name to sha) and `FAKE_LAND_NOW` (the forge clock, unix seconds). It carries no ref prefix
-of its own: it serves whatever names the test puts in `FAKE_LAND_REFS`. `FAKE_LAND_MODE=fail` answers
+of its own: it serves whatever names the test puts in `FAKE_LAND_REFS`, read from the request path
+percent-decoded as the forge reads it. `FAKE_LAND_MODE=fail` answers
 every call with an HTTP 500, `hang` writes its pid to `FAKE_LAND_PIDFILE` and sleeps.
 `land_merge_cases(now)` is the suite's table of merge rows: each `(name, command, env, line)` is one
 merge command, the stand-in's environment and the expected one-line refusal.
@@ -23,6 +24,7 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 
 argv = sys.argv[1:]
 mode = os.environ.get("FAKE_LAND_MODE", "")
@@ -44,7 +46,7 @@ if argv == ["api", "--include", "rate_limit"]:
     now = int(os.environ.get("FAKE_LAND_NOW", time.time()))
     print("HTTP/2.0 200 OK\\ndate: " + email.utils.formatdate(now, usegmt=True) + "\\n\\n{}")
     raise SystemExit(0)
-parts = argv[1].split("/") if len(argv) == 2 and argv[0] == "api" else []
+parts = urllib.parse.unquote(argv[1]).split("/") if len(argv) == 2 and argv[0] == "api" else []
 if len(parts) > 5 and parts[0] == "repos" and parts[3] == "git":
     name = "refs/" + "/".join(parts[5:])
     if parts[4] == "ref":
@@ -113,6 +115,9 @@ def land_merge_cases(now: int) -> list[tuple[str, str, dict[str, str], str | Non
          refs((lock, head), (land_lock.lease_prefix("main") + f"{now - 900}-1-{now - limit}", head)),
          refused + f"the newest land lease of pull request 1 last beat {limit} s ago, "
                    f"and a merge needs a beat under {limit} s"),
+        ("no lease of its own beside another's", merge, refs((lock, head), lease(9, head, 0)),
+         refused + f"pull request 1 has no land lease of its own, and pull request 9 holds the lock at "
+                   f"{head[:7]} under a lease"),
         ("unpinned under a lock", unpinned, refs((lock, head)),
          refused + f"the land lock {lock} is held, so the merge must carry --match-head-commit {head}"),
         ("forge failure", merge, refs((lock, head), mode="fail"), None),

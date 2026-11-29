@@ -71,6 +71,10 @@ class LandLeaseJudgeTest(unittest.TestCase):
             "a lease at another head": (
                 Hold(SHA, (lease(7, HEAD),), NOW, SHA),
                 f"the newest land lease of pull request 7 is at {HEAD[:7]}, not at its head {SHA[:7]}"),
+            "no lease of its own while another pull request holds one at the head": (
+                Hold(SHA, (lease(9, SHA),), NOW, SHA),
+                f"pull request 7 has no land lease of its own, and pull request 9 holds the lock at "
+                f"{SHA[:7]} under a lease"),
             "a lease that beat too long ago": (
                 Hold(SHA, (lease(7, SHA, age=LIMIT),), NOW, SHA),
                 f"the newest land lease of pull request 7 last beat {LIMIT} s ago, "

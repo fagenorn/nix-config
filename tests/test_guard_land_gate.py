@@ -242,18 +242,27 @@ class GuardLandGateTest(unittest.TestCase):
                     (2, FAILED + "cannot read whether the PR head is in this repository\n"),
                     (result.returncode, result.stderr))
 
-    def test_an_integration_branch_with_a_plus_is_merged_with_no_lock_and_judged_under_one(self):
-        name = "release+next"
-        self.base_policy.write_text(json.dumps({
-            "authorized_owners": ["fagenorn", "acme"], "integration_bases": {"acme/widgets": name},
-            "git_bin": shutil.which("git"), "gh_bin": str(self.fake_gh), "jq_bin": shutil.which("jq")}),
-            encoding="utf-8")
-        repo = self.make_repo("git@github.com:acme/widgets.git")
-        pr = self.pr(baseRefName="main", headRefName=name, url="https://github.com/acme/widgets/pull/5")
-        command = f"gh pr merge 5 --repo acme/widgets --merge --match-head-commit {HEAD}"
-        env = {"FAKE_PR_JSON": json.dumps(pr), "FAKE_PROTECTION_MODE": "nonzero"}
-        result = self.guard(command, env, cwd=repo)
-        self.assertEqual((0, ""), (result.returncode, result.stderr))
+    def test_an_integration_branch_with_a_symbol_or_a_nonbreaking_space_is_merged_with_no_lock_and_refused_under_one(self):
+        for name in ("release+next", "release next"):
+            with self.subTest(name):
+                self.base_policy.write_text(json.dumps({
+                    "authorized_owners": ["fagenorn", "acme"], "integration_bases": {"acme/widgets": name},
+                    "git_bin": shutil.which("git"), "gh_bin": str(self.fake_gh), "jq_bin": shutil.which("jq")}),
+                    encoding="utf-8")
+                repo = self.make_repo("git@github.com:acme/widgets.git")
+                pr = self.pr(baseRefName="main", headRefName=name, url="https://github.com/acme/widgets/pull/5")
+                command = f"gh pr merge 5 --repo acme/widgets --merge --match-head-commit {HEAD}"
+                env = {"FAKE_PR_JSON": json.dumps(pr), "FAKE_PROTECTION_MODE": "nonzero"}
+                result = self.guard(command, env, cwd=repo)
+                self.assertEqual((0, ""), (result.returncode, result.stderr))
+                lock = land_lock.lock_ref(name)
+                held = self.guard(command, {**env, **self.refs({lock: OTHER})}, cwd=repo)
+                if name.isprintable():
+                    self.assertRefused(
+                        held, f"the land lock {lock} is at {OTHER[:7]}, not at the head {HEAD[:7]} of pull request 5")
+                else:  # the guard shows only a printable reason, and any other verdict text fails closed
+                    self.assertEqual(2, held.returncode)
+                    self.assertTrue(held.stderr.startswith(FAILED), held.stderr)
 
     def test_child_output_that_is_not_utf8_is_a_failure_even_in_an_ignored_field(self):
         admit = b'{"verdict": "admit", "ignored": "\xff"}'

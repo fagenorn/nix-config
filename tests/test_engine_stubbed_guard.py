@@ -12,13 +12,14 @@ import subprocess
 import sys
 import unittest
 
+from agent_tools.claims import forge_land_lock as land_lock
 from agent_tools.project_contract import resolve_project
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
-from tests.engine_stubbed_world import StubbedRun
+from tests.engine_stubbed_world import FORGE_NOW, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the real guard and the fake forge as child processes
@@ -93,6 +94,21 @@ class GuardWorldTest(Scenario):
 
         self.assertEqual([line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)],
                          texts)
+
+    def test_the_real_guard_reads_the_fake_forges_clock_to_judge_a_lease(self):
+        run = self.stubbed()
+        head = self.pushed(run)
+        self.assertEqual(self.create(run).returncode, 0)
+        lock = land_lock.lock_ref("main")
+        run.forge.set_ref(lock, head)
+        for age, code in ((0, 0), (land_lock.LEASE_LAPSE - land_lock.MERGE_MARGIN, 2)):
+            with self.subTest(age=age):
+                beat = FORGE_NOW - age
+                for stale in [ref for ref in run.forge.refs() if ref.startswith(land_lock.lease_prefix("main"))]:
+                    run.forge.set_ref(stale, None)
+                run.forge.set_ref(land_lock.lease_prefix("main") + f"{beat}-1-{beat}", head)
+                done = run.guard(self.merge_text(head), run.fixture.root)
+                self.assertEqual(done.returncode, code, done.stderr)
 
     def test_a_run_without_required_checks_resolves_with_the_member_absent(self):
         run = self.stubbed(required_checks=())

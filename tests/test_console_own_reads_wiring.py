@@ -72,19 +72,35 @@ class SettingsTest(Tree):
                            environ={"PATH": "/p", "HOME": "/h", "CLAUDE_CONFIG_DIR": "/x"})
         return json.loads(launch.settings.read_text())
 
-    def test_the_settings_carry_the_root_the_prompt_hook_reads(self):
-        settings = self.launched_settings()
-        self.assertEqual(settings["env"][manager.ROOT_ENV], str(self.root))
-        [hook] = settings["hooks"]["PermissionRequest"][0]["hooks"]
+    def hook_env(self, settings, *, keep_identity=False):
+        """The environment the manager's hooks run in, with `sprint` on PATH as the source entry point."""
         bin_dir = self.tmp / "bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         stand_in = bin_dir / "sprint"
         stand_in.write_text(f'#!/bin/sh\nexec {sys.executable} -m agent_tools.console.sprint "$@"\n')
         stand_in.chmod(0o755)
         env = {key: value for key, value in settings["env"].items()
-               if key not in (manager.ID_ENV, manager.SECRET_ENV)}
+               if keep_identity or key not in (manager.ID_ENV, manager.SECRET_ENV)}
         env.update(self.env, PATH=f"{bin_dir}:/usr/bin:/bin",
                    PYTHONPATH=str(Path(sprint.__file__).resolve().parents[2]))
+        return env
+
+    def test_the_generated_pre_tool_use_hook_denies_a_read_quoting_a_merge(self):
+        settings = self.launched_settings()
+        [hook] = settings["hooks"]["PreToolUse"][0]["hooks"]
+        (self.root / "README.md").write_text("gh pr merge 7\n")
+        stdin = json.dumps({"session_id": "s-1", "tool_use_id": "t-1", "cwd": str(self.root), "tool_name": "Bash",
+                            "tool_input": {"command": "grep 'gh pr merge' README.md"}})
+        done = subprocess.run(["/bin/sh", "-c", hook["command"]], input=stdin, capture_output=True, text=True,
+                              env=self.hook_env(settings, keep_identity=True))
+        output = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual((output["hookEventName"], output["permissionDecision"]), ("PreToolUse", "deny"))
+
+    def test_the_settings_carry_the_root_the_prompt_hook_reads(self):
+        settings = self.launched_settings()
+        self.assertEqual(settings["env"][manager.ROOT_ENV], str(self.root))
+        [hook] = settings["hooks"]["PermissionRequest"][0]["hooks"]
+        env = self.hook_env(settings)
 
         def run(command, cwd):
             stdin = json.dumps({"session_id": "s-1", "cwd": str(cwd), "tool_name": "Bash",
