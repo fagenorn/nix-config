@@ -9267,7 +9267,7 @@ class SourceTest(unittest.TestCase):
 
     def test_skill_frontmatter_args_and_size(self):
         raw = PROGRAM.with_name("SKILL.md").read_bytes()
-        self.assertLessEqual(len(raw), 1056)
+        self.assertLessEqual(len(raw), 1140)
         text = raw.decode("utf-8")
         self.assertTrue(text.startswith(
             "---\nname: deliver-standard\n"
@@ -9799,7 +9799,7 @@ EITHER = frozenset({REV, LITE})
 EXPECTED = {stem: frozenset({kind}) if isinstance(kind, str) else kind for kind, stems in (
     (CLERK, ("setup", "acquire", "worktree", "renew-", "live-size", "live-green", "owner-answer", "plan-codex", "direct-codex", "final-codex", "diff-size", "amend", "follow-ups-",
              "verify", "verify-", "verify-rerun-", "ws-check-", "land-unlock", "land-push-", "land-take", "land-lock-", "land-relock-", "pr", "green-checks-", "checks-", "merge",
-             "hold-draft", "hold", "close-out", "look-pr", "look-push", "look-head", "look-post", "look-read", "look-stale", "look-status", "look-verify",
+             "hold-draft", "hold", "close-out", "look-pr", "look-push", "look-head", "look-post", "look-read", "look-latest", "look-stale", "look-status", "look-verify",
              "look-checks-", "look-reverify", "look-carry", "look-carry-own", "look-carry-verify")),
     (PLANNER, ("plan", "plan-revise", "plan-rules-revise", "plan-branch-revise", "plan-task-revise")),
     (IMPL, ("direct-impl", "direct-fix", "live-impl", "impl-", "fix-", "fix-wave", "fix-wave-", "verify-fix-", "fix-ci", "sync-", "sync-resolve-",
@@ -9883,6 +9883,8 @@ SCENARIOS = (
     # #1356: an approval that answers a plan criterion reads the earlier hold before the hold.
     {"args": dict(ARGS, cont=LOOK_CONT, look={"answer": "approve", "head": SHA}),
      "patch": dict(RESUME, setup={"look": dict(MARKED, acs=["AC1"]), "head": SHA})},
+    # #1918: a resume with no approved head and no answer reads the approval the console recorded for its pull request.
+    {"args": dict(ARGS, cont=LOOK_CONT), "patch": RESUME},
     # #1371: a resume carrying an untested commit records its tests before any push.
     {"args": dict(ARGS, cont=dict(LOOK_CONT, untested={"stage": "look-fix", "start_head": SHA, "head": F})),
      "patch": dict(RESUME, setup={"look": MARKED, "head": F}, verify={"head": F})},

@@ -71,6 +71,8 @@ const DEFAULTS = [
   [/^look-head$/, { head: SHA, state: 'OPEN', merge: 'c0ffee' + '0'.repeat(34), renew: { verdict: 'renewed' } }],
   [/^look-post$/, { verdict: 'posted', comment_id: 101 }],
   [/^look-read$/, { verdict: 'approved', kept_from: null }],
+  // #1918: a resume with no approved head reads the approval the console recorded; none unless a scenario says otherwise.
+  [/^look-latest$/, { verdict: 'none' }],
   [/^look-stale$/, { complete: true, stale: [] }],
   // #1566: a landing resync's carry check: the verification of the new head (merges only, a passing verification and two pictures) and the carry command's answer.
   [/^look-carry-verify$/, prompt => ({ head: (/brought it to ([0-9a-f]{40})/.exec(prompt) || [])[1] || SHA, clean: true, merge_only: true, results: [{ id: 'build', status: 'pass', summary: 'ok' }], pictures: [{ kind: 'before', path: '/r/pics/before.png' }, { kind: 'after', path: '/r/pics/after.png' }] })],
