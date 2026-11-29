@@ -1,4 +1,4 @@
-"""The picture run seeds its `coming-up` state: one check the owner can act on and one that is not ready (#1805)."""
+"""The picture run seeds its `coming-up` state: one check the owner can act on and one that is not ready."""
 import tempfile
 import time
 import unittest

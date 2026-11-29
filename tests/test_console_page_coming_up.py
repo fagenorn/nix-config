@@ -1,4 +1,4 @@
-"""The desk page draws a card that is not ready as one quiet line that opens to its reason and answers (#1805)."""
+"""The desk page draws a card that is not ready as one quiet line that opens to its reason and answers."""
 import unittest
 
 from agent_tools.console import service

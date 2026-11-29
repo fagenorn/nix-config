@@ -2238,7 +2238,7 @@ class _Seed:
                 "reason": FORGE_DOWN})
 
     def check(self, project: str, issue: int, ago: float, **extra) -> None:
-        """One open `verify-ask` inbox item on `issue`, which blocks none of the manager's work; `extra` overrides its members."""
+        """One open `verify-ask` item on `issue`, blocking none of the manager's work; `extra` overrides its members."""
         self.put(ago, "inbox.seen", project, {
             "key": f"{project}#{issue}/9001", "project_id": project, "repo": project,
             "issue": issue, "comment_id": 9001,

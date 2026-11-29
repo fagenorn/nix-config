@@ -1,7 +1,7 @@
-"""The picture run's `coming-up` state: one owner check he can act on and one that is not ready (#1805).
+"""The picture run's `coming-up` state: one owner check he can act on and one that is not ready.
 
-`owner/web` has a running sprint whose report names issue 40, an answerable check on issue 11 and a second check on
-issue 12 whose item carries `blocked_by: [40]`. The branch's console says "1 thing needs you" with one card and one
+`owner/web` has a running sprint whose report names blocker 40, an answerable check on 11 and a second check on
+12 whose item carries `blocked_by: [40]`. The branch's console says "1 thing needs you" with one card and one
 quiet Coming up line; a base console, which ignores `blocked_by`, says "2 things need you" with two cards: the
 before picture.
 """

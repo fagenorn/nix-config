@@ -1,4 +1,4 @@
-"""A card that is not ready waits on nobody for the manager's waiting count and the digest's moments (#1805)."""
+"""A card that is not ready waits on nobody for the manager's waiting count and the digest's moments."""
 import json
 import unittest
 from datetime import datetime, timezone

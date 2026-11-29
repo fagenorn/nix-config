@@ -1,4 +1,4 @@
-"""The card that is not ready for the owner: a tracker item whose open blockers keep it from being acted on (#1805).
+"""The card that is not ready for the owner: a tracker item whose open blockers keep it from being acted on.
 
 An item is not ready when its `blocked_by` (the open issues that block it, `inbox.read_items`) is a non-empty list of
 issue numbers. A `blocked_by` that is missing, not a list, or holds anything but integers reads as ready, so a
