@@ -55,11 +55,10 @@ class Resumed:
 
 
 def resumed(run_dir: Path, ledger: list[dict], name: str, visit: int) -> Resumed | None:
-    """The interrupted visit's session to launch again, or None when the visit is to be entered
-    (again): it was never entered or never recorded a session, stored a result (graded or not), or
-    ended at a recorded stop after its entry, or whose last launch ended with its record stored (a
-    `Fault` writes nothing to the ledger, so the record's `attempt` is what tells a launch that ended
-    from one a killed engine cut short)."""
+    """The interrupted visit's session to launch again, or None when the visit is to be entered (again): it was never
+    entered or never recorded a session, stored a result (graded or not), or ended at a recorded stop after its entry,
+    or whose last launch ended with its record stored (a `Fault` writes nothing to the ledger, so the record's `attempt`
+    is what tells a launch that ended from one a killed engine cut short)."""
     here = [e for e in ledger if e.get("step") == name and e.get("visit") == visit]
     entered = [i for i, e in enumerate(ledger) if e["event"] == "step_entered"
                and (e["step"], e["visit"]) == (name, visit)]

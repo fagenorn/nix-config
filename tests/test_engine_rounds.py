@@ -6,8 +6,10 @@ Every set is a toy procedure over the stand-in project commands of tests/test_en
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -321,6 +323,41 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": "A", "named": []}]])
+
+    def test_an_answer_to_a_stop_a_migration_followed_is_recorded_and_given_to_the_next_step(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        digest = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        engine_ledger.append_event(run, {"event": "procedure_migrated", "at": "2026-11-29T00:00:00Z",
+                                         "from": "0" * 64, "to": digest, "changed": []})
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+    def test_an_answer_to_a_stop_a_migration_cut_between_its_renames_followed_is_recorded(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        archived = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        extended = project.tmp / "extended"
+        shutil.copytree(procedures, extended)
+        (extended / "note.md").write_text("a note\n", encoding="utf-8")
+        engine_ledger.copy_procedures(extended, run / ".procedure-next")
+        engine_ledger.append_event(run, {
+            "event": "procedure_migrated", "at": "2026-11-29T00:00:00Z", "from": archived,
+            "to": hashlib.sha256((run / ".procedure-next/SHA256SUMS").read_bytes()).hexdigest(), "changed": []})
+        (run / "procedure").rename(run / f"procedure-{archived}")  # the kill came here: no `procedure/` at all
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+        self.assertTrue((run / "procedure/note.md").is_file())
 
     def test_two_answers_reach_the_next_step_in_order(self):
         project = EngineProject(self)

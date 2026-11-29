@@ -56,6 +56,8 @@ def _on(directory: Path) -> dict[str, object]:
 def _swap(run_dir: Path, source: str) -> None:
     copy, kept = run_dir / "procedure", run_dir / f"procedure-{source}"
     if copy.exists():
+        while kept.exists() and {p.name: p.read_bytes() for p in kept.iterdir()} != {p.name: p.read_bytes() for p in copy.iterdir()}:
+            kept = run_dir / f"{kept.name}-again"  # a name another copy holds (the checksums do not cover every byte) is not reused
         shutil.rmtree(copy) if kept.exists() else copy.rename(kept)  # kept: the same bytes
     (run_dir / STAGED).rename(copy)
 
@@ -84,13 +86,16 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
     shutil.rmtree(staged, ignore_errors=True)  # a staging a cut left before its event was appended
     try:
         engine_ledger.copy_procedures(source, staged)
-        engine_shell._validate(staged, table, caps=True, entry=name, supplied=tuple(run["inputs"]))  # as a new run's is
+        procedure = engine_shell._validate(staged, table, caps=True, entry=name, supplied=tuple(run["inputs"]))  # as a new run's is
+        for needed in procedure["inputs"]:  # a built-in the run never recorded has no value for its walk
+            if needed not in (*run["inputs"], *engine_rounds.LEDGER_INPUTS):
+                raise engine_core.CoreError(f"the run recorded no input {needed}")
         if _pending(run_dir, copy, run) != _pending(run_dir, staged, run):
             raise engine_core.CoreError("the ledger reaches another pending action through the source")
     except BaseException as error:
         shutil.rmtree(staged, ignore_errors=True)
-        if isinstance(error, engine_core.CoreError):
-            return Moved(str(error))
+        if isinstance(error, (engine_core.CoreError, KeyError)):  # KeyError: a grade the source's groups do not hold
+            return Moved(f"the ledger does not replay through the source ({error})" if isinstance(error, KeyError) else str(error))
         raise
     old, new = _on(copy), _on(staged)
     changed = sorted(step for step in old.keys() | new.keys() if old.get(step) != new.get(step))

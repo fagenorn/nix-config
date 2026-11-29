@@ -530,13 +530,15 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 raise Refused(f"runs {', '.join(run.name for run in open_runs)} of issue "
                               f"{issue} are all open; the engine continues one run only")
             replaced, edited = engine_runs.replacement(open_runs, reading, identity)
-            if answer is not None:
+            if answer is not None and not (open_runs and replaced is None):
                 engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
                 held.append(_take_run_lock(run_dir, holder["started"]))
                 engine_migrate.finish(run_dir)  # a swap cut by a kill: `procedure/` may be absent or old
+                if answer is not None:  # after the swap is finished: the answer reads the copy the stop re-enters
+                    engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
                 except ProcedureRefused:
@@ -575,6 +577,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if moved is not None:
+            _end_leftover(run_dir)  # the interrupted visit's process group stops before the stop is reported
             code, line = _stop(run_dir, _last_entered(run_dir), procedure_terms.PROCEDURE_MOVED,
                                procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved), lambda: False)
             engine_housekeeping.record_history(run_dir, clock)
@@ -953,12 +956,11 @@ def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool 
             member: bool = False, graded: bool = False, moved: bool = False) -> None:
     """Record the grade of a visit and the transition it takes.
 
-    A reply or a printed verdict (`bound=False`) must be mapped by the step's `on`, else it is a
-    `Fault` before any event. The engine's own grade of a fired bound (`bound=True`) is always
-    recorded, because `core_events` reads it from `outcome_graded`, and then faults when `on`
-    does not map it, with no `transition_taken`. A group member's grade (`member=True`) is its outcome
-    alone, which the group's `pass` entries judge; the group takes the transition. `graded` and `moved`
-    name the event a kill left, which a continue does not write again."""
+    A reply or a printed verdict (`bound=False`) must be mapped by the step's `on`, else it is a `Fault` before any
+    event. The engine's own grade of a fired bound (`bound=True`) is always recorded, because `core_events` reads it
+    from `outcome_graded`, and then faults when `on` does not map it, with no `transition_taken`. A group member's grade
+    (`member=True`) is its outcome alone, which the group's `pass` entries judge; the group takes the transition.
+    `graded` and `moved` name the event a kill left, which a continue does not write again."""
     name = step["id"]
     if member:
         if outcome == engine_core.EXHAUSTED:

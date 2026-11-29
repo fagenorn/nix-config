@@ -755,10 +755,9 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
            stop: Callable[[], bool] | None = None) -> Launched:
     """Run one session to its end; `on_start(pid)` is called once, before the prompt is written.
 
-    With a `timeout` the session is ended at `started + timeout` (see the module docstring)
-    and the result has `timed_out` set.
-    A `stop` that is true before the launcher starts, or turns true while it runs or by the time
-    it ended, raises `Stopped` (after the group is killed, once it started)."""
+    With a `timeout` the session is ended at `started + timeout` (see the module docstring) and the result has
+    `timed_out` set. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it
+    ended, raises `Stopped` (after the group is killed, once it started)."""
     started = time.monotonic()
     deferred: list[int] = []
     try:  # before the spawn: the session's own group exists from the spawn on

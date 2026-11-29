@@ -1,8 +1,7 @@
 """The terms of the procedure format that the engine and the check share.
 
-The format's contract stays `procedure_check`'s docstring; this module holds only the names,
-patterns and declaration loader both sides read, so the engine takes them without importing the
-validator."""
+The format's contract stays `procedure_check`'s docstring; this module holds only the names, patterns and declaration
+loader both sides read, so the engine takes them without importing the validator."""
 
 from __future__ import annotations
 

@@ -298,9 +298,8 @@ def tracker_identity(binding: Mapping) -> str:
 
 
 def _github_cli(binding: Mapping, root: str | Path | None) -> str:
-    """The binding's `cli`; one naming a path (it holds a `/`) is relative to the project `root`, as the
-    contract resolves it, so it is made absolute there: the CLI runs in whatever directory the engine
-    started in."""
+    """The binding's `cli`; one naming a path (it holds a `/`) is relative to the project `root`, as the contract
+    resolves it, so it is made absolute there: the CLI runs in whatever directory the engine started in."""
     cli = binding["cli"]
     if root is not None and isinstance(cli, str) and "/" in cli:
         cli = str(Path(root) / cli)

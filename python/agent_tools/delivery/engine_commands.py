@@ -263,8 +263,7 @@ def run(table: CommandTable, command: str, subcommand: str | None,
         args: Sequence[tuple[str, object]], *, guard: engine_guard.Hook | engine_guard.Unavailable,
         on_start: Callable[[int], None], timeout: float | None = None,
         stop: Callable[[], bool] | None = None) -> Ran:
-    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once,
-    before waiting."""
+    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting."""
     invocation = table.invocation(command, subcommand, args)
     started = time.monotonic()
     text = command_text(invocation.argv)

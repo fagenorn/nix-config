@@ -17,13 +17,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine, engine_ledger, engine_shell
+from agent_tools.delivery import engine, engine_ledger, engine_shell, engine_stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_older import older_engine
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_stubbed_world import IMPLEMENTED
 from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_resume import orphan_sleeper, rfc
+from tests.test_engine_stop import gone
 from tests.test_engine_stubbed_run import Scenario
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -72,19 +74,20 @@ def without_landing_step(tmp: Path) -> Path:
 
 class EngineUpdateContinueTest(Scenario):
     def test_a_run_stopped_mid_landing_before_an_outcome_was_added_continues_to_a_merge_and_records_its_migration(self):
-        run = self.stubbed(lock_release_fails=True)
+        run = self.stubbed(forge_events=("steal-lock",))
         older = older_engine(run.tmp)
-        self.stopped(run, run.deliver(engine=older), "unreleased-lock", "owner-decision")
+        self.stopped(run, run.deliver(engine=older), "land-contended", "retry")
         root = run.runs()[0]
         started_on = sums_digest(root / "procedure")
-        run.forge.ref_store(run.fixture.slug, run.forge.refs())
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")  # nothing is merged before the update
+        run.forge.ref_store(run.fixture.slug, {})  # the other pull request's lock is released
 
         done = run.deliver()
 
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(run.line(done)["end"], "done")
         self.assertEqual(len(run.runs()), 1)
-        self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")  # the updated engine merged it
         migrated = [e for e in run.events(root) if e["event"] == "procedure_migrated"]
         self.assertEqual(len(migrated), 1)
         self.assertEqual(migrated[0]["from"], started_on)
@@ -116,6 +119,23 @@ class EngineUpdateContinueTest(Scenario):
         history = [json.loads(line) for line in (run.world.home / ".agents/state/engine/history.jsonl").read_text("utf-8").splitlines()]
         self.assertEqual([(line["run"], line["end"], line["need"]) for line in history][-1],
                          (root.name, "procedure-moved", "owner-decision"))
+
+    def test_a_continue_that_stops_procedure_moved_ends_the_process_group_the_killed_engine_left_first(self):
+        run = self.stubbed(lock_release_fails=True)
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        root = run.runs()[0]
+        entered = next(e for e in reversed(run.events(root)) if e["event"] == "step_entered")
+        leftover = orphan_sleeper(self)
+        with mock.patch.dict(os.environ, {"PATH": "/bin:/usr/bin"}):  # `ps`, whatever the scenario put on PATH
+            started = engine_stop.process_started_at(leftover)
+        engine_ledger.append_event(root, {
+            "event": "process_started", "at": "2026-11-29T00:00:00Z", "step": entered["step"],
+            "visit": entered["visit"], "pid": leftover, "started": rfc(started)})
+
+        moved = run.deliver(without_landing_step(run.tmp))
+
+        self.stopped(run, moved, "procedure-moved", "owner-decision")
+        gone(self, leftover)
 
     def test_a_continue_finds_a_swap_cut_between_its_two_renames_and_finishes_it(self):
         run = self.stubbed(lock_release_fails=True)

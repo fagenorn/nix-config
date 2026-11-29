@@ -27,6 +27,8 @@ setUpModule = install_platform_manifest_in_environ
 PROCEDURES = Path(__file__).resolve().parents[1] / "python/agent_tools/delivery/procedures"
 ROLES = Path(__file__).resolve().parents[1] / "home/common/claude-code/agents"
 INPUTS = {"holder": "host/run", "issue": 7, "repo": "owner/repo", "repo_root": "/work"}
+NOW = "2026-11-29T00:00:00Z"
+NO_TOKENS = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
 
 
 def sums_digest(directory: Path) -> str:
@@ -61,14 +63,16 @@ class MigrateTest(unittest.TestCase):
             edit(directory)
         return directory
 
+    @staticmethod
+    def older_edit(directory: Path) -> None:
+        document = json.loads((directory / "land-attempt.json").read_text(encoding="utf-8"))
+        for item in document["steps"]:
+            if item["id"] in ("find-pull", "opened"):
+                del item["on"]["closed"]
+        (directory / "land-attempt.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
     def older(self) -> Path:
-        def drop_closed(directory: Path) -> None:
-            document = json.loads((directory / "land-attempt.json").read_text(encoding="utf-8"))
-            for item in document["steps"]:
-                if item["id"] in ("find-pull", "opened"):
-                    del item["on"]["closed"]
-            (directory / "land-attempt.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-        return self.procedures("older", drop_closed)
+        return self.procedures("older", self.older_edit)
 
     def run_of(self, procedures: Path) -> Path:
         return engine_ledger.create_run(
@@ -196,6 +200,86 @@ class MigrateTest(unittest.TestCase):
         self.assertIsInstance(result, engine_migrate.Moved)
         self.assertEqual(snapshot(run), before)
         self.assertFalse((run / ".procedure-next").exists())
+
+    def test_a_ledger_whose_graded_group_the_source_no_longer_has_is_moved_and_nothing_is_changed(self):
+        def rename_the_group(directory: Path) -> None:
+            document = json.loads((directory / "direct.json").read_text(encoding="utf-8"))
+            for item in document["steps"]:
+                if item["id"] == "lite-group":
+                    item["id"] = "lite-grouped"
+                if "on" in item:
+                    item["on"] = {outcome: "lite-grouped" if target == "lite-group" else target
+                                  for outcome, target in item["on"].items()}
+            (directory / "direct.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="direct", procedures_dir=self.older(),
+            platform_revision="revision", host="host", inputs=INPUTS,
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="abcd", root=self.base / "runs")
+        (run / "results").mkdir(exist_ok=True)
+        planned = {"issue_text": "t", "plan": "p", "worktree_path": "/w", "branch": "b", "integration_branch": "main"}
+        implemented = {"ineligible": False, "status": "done", "start_head": "h", "commit": "c",
+                       "acceptance": [{"id": "AC1", "kind": "code", "text": "x"}],
+                       "sensitive": False, "tests": []}
+        for step, stage, outcome, to, result in (
+                ("preflight", "building", "clear", "implement", planned),
+                ("implement", "building", "done", "implemented", implemented)):  # `implemented` is the core's
+            (run / "results" / f"{step}.1.json").write_text(json.dumps(result), encoding="utf-8")
+            for event in ({"event": "step_entered", "step": step, "visit": 1, "stage": stage},
+                          {"event": "result_stored", "step": step, "visit": 1, "result": f"results/{step}.1.json",
+                           "wall_seconds": 0, "turns": 0, "tokens": NO_TOKENS, "spend_usd": 0},
+                          {"event": "outcome_graded", "step": step, "visit": 1, "outcome": outcome},
+                          {"event": "transition_taken", "step": step, "visit": 1, "outcome": outcome, "to": to}):
+                engine_ledger.append_event(run, {**event, "at": NOW})
+        for event in ({"event": "step_entered", "step": "lite-group", "visit": 1, "stage": "final review"},
+                      {"event": "outcome_graded", "step": "lite-group", "visit": 1, "outcome": "pass"},
+                      {"event": "transition_taken", "step": "lite-group", "visit": 1, "outcome": "pass",
+                       "to": "lite-tally"}):
+            engine_ledger.append_event(run, {**event, "at": NOW})
+        engine_migrate._pending(run, run / "procedure", engine_ledger.read_run(run))  # the copy replays the ledger
+        before = snapshot(run)
+
+        result = engine_migrate.migrate(run, self.procedures("source", rename_the_group), self.table)
+
+        self.assertIsInstance(result, engine_migrate.Moved)
+        self.assertEqual(snapshot(run), before)
+        self.assertFalse((run / ".procedure-next").exists())
+
+    def test_an_archive_name_a_different_copy_already_holds_is_not_overwritten_by_the_next_migration(self):
+        run = self.run_of(self.older())
+        digest = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        shutil.copytree(run / "procedure", run / f"procedure-{digest}")  # an earlier copy that hashed the same
+        edited = next(path for path in sorted((run / "procedure").iterdir()) if path.suffix == ".md")
+        edited.write_bytes(edited.read_bytes() + b"\nan edit the checksums do not cover\n")
+        edit = edited.read_bytes()
+
+        result = engine_migrate.migrate(run, self.procedures("source"), self.table)
+
+        self.assertIsInstance(result, engine_migrate.Migrated)
+        kept = [path for path in run.iterdir() if path.name.startswith("procedure-")]
+        self.assertEqual(len(kept), 2, sorted(path.name for path in run.iterdir()))
+        self.assertIn(edit, [(path / edited.name).read_bytes() for path in kept])
+
+    def test_a_source_that_needs_an_input_the_run_never_recorded_is_moved_and_nothing_is_changed(self):
+        def without_holder(directory: Path) -> None:
+            path = directory / "close-out.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            document["inputs"].remove("holder")
+            for item in document["steps"]:
+                if "in" in item:
+                    item["in"] = [name for name in item["in"] if name != "run.holder"]
+            path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        older = self.procedures("older-without-holder", lambda d: (without_holder(d), self.older_edit(d)))
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="close-out", procedures_dir=older,
+            platform_revision="revision", host="host", inputs={key: value for key, value in INPUTS.items() if key != "holder"},
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="abcd", root=self.base / "runs")
+        before = snapshot(run)
+
+        result = engine_migrate.migrate(run, self.procedures("source"), self.table)
+
+        self.assertIsInstance(result, engine_migrate.Moved)
+        self.assertIn("holder", result.reason)
+        self.assertEqual(snapshot(run), before)
 
 
 if __name__ == "__main__":
