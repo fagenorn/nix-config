@@ -3092,6 +3092,7 @@ let leftAt = false
 let lockSyncs = 0
 // True while every head change since the approved head was a clean sync merge: no conflict, no fix, no commit on top.
 let cleanSince = true
+let reviewedMerges = [] // Merge commits a landing sync of this run resolved by hand and whose sync review found nothing.
 // The head a verified carry already ran for after leaving the queue: a second needed at it stops, never carries again.
 let carriedAt = null
 let relocks = 0
@@ -3149,30 +3150,31 @@ const CARRY_REASONS = ['no-approval', 'source-differs', 'pictures-unreadable', '
 const CARRY_RULES = ['pictures', 'look-files', 'own-files']
 const USABLE_PICTURE = /^\/[^\0\r\n]+$/
 const CLEAN_MERGE = `a clean two-parent merge, meaning git -C ${W} merge-tree --write-tree <merge>^1 <merge>^2 exits 0 and prints the tree id that git -C ${W} rev-parse <merge>^{tree} gives (a conflict resolved by hand, or an octopus merge, gives a different tree; never judge this from git show --cc, which omits a hunk where the merge keeps one parent unchanged)`
-const onlyMerges = (from, to) => `git -C ${W} rev-list --no-merges ${from}..${to} ^origin/${INT} prints nothing, and every merge in git -C ${W} rev-list --merges ${from}..${to} ^origin/${INT} is ${CLEAN_MERGE}`
+const onlyMerges = (from, to, kept = []) => `git -C ${W} rev-list --no-merges ${from}..${to} ^origin/${INT} prints nothing, and every merge in git -C ${W} rev-list --merges ${from}..${to} ^origin/${INT} is ${kept.length ? `one of the merges this delivery resolved and its sync review passed (${kept.join(', ')}) or ` : ''}${CLEAN_MERGE}`
 // A sync that moved the head without touching any file of the pull request needs no new local verification: the
 // reply says so with merge_only and untouched together, and the earlier results then carry to the new head, named
 // by carried_from, and so do the pictures the earlier verification wrote: the owner still has them to look at.
 const UNTOUCHED = (from, to) => `untouched is true only when merge_only is true and no path that git -C ${W} diff --no-renames --name-only ${from} ${to} prints is among the paths git -C ${W} diff --no-renames --name-only origin/${INT}...${to} prints (the pull request's files); else false. When untouched is true, run no verification command and return results [].`
 const skipsVerify = (lv, at) => !!lv && lv.merge_only === true && lv.untouched === true && lv.clean === true && Array.isArray(lv.results) && lv.results.length === 0 && !!verify && Array.isArray(verify.results) && sameSha(verify.head, at)
 const carriedTo = head => ({ head, clean: true, results: verify.results.map(r => ({ ...r, carried_from: r.carried_from || verify.head })), ...(picturesOf(verify).length ? { pictures: picturesOf(verify) } : {}) })
-// A stop row, or null when the owner's approval of ownerHead carries to H (look-approval carry recorded the carry
-// line). since is the head the worktree was last verified at, and how names what brought the PR to H. The verification
-// of H always runs. outside is true when H was not made by this delivery: H is then recorded as verified only when it
-// is clean merges of the integration branch past the owner's head, so a commit nobody here reviewed never reads as a
-// reviewed one.
+// A stop row, or null when the owner's approval of ownerHead carries to H (look-approval carry recorded the carry line).
+// since is the head the worktree was last verified at, and how names what brought the PR to H. The verification of H
+// always runs. outside is true when H was not made by this delivery: H is then recorded as verified only when it is clean
+// merges of the integration branch past the owner's head, so a commit nobody here reviewed never reads as a reviewed one.
+// On the landing, a merge this delivery resolved and reviewed counts as a merge, and the head is then verified afresh
+// (no untouched skip) so that its own pictures are the ones compared.
 const carryLook = async (pr, H, since = ownerHead, how = 'the landing', outside = false) => {
-  const S = ownerHead
+  const S = ownerHead, fresh = reviewedMerges.length > 0
   // The results carry from the head they were verified at, so the untouched diff starts there.
   const from = verify && SHA_RE.test(verify.head) ? verify.head : since
   // With the verified head not the owner's, the check reaches back to whichever of the two is earlier.
-  const merges = sameSha(since, S) ? `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds, ${onlyMerges(S, H)}; else false.`
-    : `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds and one of these holds: (a) git -C ${W} merge-base --is-ancestor ${since} ${S} succeeds (the verified head is at or before the owner's head, so the check reaches back to it), and ${onlyMerges(since, H)}; (b) otherwise, git -C ${W} merge-base --is-ancestor ${S} ${since} succeeds (the verified head is past the owner's head: the worktree already holds the merge, or ${S} is an earlier kept head), and ${onlyMerges(S, H)}; else false.`
+  const merges = sameSha(since, S) ? `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds, ${onlyMerges(S, H, reviewedMerges)}; else false.`
+    : `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds and one of these holds: (a) git -C ${W} merge-base --is-ancestor ${since} ${S} succeeds (the verified head is at or before the owner's head, so the check reaches back to it), and ${onlyMerges(since, H, reviewedMerges)}; (b) otherwise, git -C ${W} merge-base --is-ancestor ${S} ${since} succeeds (the verified head is past the owner's head: the worktree already holds the merge, or ${S} is an earlier kept head), and ${onlyMerges(S, H, reviewedMerges)}; else false.`
   const lv = await call(`${CTX}
 The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only git commands and the declared verification, in this order:
 1. git -C ${W} fetch origin. When git -C ${W} rev-parse HEAD is not ${H} and git -C ${W} merge-base --is-ancestor HEAD ${H} succeeds, run git -C ${W} merge --ff-only ${H}; never any other merge, reset, checkout or push. When HEAD is then not ${H}, run nothing more and return head (git -C ${W} rev-parse HEAD), clean, results [] and merge_only false.
 2. ${merges}
-3. ${UNTOUCHED(from, H)} Otherwise, whatever merge_only is: ${verifyBody}`, { label: 'look-carry-verify', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_VERIFY })
+3. ${fresh ? `Run the declared verification, whatever merge_only is: ${verifyBody}` : `${UNTOUCHED(from, H)} Otherwise, whatever merge_only is: ${verifyBody}`}`, { label: 'look-carry-verify', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_VERIFY })
   // A worktree that could not be brought to H (a force-push replaced the head with one the worktree does not contain)
   // answers with its own head, merge_only false and no results: H was never verified, so the owner is asked for a look
   // at it.
@@ -3181,10 +3183,9 @@ The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only g
     return lookWaitStop(pr, H)
   }
   if (!complete(lv, LOOK_CARRY_VERIFY) || !SHA_RE.test(lv.head) || !sameSha(lv.head, H)) return stop('look-carry', { pr: pr, head: H, details: `the verification of ${H} returned no usable reply for it`, result: lv })
-  const skipped = skipsVerify(lv, from)
+  const skipped = !fresh && skipsVerify(lv, from)
   if (skipped) {
-    log(`look-carry-verify: the sync to ${H} changes none of the pull request's files; the verification at ${verify.head} carries to it`)
-    verify = carriedTo(fuller(H, lv.head))
+    log(`look-carry-verify: the sync to ${H} changes none of the pull request's files; the verification at ${verify.head} carries to it`); verify = carriedTo(fuller(H, lv.head))
   } else {
     if (verifyProblems(lv).length) return stop('look-carry', { pr: pr, head: H, problems: verifyProblems(lv) })
     if (!outside || lv.merge_only === true) verify = { head: fuller(H, lv.head), clean: true, results: lv.results, ...(picturesOf(lv).length ? { pictures: picturesOf(lv) } : {}) }
@@ -3203,13 +3204,11 @@ Record whether the owner's look approval of issue #${ISSUE} of ${SLUG} carries f
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
 ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
   if (isEntry(reply) && reply.verdict === 'approved') {
-    log(`look-carry: the owner approved ${H} itself; nothing to carry`)
-    ownerHead = H
+    log(`look-carry: the owner approved ${H} itself; nothing to carry`); ownerHead = H
     return null
   }
   if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files' || reply.rule === 'own-files')) {
-    log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`)
-    return null
+    log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`); return null
   }
   if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) {
     lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`
@@ -3466,6 +3465,7 @@ ${lockHeld ? LEASE_BEAT(lockSha) : ''}Review the conflict resolution in merge co
       if (!sr) return stop('sync-review', { pr: PR, review: sr })
       // Only the review's own proof accepts a head that is not the merge commit; a missing answer is no proof.
       if (followup && sr.descends !== true) return stop('sync', { pr: PR, sync: merge, details: `the resolution names the head ${merge.head} and the merge commit ${mc}, and the head does not descend from it: only a reviewed merge commit lands` })
+      if (!findingsOf(sr).length) reviewedMerges.push(mc)
       if (findingsOf(sr).length) {
         if (syncFixes >= 1) return stop('sync-review', { pr: PR, review: sr })
         syncFixes++
