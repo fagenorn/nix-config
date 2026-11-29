@@ -954,18 +954,7 @@ MOVED += (
 GUEST_PAGE = "tests/test_console_guest_page.py"
 _GUEST_HIDE = (f"{GUEST_PAGE}::GuestPageTest::"
                "test_the_guest_bytes_hide_the_owner_header_before_the_script")
-MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"),)
-_COMING_PHONE = ("tests/test_console_page_coming_up.py::PageComingUpTest::"
-                 "test_at_a_phone_width_the_question_shows_first_and_the_reason_wraps_instead_of_being_cut")
-MOVED += (
-    # The phone layout test skipped when Chromium would not launch (#1805); the picture run reads it.
-    moved(_COMING_PHONE, "#inbox details.coming > summary", "flex-wrap", NARROW, "coming-up-phone-wrap"),
-    moved(_COMING_PHONE, "#inbox details.coming > summary > *", "flex-basis", NARROW, "coming-up-phone-line"),
-    moved(_COMING_PHONE, "#inbox details.coming > summary > *", "white-space", BOTH, "coming-up-text-white-space"),
-    moved(_COMING_PHONE, "#inbox details.coming > summary > *", "text-overflow", BOTH,
-          "coming-up-text-text-overflow"),
-    moved(_COMING_PHONE, "#inbox details.coming > summary > *", "overflow-x", BOTH, "coming-up-text-overflow-x"),
-)
+MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"), *(moved(*a) for a in shots.COMING_UP_MOVED))
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",

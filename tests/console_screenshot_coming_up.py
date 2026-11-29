@@ -14,7 +14,32 @@ if TYPE_CHECKING:
 
 MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
 COMING_UP_STATE = "coming-up"
+COMING_UP_ROW = "#inbox details.coming > summary"
 BLOCKER = 40
+_PHONE_TEST = ("tests/test_console_page_coming_up.py::PageComingUpTest::"
+               "test_at_a_phone_width_the_question_shows_first_and_the_reason_wraps_instead_of_being_cut")
+# What the phone layout test (skipped when Chromium would not launch) asserted, as `moved` arguments:
+# test, selector, property, widths and the style row that reads it now.
+COMING_UP_MOVED = (
+    (_PHONE_TEST, COMING_UP_ROW, "flex-wrap", (480,), "coming-up-phone-wrap"),
+    (_PHONE_TEST, COMING_UP_ROW + " > *", "flex-basis", (480,), "coming-up-phone-line"),
+    (_PHONE_TEST, COMING_UP_ROW + " > *", "white-space", (1440, 480), "coming-up-text-white-space"),
+    (_PHONE_TEST, COMING_UP_ROW + " > *", "text-overflow", (1440, 480), "coming-up-text-text-overflow"),
+    (_PHONE_TEST, COMING_UP_ROW + " > *", "overflow-x", (1440, 480), "coming-up-text-overflow-x"),
+)
+
+
+def coming_up_style_checks(row, group) -> tuple:
+    """The rows that read the opened Coming up row of `coming-up` (`STYLE_STEPS`): its text whole at both
+    widths, and at a phone width its reason wrapped under the question."""
+    every = COMING_UP_ROW + " > *"
+    return (*group("coming-up-text", COMING_UP_STATE, every,
+                   (("white-space", "equals", "normal", "nowrap"), ("text-overflow", "equals", "clip", "ellipsis"),
+                    ("overflow-x", "equals", "visible", "hidden")), every=True),
+            row("coming-up-phone-wrap", COMING_UP_STATE, COMING_UP_ROW, "flex-wrap", "equals", "wrap", "nowrap",
+                widths=(480,)),
+            row("coming-up-phone-line", COMING_UP_STATE, every, "flex-basis", "equals", "100%", "auto",
+                widths=(480,), every=True))
 
 
 def seed_coming_up(seed: _Seed, web: str) -> None:

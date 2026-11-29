@@ -1364,12 +1364,8 @@ def sprint_open_issues(state: SprintState) -> frozenset[int]:
                      if stage not in (LANDED, HELD, DROPPED, CLOSED_OUT))
 
 
-def _named_issues(state: SprintState) -> set:
-    return sprint_issue_numbers(state)
-
-
 def _sprint_named(state: SprintState, records: Iterable[InboxRecord]) -> list[InboxRecord]:
-    named = _named_issues(state)
+    named = sprint_issue_numbers(state)
     return [r for r in records if r.item.get("issue") in named]
 
 
@@ -2447,7 +2443,7 @@ def derive_view(
     project_waits: dict[str, list[dict]] = {}
     for record in sorted(waiting_items, key=lambda r: r.item["key"]):
         owner = next((s for s in drafted.get(record.item["project_id"], ())
-                      if ended_at(s) is None and record.item.get("issue") in _named_issues(s)), None)
+                      if ended_at(s) is None and record.item.get("issue") in sprint_issue_numbers(s)), None)
         into = (project_waits.setdefault(record.item["project_id"], []) if owner is None
                 else sprint_waits.setdefault(owner.sprint_id, []))
         into.append(_wait_entry(record))

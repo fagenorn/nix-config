@@ -292,7 +292,7 @@ from agent_tools.system.forge_api import ForgeError
 
 from . import console_screenshot_clock as shot_clock, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
-from .console_screenshot_coming_up import COMING_UP_STATE, seed_coming_up
+from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, control_report, open_end_fold
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
@@ -710,8 +710,7 @@ class StyleCheck:
 
 # The selectors clicked, in order, after a state's picture and before its style reading: the
 # look card opens its first picture in the viewer, so the viewer rows read what the owner sees.
-STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",),
-                                           COMING_UP_STATE: ("#inbox details.coming > summary",)}
+STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",), COMING_UP_STATE: (COMING_UP_ROW,)}
 WANTS = frozenset({"equals", "in", "not", "starts", "min", "max", "same_as", "gt",
                    "none_peach", "palette", "tokens", "distinct", "sizes_shared", "fills",
                    "largest_type", "right_edge", "hugs", "track_max", "tracks", "alpha_max",
@@ -1628,16 +1627,7 @@ STYLE_CHECKS += (
          "inline-flex",
          probe='<button type="button" class="cap btn-quiet btn-bare" hidden data-style-probe></button>',
          host=".top-in"),
-    # A Coming up row reads whole once opened, and at a phone width its reason wraps under the question
-    # (#1805): the rows read the opened row of `coming-up` (`STYLE_STEPS`) at both widths.
-    *_group("coming-up-text", COMING_UP_STATE, "#inbox details.coming > summary > *",
-            (("white-space", "equals", "normal", "nowrap"), ("text-overflow", "equals", "clip", "ellipsis"),
-             ("overflow-x", "equals", "visible", "hidden")), every=True),
-    _row("coming-up-phone-wrap", COMING_UP_STATE, "#inbox details.coming > summary", "flex-wrap", "equals",
-         "wrap", "nowrap", widths=(480,)),
-    _row("coming-up-phone-line", COMING_UP_STATE, "#inbox details.coming > summary > *", "flex-basis", "equals",
-         "100%", "auto", widths=(480,), every=True),
-)
+) + coming_up_style_checks(_row, _group)
 STYLE_PLACE = r"""((rows) => {
   let placed = 0;
   const put = (html, host, name) => {
