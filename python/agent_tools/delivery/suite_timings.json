@@ -124,7 +124,6 @@
  "tests/test_console_account_add.py": 4.5,
  "tests/test_verification_command.py": 4.4,
  "tests/test_engine_session_limits.py": 4.4,
- "tests/test_forge_issue.py": 4.3,
  "tests/test_verify_pending_interrupted.py": 4.3,
  "tests/test_omlx_memory_events.py": 4.2,
  "tests/test_fallback_audit.py": 4.2,
