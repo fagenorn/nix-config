@@ -61,7 +61,7 @@ any dash, whitespace, `measured:`, case-insensitive: ` \u2014 measured:` and ` -
 and `1440/480` stay; `heading_text`), and without a connecting word (`in`, `under`, `and`...) left
 dangling before one; `criterion_text` is the whole text, which is what `attach_pictures` reads the pictures
 from, so the card shows the pictures and never a bare path. A text left with no word reads `REVIEW_HEADING`; the whole text, tail included, stays in `criterion_text`.
-Every review item and every `verify-ask` item also carries `held_check` and `steps_missing` (issue 1791).
+Every review item and every `verify-ask` item also carries `held_check` and `steps_missing`.
 `held_check` is a list of `{"part", "text"}` in `HELD_PARTS` order (`why`, `steps`, `pass`, `blocks`), a part with
 no text left out and `blocks` always present: `Only you can check this: <why>`, `<Steps or Where>: <steps>`,
 `A pass: <pass>` and `It holds back "<own title>"; <the open blocked tasks, named by title>` (`this task` when

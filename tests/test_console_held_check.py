@@ -1,5 +1,5 @@
 """A held check's inbox item carries why only the owner can check it, its steps, its pass condition and what
-it holds open (issue 1791)."""
+it holds open."""
 
 import json
 import re
@@ -40,7 +40,7 @@ def texts(item):
 
 
 def ask_node(check_lines, reason="taste", extra=""):
-    """A held issue 7 whose criterion AC2 is asked by a live verify-ask prompt."""
+    """A held issue numbered 7 whose criterion AC2 is asked by a live verify-ask prompt."""
     body = ac_body("- [x] [code] A", "- [ ] [human] The card reads right", *check_lines)
     check = {"ac": "AC2", "kind": "human", "host": "mbp", "when": {"not_before": CREATED},
              "run": {"ask": "Does it read right?"}, "reason": reason}

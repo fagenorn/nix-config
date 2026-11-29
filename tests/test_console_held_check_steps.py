@@ -1,4 +1,4 @@
-"""A held check without steps is withheld, and its sprint's manager is asked once for them (issue 1791).
+"""A held check without steps is withheld, and its sprint's manager is asked once for them.
 
 Run: just agent-workflow-tests
 """

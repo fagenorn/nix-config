@@ -1,4 +1,4 @@
-"""A held check whose criterion gives no steps is withheld, and its sprint's manager is asked for them (issue 1791).
+"""A held check whose criterion gives no steps is withheld, and its sprint's manager is asked for them.
 
 Two separate rules decide one read of a project's inbox items (`withhold`):
 
