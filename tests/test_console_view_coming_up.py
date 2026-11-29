@@ -2,7 +2,8 @@
 import dataclasses
 import unittest
 
-from agent_tools.console.view import InboxRecord, derive_view
+from agent_tools.console.event_log import Event
+from agent_tools.console.view import INBOX_CHANGED, INBOX_SEEN, InboxRecord, derive_view, inbox_changes, inbox_records
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_view import A, MIN, PARTS, R, item, reported, started, state
@@ -74,6 +75,20 @@ class ComingUpViewTest(unittest.TestCase):
         view = self.view(blocked_item("later", 22, []))
         self.assertEqual(view["inbox"]["coming_up"], [])
         self.assertEqual(view["statement"]["inbox_items"], 1)
+
+    def test_a_refresh_that_clears_the_last_blocker_replaces_the_blocked_record_and_the_view_follows(self):
+        blocked = {**item("p00", "later"), "issue": 22, "blocked_by": [BLOCKER]}
+        records = inbox_records([Event(1, "t1", INBOX_SEEN, "p00", blocked)])
+        self.assertEqual(self.view(*records.values())["statement"]["inbox_items"], 0)
+        cleared = {**blocked, "blocked_by": []}
+        ((kind, project, payload),) = inbox_changes(records, "p00", [cleared])
+        self.assertEqual(kind, INBOX_CHANGED)
+        records = inbox_records([Event(2, "t2", kind, project, payload)], records)
+        view = self.view(*records.values())
+        self.assertEqual(view["statement"]["inbox_items"], 1)
+        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["later"])
+        self.assertEqual(view["inbox"]["coming_up"], [])
 
 
 if __name__ == "__main__":

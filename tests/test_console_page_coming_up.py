@@ -11,7 +11,7 @@ from .test_console_page import (
 TIER = "integration"
 NOT_READY = "Not ready yet; the .NET sprint will tell you."
 REASON = "Read the hourly rows after the migration."
-LATER = check_item("owner/p00#31/9002", "manual-check", project_id="owner/p00", issue=31,
+LATER = check_item("owner/p00#31/9002", "manual-check", project_id="owner/p00", issue=31, url="https://github.com/owner/p00/issues/31#issuecomment-9002",
                    headline="Do the hourly rows look right?", question="Do the hourly rows look right?",
                    detail=REASON, check_id="c1", reading="the hourly rows", missing_pictures=["after.png"],
                    not_ready={"text": NOT_READY, "issues": [40]})
@@ -58,6 +58,7 @@ class PageComingUpTest(unittest.TestCase):
         self.assertTrue(full(summary).endswith(NOT_READY))
         self.assertEqual(len([n for n in nodes(snap["inbox"]) if has_class(n, "guest-item")]), 1)
         self.assertEqual([n for n in nodes(line) if n["tag"] in ("button", "input", "textarea", "select")], [])
+        self.assertEqual([n for n in nodes(line) if n["tag"] == "a"], [], "no owner action link for a guest")
 
 
 if __name__ == "__main__":

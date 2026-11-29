@@ -5147,51 +5147,28 @@ function itemLine(item) {
   return line;
 }
 function answeredLine(item) {
-  const row = el("li");
-  const fold = el("details", "done-item");
+  const fold = phrase("details", "done-item", phrase("summary", "", checkLabel(item), el("b", "", item.headline), moreWords(item),
+    phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent")), metaLine(item, "p", "meta"));
   fold.dataset.key = "answered:" + itemId(item);
-  const summary = el("summary");
-  const label = checkLabel(item);
-  if (label !== null) summary.appendChild(label);
-  summary.appendChild(el("b", "", item.headline));
-  const more = moreWords(item);
-  if (more !== null) summary.appendChild(more);
-  summary.appendChild(phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"));
-  fold.appendChild(summary);
-  fold.appendChild(metaLine(item, "p", "meta"));
   appendDetail(fold, item);
   fold.appendChild(answerLink(item));
-  row.appendChild(fold);
-  return row;
+  return phrase("li", "", fold);
 }
-// A card not ready (#1805) is one quiet line: its reason and answers show once it opens.
-function comingLines(items) {
-  if (items.length === 0) return null;
+// A card not ready (#1805) is one quiet line: its reason and answers show once it opens; a guest gets no tracker link.
+const comingUp = (view) => view.inbox.coming_up || [];
+function comingLines(into, items, guest) {
   const list = el("ul", "done");
   for (const item of items) {
-    const fold = el("details", "done-item coming");
-    fold.dataset.key = "coming:" + itemId(item);
-    const summary = el("summary");
-    summary.appendChild(el("b", "", "Coming up: " + item.headline));
-    summary.appendChild(el("span", "", item.not_ready.text));
-    fold.appendChild(summary);
-    const state = answerable(item) ? answerState(item) : null;
+    const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
+    const state = answerable(item) ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
-    else {
-      // The line is the fold: a check's text shows here, not in the check box's own closed fold.
-      if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
-      fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
-    }
-    fold.appendChild(answerLink(item));
-    const row = el("li");
-    row.appendChild(fold);
-    list.appendChild(row);
+    else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
+    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
+    if (!guest) fold.appendChild(answerLink(item));
+    list.appendChild(el("li")).appendChild(fold);
   }
-  return list;
-}
-function comingUp(view) {
-  return view.inbox.coming_up || [];
+  if (items.length > 0) into.appendChild(list);
 }
 function dropBriefState(id, state, briefs) {
   if (state.phase === "waiting") {
@@ -5400,18 +5377,12 @@ function drawInbox(view, guest = null) {
   if (rows.length > 0) {
     const rest = el("ul", "rest");
     for (const item of rows) {
-      const line = itemLine(item);
-      cardOf.set(stateId(item), line);
-      rest.appendChild(line);
+      cardOf.set(stateId(item), rest.appendChild(itemLine(item)));
     }
     section.appendChild(rest);
   }
-  inboxCards = cardOf;
-  const quiet = comingLines(coming);
-  if (quiet !== null) section.appendChild(quiet);
-  if (guest !== null) {
-    for (const host of cardOf.values()) (host.card !== undefined ? host.card : host).dataset.steer = "1";
-  }
+  inboxCards = cardOf; comingLines(section, coming, false);
+  if (guest !== null) for (const host of cardOf.values()) (host.card !== undefined ? host.card : host).dataset.steer = "1";
   const answered = guest === null ? view.inbox.answered : [];
   if (answered.length > 0) {
     const done = el("ul", "done");
@@ -6672,23 +6643,18 @@ function renderGuestInbox(view) {
     for (const item of rest) {
       const row = el("li", "guest-item");
       const [word, id] = kindOf(item);
-      const kind = el("span", "guest-kind");
-      kind.appendChild(icon(id));
-      kind.appendChild(el("span", "", word));
-      row.appendChild(kind);
+      row.appendChild(phrase("span", "guest-kind", icon(id), el("span", "", word)));
       if (typeof item.project_id === "string") row.appendChild(pathWords(el("span", "proj"), item.project_id));
       row.appendChild(el("b", "guest-head", isBrief(item) ? item.title : item.headline));
       row.appendChild(Number.isFinite(Date.parse(item.waiting_since))
         ? phrase("span", "guest-wait", "Waiting on the owner for ", timeEl("since", item.waiting_since, ""))
         : el("span", "guest-wait", "Waiting on the owner"));
       if (item.stale) row.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
-      inboxCards.set(stateId(item), row);
-      list.appendChild(row);
+      inboxCards.set(stateId(item), list.appendChild(row));
     }
     document.getElementById("inbox").appendChild(list);
   }
-  const quiet = comingLines(comingUp(view));
-  if (quiet !== null) document.getElementById("inbox").appendChild(quiet);
+  comingLines(document.getElementById("inbox"), comingUp(view), true);
 }
 function steered(node) {
   for (let n = node; n; n = n.parentNode) {

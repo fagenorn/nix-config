@@ -290,8 +290,10 @@ def _inbox_moment(event: Event, before: InboxRecord | None) -> tuple[str, str] |
     answered = event.payload.get("answered")
     if event.kind == INBOX_SEEN and isinstance(event.payload.get("wait"), Mapping):
         return None
+    if answered is False and is_not_ready(event.payload):
+        return None
     if (event.kind == INBOX_CHANGED and answered is False and before is not None
-            and isinstance(before.item.get("wait"), Mapping)
+            and (isinstance(before.item.get("wait"), Mapping) or is_not_ready(before.item))
             and not isinstance(event.payload.get("wait"), Mapping)):
         return INBOX_APPEARED, f"{project_id} needs you: {headline}"
     if event.kind == INBOX_SEEN and answered is False:

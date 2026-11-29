@@ -1253,7 +1253,7 @@ Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD
 `start()`, calls `poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`,
 two minutes). One poll reads the tracker, through `tracker(project_id, slug, cancelled=...)`, for
 each registered project that is active (`inbox.is_active`: a log event or a git write within a
-day, or a waiting line still shown, which only a read can replace by its card) and has a GitHub
+day, or a waiting line or a not-ready card still shown, which only a read can replace by its card) and has a GitHub
 checkout (`slug_of`), one project after another and never inside the ingest
 lock; a project costs at most `inbox.MAX_CALLS` calls. The stop flag is checked between projects
 and, through `cancelled`, before every page, so `close()` waits for at most the one `gh` call
@@ -10463,7 +10463,9 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item)}
+            waiting = {project_id for (project_id, _), record in self._inbox.items()
+                       if is_waiting(record.item)
+                       or (not record.item.get("answered") and not_ready.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return
