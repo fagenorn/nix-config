@@ -1,4 +1,4 @@
-"""Contract tests for the migration of a run's procedure copy (`agent_tools.delivery.engine_migrate`, #2056).
+"""Contract tests for the migration of a run's procedure copy (`agent_tools.delivery.engine_migrate`).
 
 A run directory is built from copies of the shipped procedures: the older copy leaves `landing pull`'s
 `closed` outcome unmapped in `land-attempt`, which the active commands refuse.

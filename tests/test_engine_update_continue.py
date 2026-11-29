@@ -1,4 +1,4 @@
-"""A run continues across an engine update (#2056): its procedure copy is migrated when the active commands refuse it.
+"""A run continues across an engine update (ADR-delivery-027): its procedure copy is migrated when the active commands refuse it.
 
 Each case runs `engine deliver` as a child process against a built fixture project, a fake tracker and a stubbed
 launcher (`tests/engine_stubbed_world.py`); the older engine is a copy of `python/` (`tests/engine_older.py`).

@@ -1,4 +1,4 @@
-"""Migrate a run's procedure copy to its source when the active commands refuse the copy (#2056).
+"""Migrate a run's procedure copy to its source when the active commands refuse the copy.
 
 `migrate(run_dir, source, table)` returns `Kept` (the copy checks; nothing is written), `Migrated` or `Moved` (nothing is
 changed: the source lacks the run's procedure or the ledger reaches another pending action through it); a source that

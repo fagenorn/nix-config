@@ -1,5 +1,5 @@
 """An older engine for a stubbed run: a copy of `python/` that has one declared outcome and its mappings removed, and a
-host admission that does not know the `verify_memory` member of the host declaration (#2056).
+host admission that does not know the `verify_memory` member of the host declaration.
 
 `older_engine(tmp)` copies the package into `tmp` and removes `closed` from `landing pull`'s verdicts in
 `command_verdicts.json` and from the `on` of every step that runs it (`land-attempt` and `look`), so a run started on that tree
