@@ -1,0 +1,131 @@
+"""Scenario tests for the landing of the shipped `deliver` procedure: the guard on the push and the merge, the wait and
+the settled landing, each run as a whole stubbed `engine deliver` on the fixture project
+(`tests/engine_stubbed_world.py`). The module checks the coverage of the `land` steps it judges (`JUDGED`)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+
+from tests.engine_fixture import AdoptedFixtures
+from tests.engine_guards import payloads
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Landing, Scenario
+from tests.engine_stubbed_world import StubbedRun
+from tests.guard_policy_world import install_platform_manifest_in_environ
+
+TIER = "integration"  # every case builds a repository and runs the engine as a child process
+
+FIXTURES = AdoptedFixtures()
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Scenario)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Scenario)
+
+
+JUDGED = ("attempt", "release")
+STEPS = StepCoverage(PROCEDURES, ("land",), only=JUDGED)
+
+
+class LandGuardTest(Landing):
+    def test_the_real_guard_allowed_the_push_the_pull_request_and_the_merge(self):
+        run = self.stubbed()
+
+        self.finish(run, "done")
+
+        head = self.prepared_head(run)
+        commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
+        root = run.fixture.root
+        for text in (
+                f"git -C {root} push origin {run.branch}",
+                (f"gh pr create --repo example/fixture --base main --head {run.branch} "
+                 '--title "Add a greeting" --body "Closes #41. Delivered by the engine."'),
+                f"gh pr merge 1 --repo example/fixture --merge --match-head-commit {head} --delete-branch"):
+            with self.subTest(text):
+                self.assertEqual(commands.count(text), 1, commands)
+        outcomes = dict(self.land_transitions(run))
+        for step in ("push", "create", "merge-pr"):
+            self.assertEqual(outcomes[step], "ok", step)
+
+    def test_without_declared_required_checks_the_merge_is_refused_and_nothing_merges(self):
+        run = self.stubbed(required_checks=())
+        before = run.origin_tip("main")
+
+        self.finish(run, "merge", "owner-decision")
+
+        merge = self.stored(self.attempt(run), "merge-pr")
+        self.assertEqual(merge["verdict"], "refused")
+        self.assertIn("protection lookup failed", merge["reason"])
+        self.assertEqual(self.land_transitions(run)[-2:], [("merge-pr", "refused"), ("merge-state", "other")])
+        self.assertEqual(self.release_transitions(run)[-2:], [("attempt", "merge"), ("release", "merge")])
+        self.assertEqual([p["state"] for p in run.pulls()], ["OPEN"])
+        self.assertEqual(run.origin_tip("main"), before)
+        self.assertEqual(run.forge.issue()["state"], "open")
+
+
+class LandWaitTest(Landing):
+    def test_the_land_run_records_a_started_and_ended_wait_for_the_lock_and_the_checks(self):
+        run = self.stubbed()
+
+        self.finish(run, "done")
+
+        events = run.events(self.attempt(run))
+
+        def at(kind: str, **match) -> list[int]:
+            return [i for i, e in enumerate(events)
+                    if e["event"] == kind and all(e.get(k) == v for k, v in match.items())]
+
+        spans = {}
+        for step, wait in (("gate", "checks"), ("lock", "lock")):
+            started, ended = at("wait_started", wait=wait), at("wait_ended", wait=wait)
+            self.assertEqual((len(started), len(ended)), (1, 1), step)
+            entered, stored = at("step_entered", step=step)[0], at("result_stored", step=step)[0]
+            self.assertTrue(entered < started[0] < ended[0] < stored, step)
+            spans[step] = (started[0], ended[0])
+        self.assertLess(spans["gate"][1], spans["lock"][0])
+
+
+class SettledTest(Landing):
+    def earlier_merge(self, run: StubbedRun) -> tuple[str, str]:
+        """A merge commit and its side head in the origin's object store, on no ref."""
+        git, bare = run.world.git, run.bare
+        tree = git(bare, "rev-parse", "main^{tree}").strip()
+        main = git(bare, "rev-parse", "main").strip()
+        side = git(bare, "commit-tree", tree, "-p", main, "-m", "earlier work").strip()
+        return git(bare, "commit-tree", tree, "-p", main, "-p", side, "-m", "earlier merge").strip(), side
+
+    def test_an_earlier_merged_pull_request_at_another_head_does_not_settle_the_landing(self):
+        run = self.stubbed()
+        merge, side = self.earlier_merge(run)
+        state = json.loads(run.pulls_state.read_text(encoding="utf-8"))
+        state["pulls"].append({"number": 1, "state": "MERGED", "baseRefName": "main",
+                               "headRefName": run.branch, "headRefOid": side,
+                               "mergeCommit": {"oid": merge}, "title": "earlier",
+                               "body": "Refs #41.", "url": "https://github.com/example/fixture/pull/1"})
+        state["next"] = 2
+        run.pulls_state.write_text(json.dumps(state), encoding="utf-8")
+
+        self.finish(run, "done")
+
+        walk = self.land_transitions(run)
+        self.assertIn(("settled", "unmerged"), walk)
+        self.assertIn(("merge-pr", "ok"), walk)
+        self.assertEqual([pull["number"] for pull in run.pulls()], [1, 2])
+        landed = run.pulls()[1]
+        self.assertEqual((landed["state"], landed["headRefOid"]), ("MERGED", self.prepared_head(run)))
+        self.assertNotEqual(self.prepared_head(run), side)
+
+
+if __name__ == "__main__":
+    unittest.main()
