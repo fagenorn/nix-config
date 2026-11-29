@@ -709,6 +709,48 @@ class OwnFilesCarryTest(unittest.TestCase):
         self.assertNotIn("merge", got)
 
 
+class PicturesCarryTest(unittest.TestCase):
+    """A delivery that took no pictures of its own stops at look-pictures for a refusal the owner's pictures can settle."""
+
+    BARE = LookCarryLandingTest.BARE
+    MANAGER = {"verdict": "needed", "from": SHA, "reason": "own-files-touched: python/agent_tools/console/page.html", "rule": "own-files", "comment_id": None}
+
+    def picture_stop(self, replies=None, **args):
+        first, _ = run(args=dict(ARGS, **args), patch={"setup": {"look": MARKED}})
+        return run(args=dict(ARGS, **args, cont=first["cont"], look={"answer": "approve", "head": SHA}), patch=LookCarryLandingTest.NEEDED,
+                   replies=dict({"land-take": LookCarryLandingTest.TAKES, "look-carry-verify": self.BARE, "look-carry": self.MANAGER}, **(replies or {})))
+
+    def test_a_manager_pictured_approval_stops_for_pictures_not_for_the_owner(self):
+        result, calls = self.picture_stop()
+        got = labels(calls)
+        self.assertEqual(result["stage"], "look-pictures")
+        self.assertEqual(result["head"], D)
+        self.assertEqual(result["from"], SHA)
+        self.assertEqual(result["cont"]["look"], {"pr": 42, "head": D, "from": SHA})
+        self.assertEqual(result["cont"]["verified"]["head"], D)
+        self.assertIn("answer: pictures", result["ways"])
+        self.assertTrue(result["reason"].startswith("the approval of " + SHA + " may carry to " + D + " when the pictures of " + D + " are identical"), result["reason"])
+        self.assertNotIn("merge", got)
+        self.assertFalse([l for l in got[got.index("look-carry"):] if l.startswith("look-checks-")], got)
+        for call in calls:
+            self.assertNotIn("look-approval post", call["prompt"])
+
+    def test_a_refusal_with_the_delivery_s_own_pictures_still_asks_the_owner(self):
+        result, calls = self.picture_stop(replies={"look-carry-verify": dict(self.BARE, pictures=LookCarryLandingTest.PICS)})
+        self.assertEqual(result["stage"], "awaiting-look")
+        self.assertNotIn("from", result["cont"]["look"])
+        self.assertIn(" --before /r/pics/before.png --after /r/pics/after.png", prompt(calls, "look-carry"))
+
+    def test_a_look_files_refusal_with_no_pictures_still_asks_the_owner(self):
+        result, _ = self.picture_stop(replies={"look-carry": {"verdict": "needed", "from": SHA, "reason": "no-look-files", "rule": "look-files", "comment_id": None}})
+        self.assertEqual(result["stage"], "awaiting-look")
+
+    def test_a_not_merges_refusal_goes_straight_to_the_owners_look(self):
+        result, _ = self.picture_stop(replies={"look-carry": {"verdict": "needed", "from": SHA, "reason": "not-merges", "rule": "own-files", "comment_id": None}})
+        self.assertEqual(result["stage"], "awaiting-look")
+        self.assertTrue(result["reason"].startswith("the approval of " + SHA + " does not carry to " + D + ": not-merges"), result["reason"])
+
+
 class LandQueueDemoTest(unittest.TestCase):
     """The demo (D20): two green approved pull requests queue; the second lands after one sync and one rerun."""
 

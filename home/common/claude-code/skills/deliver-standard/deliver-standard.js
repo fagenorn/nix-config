@@ -65,8 +65,8 @@ export const meta = {
 // follows a look-checks wait that read every check passed. A landing under a recorded approval ticks the look marker
 // and leaves that criterion out of the hold; a resync that moves the head past the approved one is carried
 // by own files under the lease when only clean syncs moved it (look-carry-own, no local verification); otherwise the
-// lease is released first and the head is verified and carried (look-carry) or shown to the owner again. The program
-// never posts an approval.
+// lease is released first and the head is verified and carried (look-carry) or shown to the owner again; an approval
+// whose pictures this delivery did not take stops at look-pictures for them. The program never posts an approval.
 
 // FOLDS: consecutive clerk steps with no program decision between them share one call. Kept separate, each with a
 // program decision between the two: checks then merge, merge then release, hold then close-out, the push then the lock
@@ -947,10 +947,14 @@ const LOOK_ACS = MARKED ? acsOf(LOOK.acs) : []
 let lookAcs = CONT && CONT.plan && Array.isArray(CONT.look_acs) ? acsOf(CONT.look_acs) : LOOK_ACS
 const LOOK_REASON = `issue ${ISSUE} needs the owner's look before merge`
 const LOOK_WAYS = `Resume with cont and look {answer: approve, head: <head>, message?} to land on the approval recorded for that head (the owner records it where they answered; this program never posts one, so an approve with none recorded stops), or look {answer: fix, head: <head>, words: <the owner's words>, message?} to approve that head with one fix, or look {answer: changes, words: <the owner's words>} to ask for a change.`
+const PICTURE_WAYS = `Take the pictures of <head> that the approved look card held (its before, its after and each unpaired one) and resume with cont and look {answer: pictures, head: <head>, pictures: [{kind: before, after or picture, path: <absolute path>}, ...]}: the program compares them with the pictures the owner approved and lands when they are identical, or stops at awaiting-look with them.`
+const PICTURE_REASON = `issue ${ISSUE} needs the pictures of the head it names`
+// The manager-pictured refusals a picture comparison can settle (not-merges stays: the CLI repeats it whatever pictures are given).
+const PICTURE_CURES = ['own-files-touched', 'no-look-files', 'picture-input-changed']
 // The head the owner's approval was recorded for (an approved cont carries it); a marked delivery stops at
 // awaiting-look until it holds one. The pull request and head the stop left for the owner ride in cont.look; a resume
 // keeps it only when well formed.
-const lookOf = l => (isEntry(l) && Number.isInteger(l.pr) && l.pr > 0 && typeof l.head === 'string' && SHA_RE.test(l.head) ? { pr: l.pr, head: l.head, ...(typeof l.approved === 'string' && SHA_RE.test(l.approved) ? { approved: l.approved, ...(typeof l.owner === 'string' && SHA_RE.test(l.owner) ? { owner: l.owner } : {}) } : {}) } : null)
+const lookOf = l => (isEntry(l) && Number.isInteger(l.pr) && l.pr > 0 && typeof l.head === 'string' && SHA_RE.test(l.head) ? { pr: l.pr, head: l.head, ...(typeof l.approved === 'string' && SHA_RE.test(l.approved) ? { approved: l.approved, ...(typeof l.owner === 'string' && SHA_RE.test(l.owner) ? { owner: l.owner } : {}) } : typeof l.from === 'string' && SHA_RE.test(l.from) ? { from: l.from } : {}) } : null)
 let lookAt = lookOf(CONT && CONT.look)
 let approvedHead = lookAt && lookAt.approved ? lookAt.approved : null
 let ownerHead = approvedHead && lookAt.owner ? lookAt.owner : approvedHead
@@ -2784,12 +2788,14 @@ const rerunOnce = async (v, n) => {
 }
 const FIX_OR_UNRELATED = { ...IMPL, properties: { ...IMPL.properties, outside_diff: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, why: { type: 'string' } }, required: ['file', 'why'] } }, unrelated: { type: 'object', properties: { test: { type: 'string' }, evidence: { type: 'string' } }, required: ['test', 'evidence'] } } }
 let verify = null
-const lookStop = (pr, sha) => {
-  lookAt = { pr, head: sha }
+// With from (the owner's approved head) the stop is look-pictures: the delivery took none of the pictures that approval held.
+const lookStop = (pr, sha, from = null) => {
+  lookAt = { pr, head: sha, ...(from ? { from } : {}) }
   // A fix answer stops here before its verify has run: the cont's own verified record stays and speaks for the stop.
   if (verify) verified = { head: verify.head, results: verify.results, contract: VERIFY_CONTRACT, ...branchSnap(), ...(picturesOf(verify).length ? { pictures: picturesOf(verify) } : {}) }
   const shown = picturesOf(verify || verified)
-  return { ...stop('awaiting-look', { issue: ISSUE, pr, head: sha, covers: COVERS, ...(shown.length ? { pictures: shown } : {}), ...(flakySeen.length ? { flaky: flakySeen } : {}), ...(outsideFixes.length ? { outside_fixes: outsideFixes } : {}), ways: LOOK_WAYS }), reason: lookWhy ? `${lookWhy}; ${LOOK_REASON}` : LOOK_REASON }
+  const asked = from ? PICTURE_REASON : LOOK_REASON
+  return { ...stop(from ? 'look-pictures' : 'awaiting-look', { issue: ISSUE, pr, head: sha, ...(from ? { from } : {}), covers: COVERS, ...(shown.length ? { pictures: shown } : {}), ...(flakySeen.length ? { flaky: flakySeen } : {}), ...(outsideFixes.length ? { outside_fixes: outsideFixes } : {}), ways: from ? PICTURE_WAYS : LOOK_WAYS }), reason: lookWhy ? `${lookWhy}; ${asked}` : asked }
 }
 // The minutes a checks poll waits for the first check to be reported on a head (gh pr checks --watch returns at once
 // while none is, so quick pending answers would spend the pending waits before the runs register); TRAIN_NO_CHECKS_MIN
@@ -3179,8 +3185,7 @@ The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only g
   // answers with its own head, merge_only false and no results: H was never verified, so the owner is asked for a look
   // at it.
   if (complete(lv, LOOK_CARRY_VERIFY) && SHA_RE.test(lv.head) && !sameSha(lv.head, H) && lv.merge_only === false && lv.results.length === 0) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: the worktree head ${lv.head} cannot be brought to it`
-    return lookWaitStop(pr, H)
+    lookWhy = `the approval of ${S} does not carry to ${H}: the worktree head ${lv.head} cannot be brought to it`; return lookWaitStop(pr, H)
   }
   if (!complete(lv, LOOK_CARRY_VERIFY) || !SHA_RE.test(lv.head) || !sameSha(lv.head, H)) return stop('look-carry', { pr: pr, head: H, details: `the verification of ${H} returned no usable reply for it`, result: lv })
   const skipped = !fresh && skipsVerify(lv, from)
@@ -3191,28 +3196,26 @@ The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only g
     if (!outside || lv.merge_only === true) verify = { head: fuller(H, lv.head), clean: true, results: lv.results, ...(picturesOf(lv).length ? { pictures: picturesOf(lv) } : {}) }
   }
   if (lv.merge_only !== true) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: it adds commits that are not clean merges of ${INT}`
-    return lookWaitStop(pr, H)
+    lookWhy = `the approval of ${S} does not carry to ${H}: it adds commits that are not clean merges of ${INT}`; return lookWaitStop(pr, H)
   }
   const pics = skipped ? picturesOf(verify) : picturesOf(lv)
   if (pics.some(x => !USABLE_PICTURE.test(x.path))) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`
-    return lookWaitStop(pr, H)
+    lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`; return lookWaitStop(pr, H)
   }
   const reply = await call(`${CTX}
 Record whether the owner's look approval of issue #${ISSUE} of ${SLUG} carries from ${S} to the head ${H} of PR #${pr}. Run alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H}${pics.map(x => ` --${x.kind} ${shq(x.path)}`).join('')}
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
 ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
-  if (isEntry(reply) && reply.verdict === 'approved') {
-    log(`look-carry: the owner approved ${H} itself; nothing to carry`); ownerHead = H
-    return null
-  }
+  if (isEntry(reply) && reply.verdict === 'approved') { log(`look-carry: the owner approved ${H} itself; nothing to carry`); ownerHead = H; return null }
   if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files' || reply.rule === 'own-files')) {
     log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`); return null
   }
+  // A delivery that took no pictures answers a refusal only pictures can settle by stopping for them, not for the owner.
+  if (isEntry(reply) && reply.verdict === 'needed' && pics.length === 0 && reply.rule === 'own-files' && PICTURE_CURES.includes(String(reply.reason).split(': ')[0])) {
+    lookWhy = `the approval of ${S} may carry to ${H} when the pictures of ${H} are identical to the ones the owner approved, which this delivery did not take (${reply.reason})`; return lookStop(pr, H, S)
+  }
   if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`
-    return lookWaitStop(pr, H)
+    lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`; return lookWaitStop(pr, H)
   }
   return stop('look-carry', { pr: pr, head: H, result: reply })
 }
@@ -3226,10 +3229,7 @@ const carryOwn = async (pr, H) => {
 ${lockHeld ? `${LEASE_BEAT(lockSha)}Then run` : 'Run'} alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H} --own-files
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
 ${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
-  if (isEntry(reply) && reply.verdict === 'approved') {
-    ownerHead = H
-    return { landed: true }
-  }
+  if (isEntry(reply) && reply.verdict === 'approved') { ownerHead = H; return { landed: true } }
   if (isEntry(reply) && reply.verdict === 'carried' && reply.rule === 'own-files' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0) {
     log(`look-carry-own: the approval of ${S} carried to ${H} by the own-files rule (comment ${reply.comment_id})`)
     return { landed: true }
