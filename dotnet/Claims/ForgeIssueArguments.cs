@@ -302,7 +302,7 @@ public static class ForgeIssueArguments
         try
         {
             var opened = KernelPath.Resolve(path);
-            if (Directory.Exists(opened.Length == 0 ? "." : opened)) // Python's Path("") is the current directory
+            if (Directory.Exists(opened)) // the walk of Python's Path("") ends in the current directory
             {
                 throw Refuse($"cannot read --body-file {path}: [Errno 21] Is a directory: {PythonRepr.Of(PosixText(path))}");
             }
@@ -321,6 +321,7 @@ public static class ForgeIssueArguments
             {
                 FileNotFoundException or DirectoryNotFoundException => "[Errno 2] No such file or directory",
                 NotADirectoryException => "[Errno 20] Not a directory",
+                SymbolicLinkLoopException => $"[Errno {(OperatingSystem.IsMacOS() ? 62 : 40)}] Too many levels of symbolic links",
                 UnauthorizedAccessException => "[Errno 13] Permission denied",
                 _ => "[Errno 5] Input/output error",
             };

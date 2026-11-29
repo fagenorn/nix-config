@@ -165,6 +165,58 @@ public sealed class ForgeIssueArgumentsTests : IDisposable
     }
 
     [Fact]
+    public void AFileUsedAsADirectoryIsNotADirectoryWithoutADotDotToo()
+    {
+        var path = $"{world.Folder}/body.md/x.md";
+
+        Assert.Equal(
+            $"cannot read --body-file {path}: [Errno 20] Not a directory: '{path}'",
+            Refusal(Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path)));
+    }
+
+    [Theory]
+    [InlineData("loop1")]
+    [InlineData("loop1/../body.md")]
+    public void ASymbolicLinkLoopIsTooManyLevelsOfSymbolicLinks(string tail)
+    {
+        File.CreateSymbolicLink(Path.Combine(world.Folder, "loop1"), "loop2");
+        File.CreateSymbolicLink(Path.Combine(world.Folder, "loop2"), "loop1");
+        var path = $"{world.Folder}/{tail}";
+        var errno = OperatingSystem.IsMacOS() ? 62 : 40; // ELOOP, as the kernel numbers it
+
+        Assert.Equal(
+            $"cannot read --body-file {path}: [Errno {errno}] Too many levels of symbolic links: '{path}'",
+            Refusal(Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path)));
+    }
+
+    [Theory]
+    [InlineData("closed/inner/../x")]
+    [InlineData("closed/../body.md")]
+    public void AnUnsearchableDirectoryBeforeADotDotIsPermissionDenied(string tail)
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return; // a privileged process searches every directory
+        }
+
+        var closed = Path.Combine(world.Folder, "closed");
+        Directory.CreateDirectory(Path.Combine(closed, "inner"));
+        File.SetUnixFileMode(closed, UnixFileMode.None);
+        try
+        {
+            var path = $"{world.Folder}/{tail}";
+
+            Assert.Equal(
+                $"cannot read --body-file {path}: [Errno 13] Permission denied: '{path}'",
+                Refusal(Parse("create", "--repo", "a/b", "--title", "T", "--body-file", path)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
     public void ADotDotAfterASymbolicLinkLeavesThroughTheLinksTarget()
     {
         var deep = Directory.CreateDirectory(Path.Combine(world.Folder, "other", "deep")).FullName;
