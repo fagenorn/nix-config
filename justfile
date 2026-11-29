@@ -473,6 +473,7 @@ agent-workflow-tests *args:
     tests/test_console_page_work.py \
     tests/test_console_page_done_for_now.py \
     tests/test_console_page_held_sprint.py \
+    tests/test_console_page_held_check.py \
     tests/test_console_long_permission_card.py \
     tests/test_console_controls.py \
     tests/test_console_goal_box.py \
