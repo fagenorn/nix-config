@@ -26,7 +26,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 PORT = 27184
 
 
-def check_command(case, command, home, launcher, tailscale=None, lock_bump=None):
+def check_command(case, command, home, launcher, tailscale=None, *, host_alerts=False, lock_bump=None):
     """The command's words; the first word is `launcher`, the console launcher of the platform package the host installs (from the host's own reading), `tailscale` the client path a host reads Serve status from (#1237, #1299), `lock_bump` the project, branch and platform repository its lock bumps name (a host that bumps nothing has none)."""
     words = shlex.split(command)
     case.assertEqual(words[0], launcher)
@@ -36,6 +36,9 @@ def check_command(case, command, home, launcher, tailscale=None, lock_bump=None)
     if tailscale is not None:
         case.assertEqual(rest[:2], ["--tailscale", tailscale], command)
         rest = rest[2:]
+    if host_alerts:
+        case.assertEqual(rest[:1], ["--host-alerts"], command)
+        rest = rest[1:]
     bumped = [] if lock_bump is None else [
         "--lock-bump-project", lock_bump["project"], "--lock-bump-branch", lock_bump["branch"],
         "--platform-repo", lock_bump["platformRepo"]]
@@ -67,6 +70,30 @@ NO_LINUX_BUILDER = (
 )
 
 
+class CheckCommandArguments(unittest.TestCase):
+    """The helper's switches are keyword-only, so a positional value never lands in the wrong switch.
+
+    One did once, silently, in a Linux call that skips on a Mac.
+    """
+    HOME = "/home/u"
+    LAUNCHER = "/nix/store/x-console/bin/console"
+    BASE = f"{LAUNCHER} --port {PORT} --guest-socket {HOME}/.agents/state/console/guest/guest.sock"
+    SHOTS = f"--screenshots {HOME}/tmp/clarity-screenshots"
+    BUMP = {"project": "o/p", "branch": "main", "platformRepo": "o/r"}
+
+    def test_a_lock_bump_is_checked_by_keyword(self):
+        command = (f"{self.BASE} --tailscale /ts {self.SHOTS} "
+                   "--lock-bump-project o/p --lock-bump-branch main --platform-repo o/r")
+        check_command(self, command, self.HOME, self.LAUNCHER, "/ts", lock_bump=self.BUMP)
+        with self.assertRaises(AssertionError):
+            check_command(self, command, self.HOME, self.LAUNCHER, "/ts")
+
+    def test_a_positional_value_after_the_tailscale_client_is_refused(self):
+        command = f"{self.BASE} --tailscale /ts {self.SHOTS}"
+        with self.assertRaises(TypeError):
+            check_command(self, command, self.HOME, self.LAUNCHER, "/ts", self.BUMP)
+
+
 class LinuxUnit(unittest.TestCase):
     HOST = "anis-desktop"
     @classmethod
@@ -78,7 +105,7 @@ class LinuxUnit(unittest.TestCase):
     def test_the_port_is_the_consoles_fixed_port(self):
         self.assertEqual(PORT, service.DEFAULT_PORT)
         check_command(self, self.got["command"], self.got["home"], self.got["launcher"],
-                      "/mnt/c/Program Files/Tailscale/tailscale.exe", self.got["lockBump"])
+                      "/mnt/c/Program Files/Tailscale/tailscale.exe", lock_bump=self.got["lockBump"])
 
     def test_the_linux_host_bumps_no_project(self):
         self.assertIsNone(self.got["lockBump"])
@@ -135,19 +162,33 @@ class DarwinAgent(unittest.TestCase):
     def setUpClass(cls):
         # Read from a pure evaluation: the required CI job runs on Linux, where only that works.
         cls.got = {host: host_readings.read(host, "console-darwin") for host in cls.HOSTS}
-        cls.plist = {host: plistlib.loads(cls.got[host]["plist"].encode()) for host in cls.HOSTS}
+        cls.plist = {host: plistlib.loads(cls.got[host]["plist"].encode())
+                     for host in cls.HOSTS if cls.got[host]["plist"] is not None}
 
     def hosts(self):
-        for host in self.HOSTS:
+        for host in self.plist:
             with self.subTest(host=host):
                 yield self.got[host], self.plist[host]
 
-    def test_the_agent_runs_the_console_command_after_the_nix_volume_is_mounted(self):
+    def test_the_console_runs_only_where_its_host_enables_it(self):
+        self.assertEqual({h: self.got[h]["enabled"] for h in self.HOSTS}, {"mbp": False, "eleven-m5": True})
         for host in self.HOSTS:
+            with self.subTest(host=host):
+                got = self.got[host]
+                self.assertIs(got["inUserAgents"], got["enabled"] and not got["atBoot"])
+                self.assertIs(got["inDaemons"], got["enabled"] and got["atBoot"])
+        idle = self.got["mbp"]
+        self.assertIsNone(idle["agentCommand"])
+        self.assertIsNone(idle["daemonCommand"])
+        self.assertIsNone(idle["plist"])
+
+    def test_the_agent_runs_the_console_command_after_the_nix_volume_is_mounted(self):
+        for host in self.plist:
             with self.subTest(host=host):
                 got, plist = self.got[host], self.plist[host]
                 command = got["command"]
-                check_command(self, command, got["home"], got["launcher"], got["tailscaleClient"], got["lockBump"])
+                check_command(self, command, got["home"], got["launcher"], got["tailscaleClient"],
+                              host_alerts=(host == "eleven-m5"), lock_bump=got["lockBump"])
                 self.assertEqual(got["daemonCommand" if got["atBoot"] else "agentCommand"], command)
                 self.assertEqual(plist["ProgramArguments"],
                                  ["/bin/sh", "-c", f"/bin/wait4path /nix/store && exec {command}"])
@@ -163,6 +204,10 @@ class DarwinAgent(unittest.TestCase):
         menu_bar = self.got["mbp"]
         self.assertIsNone(menu_bar["tailscaleClient"])
         self.assertNotIn("--tailscale", shlex.split(menu_bar["command"]))
+
+    def test_only_the_host_that_watches_memory_shows_host_alerts(self):
+        self.assertIn("--host-alerts", shlex.split(self.got["eleven-m5"]["command"]))
+        self.assertNotIn("--host-alerts", shlex.split(self.got["mbp"]["command"]))
 
     def test_only_the_proof_host_bumps_and_only_the_fixture(self):
         bumping = self.got["eleven-m5"]
@@ -185,14 +230,6 @@ class DarwinAgent(unittest.TestCase):
             self.assertIs(got["inDaemons"], True)
             self.assertIs(got["inUserAgents"], False)
             self.assertEqual(plist["UserName"], got["user"])
-
-    def test_a_login_host_runs_the_console_as_a_user_agent(self):
-        for got, plist in self.hosts():
-            if got["atBoot"]:
-                continue
-            self.assertIs(got["inUserAgents"], True)
-            self.assertIs(got["inDaemons"], False)
-            self.assertNotIn("UserName", plist)
 
     def test_the_agent_starts_at_login_and_is_restarted_on_exit(self):
         for _, plist in self.hosts():
@@ -226,8 +263,9 @@ class DarwinAgent(unittest.TestCase):
             self.assertEqual(set(plist), keys | ({"UserName"} if got["atBoot"] else set()))
 
     def test_home_manager_declares_no_second_console_agent(self):
-        for got, _ in self.hosts():
-            self.assertIs(got["homeAgent"], False)
+        for host in self.HOSTS:
+            with self.subTest(host=host):
+                self.assertIs(self.got[host]["homeAgent"], False)
 
 
 class LinuxBuilderTest(unittest.TestCase):

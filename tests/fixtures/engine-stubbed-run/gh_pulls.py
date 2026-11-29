@@ -13,16 +13,33 @@ a landing makes from the state file, against the bare `origin` the state names, 
   api repos/S/pulls?state=<open|closed|all>&base=...&head=...
   api repos/S/branches/<b>/protection      GitHub's plan-gated 403, as `gh` reports it
   api repos/S/branches/<b>
+  api repos/S/branches/<b>/protection/required_status_checks   classic protection that requires nothing
+  api repos/S/pulls/N      the REST pull request: number, state (open|closed), merged, merge_commit_sha,
+                           head {sha, ref, repo}, base {ref, repo}
+  api repos/S/compare/<spec> and api repos/S/contents/<path>   GitHub's 404 as `gh` reports it, so the world
+                           declares no look file set and a kept approval never holds there
+  api --paginate --slurp repos/S/rules/branches/<b>?per_page=100   one page: `[]` when `forge_required` is
+                           empty, else one `required_status_checks` rule holding `forge_required`
+  api --paginate --slurp repos/S/commits/<sha>/check-runs?per_page=100   one page `{total_count, check_runs}`
+                           built from the `CheckRun` entries of the rollup answered at <sha> (the same
+                           `rollup`/`rollups` choice as `statusCheckRollup`, registering the head): `name`,
+                           lower-cased `status` and `conclusion`, `started_at` and `completed_at` from
+                           `startedAt`, and `app.id` from the entry's `appId` (default `FIXTURE_APP`, 1)
+  api --paginate --slurp repos/S/commits/<sha>/statuses?per_page=100   one page: that rollup's
+                           `StatusContext` entries as `{context, state (lower-cased), updated_at}`
   api graphql (the closingIssuesReferences query of a pull request: its body's `Closes #<n>` lines)
 
 The state is `{"slug", "bare", "git", "next", "pulls", "rollup", "events", "rollups",
 "rollup_heads", "advance", "advanced", "main_change", "main_moves", "merge_behind", "merge_policy",
-"blocked_once", "strict"}`, read and written under an exclusive lock. A merge lands only the head named by
+"blocked_once", "strict", "forge_required"}`, read and written under an exclusive lock; `forge_required` (a list of
+the rulesets' `{context, integration_id}` entries, default empty) is what the rules read answers. A merge lands only the head named by
 `--match-head-commit` and only with `--delete-branch`; it is a real `--no-ff` merge into `main` of
 the bare, and it does not close the issue. Each event of `events` fires once. `move-head` (adds a
 commit on top of the head branch) and `steal-lock` (moves the land lock of `main`, in the tracker
 fake's ref store, to the sha of a second open pull request) fire on the first read of
-`statusCheckRollup` of a pull request, after that read's answer is computed. `steal-lock-at-head`
+`statusCheckRollup` of a pull request, after that read's answer is computed; `close-pull` fires there
+too and sets the pull request read to `CLOSED` (`pr list --state open` then omits it and `pr view`
+answers `CLOSED`). `steal-lock-at-head`
 (the same move) and `drop-lock-at-head` (deletes the lock ref) fire before the answer, on a
 `pr view` whose `--json` is exactly `headRefOid`; one entry per distinct name fires on each such
 read, so a name listed twice fires on two reads. A token variable in the environment is refused with
@@ -58,6 +75,7 @@ PLAN_GATED = ('{"message":"Upgrade to GitHub Pro or make this repository public 
               'feature.","documentation_url":"https://docs.github.com/rest/branches/'
               'branch-protection#get-branch-protection","status":"403"}')
 LOCK_REF = "refs/agent-locks/land/main"
+FIXTURE_APP = 1
 HEAD_EVENTS = ("steal-lock-at-head", "drop-lock-at-head")
 PLAIN = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
          "GIT_AUTHOR_NAME": "forge", "GIT_AUTHOR_EMAIL": "forge@example.invalid",
@@ -175,6 +193,34 @@ def rest(state: dict, pull: dict) -> dict:
             "head": {"ref": pull["headRefName"], "sha": head_of(state, pull), "repo": repo}}
 
 
+def rest_pull(state: dict, pull: dict) -> dict:
+    """The REST pull request `api repos/S/pulls/N` answers: `rest` with its merge state."""
+    merged = pull["state"] == "MERGED"
+    return {**rest(state, pull), "merged": merged,
+            "merge_commit_sha": pull["mergeCommit"]["oid"] if merged else None}
+
+
+def check_runs_at(state: dict, sha: str) -> dict:
+    """The check-runs page of `sha`: the `CheckRun` entries of the rollup answered at that head."""
+    entries = [e for e in rollup_at(state, sha, "statusCheckRollup") if e.get("__typename") == "CheckRun"]
+    runs = [{"name": e["name"], "status": e["status"].lower(), "conclusion": e["conclusion"].lower(),
+             "started_at": e["startedAt"], "completed_at": e["startedAt"],
+             "app": {"id": e.get("appId", FIXTURE_APP)}} for e in entries]
+    return {"total_count": len(runs), "check_runs": runs}
+
+
+def statuses_at(state: dict, sha: str) -> list[dict]:
+    """The statuses page of `sha`: the `StatusContext` entries of the rollup answered at that head."""
+    return [{"context": e["context"], "state": e["state"].lower(), "updated_at": e["startedAt"]}
+            for e in rollup_at(state, sha, "statusCheckRollup") if e.get("__typename") == "StatusContext"]
+
+
+def not_found() -> None:
+    """GitHub's 404 as `gh` reports it."""
+    sys.stdout.write('{"message":"Not Found","status":"404"}\n')
+    fail("Not Found (HTTP 404)")
+
+
 def find(state: dict, number: str) -> dict:
     for pull in state["pulls"]:
         if str(pull["number"]) == number:
@@ -234,8 +280,8 @@ def fire_at_head(state: dict) -> None:
     state["events"] = kept
 
 
-def fire(state: dict) -> None:
-    """Fire every pending read event, once; the read that called this has already been answered."""
+def fire(state: dict, read: dict) -> None:
+    """Fire every pending read event, once; the read of `read` that called this has already been answered."""
     pending = [e for e in state["events"] if e["event"] not in HEAD_EVENTS]
     state["events"] = [e for e in state["events"] if e["event"] in HEAD_EVENTS]
     for event in pending:
@@ -249,6 +295,8 @@ def fire(state: dict) -> None:
                 f"HEAD:refs/heads/{pull['headRefName']}")
         elif event["event"] == "steal-lock":
             steal_pull(state, event["sha"])
+        elif event["event"] == "close-pull":
+            read["state"] = "CLOSED"
 
 
 def set_lock(sha: str | None) -> None:
@@ -316,7 +364,7 @@ def project(entry: dict, fields: str) -> dict:
     return {name: entry[name] for name in fields.split(",") if name in entry}
 
 
-def api(state: dict, path: str) -> object:
+def api(state: dict, path: str, paged: bool = False) -> object:
     route, _, query = path.partition("?")
     params = dict(part.partition("=")[::2] for part in query.split("&") if part)
     parts = route.split("/")
@@ -340,6 +388,20 @@ def api(state: dict, path: str) -> object:
                  and ("base" not in params or p["baseRefName"] == params["base"])
                  and ("head" not in params or f"{prefix[1]}:{p['headRefName']}" == params["head"])]
         return [rest(state, p) for p in found]
+    if len(rest_of) == 2 and rest_of[0] == "pulls":
+        return rest_pull(state, find(state, rest_of[1]))
+    if rest_of[:1] in (["compare"], ["contents"]):
+        not_found()
+    if len(rest_of) == 3 and rest_of[0] == "rules" and rest_of[1] == "branches":
+        page = [] if not state.get("forge_required") else [{
+            "type": "required_status_checks",
+            "parameters": {"required_status_checks": state["forge_required"]}}]
+        return [page] if paged else page
+    if len(rest_of) == 3 and rest_of[0] == "commits" and rest_of[2] in ("check-runs", "statuses"):
+        page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
+        return [page] if paged else page
+    if len(rest_of) == 4 and rest_of[0] == "branches" and rest_of[2:] == ["protection", "required_status_checks"]:
+        return {"checks": [], "contexts": []}
     if len(rest_of) == 3 and rest_of[0] == "branches" and rest_of[2] == "protection":
         sys.stdout.write(PLAN_GATED + "\n")
         sys.stderr.write("gh: Upgrade to GitHub Pro or make this repository public to enable this "
@@ -374,7 +436,7 @@ def handle(state: dict, argv: list[str]) -> bool:
             answer["mergeStateStatus"], state["blocked_once"] = "BLOCKED", False
         print(json.dumps(answer))
         if "statusCheckRollup" in fields.split(","):
-            fire(state)
+            fire(state, pull)
             advance(state)
         return True
     if argv[:2] == ["pr", "merge"] and len(argv) > 2 and flags.get("--repo") == state["slug"]:
@@ -388,8 +450,9 @@ def handle(state: dict, argv: list[str]) -> bool:
             "nodes": [{"number": int(n)} for n in closes]}}}}}))
         return True
     paged = argv[:3] == ["api", "--paginate", "--slurp"] and len(argv) == 4
-    if paged and re.search(r"/pulls/\d+/commits\?", argv[3]) or len(argv) == 2 and argv[0] == "api":
-        answer = api(state, argv[-1])
+    if (paged and re.search(r"/(pulls/\d+/commits|rules/branches/[^/?]+|commits/[^/?]+/(check-runs|statuses))\?", argv[3])
+            or len(argv) == 2 and argv[0] == "api"):
+        answer = api(state, argv[-1], paged)
         if answer is None:
             return False
         print(json.dumps(answer))

@@ -3,7 +3,7 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the fifty-nine screens the sprint block, the finished list, the message life, the
+- `STATES` names the sixty-three screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
@@ -46,7 +46,7 @@ Contract:
   building and queued and nothing running or asked, so the branch's console shows its held-sprint card
   under "1 thing needs you" and the base console only the quiet line, which is the before picture;
   `waiting-until` is the `stuck` sprint whose report states a wait until a time two hours
-  ahead (#1380), so its line reads "waiting until" with that time, and `paused` the same sprint whose
+  ahead (#1380), so its line reads "waiting until" with that time and `WAIT_REASON`, and `paused` the same sprint whose
   report states a pause with `PAUSE_REASON`, so its line reads "paused: " and the reason (a base console
   ignores both and reads the stage phrase, which is the before picture); `desk-spend` is the desk page over seeded transcripts: a running sprint and a finished,
   landed one, each with a manager session on two or more days, and an outside-sprint session
@@ -66,13 +66,13 @@ Contract:
   page without the words box (`WORDS_BOX`) but with the question's options nothing is picked, typed or
   sent, which is the before picture (the question is seeded without `needs_words` where the service
   does not keep it, `NEEDS_WORDS_KEPT`), while a page with neither shows no question card at all, which
-  fails; `look-card` is a look card on an approved `owner/web`
+  fails; `action-question` is two owner-only action questions with long commands, `owner/web`'s as the lead card and `owner/api`'s as an inbox row (`console_screenshot_actions`); `look-card` is a look card on an approved `owner/web`
   sprint, open, with its three options and the before and after pictures every look card carries (#1260); `look-moved` is that card after an approval found
-  the pull request at another head, so its line says nothing was recorded and that the manager will send the new
-  pictures,
-  the options still there; `look-failed` is that card answered with the approval and its
-  tracker post failed, so the card holds the headline, the reason and a Retry button and no
-  options; `accounts-panel` is the accounts panel opened over
+  the pull request at another head, so its line says nothing was recorded and that the manager will send the new pictures, the options still there;
+  `look-failed` is that card answered with the approval and its tracker post failed, so the card holds the headline, the reason and a Retry button and no options;
+  `look-words-refused` is `look-card` with Approve this head picked, `LOOK_WORDS` typed in the words box and the one send clicked
+  (`LOOK_REFUSED_CARD`: the picked option, the words kept, the send enabled and the card's own refusal); on a console without the refusal
+  the card sends, which is the before picture, and nothing is read; `accounts-panel` is the accounts panel opened over
   two signed-in profiles, `work-main` and `work-spare`, each with one capacity reading;
   `ask-box` is `owner/web`'s Ask box opened over one answered question (its answer, Read and Ran
   lines) and one question still working, each its own thread, the Questions fold and both
@@ -139,7 +139,8 @@ Contract:
   can act on with its Approve and Ask for changes controls; and an owner sprint with an owner message;
   and one tracker card, a release confirm of `owner/web#12`, waiting on the owner, which the page
   draws as `.guest-wait` with no control. `owner-actors` is the owner's desk over the same seed.
-  `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked), the last state.
+  `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
+  `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
   `guest-page`, `guest-steer`, `owner-actors` and `owner-accounts` also hold the pool's three accounts, `work-main` and
   `work-spare`, each with a week and a 5h window, and `colleague-1`, which COLLEAGUE added himself (an
   `account.added` row `{"by": COLLEAGUE, "profile": "colleague-1", "identity": <the mark of its directory>}` written straight to the log, the identity without which his row has no token and the page no Sign out or Remove) and
@@ -224,8 +225,8 @@ Contract:
   and exact spend line, Make it a goal and, for the offer, the estimate holding the deeper row's figures), a None
   reading failing on a page that has the panel; or when a `questions-open` shot reads neither `OPEN_THREAD` (the fold
   opened, the follow-up's Read line shown, a follow-up button visible) nor `BASE_THREAD` (a page without the fold that
-  still lists the follow-up and its answer, the before picture), or when a `question-words` or `question-refused`
-  shot's reading is not its `WORDS_CARD` or `REFUSED_CARD`; or when an `ask-goal` shot's reading is not `FILLED_GOAL`
+  still lists the follow-up and its answer, the before picture), or when a `question-words`, `question-refused` or `look-words-refused`
+  shot's reading is not its `WORDS_CARD`, `REFUSED_CARD` or `LOOK_REFUSED_CARD`; or when an `ask-goal` shot's reading is not `FILLED_GOAL`
   (the box closed, the wrong text or project, or the field clipping the filled text); or when any shot has a visible
   project line whose Ask a question button sits on another row than its Give it a goal button (their vertical centres
   differ by more than 4 px, `ACTS_ROW`); or when any shot is not taken from the top of the page (`window.scrollY` is
@@ -271,18 +272,16 @@ import inspect
 import json
 import os
 import socket
-import struct
 import sys
 import tempfile
 import threading
-import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent_tools.console import account_add, approve, capacity, contract_draft, event_log, manager, pictures, register, sessions, signin, view
+from agent_tools.console import account_add, answer, approve, capacity, contract_draft, event_log, manager, pictures, register, sessions, signin, view
 from agent_tools.console.activation import Activation
 from agent_tools.console.answer import FORGE_DOWN
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
@@ -291,11 +290,12 @@ from agent_tools.console.service import ConsoleService
 from agent_tools.console.sprints import TELL_MINUTE_TEXT, Question, SprintState, create_secret
 from agent_tools.system.forge_api import ForgeError
 
+from . import console_screenshot_host_alerts as alert_shot
 from . import console_screenshot_stand_ins as stand_ins
 from . import console_screenshot_clock as shot_clock
+from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_land_queue import land_queue_reader
-from .console_screenshot_controls import (ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS,
-                                          control_report, open_end_fold)
+from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, control_report, open_end_fold
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
 from .console_test_support import hook_body, write_registry
@@ -306,12 +306,12 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "permission-long", "waiting-until", "paused",
           "owner-check", "spend-page", "notices-fold",
           "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over",
-          "inbox-card", "question-words", "question-refused", "look-card", "look-moved",
-          "look-failed", "accounts-panel", "ask-box", "questions-closed", "questions-open",
+          "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
+          "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
-          "owner-accounts")
+          "owner-accounts", "host-alerts-panel")
 WIDTHS = (1440, 480)
 # The widths in between a row may also name: they take no picture, a row at one is read in the
 # 1440 shot's page after its own rows, with the viewport resized to it.
@@ -321,7 +321,7 @@ HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
 MINUTE = 60.0
-PAUSE_REASON = "the lead freed its account for a release"
+PAUSE_REASON, WAIT_REASON = "the lead freed its account for a release", "the daily verification workflow"
 HELD_STATUS = "the last slice waits on the lead's go to grant its deploy key"
 PROJECTS = ("owner/web", "owner/api", "owner/docs")
 TRACKER_URL = "https://github.com/owner/web/issues"
@@ -499,10 +499,9 @@ LOOK_QUESTION = "Does the new line read right?"
 LOOK_OPTIONS = ["Approve", "Approve with one fix", "Ask for changes"]
 LOOK_WORDS = "Make the first line shorter and keep the second one as it is."
 WORDS_BOX = "textarea.words-text"
-LOOK_OPTION = ".lead ul.opts li:nth-child(3) button.opt"
+LOOK_APPROVE_OPTION, LOOK_OPTION = (f".lead ul.opts li:nth-child({n}) button.opt" for n in (1, 3))
 CARD_SEND = ".lead button.send"
-# The raised card's picked option, the words box's text, whether its one send is enabled and the
-# refusal line beside the send (None when the card shows none).
+# The raised card's picked option, the words box's text, whether its one send is enabled and the refusal line beside it.
 CARD_READING = """(() => {
   const card = document.querySelector('.lead');
   if (!card) return [null, null, null, null];
@@ -510,12 +509,13 @@ CARD_READING = """(() => {
   const words = card.querySelector('textarea.words-text');
   const send = card.querySelector('button.send');
   const notice = Array.from(card.querySelectorAll('.act span')).map(
-    (span) => span.textContent.trim()).filter((text) => text.startsWith('Say what'));
+    (span) => span.textContent.trim()).filter((text) => text.startsWith('Say what') || text.startsWith('Nothing was sent'));
   return [pick ? pick.textContent.trim() : null, words ? words.value : null,
           Boolean(send && !send.disabled), notice.length ? notice[0] : null];
 })()"""
 WORDS_CARD = ("Ask for changes", LOOK_WORDS, True, None)
 REFUSED_CARD = ("Ask for changes", "", True, "Say what to change.")
+LOOK_REFUSED_CARD = (LOOK_APPROVE, LOOK_WORDS, True, getattr(answer, "LOOK_WORDS_REFUSED", None))
 # A service whose questions have no `needs_words` rejects the key and discards the question, so the
 # look-check question is seeded with it only where the service keeps it (the base commit's is not).
 NEEDS_WORDS_KEPT = "needs_words" in {field.name for field in fields(Question)}
@@ -2111,18 +2111,6 @@ def sandbox_environ(root: Path) -> dict[str, str]:
             "XDG_CONFIG_HOME": str(root / "xdg-config")}
 
 
-def _solid_png(colour: tuple[int, int, int], width: int = 96, height: int = 60) -> bytes:
-    """A small RGB PNG of one colour, so a picture gallery has something to draw."""
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        body = kind + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
-
-    row = b"\x00" + bytes(colour) * width
-    return (b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
-
-
 def _iso(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="microseconds")
 
@@ -2215,7 +2203,7 @@ class _Seed:
         stored = []
         for pair, line, colour in (("before", "Before, 1440 px", (222, 226, 232)),
                                    ("after", "After, 1440 px", (196, 224, 205))):
-            picture, _ = pictures.store(self.pictures_dir, _solid_png(colour))
+            picture, _ = pictures.store(self.pictures_dir, stand_ins.solid_png(colour))
             self.put(MINUTE * 5, *pictures.entry(project, sid, picture))
             stored.append({"picture": picture, "line": line, "pair": pair})
         return stored
@@ -2428,9 +2416,7 @@ def _seed_adoption(seed: _Seed, state: str, root: str) -> None:
         "base": "main"})
 
 
-def _seed_state(seed: _Seed, state: str, web_root: str = "",
-                read: tuple[str, str] = (READ_QUESTION, READ_ANSWER),
-                colleague_identity: str | None = None) -> tuple[str, ...]:
+def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, str] = (READ_QUESTION, READ_ANSWER), colleague_identity: str | None = None) -> tuple[str, ...]:
     """Seed the events of `state`; returns the sprint ids whose transcripts the state writes.
 
     `colleague_identity` is the mark of the colleague's profile directory, which his `account.added` row records."""
@@ -2477,7 +2463,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "",
         return (sid,)
     elif state == "waiting-until":
         seed.sprint(web, "Add resumable uploads", started=60 * MINUTE, report=45 * MINUTE,
-                    report_extra={"wait_until": _iso(seed.now_s + 2 * 3600)})
+                    report_extra={"wait_until": _iso(seed.now_s + 2 * 3600), "wait_reason": WAIT_REASON})
     elif state == "paused":
         seed.sprint(web, "Add resumable uploads", started=60 * MINUTE, report=45 * MINUTE,
                     report_extra={"paused": PAUSE_REASON})
@@ -2536,11 +2522,13 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "",
         seed.check(web, 11, 3 * MINUTE)
         seed.sprint(api, "Keep the importer fast", started=60 * MINUTE, report=45 * MINUTE,
                     asks=True)
-    elif state in ("look-card", "look-moved", "look-failed"):
+    elif state in ("look-card", "look-moved", "look-failed", "look-words-refused"):
         sid, goal = seed.sprint(web, "Fix the settings page", started=30 * MINUTE, report=6 * MINUTE)
         seed.look(web, sid, goal, moved=state == "look-moved", failed=state == "look-failed")
     elif state in ("question-words", "question-refused"):
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, look=True)
+    elif state == ACTION_STATE:
+        seed_action_questions(seed, web, api)
     elif state == "accounts-panel":
         seed.account("work-main", 0.4)
         seed.account("work-spare", 0.9)
@@ -2647,7 +2635,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "",
             "session_id": DESK_OUTSIDE, "cwd": web_root, "repo": web_root,
             "state": "working", "name": "importer run"})
         return running, ended
-    elif state not in ("nothing-running", *ACTIVATION_PATHS):
+    elif state not in ("nothing-running", alert_shot.STATE, *ACTIVATION_PATHS):
         raise ValueError(f"unknown state {state!r}")
     return ()
 
@@ -2949,7 +2937,8 @@ def _tailnet_kwargs(guest_dir: Path | None, readable: bool, service: list) -> di
 
 
 def start_service(fixture: Fixture, now_s: float, launches: list | None = None, *,
-                  guest_dir: Path | None = None, tailnet_readable: bool = True) -> ConsoleService:
+                  guest_dir: Path | None = None, tailnet_readable: bool = True,
+                  telegram: str | None = None) -> ConsoleService:
     def launcher(launch: manager.Launch) -> None:
         if launches is not None:
             launches.append(launch)
@@ -2976,7 +2965,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         dispatch=lambda job: job(),
         repo_of=lambda cwd: cwd, ping_log=lambda: None,
         **({} if guest_dir is None else guest_door_kwargs(ConsoleService, guest_dir)),
-        **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}),
+        **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **stand_ins.host_kwargs(ConsoleService),
+        **({} if telegram is None else alert_shot.service_kwargs(ConsoleService, fixture.root, telegram)),
         **forge, **shot_clock.service_clocks(now_s))
     bound.append(service)
     service.start()
@@ -3104,12 +3094,14 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                     with shot_clock.fixture_dirs(home) as tmp, \
                             tempfile.TemporaryDirectory(prefix="cg-", dir="/tmp") as door:
                         fixture = build_fixture(Path(tmp).resolve(), state, now, read=read)
-                        service = start_service(
-                            fixture, now,
-                            guest_dir=Path(door) if state in SHARING_STATES else None,
-                            tailnet_readable=state != "sharing-unreadable")
-                        serve = None
+                        telegram = alert_shot.Telegram() if state == alert_shot.STATE else None
+                        service = serve = None
                         try:
+                            service = start_service(
+                                fixture, now,
+                                guest_dir=Path(door) if state in SHARING_STATES else None,
+                                tailnet_readable=state != "sharing-unreadable",
+                                telegram=None if telegram is None else telegram.api)
                             host, port = service.address
                             if state in HELD_PROMPTS:
                                 held = hold_permission(service, fixture, state)
@@ -3131,7 +3123,10 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                         finally:
                             if serve is not None:
                                 serve.close()
-                            service.close()
+                            if service is not None:
+                                service.close()
+                            if telegram is not None:
+                                telegram.close()
                 if sheets:
                     sheet(browser, shot_paths, out / f"{state}-sheet.png")
             if sheets and composite is not None:
@@ -3377,6 +3372,8 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         if state in SHARING_PANELS and page.query_selector("#sharing-open") is not None:
             page.click("#sharing-open")
             page.wait_for_selector("#sharing:not([hidden])")
+        if state == alert_shot.STATE:
+            alert_shot.open_panel(page)
         tell = None
         if state == "tell-box-open":
             page.click("button.tell-open")
@@ -3415,15 +3412,15 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                     page.click(selector)
             thread = tuple(page.evaluate(THREAD_READING))
         card = None
-        if state in ("question-words", "question-refused"):
+        if state in ("question-words", "question-refused", "look-words-refused"):
             if page.query_selector(WORDS_BOX):
-                page.click(LOOK_OPTION)
-                if state == "question-words":
+                page.click(LOOK_APPROVE_OPTION if state == "look-words-refused" else LOOK_OPTION)
+                if state != "question-refused":
                     page.fill(WORDS_BOX, LOOK_WORDS)
-                else:
+                if state != "question-words":
                     page.click(CARD_SEND)
-                card = tuple(page.evaluate(CARD_READING))
-            elif not page.query_selector(LOOK_OPTION):
+                card = tuple(page.evaluate(CARD_READING)) if state != "look-words-refused" or LOOK_REFUSED_CARD[3] else None
+            elif state == "look-words-refused" and LOOK_REFUSED_CARD[3] or not page.query_selector(LOOK_OPTION):
                 card = (None, None, None, None)
         reading = None
         if state == "question-read":
@@ -3647,12 +3644,12 @@ def main(argv: list[str] | None = None) -> int:
     for shot in proposals:
         print(f"console-screenshots: {shot.path.name} does not show the proposed commit "
               "environment on the Apply card or as a changeable draft line")
-    expected = {"question-words": WORDS_CARD, "question-refused": REFUSED_CARD}
-    uncarded = [shot for shot in taken
-                if shot.state in expected and shot.card not in (None, expected[shot.state])]
+    expected = {"question-words": WORDS_CARD, "question-refused": REFUSED_CARD, "look-words-refused": LOOK_REFUSED_CARD}
+    uncarded = [shot for shot in taken if shot.state in expected and shot.card not in (
+        (expected[shot.state],) if shot.state == "look-words-refused" and LOOK_REFUSED_CARD[3] else (None, expected[shot.state]))]
     for shot in uncarded:
         print(f"console-screenshots: {shot.path.name} does not show the question card "
-              f"{'with its words typed' if shot.state == 'question-words' else 'refused without words'}")
+              f"{'with its words typed' if shot.state == 'question-words' else 'refused without words' if shot.state == 'question-refused' else 'refusing words beside its approve option'}")
     offrow = [shot for shot in taken if shot.acts]
     for shot in offrow:
         print(f"console-screenshots: {shot.path.name} puts Ask a question on another row than "

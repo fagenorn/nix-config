@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_reply, engine_session, issue_setup
+from agent_tools.delivery import engine_core, engine_reply, engine_session, issue_setup, procedure_check
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
-from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, UNNAMED, load, step
+from tests.engine_round_fixtures import F, G, H
+from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
 
@@ -41,8 +45,17 @@ def lite_round(review: dict, independent: bool = True) -> list[dict]:
     return events + (reported("lite-independent", "pass", INDEPENDENT) if independent else [])
 
 
-def replayed(events: list[dict]) -> engine_core.Replay:
-    return engine_core.replay(load(PROCEDURES, "direct"), SHIPPED_INPUTS, events)
+def replayed(events: list[dict], rounds=()) -> engine_core.Replay:
+    return engine_core.replay(load(PROCEDURES, "direct"),
+                              {**SHIPPED_INPUTS, "rounds": list(rounds), "answers": []}, events)
+
+
+def fix(n: int) -> dict:
+    return {"status": "done", "start_head": SHA, "commit": str(n) * 40, "notes": "n", "tests": [], "declines": []}
+
+
+def rereview(findings: list[dict]) -> list[dict]:
+    return reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
 
 
 class DirectProcedureTest(unittest.TestCase):
@@ -156,7 +169,11 @@ class DirectProcedureTest(unittest.TestCase):
             "task": {"need": "owner-decision", "reenter": "implement"},
             "direct-review": {"need": "owner-decision", "reenter": "implemented"},
             "direct-fix": {"need": "owner-decision", "reenter": "implemented"},
-            "codex-unavailable": {"need": "retry", "reenter": "implemented"}})
+            "codex-unavailable": {"need": "retry", "reenter": "implemented"},
+            "lite-round": {"need": "nothing", "reenter": "lite-fix", "round": "lite-rereview.findings"},
+            "escalated-round": {"need": "nothing", "reenter": "escalated-fix",
+                                "round": "escalated-rereview.findings"},
+            "full-round": {"need": "nothing", "reenter": "full-fix", "round": "full-rereview.findings"}})
         self.assertEqual(load(PROCEDURES, "verify")["stops"], {
             "setup": {"need": "owner-decision", "reenter": "preflight"},
             "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
@@ -175,6 +192,17 @@ class DirectProcedureTest(unittest.TestCase):
                 text = (PROCEDURES / f"direct-{kind}-{route}.md").read_text(encoding="utf-8")
                 texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(review, "REVIEW"))
             self.assertEqual(len(texts), 1, kind)
+
+    def test_every_re_review_prompt_matches_a_brought_back_defect_against_every_earlier_finding_not_the_last_round(self):
+        for route in ("lite", "escalated", "full"):
+            text = (PROCEDURES / f"direct-rereview-{route}.md").read_text(encoding="utf-8")
+            with self.subTest(route=route):
+                self.assertIn("A defect the fix brought back from any earlier round, or from the three sources above, "
+                              "is not new even when its round is not the last: it names in restates the earlier "
+                              "finding it is.", text)
+                self.assertIn("a defect that is none of the earlier findings leaves restates out", text)
+                self.assertNotIn("a new defect leaves restates out", text)
+                self.assertLess(len(text.encode("utf-8")), 8192)
 
     def test_every_re_review_prompt_carries_the_sentence_that_other_criteria_are_graded_never_findings(self):
         sentence = ("A code criterion that is not met, or has no evidence, is an Important finding; "
@@ -229,6 +257,131 @@ class DirectProcedureTest(unittest.TestCase):
                 for path in restatable:
                     self.assertIn(path, settled["in"])
                 self.assertEqual(settled["in"][0], f"{route}-rereview.verdict")
+
+    def test_a_re_review_holding_new_findings_twice_is_fixed_again_and_a_clean_one_lands(self):
+        events = (to_the_lite_group() + lite_round(lite_review("findings", [F]))
+                  + reported("lite-fix", "done", fix(1)) + rereview([G]))
+        first = replayed(events)
+        self.assertEqual(first.action, Stop("lite-round", "nothing", "lite-fix"))
+        self.assertIn(("lite-settled", "findings"), [(t.step, t.outcome) for t in first.transitions])
+
+        events += [{"type": "continued", "step": "lite-fix", "visit": 1}]
+        one = [{"round": 1, "findings": [G]}]
+        second = replayed(events, rounds=one)
+        self.assertEqual((type(second.action), second.action.step), (engine_core.StartSession, "lite-fix"))
+        self.assertIn(("run.rounds", one), second.action.args)
+
+        events += reported("lite-fix", "done", fix(2)) + rereview([H])
+        again = replayed(events, rounds=one)
+        self.assertEqual(again.action, Stop("lite-round", "nothing", "lite-fix"))
+        self.assertEqual([t.outcome for t in again.transitions if t.step == "lite-settled"][-1], "findings")
+
+        visit = engine_core.result_visits(load(PROCEDURES, "direct"), {**SHIPPED_INPUTS, "rounds": one,
+                                                                       "answers": []}, events)["lite-fix"]
+        events += [{"type": "continued", "step": "lite-fix", "visit": visit}]
+        both = one + [{"round": 2, "findings": [H]}]
+        third = replayed(events, rounds=both)
+        self.assertEqual((type(third.action), third.action.step), (engine_core.StartSession, "lite-fix"))
+        self.assertIn(("run.rounds", both), third.action.args)
+
+        events += reported("lite-fix", "done", fix(3)) + reported(
+            "lite-rereview", "pass", {"verdict": "pass", "findings": []})
+        landed = replayed(events, rounds=both)
+        self.assertIsInstance(landed.action, engine_core.Done)
+        self.assertIn(("lite-settled", "clean"), [(t.step, t.outcome) for t in landed.transitions])
+
+    def test_a_re_review_restating_a_fixed_finding_stops_direct_review_naming_it(self):
+        start = (to_the_lite_group() + lite_round(lite_review("findings", [F]))
+                 + reported("lite-fix", "done", fix(1)))
+        one = [{"round": 1, "findings": [G]}]
+        cases = {
+            "original": (start + rereview([dict(F, restates="lite-review:1")]), [], "lite-review:1", F),
+            "round": (start + rereview([G]) + [{"type": "continued", "step": "lite-fix", "visit": 1}]
+                      + reported("lite-fix", "done", fix(2)) + rereview([dict(G, restates="round-1:1")]),
+                      one, "round-1:1", G)}
+        for name, (events, rounds, ref, finding) in cases.items():
+            with self.subTest(name):
+                replay = replayed(events, rounds=rounds)
+                self.assertEqual((type(replay.action), replay.action.name), (Stop, "direct-review"))
+                settled = [t for t in replay.transitions if t.step == "lite-settled"][-1]
+                self.assertEqual(settled.named, ({"finding": "lite-rereview:1", "restates": ref,
+                                                  "file": finding["file"], "summary": finding["summary"]},))
+        with self.subTest("forward reference before its round"):
+            replay = replayed(start + rereview([dict(G, restates="round-1:1")]))
+            self.assertEqual(replay.action, Stop("lite-round", "nothing", "lite-fix"))
+
+    def test_a_decision_never_sees_a_round_its_own_continue_had_not_recorded_yet(self):
+        evidence = {"id": "AC2", "text": "t", "kind": "evidence", "result": "r"}
+        implemented = {**IMPLEMENTED, "acceptance": [*IMPLEMENTED["acceptance"], evidence]}
+        plain = dict(NAMED[0], summary="AC2 has no evidence")
+        code = dict(G, restates="round-1:1")  # a reference to a round that is not recorded when it is graded
+        events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+                  + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix(1))
+                  + rereview([plain, code]) + [{"type": "continued", "step": "lite-fix", "visit": 1}])
+        recorded = {"round": 1, "findings": [plain, code], "from": 1, "until": None}
+
+        replay = replayed(events, rounds=[recorded])
+
+        self.assertEqual((type(replay.action), replay.action.step), (engine_core.StartSession, "lite-fix"))
+        self.assertIn(("run.rounds", [{"round": 1, "findings": [plain, code]}]), replay.action.args)
+        self.assertEqual(replayed(events[:-1], rounds=[recorded]).action, Stop("lite-round", "nothing", "lite-fix"))
+
+    def test_every_route_loops_through_its_own_round_stop(self):
+        for name in ("direct", "outline-build"):
+            doc = load(PROCEDURES, name)
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    self.assertEqual(doc["stops"][f"{route}-round"], {
+                        "need": "nothing", "reenter": f"{route}-fix", "round": f"{route}-rereview.findings"})
+                    settled = step(doc, f"{route}-settled")
+                    self.assertEqual(settled["grader"], "direct-round-settled")
+                    self.assertEqual((settled["on"]["findings"], settled["on"]["restated"]),
+                                     (f"{route}-round", "direct-review"))
+                    self.assertIn("rounds", doc["inputs"])
+                    for kind in ("fix", "rereview", "settled"):
+                        self.assertIn("run.rounds", step(doc, f"{route}-{kind}")["in"])
+
+    def test_every_fix_and_re_review_step_reads_the_answers_and_shows_them(self):
+        answers = [{"stop": "direct-review", "text": "ANSWER-TEXT",
+                    "named": [{"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1",
+                               "summary": "NAMED-SUMMARY"}]}]
+        for name in ("direct", "outline-build"):
+            doc = load(PROCEDURES, name)
+            self.assertIn("answers", doc["inputs"])
+            for one in doc["steps"]:
+                if not re.fullmatch(r"(lite|escalated|full)-(fix|rereview)", one["id"]):
+                    continue
+                with self.subTest(procedure=name, step=one["id"]):
+                    self.assertIn("run.answers", one["in"])
+                    text = engine_session.render_prompt(
+                        (PROCEDURES / one["prompt"]).read_text(encoding="utf-8"),
+                        tuple((path, answers if path == "run.answers" else f"<{path}>") for path in one["in"]))
+                    self.assertIn("ANSWER-TEXT", text)
+                    self.assertIn("NAMED-SUMMARY", text)
+                    self.assertLess(len(text.encode("utf-8")), 8192)
+
+    def test_a_direct_copy_saved_before_rounds_still_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "procedures"
+            shutil.copytree(PROCEDURES, copy)
+            for name in ("direct", "outline-build"):
+                doc = load(copy, name)
+                doc["inputs"] = [i for i in doc["inputs"] if i not in ("rounds", "answers")]
+                for route in ("lite", "escalated", "full"):
+                    doc["stops"].pop(f"{route}-round")
+                    for one in doc["steps"]:
+                        one["in"] = [p for p in one.get("in", []) if p not in ("run.rounds", "run.answers")]
+                    settled = step(doc, f"{route}-settled")
+                    settled["grader"] = "direct-settled"
+                    settled["on"] = {"clean": "done", "findings": "direct-review",
+                                     "unusable": f"{route}-rereview", "exhausted": "direct-review"}
+                save(copy, name, doc)
+            for prompt in copy.glob("direct-*-*.md"):
+                prompt.write_text(prompt.read_text(encoding="utf-8").replace("{{run.rounds}}", "the rounds")
+                                  .replace("{{run.answers}}", "the answers"), encoding="utf-8")
+            result, breaches = procedure_check.verdict(copy, ())
+            self.assertEqual(result.refusals, ())
+            self.assertEqual(breaches, ())
 
     def test_a_blocked_group_reaches_its_tally(self):
         direct = load(PROCEDURES, "direct")
@@ -302,6 +455,58 @@ class VerifyProcedureTest(unittest.TestCase):
         self.assertIn(("narrowing", "rerun-all"), [(t.step, t.outcome) for t in narrowed.transitions])
         self.assertEqual((type(narrowed.action), narrowed.action.step, narrowed.action.command),
                          (engine_core.RunCommand, "checks", "verified-tree"))
+
+
+REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the implementer gave; do not run test "
+                           "suites or the project's checks, which verify runs; run one named test only when a "
+                           "finding depends on it.")
+# Reviewer steps that grade a hold, a regrade, a setup check or a toy fixture, not a change: out of this rule's scope.
+OTHER_REVIEWS = ("hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
+
+
+def review_prompts() -> list[str]:
+    used = {s["prompt"] for path in PROCEDURES.glob("*.json") for s in json.loads(path.read_text("utf-8")).get("steps", [])
+            if s.get("kind") == "agent" and str(s.get("role", "")).startswith("reviewer")}
+    return sorted(used - set(OTHER_REVIEWS))
+
+
+class ReviewPromptTest(unittest.TestCase):
+    def test_the_review_prompts_are_the_ones_the_engine_review_steps_run(self):
+        self.assertEqual(len(review_prompts()), 14)
+        self.assertIn("design-review.md", review_prompts())
+
+    def test_every_review_prompt_leaves_the_suites_to_verify(self):
+        for name in review_prompts():
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / name).read_text(encoding="utf-8").split())
+                self.assertIn(REVIEWERS_RUN_NO_SUITES, text)
+
+    def test_the_sentence_names_the_one_test_exception(self):
+        self.assertIn("run one named test only when a finding depends on it", REVIEWERS_RUN_NO_SUITES)
+
+    def test_a_review_before_the_build_reads_proposed_tests_as_proposals(self):
+        for name in ("plan-review", "plan-rereview", "design-review", "design-rereview"):
+            with self.subTest(name):
+                text = " ".join((PROCEDURES / f"{name}.md").read_text(encoding="utf-8").split())
+                self.assertIn("Before the build there is no diff, no implementer evidence and no test run: "
+                              "read a test the plan or outline proposes as a proposal", text)
+                self.assertLess(text.index("Before the build"), text.index(REVIEWERS_RUN_NO_SUITES))
+
+    def test_the_ci_fix_reviewer_may_run_its_one_named_test_in_the_worktree(self):
+        text = " ".join((PROCEDURES / "land-ci-review.md").read_text(encoding="utf-8").split())
+        self.assertIn("the one named test the last paragraph allows runs in that worktree", text)
+
+    def test_a_change_reviewer_is_given_the_tests_the_implementer_named(self):
+        for path in ("direct.json", "outline-build.json"):
+            steps = {s["id"]: s for s in load(PROCEDURES, path[:-5])["steps"]}
+            for name in ("lite-review", "full-review", "escalated"):
+                with self.subTest(f"{path} {name}"):
+                    step = steps[name]
+                    self.assertIn("implement.tests", step["in"])
+                    text = engine_session.render_prompt(
+                        (PROCEDURES / step["prompt"]).read_text(encoding="utf-8"),
+                        tuple((p, "NAMED-TESTS" if p == "implement.tests" else f"<{p}>") for p in step["in"]))
+                    self.assertIn("NAMED-TESTS", text)
 
 
 if __name__ == "__main__":

@@ -34,9 +34,16 @@ Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists
 other members it always carries and `EVENT_OPTIONAL` the ones it may carry besides. `result_stored` carries the
 visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries
 `dropped` when its step's grader dropped findings: the `<step>:<place>` of each and the criteria it named.
-`run_continued` names the `step`
+`transition_taken` and `stop_reached` carry `named` when the transition's grader named restated findings (a
+re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`,
+and a stop reached through a call carries those of its child runs' stops. `review_round` records the `findings` (a list of objects) of the round
+stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step`
 a continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still
-read, but `append_event` writes none without a `step`. A `call` event records that a step started the child run `child` for item `index`
+read, but `append_event` writes none without a `step`. It carries `answer`, a non-empty string, when the owner's
+`engine deliver --answer` made the continue (`engine_rounds`). `issue_read` records the `state` (open or closed) and the
+`digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that
+created a root run read them; it is that run's first event, appended to the staged directory before the run is published,
+and a root run created while the issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for item `index`
 of `items`. An agent step visit that hits a usage limit or an API error, or gives no valid
 answer, is launched again in the same visit: `session_resuming` records each such launch (its `attempt`, 2 or
 more) and `session_answered` the account the launcher answered for a launch whose process started. A
@@ -110,13 +117,16 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "call": frozenset(("step", "visit", "child", "index", "items")),
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
+    "review_round": frozenset(("stop", "findings")),
+    "issue_read": frozenset(("state", "digest")),
     "run_done": frozenset(),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
-    "transition_taken": frozenset(("dropped",)),
-    "run_continued": frozenset(("step", "visit")),
+    "transition_taken": frozenset(("dropped", "named")),
+    "stop_reached": frozenset(("named",)),
+    "run_continued": frozenset(("step", "visit", "answer")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
 # written before them stays readable.
@@ -124,6 +134,7 @@ APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
 DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
 
@@ -377,6 +388,14 @@ def _is_dropped(one: object) -> bool:
             and all(isinstance(c, str) and c for c in one["criteria"]))
 
 
+def _is_named(one: object) -> bool:
+    """One entry of a `named`: the re-review finding, the earlier finding it restates, and its file and summary."""
+    return (isinstance(one, dict) and set(one) == {"finding", "restates", "file", "summary"}
+            and all(isinstance(one[k], str) and DROPPED_FINDING_RE.fullmatch(one[k]) is not None
+                    for k in ("finding", "restates"))
+            and isinstance(one["file"], str) and isinstance(one["summary"], str))
+
+
 def _check_member(event: Mapping[str, object], key: str) -> None:
     value = event[key]
     kind = event["event"]
@@ -415,6 +434,21 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "dropped":
         if not isinstance(value, list) or not value or not all(_is_dropped(one) for one in value):
             raise LedgerError("dropped must be a non-empty list of findings and their criteria")
+    elif key == "named":
+        if not isinstance(value, list) or not value or not all(_is_named(one) for one in value):
+            raise LedgerError("named must be a non-empty list of restated findings")
+    elif key == "answer":
+        if not isinstance(value, str) or not value:
+            raise LedgerError("answer must be a non-empty string")
+    elif key == "findings":
+        if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
+            raise LedgerError("findings must be a list of objects")
+    elif key == "state":
+        if value not in ("open", "closed"):
+            raise LedgerError("state must be open or closed")
+    elif key == "digest":
+        if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
+            raise LedgerError("digest must be 16 lowercase hex characters")
     elif key == "head":
         if not isinstance(value, str) or not HEAD_RE.fullmatch(value):
             raise LedgerError("head is not a full lowercase hex commit id")

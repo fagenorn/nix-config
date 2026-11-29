@@ -13,6 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_stop
+from agent_tools.system import forge_api
+from agent_tools.verification import verify_checks
 from tests.engine_stubbed_world import GREEN, STUB, StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 
@@ -183,6 +185,137 @@ class ForgeTest(unittest.TestCase):
 
     def test_the_bound_seam_is_zero_in_the_run_environment(self):
         self.assertEqual(StubbedRun(self).env["LANDING_BOUND_SECONDS"], "0")
+
+    def api(self, run: StubbedRun, *argv: str) -> object:
+        return json.loads(self.gh(run, "api", *argv).stdout)
+
+    def test_a_closed_pull_request_reads_closed_in_every_view(self):
+        run = StubbedRun(self)
+        self.opened(run)
+
+        run.close_pull(1)
+
+        self.assertEqual(self.view(run, "state")["state"], "CLOSED")
+        listed = self.gh(run, "pr", "list", "--repo", SLUG, "--state", "open", "--json", "number")
+        self.assertEqual(json.loads(listed.stdout), [])
+        self.assertEqual(self.api(run, f"repos/{SLUG}/pulls/1")["state"], "closed")
+
+    def test_the_close_pull_event_closes_the_pull_request_after_its_first_rollup_read(self):
+        run = StubbedRun(self, forge_events=("close-pull",))
+        self.opened(run)
+        self.assertEqual(self.view(run, "statusCheckRollup,state")["state"], "OPEN")
+        self.assertEqual(self.view(run, "state")["state"], "CLOSED")
+
+    def test_the_rest_pull_request_names_the_head_and_base(self):
+        run = StubbedRun(self)
+        head = self.opened(run)
+
+        pull = self.api(run, f"repos/{SLUG}/pulls/1")
+
+        self.assertEqual(pull["number"], 1)
+        self.assertEqual((pull["state"], pull["merged"], pull["merge_commit_sha"]), ("open", False, None))
+        self.assertEqual((pull["head"]["sha"], pull["head"]["ref"], pull["base"]["ref"]), (head, BRANCH, "main"))
+        self.assertEqual(self.view(run, "headRefOid")["headRefOid"], pull["head"]["sha"])
+        self.assertEqual(self.merge(run, head).returncode, 0)
+        merged = self.api(run, f"repos/{SLUG}/pulls/1")
+        self.assertEqual((merged["state"], merged["merged"], merged["merge_commit_sha"]),
+                         ("closed", True, bare_git(run, "rev-parse", "main")))
+
+    def test_compare_and_contents_answer_not_found(self):
+        run = StubbedRun(self)
+        self.opened(run)
+        paths = (f"repos/{SLUG}/compare/{'a' * 40}...{'b' * 40}", f"repos/{SLUG}/contents/docs/look.json?ref=main")
+        with mock.patch.dict(os.environ, run.env):
+            for path in paths:
+                done = self.gh(run, "api", path, check=False)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("(HTTP 404)", done.stderr)
+                self.assertIsNone(forge_api.gh_json(["api", path], allow=(404,)))
+
+    def test_check_runs_and_rulesets_follow_the_rollup_and_the_knob(self):
+        required = [{"context": "Nix Eval", "integration_id": 7}]
+        run = StubbedRun(self, forge_required=required)
+        head = self.opened(run)
+        slurp = ("api", "--paginate", "--slurp")
+
+        rules = json.loads(self.gh(run, *slurp, f"repos/{SLUG}/rules/branches/main?per_page=100").stdout)
+        runs = json.loads(self.gh(run, *slurp, f"repos/{SLUG}/commits/{head}/check-runs?per_page=100").stdout)
+        statuses = json.loads(self.gh(run, *slurp, f"repos/{SLUG}/commits/{head}/statuses?per_page=100").stdout)
+
+        self.assertEqual(rules, [[{"type": "required_status_checks",
+                                   "parameters": {"required_status_checks": required}}]])
+        self.assertEqual(runs, [{"total_count": 1, "check_runs": [{
+            "name": "Fixture Checks", "status": "completed", "conclusion": "success",
+            "started_at": "2026-11-06T10:00:00Z", "completed_at": "2026-11-06T10:00:00Z",
+            "app": {"id": 1}}]}])
+        self.assertEqual(statuses, [[]])
+        bare = StubbedRun(self)
+        self.opened(bare)
+        self.assertEqual(json.loads(self.gh(bare, *slurp, f"repos/{SLUG}/rules/branches/main?per_page=100").stdout),
+                         [[]])
+
+    def test_check_runs_and_statuses_carry_their_app_and_follow_the_head_rollup(self):
+        mixed = [{"__typename": "CheckRun", "name": "Nix Eval", "status": "IN_PROGRESS", "conclusion": "",
+                  "startedAt": "2026-11-06T11:00:00Z", "appId": 7},
+                 {"__typename": "StatusContext", "context": "legacy/ci", "state": "PENDING",
+                  "startedAt": "2026-11-06T11:30:00Z"}]
+        run = StubbedRun(self, rollups=[mixed, GREEN])
+        first = self.opened(run)
+        slurp = ("api", "--paginate", "--slurp")
+        reads = f"repos/{SLUG}/commits/%s/%s?per_page=100"
+
+        before = json.loads(self.gh(run, *slurp, reads % (first, "check-runs")).stdout)[0]["check_runs"]
+        statuses = json.loads(self.gh(run, *slurp, reads % (first, "statuses")).stdout)
+        second = self.push_commit(run, "a second greeting\n")
+        after = json.loads(self.gh(run, *slurp, reads % (second, "check-runs")).stdout)[0]["check_runs"]
+
+        self.assertEqual([(r["name"], r["status"], r["conclusion"], r["app"]) for r in before],
+                         [("Nix Eval", "in_progress", "", {"id": 7})])
+        self.assertEqual(statuses, [[{"context": "legacy/ci", "state": "pending",
+                                      "updated_at": "2026-11-06T11:30:00Z"}]])
+        self.assertEqual([r["name"] for r in after], ["Fixture Checks"])
+
+    def test_pr_green_state_is_pending_for_a_forge_required_check_that_never_reported(self):
+        run = StubbedRun(self, forge_required=[{"context": "Nix Eval"}])
+        self.opened(run)
+
+        with mock.patch.dict(os.environ, run.env):
+            state, report = verify_checks.pr_green_state(SLUG, 1)
+
+        self.assertEqual((state, report["missing"]), ("pending", ["Nix Eval"]))
+
+    def test_set_body_changes_the_issue_read(self):
+        run = StubbedRun(self, labels=("ready",))
+        read = (f"repos/{SLUG}/issues/41",)
+        before = self.api(run, *read)
+
+        run.set_body("A new body.\n")
+
+        after = self.api(run, *read)
+        self.assertEqual(after["body"], "A new body.\n")
+        self.assertEqual({**after, "body": before["body"]}, before)
+
+    def test_post_comment_appends_a_trusted_comment_with_a_fresh_id(self):
+        run = StubbedRun(self)
+
+        first = run.post_comment("look: approve")
+        second = run.post_comment("look: changes")
+
+        self.assertGreater(second, first)
+        stored = {c["id"]: c for c in run.forge.stored()}
+        self.assertEqual((stored[first]["body"], stored[first]["author_association"]), ("look: approve", "OWNER"))
+        self.assertEqual(stored[second]["body"], "look: changes")
+
+    def test_commit_to_main_moves_main_by_one_commit(self):
+        run = StubbedRun(self)
+        before = bare_git(run, "rev-parse", "main")
+
+        tip = run.commit_to_main("docs/moved.txt", "moved\n")
+
+        self.assertEqual(tip, bare_git(run, "rev-parse", "main"))
+        self.assertEqual(bare_git(run, "rev-list", "--count", f"{before}..main"), "1")
+        self.assertEqual(bare_git(run, "rev-parse", "main^"), before)
+        self.assertEqual(bare_git(run, "show", "main:docs/moved.txt"), "moved")
 
 
 class StubTest(unittest.TestCase):

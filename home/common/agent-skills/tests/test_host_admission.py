@@ -36,11 +36,11 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertNotIn("verify_repository_slots", committed)
         self.assertEqual(host_admission.route_slots(committed, host_admission.ENGINE_ROUTE), 8)
 
-    def test_the_eleven_m5_declaration_lets_nix_config_hold_two_verify_slots_and_jarbird_one(self):
+    def test_the_eleven_m5_declaration_has_four_verify_slots_and_lets_nix_config_hold_two_and_jarbird_one(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         self.assertEqual(host_admission.validate_declaration(eleven), eleven)
-        self.assertEqual(host_admission.verify_slots(eleven), 2)
+        self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
         self.assertEqual(eleven["verify_repository_slots"],
                          {"fagenorn/nix-config": 2, "elevenyellow/jarbird": 1})
@@ -49,7 +49,37 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.repository_verify_slots(eleven, "example/other"), 1)
         self.assertEqual({k: v for k, v in eleven.items()
                           if k not in ("verify_slots", "verify_budget_seconds",
-                                       "verify_repository_slots", "verify_short_lane")}, shared)
+                                       "verify_repository_slots", "verify_short_lane",
+                                       "verify_memory")}, shared)
+        self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
+                         (Path("/var/db/memory-watch/floor.json"), 9))
+        self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
+
+    def test_verify_memory_is_validated_exactly(self):
+        supported = {"claude-code": {"support": "supported", "agent_slots": 7}}
+        good = {"floor_record": "/var/db/floor.json", "default_run_gib": 4,
+                "repository_run_gib": {"example/big": 9}}
+        rows = {
+            "missing key": {k: v for k, v in good.items() if k != "repository_run_gib"},
+            "extra key": {**good, "extra": 1},
+            "relative floor_record": {**good, "floor_record": "floor.json"},
+            "zero default": {**good, "default_run_gib": 0},
+            "bool default": {**good, "default_run_gib": True},
+            "fractional bound": {**good, "repository_run_gib": {"example/big": 1.5}},
+            "uppercase key": {**good, "repository_run_gib": {"Example/Big": 9}},
+        }
+        for name, member in rows.items():
+            with self.subTest(name):
+                with self.assertRaises(host_admission.DeclarationError) as raised:
+                    host_admission.validate_declaration(
+                        {**declaration(**supported), "verify_memory": member})
+                self.assertEqual(raised.exception.reason_code, "declaration_invalid")
+        valid = host_admission.validate_declaration({**declaration(**supported), "verify_memory": good})
+        self.assertEqual(host_admission.verify_memory(valid, "example/big"),
+                         (Path("/var/db/floor.json"), 9))
+        self.assertEqual(host_admission.verify_memory(valid, None)[1], 4)
+        shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
+        self.assertIsNone(host_admission.verify_memory(shared, "x/y"))
 
     def test_the_eleven_m5_declaration_makes_nix_config_lint_short_at_30_seconds_and_conformance_at_90(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))

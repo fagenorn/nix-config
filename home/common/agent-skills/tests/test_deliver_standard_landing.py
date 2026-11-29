@@ -354,6 +354,8 @@ class LookCarryLandingTest(unittest.TestCase):
         self.assertIn("merge-base --is-ancestor " + SHA + " " + D, verify)
         self.assertIn("rev-list --no-merges " + SHA + ".." + D + " ^origin/dev", verify)
         self.assertIn("merge-tree --write-tree", verify)
+        self.assertNotIn("resolved and its sync review passed", verify)
+        self.assertIn("untouched is true only when", verify)
         self.assertIn("Run the project's declared verification once on the worktree head", verify)
         self.assertIn("look-approval carry --repo owner/repo --issue 9 --pr 42 --from " + SHA + " --head " + D
                       + " --before /r/pics/before.png --after /r/pics/after.png", prompt(calls, "look-carry"))
@@ -537,8 +539,103 @@ class LookCarryLandingTest(unittest.TestCase):
         self.assertIn("--from " + SHA + " --head " + F, prompt(calls, "look-carry"))
         self.assertIn("--match-head-commit " + F, prompt(calls, "merge"))
 
+    OLD = [{"kind": "before", "path": "/r/old/before.png"}, {"kind": "after", "path": "/r/old/after.png"}]
+    NEW = [{"kind": "before", "path": "/r/new/before.png"}, {"kind": "after", "path": "/r/new/after.png"}]
+    LATER = [{"kind": "before", "path": "/r/later/before.png"}, {"kind": "after", "path": "/r/later/after.png"}]
 
-VERIFY_TEXT = "Run the project's declared verification once on the worktree head"
+    def test_an_untouched_resync_never_carries_the_earlier_head_s_pictures(self):
+        """Sync D touched a pull request file and was verified with pictures; sync F changes only a shared file, so it
+        reads as untouched. The pictures of D were never taken at F: F is verified afresh and its own pictures are
+        compared."""
+        stale = {"merged": False, "behind": True, "notes": "Head branch is not up to date with the base branch", "renew": {"verdict": "renewed"},
+                 "lock": {"verdict": "already_held", "lock_sha": D}}
+        fresh = {"head": F, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.LATER}
+        replies = {"look-status": [{"verdict": "needed", "kept_from": None}, {"verdict": "approved", "kept_from": SHA}] * 2,
+                   "merge": [stale, {"merged": True, "merge_commit": F, "notes": "merged", "renew": {"verdict": "renewed"},
+                                     "lock": {"verdict": "already_held", "lock_sha": F}}],
+                   "look-carry": self.CARRIED,
+                   "look-carry-verify": [dict(self.BARE, pictures=self.NEW), fresh]}
+        passed = {"state": "passed", "head": F, "required": ["ci"], "passed": ["ci"]}
+        patch = dict(base.LookResumeTest.MOVED, **{"checks-4": {"state": "behind", "head": D}, "sync-2": {"merge_commit": F, "head": F},
+                                              "checks-5": passed, "checks-6": passed, "green-checks-2": passed})
+        result, calls = self.approve(patch=patch, replies=replies)
+        self.assertEqual(result["stage"], "done", labels(calls))
+        verifies = [c["prompt"] for c in calls if c["label"] == "look-carry-verify"]
+        carries = [c["prompt"] for c in calls if c["label"] == "look-carry"]
+        self.assertEqual(len(verifies), 2, labels(calls))
+        self.assertNotIn("untouched is true only when", verifies[1])
+        self.assertIn(" --head " + D + " --before /r/new/before.png --after /r/new/after.png", carries[0])
+        self.assertIn(" --head " + F + " --before /r/later/before.png --after /r/later/after.png", carries[1])
+        self.assertNotIn("/r/new/", carries[1])
+
+    @staticmethod
+    def resolved():
+        return dict(OwnFilesCarryTest.SYNCED, **{"sync-1": {"status": "conflicted", "conflicted": True, "notes": "a.py"},
+                                                "sync-resolve-1": {"merge_commit": D, "head": D}})
+
+    def resolved_first(self):
+        first, fc = run(patch={"setup": {"look": MARKED}, "verify": {"pictures": self.OLD}})
+        self.assertEqual(first["cont"]["verified"]["pictures"], self.OLD)
+        return first
+
+    def test_a_landing_carry_counts_a_reviewed_sync_merge(self):
+        result, calls = self.approve(patch=self.resolved(), replies={"look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+        got = labels(calls)
+        verify = prompt(calls, "look-carry-verify")
+        self.assertEqual(result["stage"], "done", got)
+        order = ["sync-resolve-1", "sync-review-1", "look-carry-verify", "look-carry", "merge"]
+        self.assertEqual([l for l in got if l in order], order)
+        self.assertIn("is one of the merges this delivery resolved and its sync review passed (" + D + ") or a clean two-parent merge", verify)
+        self.assertNotIn("untouched is true only when", verify)
+
+    def test_a_resolved_sync_never_carries_the_earlier_pictures(self):
+        first = self.resolved_first()
+        claimed = {"head": D, "clean": True, "merge_only": True, "untouched": True, "results": []}
+        result, calls = self.approve(cont=first["cont"], patch=self.resolved(), replies={
+            "look-carry-verify": claimed, "look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+        got = labels(calls)
+        self.assertEqual(result["stage"], "look-carry", got)
+        self.assertTrue(result["problems"])
+        self.assertNotIn("look-carry", got)
+        self.assertNotIn("merge", got)
+        self.assertNotIn("untouched is true only when", prompt(calls, "look-carry-verify"))
+
+    def test_a_resolved_sync_compares_the_fresh_pictures_and_stops_for_the_owner(self):
+        first = self.resolved_first()
+        fresh = {"head": D, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.NEW}
+        needed = {"verdict": "needed", "from": SHA, "reason": "pictures-differ", "rule": "pictures", "comment_id": None}
+        checks = {"state": "passed", "head": D, "behind": False, "required": ["ci"], "passed": ["ci"]}
+        result, calls = self.approve(cont=first["cont"], patch=self.resolved(), replies={
+            "look-carry-verify": fresh, "look-carry": needed, "look-status": [{"verdict": "needed", "kept_from": None}], "look-checks-1": checks})
+        got = labels(calls)
+        self.assertEqual(result["stage"], "awaiting-look", got)
+        self.assertEqual(result["pictures"], self.NEW)
+        carry = prompt(calls, "look-carry")
+        self.assertIn(" --before /r/new/before.png --after /r/new/after.png", carry)
+        self.assertNotIn("/r/old/", carry)
+        self.assertNotIn("merge", got)
+
+    def test_an_unpaired_picture_of_the_verification_reaches_the_carry(self):
+        detail = {"kind": "picture", "path": "/r/new/detail.png"}
+        fresh = {"head": D, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.OLD + [detail]}
+        result, calls = self.approve(patch=self.resolved(), replies={"look-carry-verify": fresh, "look-carry": self.CARRIED,
+                                                                     "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+        self.assertEqual(result["stage"], "done", labels(calls))
+        self.assertIn(" --before /r/old/before.png --after /r/old/after.png --picture /r/new/detail.png", prompt(calls, "look-carry"))
+        kind = schema_of(calls, "look-carry-verify")["properties"]["pictures"]["items"]["properties"]["kind"]
+        self.assertEqual(kind["enum"], ["before", "after", "picture"])
+        self.assertIn("kind: before, after or picture", prompt(calls, "look-carry-verify"))
+
+    def test_a_merge_made_outside_the_delivery_still_needs_clean_merges(self):
+        first, _ = run(patch={"setup": {"look": MARKED}})
+        result, calls = run(args=dict(ARGS, cont=first["cont"], look={"answer": "approve", "head": SHA}), patch=base.LOOK_MERGED,
+                            replies={"look-carry-verify": self.BARE, "look-carry": dict(self.CARRIED, rule="look-files")})
+        verify = prompt(calls, "look-carry-verify")
+        self.assertIn("merge-tree --write-tree <merge>^1 <merge>^2", verify)
+        self.assertNotIn("resolved and its sync review passed", verify)
+
+
+VERIFY_TEXT ="Run the project's declared verification once on the worktree head"
 
 
 def acquires(call):
@@ -647,6 +744,205 @@ class OwnFilesCarryTest(unittest.TestCase):
         self.assertLess(got.index("land-unlock"), got.index("look-carry-verify"))
         self.assertFalse([l for l in got if l.startswith("land-relock-")], got)
         self.assertNotIn("merge", got)
+
+
+class PicturesCarryTest(unittest.TestCase):
+    """A delivery that took no pictures stops at look-pictures for a refusal the owner's pictures can settle."""
+
+    BARE = LookCarryLandingTest.BARE
+    MANAGER = {"verdict": "needed", "from": SHA, "reason": "own-files-touched: python/agent_tools/console/page.html", "rule": "own-files", "comment_id": None}
+
+    def picture_stop(self, replies=None, **args):
+        first, _ = run(args=dict(ARGS, **args), patch={"setup": {"look": MARKED}})
+        return run(args=dict(ARGS, **args, cont=first["cont"], look={"answer": "approve", "head": SHA}), patch=LookCarryLandingTest.NEEDED,
+                   replies=dict({"land-take": LookCarryLandingTest.TAKES, "look-carry-verify": self.BARE, "look-carry": self.MANAGER}, **(replies or {})))
+
+    def test_a_manager_pictured_approval_stops_for_pictures_not_for_the_owner(self):
+        result, calls = self.picture_stop()
+        got = labels(calls)
+        self.assertEqual(result["stage"], "look-pictures")
+        self.assertEqual(result["head"], D)
+        self.assertEqual(result["from"], SHA)
+        self.assertEqual(result["cont"]["look"], {"pr": 42, "head": D, "from": SHA})
+        self.assertEqual(result["cont"]["verified"]["head"], D)
+        self.assertIn("answer: pictures", result["ways"])
+        self.assertTrue(result["reason"].startswith("the approval of " + SHA + " may carry to " + D + " when the pictures of " + D + " are identical"), result["reason"])
+        self.assertNotIn("merge", got)
+        self.assertFalse([l for l in got[got.index("look-carry"):] if l.startswith("look-checks-")], got)
+        for call in calls:
+            self.assertNotIn("look-approval post", call["prompt"])
+
+    def test_a_refusal_with_the_delivery_s_own_pictures_still_asks_the_owner(self):
+        result, calls = self.picture_stop(replies={"look-carry-verify": dict(self.BARE, pictures=LookCarryLandingTest.PICS)})
+        self.assertEqual(result["stage"], "awaiting-look")
+        self.assertNotIn("from", result["cont"]["look"])
+        self.assertIn(" --before /r/pics/before.png --after /r/pics/after.png", prompt(calls, "look-carry"))
+
+    def test_a_look_files_refusal_with_no_pictures_still_asks_the_owner(self):
+        result, _ = self.picture_stop(replies={"look-carry": {"verdict": "needed", "from": SHA, "reason": "no-look-files", "rule": "look-files", "comment_id": None}})
+        self.assertEqual(result["stage"], "awaiting-look")
+
+    def test_a_not_merges_refusal_goes_straight_to_the_owners_look(self):
+        result, _ = self.picture_stop(replies={"look-carry": {"verdict": "needed", "from": SHA, "reason": "not-merges", "rule": "own-files", "comment_id": None}})
+        self.assertEqual(result["stage"], "awaiting-look")
+        self.assertTrue(result["reason"].startswith("the approval of " + SHA + " does not carry to " + D + ": not-merges"), result["reason"])
+
+    SHOTS = [{"kind": "before", "path": "/r/shots/after-sync/host-alerts-before.png"}, {"kind": "after", "path": "/r/shots/after-sync/host-alerts-after.png"}]
+    EXTRA = {"kind": "picture", "path": "/r/shots/after-sync/host-alerts-detail.png"}
+    CARRIED = {"verdict": "carried", "from": SHA, "reason": None, "rule": "pictures", "comment_id": 503}
+    LANDS = {"look-carry": CARRIED, "look-read": {"verdict": "approved", "kept_from": SHA}}
+    ERROR = ("look pictures needs a cont that stopped at look-pictures and {answer: pictures, head: <its head>, pictures: [{kind, path}]} with one before, one after "
+             "and up to six unpaired pictures (kind picture), each an absolute path")
+
+    def resume(self, stop, pictures, replies=None, patch=None, cont=None, **args):
+        return run_out(args=dict(ARGS, **args, cont=stop["cont"] if cont is None else cont, look={"answer": "pictures", "head": D, "pictures": pictures}),
+                       patch=dict({"setup": {"look": MARKED, "head": D}, "look-head": {"head": D}, "pr": {"head": D, "green": green_read(D)}}, **(patch or {})), replies=replies)
+
+    def assert_lands(self, **args):
+        stop, _ = self.picture_stop(**args)
+        out = self.resume(stop, self.SHOTS, self.LANDS, **args)
+        calls, got = out["calls"], labels(out["calls"])
+        self.assertEqual(stop["stage"], "look-pictures")
+        self.assertEqual(out["result"]["stage"], "done")
+        self.assertIn("look-approval carry --repo owner/repo --issue 9 --pr 42 --from " + SHA + " --head " + D
+                      + " --before /r/shots/after-sync/host-alerts-before.png --after /r/shots/after-sync/host-alerts-after.png", prompt(calls, "look-carry"))
+        self.assertIn("look-carry: the approval of " + SHA + " carried to " + D + " by the pictures rule (comment 503)", out["logs"])
+        self.assertTrue(got.index("look-head") < got.index("look-carry") < got.index("look-read") < got.index("merge"), got)
+        self.assertIn("--match-head-commit " + D, prompt(calls, "merge"))
+        for call in calls:
+            self.assertNotIn("look-approval post", call["prompt"])
+        self.assertNotIn("look-carry-verify", got[got.index("look-head"):])
+
+    def assert_stops(self, pictures, **args):
+        stop, _ = self.picture_stop(**args)
+        replies = {"look-carry": {"verdict": "needed", "from": SHA, "reason": "pictures-differ", "rule": "pictures", "comment_id": None},
+                   "look-checks-1": {"state": "passed", "head": D, "behind": False, "required": ["ci"], "passed": ["ci"]}}
+        out = self.resume(stop, pictures, replies, **args)
+        result, carry = out["result"], prompt(out["calls"], "look-carry")
+        self.assertEqual((result["stage"], result["head"], result["pictures"]), ("awaiting-look", D, pictures))
+        self.assertEqual(result["reason"], "the approval of " + SHA + " does not carry to " + D + ": pictures-differ; " + AWAIT_REASON)
+        self.assertEqual(result["cont"]["look"], {"pr": 42, "head": D})
+        self.assertNotIn("merge", labels(out["calls"]))
+        self.assertEqual(sum(carry.count(f" --{k} ") for k in ("before", "after", "picture")), len(pictures))
+        return carry
+
+    def test_identical_pictures_at_the_new_head_land_without_a_card(self):
+        self.assert_lands()
+
+    def test_pictures_that_differ_stop_for_the_owners_look_with_them(self):
+        with self.subTest("changed"):
+            self.assert_stops([self.SHOTS[0], dict(self.SHOTS[1], path="/r/shots/after-sync/host-alerts-after-changed.png")])
+        with self.subTest("added"):
+            self.assertIn(" --picture /r/shots/after-sync/host-alerts-detail.png", self.assert_stops(self.SHOTS + [self.EXTRA]))
+        with self.subTest("missing"):
+            # The approved card also held an unpaired detail picture; only the pair came back, so the set differs.
+            self.assertNotIn(" --picture ", self.assert_stops(self.SHOTS))
+
+    def test_a_carried_reply_with_no_recorded_approval_merges_nothing(self):
+        stop, _ = self.picture_stop()
+        out = self.resume(stop, self.SHOTS, {"look-carry": self.CARRIED, "look-read": {"verdict": "needed", "kept_from": None}})
+        self.assertEqual(out["result"]["stage"], "look-approve")
+        self.assertNotIn("merge", labels(out["calls"]))
+
+    def test_a_pictures_answer_is_refused_without_its_stop(self):
+        stop, _ = self.picture_stop()
+        plain, _ = run(patch={"setup": {"look": MARKED}})
+        no_pr = {**stop["cont"], "look": {k: v for k, v in stop["cont"]["look"].items() if k != "pr"}}
+        approved = {**stop["cont"], "look": dict(stop["cont"]["look"], approved=D)}
+        s, e = self.SHOTS, self.EXTRA
+        cases = {"plain stop": (plain["cont"], s), "no pr": (no_pr, s), "approved": (approved, s), "relative": (stop["cont"], [s[0], dict(s[1], path="shots/a.png")]),
+                 "one after": (stop["cont"], s[1:]), "two afters": (stop["cont"], [s[1], s[1]]), "nine": (stop["cont"], s + [e] * 7),
+                 "side": (stop["cont"], [s[0], dict(s[1], kind="side")]), "none": (stop["cont"], [])}
+        for name, (cont, pictures) in cases.items():
+            with self.subTest(name):
+                out = self.resume(stop, pictures, cont=cont)
+                self.assertEqual(out["result"], {"stage": "args", "error": self.ERROR})
+                self.assertEqual(out["calls"], [])
+        with self.subTest("other head"):
+            out = run_out(args=dict(ARGS, cont=stop["cont"], look={"answer": "pictures", "head": F, "pictures": s}))
+            self.assertEqual((out["result"], out["calls"]), ({"stage": "args", "error": self.ERROR}, []))
+
+    def test_the_direct_lane_carries_and_stops_as_the_standard_lane(self):
+        self.assert_lands(lane="direct")
+        self.assert_stops(self.SHOTS, lane="direct")
+
+    def test_a_later_resync_carries_from_the_approved_head(self):
+        E = "e" * 40
+        stop, _ = self.picture_stop()
+        replies = dict(self.LANDS, **{"land-take": [{"behind": True}, {}], "look-status": [{"verdict": "needed", "kept_from": None}]})
+        patch = {"sync-1": {"merge_commit": E, "head": E}, **{f"checks-{n}": {"head": E} for n in range(1, 4)}}
+        out = self.resume(stop, self.SHOTS, replies, patch=patch)
+        self.assertIn(" --from " + SHA + " --head " + E, prompt(out["calls"], "look-carry-own"))
+
+    def test_a_head_moved_before_the_carry_asks_for_pictures_of_the_newer_head(self):
+        E = "e" * 40
+        stop, _ = self.picture_stop()
+        replies = {"look-carry-verify": {"head": E, "clean": True, "merge_only": True, "results": LookCarryLandingTest.OK}, "look-carry": self.MANAGER}
+        out = self.resume(stop, self.SHOTS, replies, patch={"look-head": {"head": E}})
+        result, calls, got = out["result"], out["calls"], labels(out["calls"])
+        self.assertEqual((result["stage"], result["head"], result["from"]), ("look-pictures", E, SHA))
+        self.assertEqual(result["cont"]["look"], {"pr": 42, "head": E, "from": SHA})
+        self.assertNotIn("look-read", got)
+        self.assertNotIn("merge", got)
+        self.assertEqual(got.count("look-carry"), 1)
+        self.assertIn(" --from " + SHA + " --head " + E, prompt(calls, "look-carry"))
+        self.assertNotIn("/r/shots/", prompt(calls, "look-carry"))
+
+    def test_a_head_that_moves_during_the_carry_is_read_again_without_the_old_pictures(self):
+        E = "e" * 40
+        merge = "c0ffee" + "0" * 34
+        stop, _ = self.picture_stop()
+        replies = {"look-head": [{"head": D, "state": "OPEN", "merge": merge}, {"head": E, "state": "OPEN", "merge": merge}],
+                   "look-carry": [{"verdict": "moved"}, self.MANAGER],
+                   "look-carry-verify": {"head": E, "clean": True, "merge_only": True, "untouched": True, "results": []}}
+        out = self.resume(stop, self.SHOTS, replies)
+        result, calls = out["result"], out["calls"]
+        self.assertEqual((result["stage"], result["head"], result["from"]), ("look-pictures", E, SHA))
+        self.assertEqual(labels(calls).count("look-head"), 2)
+        carries = [c["prompt"] for c in calls if c["label"] == "look-carry"]
+        self.assertEqual(len(carries), 2)
+        self.assertIn(" --head " + D + " --before /r/shots/after-sync/host-alerts-before.png", carries[0])
+        self.assertIn(" --head " + E, carries[1])
+        self.assertNotIn("/r/shots/", carries[1])
+
+    def test_a_pictures_answer_can_be_retried_after_a_failed_head_read(self):
+        stop, _ = self.picture_stop()
+        failed = self.resume(stop, self.SHOTS, {"look-head": {"head": "unreadable", "state": "OPEN"}})
+        self.assertEqual(failed["result"]["stage"], "look-approve")
+        self.assertEqual(failed["result"]["cont"]["look"], {"pr": 42, "head": D, "from": SHA})
+        again = self.resume(failed["result"], self.SHOTS, self.LANDS)
+        self.assertEqual(again["result"]["stage"], "done")
+
+    def test_pictures_taken_for_one_head_never_reach_a_later_resync(self):
+        E = "e" * 40
+        stop, _ = self.picture_stop()
+        replies = dict(self.LANDS, **{"land-take": [{"behind": True}, {}], "look-status": [{"verdict": "needed", "kept_from": None}] * 2,
+                                      "look-carry": [self.CARRIED, self.MANAGER],
+                                      "look-carry-verify": {"head": E, "clean": True, "merge_only": True, "untouched": True, "results": []}})
+        patch = {"sync-1": {"merge_commit": E, "head": E}, **{f"checks-{n}": {"head": E} for n in range(1, 4)}}
+        out = self.resume(stop, self.SHOTS, replies, patch=patch)
+        carries = [c["prompt"] for c in out["calls"] if c["label"] == "look-carry"]
+        self.assertEqual(len(carries), 2, labels(out["calls"]))
+        self.assertIn(" --head " + D + " --before /r/shots/", carries[0])
+        self.assertIn(" --head " + E, carries[1])
+        self.assertNotIn("/r/shots/", carries[1])
+        self.assertEqual((out["result"]["stage"], out["result"]["head"], out["result"]["from"]), ("look-pictures", E, SHA))
+
+    def test_a_resolved_merge_the_delivery_reviewed_still_counts_when_the_head_moves_again(self):
+        E = "e" * 40
+        LC = LookCarryLandingTest
+        first, _ = run(patch={"setup": {"look": MARKED}})
+        stop, _ = run(args=dict(ARGS, cont=first["cont"], look={"answer": "approve", "head": SHA}), patch=LC.resolved(),
+                      replies={"land-take": LC.TAKES, "look-status": LC.AFTER_CARRY, "look-carry-verify": self.BARE, "look-carry": self.MANAGER})
+        self.assertEqual(stop["stage"], "look-pictures")
+        self.assertEqual(stop["cont"]["look"], {"pr": 42, "head": D, "from": SHA, "merges": [D]})
+        replies = {"look-carry-verify": {"head": E, "clean": True, "merge_only": True, "results": LC.OK}, "look-carry": self.MANAGER}
+        out = self.resume(stop, self.SHOTS, replies, patch={"look-head": {"head": E}})
+        verify = prompt(out["calls"], "look-carry-verify")
+        self.assertIn("is one of the merges this delivery resolved and its sync review passed (" + D + ") or a clean two-parent merge", verify)
+        self.assertNotIn("untouched is true only when", verify)
+        self.assertEqual((out["result"]["stage"], out["result"]["head"], out["result"]["from"]), ("look-pictures", E, SHA))
+        self.assertEqual(out["result"]["cont"]["look"], {"pr": 42, "head": E, "from": SHA, "merges": [D]})
 
 
 class LandQueueDemoTest(unittest.TestCase):

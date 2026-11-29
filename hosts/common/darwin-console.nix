@@ -6,6 +6,11 @@
 # at login. On a boot host (`ownerServices.atBoot`, issue 1290) it is a system daemon that
 # runs as the owner, started at boot with nobody logged in; launchd restarts it on exit.
 #
+# A Mac runs the service only when its own `hosts/darwin/<host>/default.nix` sets
+# `ownerServices.console = true`. The option has no default, so every Mac decides. A Mac whose
+# `127.0.0.1:27184` is an ssh forward to another Mac's console sets it to false, because a
+# local console would take that address.
+#
 # launchd gives the job no login-shell environment, so `PATH` carries gh's bin (the
 # tracker calls run `gh` by name) and `HOME` is set because the console's state root is
 # read from `$HOME` with no fallback. Output goes to one log file in ~/Library/Logs.
@@ -41,8 +46,17 @@ let
   };
 in
 {
-  launchd.user.agents.agent-console = lib.mkIf (!atBoot) job;
-  launchd.daemons.agent-console = lib.mkIf atBoot (
-    lib.recursiveUpdate job { serviceConfig.UserName = username; }
-  );
+  options.ownerServices.console = lib.mkOption {
+    type = lib.types.bool;
+    description = ''
+      Run the owner's console (`org.nixos.agent-console`, loopback port 27184) on this Mac. Off on a Mac whose 127.0.0.1:27184 is an ssh forward to the shared Mac's console.
+    '';
+  };
+
+  config = lib.mkIf config.ownerServices.console {
+    launchd.user.agents.agent-console = lib.mkIf (!atBoot) job;
+    launchd.daemons.agent-console = lib.mkIf atBoot (
+      lib.recursiveUpdate job { serviceConfig.UserName = username; }
+    );
+  };
 }

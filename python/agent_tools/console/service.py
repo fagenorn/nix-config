@@ -1,8 +1,8 @@
 """The console's loopback service: the log-derived view and the desk page over HTTP.
 
-The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no
-parameter names a host. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`
-for the port actually bound, else the answer is `403` `text/plain` `loopback only`.
+The service binds `127.0.0.1` on one port (`DEFAULT_PORT`) and nothing else; no parameter names a bind address:
+`host_name` (default `signin_run.default_host()`) is only the name the owner's view shows as `host`. `Host` must be
+`127.0.0.1:<port>` or `localhost:<port>` for the bound port, else the answer is `403` `text/plain` `loopback only`.
 
 Before the `Host` check and before any interim `100 Continue`, on every route and method of the
 owner port, the lookup (`peer_reader`, default `peer.reader_for(sys.platform)`) must find a process
@@ -63,6 +63,8 @@ stream `Content-Length`):
     POST /api/permit 200 application/json, the console judges a manager's merge, rerun or approved action (below)
     POST /api/permission-prompt 200 application/json, a manager's hook holds one Bash prompt on the console (below)
     POST /api/permission-answer 204, a JSON body, the page allows or refuses a manager's held prompt (below)
+    POST /api/host-alerts-save, /api/host-alerts-switch, /api/host-alerts-chats and /api/host-alerts-test
+                    204 or 200 application/json, the page sets up the Telegram alerts (below)
     POST /api/picture 200 application/json, a manager sends one PNG picture (below)
     POST /api/round-answer 204, a JSON body, the page answers one question (below)
     POST /api/recap 200 application/json, a manager reads what it needs to pick a sprint up (below)
@@ -77,7 +79,7 @@ stream `Content-Length`):
                     `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
                     `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/permit`,
                     `/api/picture`, `/api/release-card`, `/api/release-answer`, `/api/permission-prompt`,
-                    `/api/permission-answer` and `/api/round-answer`;
+                    `/api/permission-answer`, `/api/host-alerts-save`, `/api/host-alerts-switch`, `/api/host-alerts-chats`, `/api/host-alerts-test` and `/api/round-answer`;
                     `Allow: GET` on `/api/picture/<id>`)
 
 Guest door (#1237, ADR-console-066, #1299, ADR-console-077). With `guest_socket` (`console
@@ -225,22 +227,11 @@ guest_account_change_refused <reason>` and `console: guest_account_change_failed
 sign-out during his removal prints no profile name. No answer or line names a login or a profile. `/api/exclusion` stays owner-only
 on the guest door, his own profile included.
 
-The owner's access-list writes (#1237) are three page writes, `POST /api/share-tailnet`, `POST
-/api/share-colleague` and `POST /api/share-remove` (`SHARE_TAILNET_PATH`, `SHARE_COLLEAGUE_PATH`,
-`SHARE_REMOVE_PATH`), each behind the `_page_write` guard and then `_json_body(MAX_SHARE_BYTES)`
-(4096; 411, 415, 411, 413 as every JSON page write). Their bodies are the exactly-keyed objects
-`guest.parse_sharing` (`{"shared": true|false}`), `guest.parse_colleague`
-(`{"login", "projects"}`) and `guest.parse_removal` (`{"login"}`) read; a body they refuse is `400`
-`bad sharing`, `bad colleague` or `bad removal`. A write refused on its merits (`guest.Refused`:
-a project that is not registered, a login that is not listed) is one stderr line `console:
-share_refused <reason>` and `409` with the reason; any other failure is `console: share_failed
-<Type>: <message>` and `500` `share failed`; no stderr line carries a login or a tailnet name.
-Success appends one row under the console's ingest lock, applies it and answers an empty `204`:
-`ConsoleService.set_sharing` a `sharing.tailnet` row (`{"shared"}`), `set_colleague` a `sharing.colleague` row
-that replaces the login's whole project list, `remove_colleague` a `sharing.removed` row. A
-refusal appends nothing and publishes nothing. Each write publishes, and the guest stream
-re-admits on every publish, so a removed colleague's open stream and a switched-off one's end before any further frame
-(a moved or gone name ends one on the Serve thread's publish), and the next guest request is `403`.
+The owner's access-list writes: see guest.py.
+
+The four Host alerts page writes (`HOST_ALERTS_WRITES`, `POST /api/host-alerts-save`,
+`-switch`, `-chats` and `-test`) run behind the same guard, read `_json_body(host_alerts_panel.MAX_BYTES)`
+and are answered by `ConsoleService.host_alerts_answer`; the wire format is `host_alerts_panel`'s docstring.
 
 Two kinds of write exist. The hook and reading routes append what the proxies and hooks observe:
 `POST /api/hooks` appends session observations, `POST /api/readings` the capacity kinds
@@ -262,7 +253,7 @@ A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST
 `POST /api/adoption-register`, `POST /api/adoption-merge`, `POST /api/plan-defer`,
 `POST /api/register-confirm`, `POST /api/trust-check`,
 `POST /api/owner-notice`, `POST /api/owner-notice-withdraw`, `POST /api/live-fault-withdraw`, `POST /api/project-question`, `POST /api/activate`,
-`POST /api/share-tailnet`, `POST /api/share-colleague`, `POST /api/share-remove`, `POST /api/guest-account`, `POST /api/guest-signin-code`, `POST /api/guest-signin-cancel`, `POST /api/guest-account-signout` and `POST /api/guest-account-remove` (the last five are the guest's, `GUEST_ACCOUNT_WRITES`: on the owner's port they pass this guard and are then 404 `not found`, the body unread); ADR-console-008, ADR-console-010, ADR-console-011, ADR-console-013) is made by the desk page
+`POST /api/share-tailnet`, `POST /api/share-colleague`, `POST /api/share-remove`, the four `POST /api/host-alerts-*` (`HOST_ALERTS_WRITES`), `POST /api/guest-account`, `POST /api/guest-signin-code`, `POST /api/guest-signin-cancel`, `POST /api/guest-account-signout` and `POST /api/guest-account-remove` (the last five are the guest's, `GUEST_ACCOUNT_WRITES`: on the owner's port they pass this guard and are then 404 `not found`, the body unread); ADR-console-008, ADR-console-010, ADR-console-011, ADR-console-013) is made by the desk page
 alone and goes through one guard, `_page_write`, whatever its route. After the loopback `Host`
 check and before any body is read, exactly one `Origin` header must equal `http://<Host>` (else
 403 `text/plain` `origin refused`) and exactly one `X-Console-Token` header must equal the
@@ -322,9 +313,8 @@ from the post is 502 with the plain reason recorded for it (`tracker_words`, or 
 exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry failed`; success is an empty `204`.
 
 Approving a look card (#1260, ADR-console-074). An answer that chooses the `look.approve` option of a question
-that carries a `look` and carries no words of the owner's (`text` absent: an option picked with words typed beside
-it is an ordinary answer that reaches the manager as it is, because those words may ask for a fix) is recorded by
-the console on the issue itself, in this order. The project's repository
+that carries a `look` and no `text` is recorded by the console on the issue itself, in this order (with `text` it is
+`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). The project's repository
 is `slug_of(root)`; none is `sprints.Refused(LOOK_NO_REPOSITORY)` with nothing read or appended. The slot
 `(sprint, round, index)` is reserved (a second approval or retry meanwhile is `LOOK_SENDING`), and the pull
 request is read through `look_reader` with `answer.with_retries`, outside the ingest lock and before anything
@@ -393,29 +383,7 @@ nothing; when the run it was asked of is replaced while it waits it is refused 4
 browser link returns to a loopback port, `unknown` when its return cannot be read, and all of them
 are null with no link. None of these members is in a row, the view or a stream frame.
 
-`POST /api/account-add` (#1027) runs the same checks with `MAX_ACCOUNT_BYTES` (4096) and
-`account_add.parse_add_request`: 400 `bad account`. Under the lock `_adding` (never `_ingest`) the
-service refuses a name `account_add.refusal` refuses, a name already listed
-(`account <name> already exists`) and, without an account adder, sign-in runs or a sign-in reader,
-every name (`adding an account is not available on this host`): one stderr line `console:
-account_add_refused <reason>` and 409 with the reason, appending nothing. It then calls the adder
-(the launcher's own add), reads the listing again, and a profile not listed is `not_listed`. A
-failed add is one stderr line `console: account_add_failed <name> <kind>` and 502 `the account could
-not be created: <kind>`, appending nothing. An added profile appends one `account.added` row
-`{"by": "owner", "profile": <name>}`, joins the service's profiles at once, and its sign-in status is
-read once (a failed read is one stderr line `console: signin_add_read_failed <profile> <kind or
-Type>` and records nothing) before the sign-in starts as the start route starts it. Before that the
-new profile is granted every registered project's folder trust (`_grant_trust`, cause `account`, one
-`trust.granted` row per project, no lock held), after the adder returned, so the adder's 30 second
-deadline bounds creation only; an unreadable registry grants nothing (`console:
-trust_account_registry_unreadable <name>`) and no grant fails the add. A sign-in that
-cannot start leaves the row and the profile, appends the start route's `failed` row and answers
-502 `the account was added; its sign-in could not start: <kind>`, with `console: signin_start_failed
-<name> <kind>`. Any other exception is `console: account_add_failed <Type>` (never its message) and
-500 `adding the account failed`. Success is `200` `application/json` with the start route's five
-members and `"profile": <name>`; no row, stderr line, view or stream frame carries the link. The
-token is created once in `page-token` beside the event log and reaches a client only inside `GET /`,
-where it replaces the slot in the page's `console-token` meta tag.
+POST /api/account-add: see account_add.py.
 
 `POST /api/account-remove` (#1030) runs the same checks with `MAX_REMOVE_BYTES` (4096) and
 `account_remove.parse_remove_request`: 400 `bad removal`. The service refuses, in this order, each
@@ -921,7 +889,7 @@ nothing, publishes nothing and marks nothing read. It answers 200 `application/j
 "approved" or "changes"), "reply" (the owner's words, or null), "parts"}` of the latest version;
 `report` is null until a report is sent, else the last report `{"at", "status", "phase",
 "milestone", "tracker_url", "issues": [{"issue", "stage"}, ...], "inbox", "next"}` and the
-`wait_until` and `paused` the report states, only when it states them (#1380), which a newer
+`wait_until`, `wait_reason` and `paused` the report states, only when it states them (#1380), which a newer
 brief does not remove; `live_faults` is `[sprints.fault_entry(f) for f in sprints.open_faults(sprint)]`,
 the sprint's standing live-fault declarations in id order; `unread` is the number of the owner's messages not yet read.
 
@@ -959,13 +927,13 @@ because the round it checks has its `file` members left out and `sprint ask` has
 `sprints.takes_questions`, `UNKNOWN_QUESTION` unless
 `(round_id, index)` is one of its questions, `ANSWERED_ALREADY` when it is answered, with a choice
 `NOT_AN_OPTION` unless it indexes an option, with text whatever `sprints.checked_message` refuses,
-and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`;
+and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`, and with the
+question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`;
 the answer is the option or the text exactly (the option when both are given), `chosen` the option
 or None, `differs` is `chosen` not being the recommendation. It appends exactly one
 `question.answered` row `{"sprint_id", "goal", "round", "index", "question", "answer", "chosen",
 "recommended", "differs"}`, plus `"words"` (the checked text) only when a choice and text were
-both given, folds,
-publishes, nudges the manager as `send_message` does and returns the row's `seq`, the message's id.
+both given, folds, publishes, nudges the manager as `send_message` does and returns the row's `seq`, the message's id.
 Every refusal appends and publishes nothing, and neither the secret nor the owner's text appears in a stderr line.
 
 Withdraw (#1099): `POST /api/withdraw-question` is a manager write dispatched like `/api/ask`, before
@@ -1202,10 +1170,10 @@ Success is 200 `application/json` `{"at":"<the row's at>"}`. Every refusal is `t
 line, closes the connection, appends nothing and publishes nothing. The secret appears in no stderr
 line or answer.
 
-A report may also state a `wait_until` time or a `paused` reason (#1380, ADR-console-020):
+A report may also state a `wait_until` time with its `wait_reason`, or a `paused` reason (#1380, ADR-console-020):
 `_checked_report` passes `sprints.checked_report` the service's clock in milliseconds as an exact `Fraction`
 (never truncated, so a deadline within the clock's own millisecond is judged as it stands), so a time that is
-not after now or is more than 24 hours ahead, a pause that names an issue number and a report that
+not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number; a reason with no wait is refused too), a pause that names an issue number and a report that
 states both are each 409 with the reason, on the send and on a dry run alike (a malformed member is
 409 `the report has no valid <member>`; any other key is 400 `bad report`). The row's `report`
 carries them only when stated. The fold judges nothing against a clock, so a stored wait whose time
@@ -1733,7 +1701,7 @@ construction, so a restarted console waits two minutes first), `now`, whether th
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
 `revive()`, `_revive_wake` and a takeover's `_prepared_launch` all call it, so a queued job is
 decided again when it runs. A sprint whose `no_progress_at` is set (#929) is never brought back: the
-owner's Continue or Withdraw is the handoff. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
+owner's Continue or Withdraw is the handoff; one whose report states a wait still ahead is not brought back until then unless its account is out and another has room. `STALL` appends one `manager.stalled {sprint_id, goal, reason}` row and
 no job; `WAKE` reserves the sprint in `_nudging` and queues `_revive_wake`; `TAKEOVER` reserves it in
 `_launching` with a `_TakeoverReservation` and queues the launch. A wake dispatch that raises frees
 the reservation and appends one failed `manager.woken` row ("the wake could not start: ..."). The
@@ -1751,7 +1719,7 @@ raises ends the reservation and appends nothing), then launches only while the s
 neither the fresh listing nor the folded sessions show the manager and `_revive_step` is still a
 takeover; a release because only the fresh listing shows the manager appends `manager.held {sprint_id, goal, reason}` and prints
 `console: takeover_held <sprint_id> <reason>` once per run of releases (`_unmatched`, cleared when the folded sessions list the manager), any other release appends nothing. A takeover the bring-back reserves because the manager's
-account is out (`_quota_target`: out, and the step would otherwise be a wake) carries the profile it
+account is out (`_quota_target`: out, and the step would otherwise be a wake or, during a stated wait, a takeover) carries the profile it
 chose as `target` on its `_TakeoverReservation`. The launch is prepared on that profile without
 choosing again, and with the account identity (its sign-in account and its counted reading's account
 id) and the owner's pin as they were when it was reserved. When it is prepared, and again after the
@@ -1999,6 +1967,7 @@ from agent_tools.claims import owner_actions
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
+from agent_tools.hosts import host_alerts_panel
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
@@ -2122,6 +2091,7 @@ GUEST_SIGNIN_CODE_PATH = "/api/guest-signin-code"
 GUEST_SIGNIN_CANCEL_PATH = "/api/guest-signin-cancel"
 GUEST_ACCOUNT_SIGNOUT_PATH = "/api/guest-account-signout"
 GUEST_ACCOUNT_REMOVE_PATH = "/api/guest-account-remove"
+HOST_ALERTS_WRITES = host_alerts_panel.ROUTES
 PAGE_WRITES: frozenset[str] = frozenset({
     LOOKED_PATH, ANSWER_PATH, CHECK_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
     RETRY_PATH, MESSAGE_PATH, STOP_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
@@ -2133,7 +2103,8 @@ PAGE_WRITES: frozenset[str] = frozenset({
     PROJECT_QUESTION_PATH, PROJECT_QUESTION_DELETE_PATH, ACTIVATE_PATH,
     LOOK_RETRY_PATH, SHARE_TAILNET_PATH, SHARE_COLLEAGUE_PATH, SHARE_REMOVE_PATH,
     GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH, GUEST_SIGNIN_CANCEL_PATH,
-    GUEST_ACCOUNT_SIGNOUT_PATH, GUEST_ACCOUNT_REMOVE_PATH, RELEASE_ANSWER_PATH, PROMPT_ANSWER_PATH})
+    GUEST_ACCOUNT_SIGNOUT_PATH, GUEST_ACCOUNT_REMOVE_PATH, RELEASE_ANSWER_PATH,
+    PROMPT_ANSWER_PATH}) | HOST_ALERTS_WRITES
 MAX_SIGNIN_BYTES = 4096
 MAX_ACCOUNT_BYTES = 4096
 MAX_REMOVE_BYTES = 4096
@@ -3921,6 +3892,14 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if not self._share_request(console, route):
                 return
+        elif route in HOST_ALERTS_WRITES:
+            self.close_connection = True
+            body = self._json_body(host_alerts_panel.MAX_BYTES)
+            if body is None:
+                return
+            reply = console.host_alerts_answer(route, body)
+            if reply.status != 204:
+                return self._send(reply.status, reply.media, reply.body, ("Connection", "close"))
         else:
             if (self.headers.get("Content-Length", "0") != "0"
                     or self.headers.get("Transfer-Encoding") is not None):
@@ -4592,11 +4571,12 @@ class ConsoleService(ActionPermit):
                  guest_peer_reader: peer.UnixPeerReader | None = peer.unix_reader_for(sys.platform),
                  guest_acl_reader: Callable[[str], bool] | None = guest.acl_reader_for(
                      sys.platform),
-                 engine_runs_root: Path | None = None):
+                 engine_runs_root: Path | None = None,
+                 host_alerts: host_alerts_panel.Panel | None = None, host_name: str | None = None):
         if guest_socket is not None and not Path(guest_socket).is_absolute():
             raise GuestSocketError(str(guest_socket), OSError(
                 errno.EINVAL, "the guest socket path is not absolute"))
-        self.peer_reader = peer_reader
+        self.peer_reader, self._host_name = peer_reader, (signin_run.default_host() if host_name is None else host_name)
         self.peer_slots = threading.BoundedSemaphore(peer_lookups)
         self.owner_uid = os.geteuid() if owner_uid is None else owner_uid
         self.guest_peer_reader = guest_peer_reader
@@ -4640,6 +4620,9 @@ class ConsoleService(ActionPermit):
         self._answering = False
         self._answer_refusal: dict | None = None
         self._adding = threading.Lock()
+        self._host_alerts = host_alerts
+        self._host_alerts_lock = threading.Lock()
+        self._host_alerts_entry = None if host_alerts is None else host_alerts_panel.entry(host_alerts)
         self._removing: set[str] = set()
         self._client_live: collections.Counter[str] = collections.Counter()  # client runs under a profile in flight
         self._probe_dispatch = self._on_probe_thread if probe_dispatch is None else probe_dispatch
@@ -5161,7 +5144,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, engine_runs=self._engine_states,
-            moves=self._move_notes, issue_titles=self._titles)
+            moves=self._move_notes, issue_titles=self._titles, host_alerts=self._host_alerts_entry)
         return inputs
 
     def _publish(self, *, guests: bool = True) -> None:
@@ -5225,7 +5208,7 @@ class ConsoleService(ActionPermit):
         apply_items = inputs["apply_items"]
         access = self._access
         name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, sharing=guest.sharing_entry(
+        view = encode_view(derive_view(**inputs, host=self._host_name, sharing=guest.sharing_entry(
             access, name,
             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
             self._guest_reading, self.guest_socket,
@@ -8828,10 +8811,10 @@ class ConsoleService(ActionPermit):
     def _quota_target(self, sprint: sprints.SprintState, now: int) -> str | None:
         """Under the ingest lock: the profile a takeover moves to because the manager's account is out, else None."""
         if (self._quota_wait(sprint) is not None
-                and revive.next_step(sprint, self._waiting(sprint),
-                                     self._last_listed.get(sprint.sprint_id,
-                                                           self._revive_since_ms),
-                                     now, self._nudger is not None) == sprints.WAKE):
+                and revive.quota_move(sprint, self._waiting(sprint),
+                                      self._last_listed.get(sprint.sprint_id,
+                                                            self._revive_since_ms),
+                                      now, self._nudger is not None)):
             return self._move_target(sprint)
         return None
 
@@ -9395,8 +9378,8 @@ class ConsoleService(ActionPermit):
                     "milestone": report.milestone, "tracker_url": report.tracker_url,
                     "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
                     "inbox": list(report.inbox), "next": report.next_step,
-                    **({} if report.wait_until is None else {"wait_until": report.wait_until}),
-                    **({} if report.paused is None else {"paused": report.paused})},
+                    **{key: value for key, value in (("wait_until", report.wait_until), (
+                        "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
                 "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
                 "unread": len(sprints.unread(sprint))}
 
@@ -9552,6 +9535,21 @@ class ConsoleService(ActionPermit):
         for sprint_id in reserved:
             self._dispatch_notice_nudge(sprint_id)
         return seq
+
+    def host_alerts_answer(self, route: str, body: bytes) -> host_alerts_panel.Reply:
+        """Answer one Host alerts write on the handler's thread, holding no console lock."""
+        reply, _ = host_alerts_panel.respond(
+            self._host_alerts, route, body, lock=self._host_alerts_lock,
+            publish=self._publish_host_alerts)
+        if reply.log is not None:
+            print(reply.log, file=sys.stderr)
+        return reply
+
+    def _publish_host_alerts(self, entry: dict) -> None:
+        """Publish the panel's entry; called under the settings lock so a later write is never overtaken."""
+        with self._ingest:
+            self._host_alerts_entry = entry
+            self._publish()
 
     def set_sharing(self, shared: bool) -> None:
         """Append one `sharing.tailnet` row: the guest door's switch, on or off."""
@@ -9760,9 +9758,10 @@ class ConsoleService(ActionPermit):
                     raise sprints.Refused(sprints.WORDS_NEEDED)
             else:
                 chosen, said = None, sprints.checked_message(text)
-            extra = {} if words is None else {"words": words}
-            look = asked.look
-            plain = look is None or chosen != look.approve or words is not None
+            look, extra = asked.look, ({} if words is None else {"words": words})
+            if look is not None and chosen == look.approve and words is not None:
+                raise sprints.Refused(answer.LOOK_WORDS_REFUSED)
+            plain = look is None or chosen != look.approve
             if plain:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, chosen, said, **extra, **_by(by))])

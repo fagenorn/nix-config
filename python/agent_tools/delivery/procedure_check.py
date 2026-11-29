@@ -6,8 +6,9 @@ JSON: a duplicate key or a non-finite literal makes it unreadable.
 
 Header. A procedure is an object with these members: `format` (the integer 1, the only version number), `inputs` (distinct
 names matching `^[a-z][a-z0-9_]*$`), `stops` (stop name -> object with `need`, one of `NEEDS`, and `reenter`, a step
-id, and optional `pinned`, a bool: a continue re-enters a pinned stop's `reenter` step without rewinding to an earlier
-stale result) and `steps` (a non-empty list), all required, and `keep_alive`, optional (a procedure with none runs no keep-alive): an
+id, optional `pinned`, a bool: a continue re-enters a pinned stop's `reenter` step without rewinding to an earlier
+stale result, and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
+a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`, optional (a procedure with none runs no keep-alive): an
 object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the one
 keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop
 is never named `done`, `exhausted`, `out-of-bounds`, `quota-wait`, `tool-denied`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved:
@@ -48,7 +49,7 @@ for a header, `keep_alive` or stop defect. Phase A (structure, per file): `unrea
 `invalid_field`, `unknown_stage`, `duplicate_step`. A file with a phase A refusal gets no other phase.
 
 Phase B (references, only on a file with no phase A refusal; the header, `keep_alive` and stops first, then the steps in
-order): `unknown_target` (an `on` target that is no step, stop or `done`, a stop `reenter` or a group member `step` that is
+order): `invalid_field` (also a stop `round` whose step is no step), `unknown_target` (an `on` target that is no step, stop or `done`, a stop `reenter` or a group member `step` that is
 no step), `missing_claim_lost` (a `keep_alive` and no stop `claim-lost`), `unknown_command` and `undeclared_verdicts` (a
 `command` step, its `check` or `keep_alive` against `command_verdicts.json`: an id that is no key, or a `subcommand` on a `verdicts`-form
 declaration, is the first; a `null` declaration, or a `subcommands`-form declaration that lacks the named subcommand, is the
@@ -317,9 +318,11 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
         if not isinstance(stop, dict):
             found.add("invalid_field", f"stop {name!r} must be an object.")
             continue
-        _members(stop, ("need", "reenter"), ("pinned",), found, None, f"stop {name!r}")
+        _members(stop, ("need", "reenter"), ("pinned", "round"), found, None, f"stop {name!r}")
         if "pinned" in stop and not isinstance(stop["pinned"], bool):
             found.add("invalid_field", f"stop {name!r} pinned must be a bool.")
+        if "round" in stop and not (isinstance(stop["round"], str) and PATH_RE.fullmatch(stop["round"])):
+            found.add("invalid_field", f"stop {name!r} round must be a <step>.<member> path.")
         if "need" in stop and stop["need"] not in NEEDS:
             found.add("invalid_field", f"stop {name!r} need must be one of {', '.join(NEEDS)}.")
         if "reenter" in stop and not _is_text(stop["reenter"]):
@@ -675,6 +678,8 @@ def check_references(name: str, doc: dict, directory: Path,
     for stop_name, stop in doc["stops"].items():
         if stop["reenter"] not in ids:
             found.add("unknown_target", f"stop {stop_name!r} re-enters {stop['reenter']!r}, which is no step.")
+        if "round" in stop and stop["round"].split(".")[0] not in ids:
+            found.add("invalid_field", f"stop {stop_name!r} round {stop['round']!r} names no step.")
     resolved: dict[str, StepResolved] = {}
     replies: dict[str, _Reply | tuple[str, str]] = {}
     for item in doc["steps"]:
@@ -733,8 +738,8 @@ def check_directory(directory: Path,
     if not files:
         raise ValueError(f"{directory} holds no procedure file")
     loaded = {path.stem: _load_procedure(path) for path in files}
-    child_stops = {name: tuple(doc["stops"]) for name, (doc, found) in loaded.items()
-                   if not found}
+    child_stops = {name: tuple(stop for stop, one in doc["stops"].items() if "round" not in one)
+                   for name, (doc, found) in loaded.items() if not found}
     refusals: list[Refusal] = []
     resolved: dict[str, Resolved] = {}
     referenced: dict[str, list[Refusal]] = {}

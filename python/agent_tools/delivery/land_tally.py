@@ -6,7 +6,8 @@ a count that spans attempts), so each is read here from the ledger, as `deliver-
 
 The delivery's runs: the root run is `<runs root>/<the text after the last "/" of the holder>`; its runs are
 the root, then every run its `call` events name, each followed by its own descendants, in `call` event order.
-The attempt runs are those whose procedure is `ATTEMPT`; the current attempt is the last.
+The attempt runs are those whose procedure is `ATTEMPT`; the counting runs are those whose procedure is in
+`COUNTING` (a look run or a land attempt); the current run is the last counting run.
 
 Rules, each with the program line it ports:
 
@@ -15,9 +16,13 @@ Rules, each with the program line it ports:
   wait while the lock is held (never reset) and as a read before it otherwise (reset by any other outcome of a
   `CHECK_STEPS` step before the lock). Spent when the counter the last such pending incremented is
   `PENDING_WAITS` or more; none at all is not spent.
+- `look_pending_spent(trans)`: a look run counts every pending read of a `CHECK_STEPS` step, whether the branch
+  was up to date or behind (a read that found it behind is counted before it syncs), and never resets: a red read,
+  a fix or a sync between them resets nothing. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
-  `CHECK_STEPS` outcome after it but the last is pending and the last is red.
+  `CHECK_STEPS` poll after it but the last is pending and the last is red. A green `GATE` read that the
+  `REQUIRED` read follows is the first half of that one poll, so it is not a poll of its own.
 - `lock_answers(run_dir)`: each graded visit of a `LOCK_WAIT_STEPS` step in order; a `contended` one adds its
   stored `lock` answer to the open run of waits, a `held` one closes the run.
 - `lock_budget(runs)` (`deliver-standard.js:3048-3059`): the waited seconds of every answer of every run (at
@@ -33,24 +38,48 @@ Rules, each with the program line it ports:
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
-- Per-delivery counts (`entered` over `attempts`): one red-check fix and one sync-review fix a delivery.
+- `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
+  that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
+- Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
+  was entered in a look run or a land attempt.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import engine_ledger
 
 ATTEMPT = "land-attempt"
-CHECK_STEPS = ("gate", "retake", "policy")
+LOOK = "look"
+COUNTING = (ATTEMPT, LOOK)
+GATE = "gate"
+REQUIRED = "required"
+CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
 RERUN_FROM = "ci-fixed"
+# The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
+LOOK_READS = ("answer", "reread", "recheck")
+OPENED = ("opened",)
+VERIFY = "verify"
+# `unreviewed`: the `(procedure, step, outcome)` of a transition that can leave a local commit no review has passed,
+# and of one a review pass settles. A look run and a land attempt share step names. A fix step that stops `untested`,
+# `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
+# stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit.
+FIX_STOPS = ("committed", "untested", "not-done", "silent")
+COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
+                    + [(proc, step, outcome) for proc in COUNTING
+                       for step in ("ci-fixed", "owner-fixed", "merge-fixed") for outcome in FIX_STOPS])
+REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
+                     for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
+                                           ("merge-review", "pass"), ("merge-rereview", "pass")))
+VERIFY_COMMITS = frozenset((VERIFY, "fixed", outcome) for outcome in ("done", "unrelated"))
+VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "done")})
 STALE = "stale"
 COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERUN_FROM, STALE)
 HOLDS = ("held", "retaken")
@@ -107,11 +136,21 @@ def attempts(holder: str, root: Path | None = None) -> list[Path]:
     return [run for run in delivery_runs(holder, root) if _procedure(run) == ATTEMPT]
 
 
+def counting(holder: str, root: Path | None = None) -> list[Path]:
+    """The delivery's `COUNTING` runs (look runs and land attempts), in `delivery_runs` order."""
+    return [run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING]
+
+
+def looked(holder: str, root: Path | None = None) -> bool:
+    """Whether the delivery has a `LOOK` run, which makes it a marked delivery."""
+    return any(_procedure(run) == LOOK for run in delivery_runs(holder, root))
+
+
 def current(holder: str, root: Path | None = None) -> Path:
-    """The last attempt run of the delivery."""
-    found = attempts(holder, root)
+    """The last look or attempt run of the delivery, whichever it entered last."""
+    found = counting(holder, root)
     if not found:
-        raise TallyError("no_attempt", "the delivery has no land attempt run")
+        raise TallyError("no_attempt", f"the delivery has no {LOOK} run and no {ATTEMPT} run")
     return found[-1]
 
 
@@ -155,6 +194,11 @@ def pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
     return spent
 
 
+def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
+    """Whether a look run read its checks pending `PENDING_WAITS` times; no outcome resets the count."""
+    return sum(1 for step, outcome in trans if step in CHECK_STEPS and outcome == "pending") >= PENDING_WAITS
+
+
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the read now is the first poll after a rerun, and it is red."""
     reruns = [index for index, (step, outcome) in enumerate(trans)
@@ -164,7 +208,9 @@ def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
     after = trans[reruns[-1] + 1:]
     if any(step == STALE for step, _ in after):
         return False
-    polls = [outcome for step, outcome in after if step in CHECK_STEPS]
+    reads = [(step, outcome) for step, outcome in after if step in CHECK_STEPS]
+    polls = [outcome for at, (step, outcome) in enumerate(reads)
+             if not (step == GATE and outcome == "green" and at + 1 < len(reads) and reads[at + 1][0] == REQUIRED)]
     return bool(polls) and polls[-1] == "red" and all(outcome == "pending" for outcome in polls[:-1])
 
 
@@ -245,10 +291,46 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
     return {sha for run in attempts(holder, root) for sha in locked_shas(run)}
 
 
-def latest_result(run_dir: Path, steps: Sequence[str]) -> dict | None:
-    """The stored result of the latest graded visit among `steps`; None when none was graded."""
+def unreviewed(holder: str, root: Path | None = None) -> bool:
+    """Whether a run may have left a local commit that no review passed and no push published.
+
+    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix and a verify
+    fix are two kinds, so a passing verify never clears a CI fix its review rejected."""
+    flags: dict[str, bool] = {"review": False, "verify": False}
+    for run in delivery_runs(holder, root):
+        procedure = _procedure(run)
+        for step, outcome in transitions(run):
+            for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS)):
+                if (procedure, step, outcome) in table:
+                    flags[kind] = True
+            for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED)):
+                if (procedure, step, outcome) in table:
+                    flags[kind] = False
+    return any(flags.values())
+
+
+def latest_result(run_dir: Path, steps: Sequence[str],
+                  keep: Callable[[dict], bool] | None = None) -> dict | None:
+    """The stored result of the latest graded visit among `steps` (that `keep` accepts, when given); else None."""
     graded = [(step, visit) for step, visit, _ in _graded(run_dir) if step in steps]
-    return stored(run_dir, *graded[-1]) if graded else None
+    for step, visit in reversed(graded):
+        result = stored(run_dir, step, visit)
+        if keep is None or keep(result):
+            return result
+    return None
+
+
+def recorded(holder: str, steps: Sequence[str], root: Path | None = None,
+             keep: Callable[[dict], bool] | None = None) -> dict | None:
+    """The latest graded result among `steps` of the last counting run that has one; None when no run has one.
+
+    With `keep`, a result it refuses is passed over, so a later `error` answer cannot hide an earlier one that
+    `keep` accepts."""
+    for run in reversed(counting(holder, root)):
+        found = latest_result(run, steps, keep)
+        if found is not None:
+            return found
+    return None
 
 
 def _rules_of(result: object) -> Mapping | None:

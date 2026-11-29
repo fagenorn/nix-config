@@ -91,6 +91,20 @@ nor defers to one. Within the lane free slots go to the first waiters in service
 waiters first, then ticket number. Any other run, including the same argv in another repository,
 takes the long lane as before.
 
+Memory. When the host declares `verify_memory` (`agent_tools.delivery.host_admission`), a long-lane
+run that is first in line also waits for memory before it tries a slot. It reads the memory floor's
+record (`agent_tools.hosts.memory_floor`) and starts only on a usable, fresh reading whose
+`available_bytes` is at least `floor_bytes` plus the repository's run bound in GiB (its
+`repository_run_gib` entry, else `default_run_gib`). A reading is fresh when its `available_at`, the
+time memory was last read, is at most `MEMORY_STALE_SECONDS` (60) old; the record's `at` is not
+consulted, because it moves on a failed read too. A record that is absent, unreadable, malformed,
+stamped after the current time (the clock stepped back) or stale makes the run wait, never start (fail closed). A reading cannot show a run admitted after it was
+sampled, so each run holding a slot that took it at or after the reading's `available_at` counts its
+bound as already used (its slot file records the time and the bound): one reading with room for one
+run admits one run, and the next waits for a newer reading or for that run to finish. The wait keeps the run's place, so the runs
+behind it wait too; it is bounded by `--wait-limit` like any other wait, and the slot count stays
+the upper bound. A short-lane run and a host without `verify_memory` never wait for memory.
+
 History. Every run that got past setup appends one line to `history.jsonl` in the slot directory
 (see `agent_tools.delivery.verify_history`), after it gave its slot and repository lock back:
 a run that took a slot, one that reached `--wait-limit` and one signalled while it waited. A run
@@ -131,7 +145,8 @@ stderr lines of its own (stdout is the command's alone). A run that finds every 
 prints `WAITING_LINE` once when it starts to wait; an ordinary run that gave a slot back to a
 live waiter prints `DEFERRING_LINE` once; a run that gave a slot back because another holder
 has its repository prints `SAME_REPOSITORY_LINE` once; one that waits behind earlier waiters
-prints `QUEUED_LINE` once. A waiter follows its reason line with `PLACE_LINE`, its place in line
+prints `QUEUED_LINE` once; one that waits for memory prints `MEMORY_LINE` once, or
+`MEMORY_UNREAD_LINE` once when the reading cannot be used. A waiter follows its reason line with `PLACE_LINE`, its place in line
 and the slots' holders, and prints it again whenever either changes. A run that waited and then
 took a slot prints `WAITED_LINE` once, before the command starts. A run that took a slot at once
 prints nothing of its own. A run that reaches `--wait-limit` prints `NO_SLOT_LINE` and runs
@@ -169,6 +184,8 @@ import argparse
 import fcntl
 import json
 import os
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -189,6 +206,11 @@ DEFERRING_LINE = "verify-slot: a live-fault verify run is waiting for a slot; th
 SAME_REPOSITORY_LINE = "verify-slot: a verify run of this repository holds a verify slot; waiting"
 PLACE_LINE = "verify-slot: this run is number {place} in line for a verify slot; now running: {holders}"
 QUEUED_LINE = "verify-slot: earlier verify runs are waiting for a slot; this run waits its turn"
+MEMORY_LINE = ("verify-slot: available memory {available:.1f} GiB is under the {floor:.1f} GiB floor "
+               "plus this repository's {bound} GiB run bound; waiting")
+MEMORY_UNREAD_LINE = "verify-slot: available memory is unread ({why}); waiting"
+MEMORY_STALE_SECONDS = 60
+GIB = 1 << 30
 HISTORY_FAILED_LINE = "verify-slot: cannot record this run in {path}: {error}"
 REPORT_FAILED_LINE = "verify-slot: cannot write the report {path}: {error}"
 REPORT_SKIPPED_LINE = "verify-slot: skipped {count} unreadable lines of {path}"
@@ -448,12 +470,65 @@ def _bounded(pause: float, start: float, wait_limit: int | None) -> float:
     return max(0.0, min(pause, start + wait_limit - time.monotonic()))
 
 
-def _decide(directory: Path, count: int, live: bool, group: str | None, key: str, command: str,
-            ticket: verify_queue.Ticket | None, limit: int, lane: str = verify_queue.LONG_LANE) -> tuple:
-    """One decision under the queue lock: `(ticket, held, reason, eligible, place, holders)`.
+@dataclass
+class MemoryRule:
+    """The floor record and the GiB one run of this repository needs beyond the floor.
 
-    `held` is the slot taken, `reason` why the run waits (None while it waits for an earlier
-    admitted waiter) and `eligible` whether its repository is under the limit (always, short lane).
+    `wait` is the last `memory_wait` result `_decide` stored, for `_acquire` to print.
+    """
+
+    record: Path
+    run_gib: int
+    wait: tuple | None = field(default=None, compare=False)
+
+
+def memory_wait(rule: MemoryRule, now: float, holders: Sequence[verify_queue.Holder] = ()) -> tuple | None:
+    """None when the floor record shows room for one run, else `("short", available_gib, floor_gib)`
+    or `("unread", why)`, `why` being missing, unreadable, malformed, future or stale (by `available_at`).
+    The run bounds of the `holders` admitted at or after `available_at` come off `available_gib`.
+    """
+    try:
+        text = rule.record.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ("unread", "missing")
+    except (OSError, UnicodeDecodeError):
+        return ("unread", "unreadable")
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return ("unread", "unreadable")
+    if not isinstance(value, dict):
+        return ("unread", "malformed")
+    floor, available, stamp = (value.get(name) for name in ("floor_bytes", "available_bytes", "available_at"))
+    if type(floor) is not int or type(available) is not int or not isinstance(stamp, str):
+        return ("unread", "malformed")
+    try:
+        read_at = datetime.fromisoformat(stamp)
+    except ValueError:
+        return ("unread", "malformed")
+    if read_at.tzinfo is None or read_at.utcoffset() is None:
+        return ("unread", "malformed")
+    sampled = read_at.timestamp()
+    if sampled > now:
+        # The floor stamps whole seconds below the time it read, so a stamp ahead of the clock means the
+        # clock stepped back: no run admitted before the stamp could be told from the reading, so wait.
+        return ("unread", "future")
+    if now - sampled > MEMORY_STALE_SECONDS:
+        return ("unread", "stale")
+    available -= sum(holder.run_gib * GIB for holder in holders
+                     if holder.run_gib is not None and holder.at is not None and holder.at >= sampled)
+    if available >= floor + rule.run_gib * GIB:
+        return None
+    return ("short", available / GIB, floor / GIB)
+
+
+def _decide(directory: Path, count: int, live: bool, group: str | None, key: str, command: str,
+            ticket: verify_queue.Ticket | None, limit: int, lane: str = verify_queue.LONG_LANE,
+            memory: MemoryRule | None = None) -> tuple:
+    """One decision under the queue lock: `(ticket, held, reason, eligible, place, holders)`.
+    `held` is the slot taken, `reason` why the run waits (None while it waits for an earlier admitted
+    waiter; `memory` and `memory_unread` leave their detail in `memory.wait`) and `eligible` whether
+    its repository is under the limit.
     """
     short = lane == verify_queue.SHORT_LANE
     if ticket is None:
@@ -474,6 +549,11 @@ def _decide(directory: Path, count: int, live: bool, group: str | None, key: str
         # A live waiter in the queue is ordered ahead by `admitted`, and one held back by its
         # repository may still hold a marker it drops only at its next poll, so the marker speaks
         # only for a live waiter of an older `verify-slot`, which no ticket shows.
+        if not short and memory is not None:
+            memory.wait = memory_wait(memory, time.time(), holders)
+            if memory.wait is not None:
+                reason = "memory" if memory.wait[0] == "short" else "memory_unread"
+                return ticket, None, reason, eligible, place, holders
         if short:
             held, reason = _try_slots(directory, count, live, None, ticket.limit,
                                       probe_marker=False, lane=lane)
@@ -482,7 +562,9 @@ def _decide(directory: Path, count: int, live: bool, group: str | None, key: str
                                       probe_marker=not any(waiter.live for waiter in queue))
         if held is not None:
             try:
-                verify_queue.record_holder(held[0], group, command)
+                gated = memory is not None and not short
+                verify_queue.record_holder(held[0], group, command,
+                                           (time.time(), memory.run_gib) if gated else None)
             except BaseException:
                 _close_all(*held)
                 raise
@@ -490,12 +572,15 @@ def _decide(directory: Path, count: int, live: bool, group: str | None, key: str
             return None, held, None, eligible, place, holders
     elif not any(waiter.seq == ticket.seq for waiter in admitted):
         reason = "same_repository" if not eligible else "taken" if free == 0 else "queued"
+    elif memory is not None and not short:
+        reason = "queued"  # behind the first admitted run, which may be waiting for memory
     return ticket, None, reason, eligible, place, holders
 
 
 def _acquire(directory: Path, count: int, wait_limit: int | None, run: _Run, live: bool,
              group: str | None, key: str, command: str, limit: int,
-             lane: str = verify_queue.LONG_LANE) -> tuple[tuple[int, int | None] | None, int | None, int | None]:
+             lane: str = verify_queue.LONG_LANE,
+             memory: MemoryRule | None = None) -> tuple[tuple[int, int | None] | None, int | None, int | None]:
     """`(held, None, place)` on a taken slot, else `(None, exit code, place)` with nothing to run.
 
     `place` is where the run joined the queue, None if it never did. A live long-lane run holds the
@@ -534,7 +619,7 @@ def _acquire(directory: Path, count: int, wait_limit: int | None, run: _Run, liv
                 continue
             try:
                 ticket, held, reason, eligible, place, holders = _decide(
-                    directory, count, live, group, key, command, ticket, limit, lane)
+                    directory, count, live, group, key, command, ticket, limit, lane, memory)
                 if joined_place is None:
                     joined_place = place
                 if marker is not None and not eligible and held is None:
@@ -552,7 +637,13 @@ def _acquire(directory: Path, count: int, wait_limit: int | None, run: _Run, liv
                 waiting = True
                 if reason not in said:
                     said.add(reason)
-                    _say(_WAIT_LINES[reason].format(count=count))
+                    if reason == "memory":
+                        _say(MEMORY_LINE.format(
+                            available=memory.wait[1], floor=memory.wait[2], bound=memory.run_gib))
+                    elif reason == "memory_unread":
+                        _say(MEMORY_UNREAD_LINE.format(why=memory.wait[1]))
+                    else:
+                        _say(_WAIT_LINES[reason].format(count=count))
             if waiting:
                 text = (place, verify_queue.holders_text(holders))
                 if text != last_place:
@@ -709,6 +800,11 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     short = None if declaration is None else host_admission.short_command(declaration, group, argv)
     if short is not None:
         count, lane, bound = short[0], verify_queue.SHORT_LANE, short[1]
+    rule = None
+    if short is None and declaration is not None:
+        declared = host_admission.verify_memory(declaration, group)
+        if declared is not None:
+            rule = MemoryRule(*declared)
     directory = slot_dir()
     try:
         _prepare_dir(directory)
@@ -728,7 +824,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     try:
         try:
             held, code, joined = _acquire(
-                directory, count, wait_limit, run, live, group, key, command, limit, lane)
+                directory, count, wait_limit, run, live, group, key, command, limit, lane, rule)
         except OSError as error:
             raise SlotError(f"cannot take a slot in {directory}: {error}") from None
         acquired = True
