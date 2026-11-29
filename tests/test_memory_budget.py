@@ -52,11 +52,12 @@ class MemoryBudgetTest(unittest.TestCase):
             b["colimaGiB"] + b["colimaOverheadGiB"] + b["verifySlots"] * b["verifyRunGiB"]
             + b["ciRunners"] * b["ciJobGiB"] + b["macosGiB"] + b["agentSessionsGiB"]
         )
+        self.assertEqual(allowances, 50)
         self.assertLessEqual(allowances, b["othersBudgetGiB"])
         for key, value in (
             ("floorSamples", 3), ("floorGraceSeconds", 5), ("fastSampleSeconds", 2), ("slowSampleSeconds", 10),
             ("floorMarginGiB", 16), ("floorFallGiB", 2), ("floorMinTreeGiB", 1), ("runBoundGiB", 24), ("agentSessionsGiB", 5),
-            ("verifyRunGiB", 4),
+            ("verifyRunGiB", 3), ("verifySlots", 4),
         ):
             with self.subTest(key=key):
                 self.assertEqual(b[key], value)
@@ -97,6 +98,11 @@ class MemoryBudgetTest(unittest.TestCase):
         text = self.text("memory-budget.nix")
         self.assertIn("host-declarations/eleven-m5.json", text)
         self.assertNotRegex(text, r"verifySlots\s*=\s*\d")
+
+    def test_the_verify_memory_declaration_matches_the_budget_and_the_floor_record(self):
+        member = json.loads(DECLARATION.read_text(encoding="utf-8"))["verify_memory"]
+        self.assertEqual(member["default_run_gib"], self.budget["verifyRunGiB"])
+        self.assertIn(f"--record {member['floor_record']}", self.text("memory-watch.nix"))
 
     def test_the_budget_counts_every_ci_runner(self):
         self.assertEqual(self.budget["ciRunners"], len(self.got["runners"]))
@@ -294,6 +300,12 @@ class GuideTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(f"`{key}`", self.section)
 
+    def test_the_guide_states_the_verify_slot_memory_wait(self):
+        budget = self.between(self.section, "## Memory budget", "\n### ")
+        for needle in ("verify_memory", "available_at"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, budget)
+
     def test_the_guide_says_what_to_do_for_a_new_workload(self):
         for needle in ("### When you add a workload", "memory-budget.nix", "tests/test_memory_budget.py", "memory-peaks.jsonl"):
             with self.subTest(needle=needle):
@@ -309,6 +321,19 @@ class GuideTest(unittest.TestCase):
         for needle in ("peak_others_gib", "phys_footprint"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.section)
+
+    def test_the_guide_tests_one_verify_run_by_tree_samples_not_the_day_line(self):
+        self.assertNotIn("nobody has measured", self.section)
+        row = next(line for line in self.section.splitlines() if line.startswith("| `verifyRunGiB` |"))
+        self.assertIn("tree samples are the evidence", row)
+        self.assertIn("tests only the aggregate others budget", row)
+        paragraph = next(p for p in self.section.split("\n\n") if p.startswith("`verifyRunGiB`, `ciJobGiB`"))
+        flat = " ".join(paragraph.split())
+        self.assertIn("cannot show that one verification run stayed within `verifyRunGiB`", flat)
+        self.assertIn("per-tree samples", flat)
+        nix = (HOST / "memory-budget.nix").read_text()
+        comment = nix.split("verifyRunGiB = 3;")[0].rsplit("One verification run", 1)[1]
+        self.assertNotIn("checked against the day line", comment)
 
     def test_the_guide_names_the_sample_records(self):
         for needle in (
@@ -386,6 +411,8 @@ class GuideTest(unittest.TestCase):
             "memory_kill", "reason=", "owner=", "root_pid=", "tree_gib=", "available_before_gib=",
             "available_after_gib=", "signals=", "launchd ignores", "without a restart",
             "JETSAM_PRIORITY_DEFAULT", "launchd's own", "never lowers", "floor_unmet", "floorMinTreeGiB",
+            "agent_run", "verify_run", "agent_session", "ci_job", "refused_root", "launchd_service",
+            "class=", "local_processes=", "floor_start", "ci-order",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, floor)

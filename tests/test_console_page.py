@@ -190,8 +190,8 @@ class PageTest(unittest.TestCase):
         # Raised from 72 KB by the merge of #1274, #1432 and #1424 (merged, 74199 bytes), from 73 KB: a long command's
         # permission card summary and fold did not fit, and from 73.5 KB: the done-for-now line and wrap-up did not fit.
         # The phone tap sizes and the End the sprint fold are measured against the merged page.
-        # Raised from 75264: the work line and the grid legend left no byte under it.
-        self.assertLess(len(gzip.compress(self.data, 9)), 75776)
+        # Raised from 75776 by the Host alerts panel merged with the action question card (merged, 77429 bytes).
+        self.assertLess(len(gzip.compress(self.data, 9)), 77824)
 
     def test_the_top_bar_carries_one_spend_link(self) -> None:
         header = self.text[self.text.index('<header class="top">'):self.text.index("</header>")]
@@ -226,20 +226,20 @@ class PageTest(unittest.TestCase):
         self.assertEqual(
             {p for _, p in literals},
             {"/api/stream", "/api/looked", "/api/answer", "/api/check-answer", "/api/goal",
-             "/api/withdraw", "/api/retry-manager", "/api/approve", "/api/reply",
-             "/api/message", "/api/stop", "/api/round-answer", "/api/continue",
-             "/api/exclusion", "/api/pin", "/api/signin", "/api/signin-code", "/api/signin-cancel",
-             "/api/account-add", "/api/signin-link", "/api/account-remove",
-             "/api/register-project", "/api/plan-answer", "/api/plan-approve",
-             "/api/adoption-register", "/api/plan-defer", "/api/register-confirm",
-             "/api/trust-check", "/api/register-cancel", "/api/picture/",
+             "/api/withdraw", "/api/retry-manager", "/api/approve", "/api/reply", "/api/message",
+             "/api/stop", "/api/round-answer", "/api/continue", "/api/exclusion", "/api/pin",
+             "/api/signin", "/api/signin-code", "/api/signin-cancel", "/api/account-add",
+             "/api/signin-link", "/api/account-remove", "/api/register-project", "/api/plan-answer",
+             "/api/plan-approve", "/api/adoption-register", "/api/plan-defer",
+             "/api/register-confirm", "/api/trust-check", "/api/register-cancel", "/api/picture/",
              "/api/owner-notice", "/api/owner-notice-withdraw", "/api/project-question",
              "/api/activate", "/api/look-retry", "/api/share-tailnet", "/api/share-colleague",
              "/api/share-remove", "/api/guest-account", "/api/guest-signin-code",
              "/api/guest-signin-cancel", "/api/adoption-merge", "/api/account-signout",
              "/api/guest-account-signout", "/api/guest-account-remove",
              "/api/project-question-delete", "/api/release-answer", "/api/permission-answer",
-             "/api/live-fault-withdraw"},
+             "/api/live-fault-withdraw", "/api/host-alerts-save", "/api/host-alerts-switch",
+             "/api/host-alerts-chats", "/api/host-alerts-test"},
         )
         self.assertEqual(
             len(re.findall(r"\b(?:fetch|EventSource)\(", self.text)), len(literals)
@@ -248,7 +248,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 57)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 61)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )
@@ -5426,23 +5426,37 @@ class PageLookTest(unittest.TestCase):
         self.assertEqual(full(snap["inbox"]).count(MOVED_LINE), 1)
         self.assertNotIn("Could not send", full(snap["inbox"]))
 
-    def test_a_look_card_never_starts_its_approving_option_picked(self) -> None:
+    def test_a_look_card_never_starts_its_approving_option_picked_and_refuses_it_with_words(self) -> None:
         open_card = question(0, "May this merge?", ["approve", "ask for changes"], "approve",
                              look=look_of("open", "Choosing approve records it."))
+        body = {"project_id": "owner/p00", "sprint_id": SID, "round": 41, "question": 0}
         (nothing, typed, picked) = render([
-            START, {"frame": frame([open_card])}, {"key": "Enter"}, {"clock": 5000},
-            {"snapshot": True},
+            START, {"frame": frame([open_card])}, {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
             {"type": {"class": "words-text", "text": "please change the heading"}},
-            {"click": "send"}, {"clock": 10000}, {"snapshot": True},
-            {"frame": frame([open_card])},
+            {"click": "send"}, {"clock": 10000}, {"snapshot": True}, {"frame": frame([open_card])},
             {"click": "opt", "nth": 0}, {"click": "send"}, {"clock": 15000}, {"snapshot": True},
         ])
         self.assertEqual(round_posts(nothing), [])
         (post,) = round_posts(typed)
-        self.assertEqual(posted(post), {
-            "project_id": "owner/p00", "sprint_id": SID, "round": 41, "question": 0,
-            "text": "please change the heading"})
+        self.assertEqual(posted(post), {**body, "text": "please change the heading"})
         self.assertEqual([posted(p) for p in round_posts(picked)][-1]["choice"], 0)
+        bold = {"type": {"class": "words-text", "text": "make the heading bold"}}
+        (refused, cleared) = render([START, {"frame": frame([open_card])}, {"click": "opt", "nth": 0}, bold,
+            {"click": "send"}, {"clock": 5000}, {"snapshot": True}, {"type": {"class": "words-text", "text": ""}},
+            {"click": "send"}, {"clock": 10000}, {"snapshot": True}])
+        self.assertEqual(round_posts(refused), [])
+        self.assertIn(console_answer.LOOK_WORDS_REFUSED, full(refused["inbox"]))
+        self.assertNotIn(WAIT_TEXT, full(refused["inbox"]))
+        self.assertEqual(field(refused, "words-text")["value"], "make the heading bold")
+        self.assertEqual([posted(p) for p in round_posts(cleared)], [{**body, "choice": 0}])
+        plain = question(0, "May this merge?", ["approve", "ask for changes"], "ask for changes")
+        for card, nth in ((open_card, 1), (plain, 0)):
+            with self.subTest(look=card is open_card, nth=nth):
+                (snap,) = render([START, {"frame": frame([card])}, {"click": "opt", "nth": nth}, bold,
+                                  {"click": "send"}, {"clock": 5000}, {"snapshot": True}])
+                self.assertEqual([posted(p) for p in round_posts(snap)],
+                                 [{**body, "choice": nth, "text": "make the heading bold"}])
+                self.assertNotIn(console_answer.LOOK_WORDS_REFUSED, full(snap["inbox"]))
 
     def test_a_failed_retry_says_why(self) -> None:
         failed = look_answered("failed", FAILED_LINE)
@@ -5450,8 +5464,7 @@ class PageLookTest(unittest.TestCase):
                           {"respond": {"status": 502, "text": FAILED_LINE + "\n"}},
                           {"click": "look-retry"}, {"snapshot": True}])
         (card,) = look_cards(snap)
-        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "fail")],
-                         ["Could not retry: " + FAILED_LINE])
+        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "fail")], ["Could not retry: " + FAILED_LINE])
 
     def test_a_sending_retry_is_disabled(self) -> None:
         failed = look_answered("failed", FAILED_LINE)
@@ -5464,8 +5477,7 @@ class PageLookTest(unittest.TestCase):
 
     def test_a_posting_look_shows_its_line_and_no_retry(self) -> None:
         line = "Recording your approval of aaaaaaa on issue 12."
-        (snap,) = render([START, {"frame": frame([look_answered("posting", line)])},
-                          {"snapshot": True}])
+        (snap,) = render([START, {"frame": frame([look_answered("posting", line)])}, {"snapshot": True}])
         (card,) = look_cards(snap)
         (shown,) = [n for n in nodes(card) if has_class(n, "look-line")]
         self.assertEqual(full(shown), line)
@@ -5474,10 +5486,8 @@ class PageLookTest(unittest.TestCase):
     def test_a_round_answer_that_failed_on_the_server_offers_try_again(self) -> None:
         reason = "GitHub had a problem and did not take the answer."
         (snap, again) = render([
-            START, {"frame": frame([Q0, Q1])},
-            {"respond": {"status": 502, "text": reason}},
-            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
-            {"click": "try-again"}, {"snapshot": True},
+            START, {"frame": frame([Q0, Q1])}, {"respond": {"status": 502, "text": reason}},
+            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}, {"click": "try-again"}, {"snapshot": True},
         ])
         self.assertIn("Could not send: " + reason, full(snap["inbox"]))
         self.assertEqual(len([n for n in nodes(snap["inbox"]) if has_class(n, "try-again")]), 1)
@@ -5485,11 +5495,9 @@ class PageLookTest(unittest.TestCase):
         self.assertEqual(first["body"], second["body"])
 
     def test_a_refused_round_answer_offers_no_try_again(self) -> None:
-        (snap,) = render([
-            START, {"frame": frame([Q0, Q1])},
+        (snap,) = render([START, {"frame": frame([Q0, Q1])},
             {"respond": {"status": 409, "text": "this question is already answered"}},
-            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True},
-        ])
+            {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}])
         self.assertEqual([n for n in nodes(snap["inbox"]) if has_class(n, "try-again")], [])
 
 
@@ -5505,10 +5513,8 @@ class PageConsequentialTest(unittest.TestCase):
         return card
 
     def test_a_consequential_question_opens_with_nothing_picked_and_enter_sends_nothing(self) -> None:
-        (opened, after) = render([
-            START, {"frame": frame([self.asked()])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+        (opened, after) = render([START, {"frame": frame([self.asked()])}, {"snapshot": True}, {"key": "Enter"},
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(picked(opened), [])
         self.assertEqual(count(opened, "rec"), 1)
         self.assertIs(field(opened, "send")["disabled"], True)
@@ -5517,10 +5523,8 @@ class PageConsequentialTest(unittest.TestCase):
     def test_a_marked_question_with_a_recommendation_still_opens_with_nothing_picked(self) -> None:
         marked = question(0, "May the release run now?", ["Run it now", "Wait for Monday"],
                           "Run it now", consequential=True)
-        (opened, after) = render([
-            START, {"frame": frame([marked])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+        (opened, after) = render([START, {"frame": frame([marked])}, {"snapshot": True}, {"key": "Enter"},
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(picked(opened), [])
         self.assertIs(field(opened, "send")["disabled"], True)
         self.assertEqual(round_posts(after), [])
@@ -5528,11 +5532,9 @@ class PageConsequentialTest(unittest.TestCase):
     def test_an_upgrade_to_consequential_drops_the_cached_recommended_pick(self) -> None:
         older = question(0, "May the release run now?", ["Run it now", "Wait for Monday"],
                          "Run it now")
-        (before, after, sent) = render([
-            START, {"frame": frame([older])}, {"snapshot": True},
+        (before, after, sent) = render([START, {"frame": frame([older])}, {"snapshot": True},
             {"frame": frame([self.asked()])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(len(picked(before)), 1)
         self.assertTrue(picked(before)[0].endswith("Run it now"))
         self.assertEqual(picked(after), [])
@@ -5542,20 +5544,16 @@ class PageConsequentialTest(unittest.TestCase):
     def test_an_upgrade_keeps_a_pick_the_owner_made(self) -> None:
         older = question(0, "May the release run now?", ["Run it now", "Wait for Monday"],
                          "Run it now")
-        (after,) = render([
-            START, {"frame": frame([older])}, {"click": "opt", "nth": 1},
-            {"frame": frame([self.asked()])}, {"snapshot": True},
-        ])
+        (after,) = render([START, {"frame": frame([older])}, {"click": "opt", "nth": 1},
+            {"frame": frame([self.asked()])}, {"snapshot": True}])
         self.assertEqual(len(picked(after)), 1)
         self.assertTrue(picked(after)[0].endswith("Wait for Monday"))
 
     def test_a_look_card_opens_with_nothing_picked_whatever_it_recommends(self) -> None:
         open_card = question(0, "May this merge?", ["approve", "ask for changes"], "ask for changes",
                              look=look_of("open", "Choosing approve records it."))
-        (opened, after) = render([
-            START, {"frame": frame([open_card])}, {"snapshot": True}, {"key": "Enter"},
-            {"clock": 20000}, {"snapshot": True},
-        ])
+        (opened, after) = render([START, {"frame": frame([open_card])}, {"snapshot": True}, {"key": "Enter"},
+            {"clock": 20000}, {"snapshot": True}])
         self.assertEqual(picked(opened), [])
         self.assertIs(field(opened, "send")["disabled"], True)
         self.assertEqual(round_posts(after), [])

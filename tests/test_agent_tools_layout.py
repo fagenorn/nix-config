@@ -53,6 +53,8 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.verify_answer",  # answer, inbox, service
         "agent_tools.verification.verify_owner",  # view
         "agent_tools.verification.verify_wait",  # inbox
+        "agent_tools.hosts.host_alerts",  # console
+        "agent_tools.hosts.host_alerts_panel",  # console, service
         "agent_tools.hosts.model_pricing",  # spend
     }),
     "delivery": frozenset({
@@ -66,6 +68,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell
         "agent_tools.verification.verified_tree",  # landing
         "agent_tools.verification.verify_block",  # holding
+        "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding
     }),
@@ -79,7 +82,8 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     }),
     "hosts": frozenset({
         "agent_tools.delivery.verify_history",  # omlx_memory_day
-        "agent_tools.delivery.verify_slot",  # omlx_memory_day
+        "agent_tools.delivery.verify_queue",  # memory_floor
+        "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor
     }),
     "project_contract": frozenset({
         "agent_tools.console.activation_check",  # lock_bump

@@ -23,7 +23,26 @@ sha, the `remote` member) or `absent` (origin has no such branch).
 
 `pull --repo <owner/name> --branch <b> --integration-branch <i>` reads the open pull requests
 headed at `<b>` and keeps those into `<i>`: `open` (`pr`, `head`, `url` of the one), `absent`
-(none); more than one is `error` `ambiguous_pull`.
+(none); more than one is `error` `ambiguous_pull`. With `--holder <h>` and no open pull request into `<i>`, a pull
+request the delivery's ledger recorded (`land_tally.OPENED`, whether it created that pull request or reused it)
+answers `closed` (`pr`) instead of `absent`, so no second pull request replaces it; an `opened` answer with no
+integer `pr` (an `error`, `absent` or `refused` one) is passed over for the latest one that has it.
+
+`looked --repo-root <path> --issue <n> --repo <owner/name> --holder <h>` is the look's re-entry read of the delivery's
+ledger. It needs a recorded published pull request (`land_tally.OPENED`, an integer `pr` and a 40-hex `head`), else it
+answers `first` (`worktree_path`, `branch`, `integration_branch`). Then it reads the published pull request: `closed`
+(`pr`, `state`) when it is not `OPEN`; `moved` (`pr`, `head` published, `remote`, `worktree`, `dirty`, `detail` naming
+the first of: the remote head, the worktree head, uncommitted edits) when the remote head is not the published head
+(unless the owner pushed the worktree's reviewed commit), the worktree's `HEAD` is not the published head and the
+delivery's ledger may hold a commit no review passed (`land_tally.unreviewed`: a fix whose review rejected it or
+stopped the run, or a fix that stopped untested, not done or silent, which may have committed), or the worktree is
+dirty, so such a commit is never verified and pushed by a continue, while a reviewed one that a later stop kept from
+the push is published by the look run's first path; else `open` (`pr`, `head`, and the placement) when the look read
+(`land_tally.LOOK_READS` verdict `approved` or `needed`) names that pull request and head and the worktree and the
+pull request are both still at that head, and `first` otherwise: no look read of that head, a reviewed commit past
+it (the owner was asked about the old head, not this one), or a read of verdict `look` (a land attempt's hand-back
+of a head it moved, never verified or read for its required checks). The look run then verifies the head and reads
+its checks before the owner is asked about it, and `land` hands such a head to that run, not to an owner stop.
 
 `merged --repo <owner/name> --pr <n> --head <sha>` reads the pull request: `merged` (its
 state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is not merged).
@@ -36,6 +55,11 @@ state is `MERGED`; `merge_commit` is the merge commit's sha) or `open` (it is no
 The lock's own answer is the `lock` member. `held` with the same flags reads the lock once and
 never waits: `held` (`already_held` or `moved`), `retaken` (`acquired`: the lock was lost and taken
 again, which is never `held`), `contended`, `no-pull` or `error`. A lock is freed only by `free` and `release`.
+`held` takes the optional `--holder <h>`, `--issue <n>` and `--pr <n>`: when the lock reading is `held`, `--holder`
+is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
+`--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
+and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdict or a forge failure answers
+`look-refused` (`look`, `detail`). An unmarked delivery reads no look.
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
@@ -46,15 +70,26 @@ entry and every entry naming it green; with none declared every entry counts and
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
 
-`pending --holder <h>` reads the delivery's ledger (`land_tally`): `wait` or `spent` (the last check read
-that was pending used up `PENDING_WAITS`: reads before the lock reset on any other answer, reads under it never).
+`required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
+checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
+app-bound check met only by that app's run); land's procedure does not use it. It reads the pull request's REST state
+and head: `closed` (`state`, a pull request that is not `open`, whatever its head; no check is read), `moved` (another
+head, `remote`; no check is read), else `red` (`failing`, the names), `pending` (`pending`, the names of the runs not
+completed and of the required checks not met) or `green`; a forge failure or an invalid payload is `error`. A
+`pending` read is repeated as `checks` repeats its own, every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`,
+so a required check that has not reported yet is waited for and not counted against the look's pending waits.
+
+`pending --holder <h>` reads the current look or attempt run of the delivery's ledger (`land_tally`): `wait` or
+`spent` (in an attempt, the last check read that was pending used up `PENDING_WAITS`: reads before the lock reset on
+any other answer, reads under it never; in a look run, its pending check reads, counted whether the branch was
+behind or not, used up `PENDING_WAITS`, with no reset).
 `red --holder <h> --worktree-path <w> --integration-branch <i>` answers what a red check read does next: `stale`
 (the first poll after a rerun of the failed jobs), else `sync` (the worktree is behind `origin/<i>`, after a fetch,
-and the lock is held) or `presync` (behind, no lock), else `checks` (a red-check fix was already entered in some
-attempt of the delivery) or `fix`; `failing` carries the names of the latest check read and `behind` is true when
+and the lock is held) or `presync` (behind, no lock), else `checks` (a red-check fix was already entered in any look or
+attempt run of the delivery) or `fix`; `failing` carries the names of the latest check read and `behind` is true when
 the worktree is behind. `lock-budget --holder <h>` answers `again` or `spent` by the lock wait budget of the
 current attempt, with `waits` the contended answers counted. `sync-fixes --holder <h>` answers `spent` when a sync
-review fix was already entered in any attempt of the delivery, else `fix`. Each of the four is `error` (`no_run`,
+review fix was already entered in any look or attempt run of the delivery, else `fix`. Each of the four is `error` (`no_run`,
 `no_attempt`, `ledger_unreadable`) when the ledger cannot be counted.
 
 `free --repo <owner/name> --integration-branch <i> --holder <h>` frees the land lock of `<i>` when it is at a sha
@@ -62,7 +97,8 @@ a lock step of any attempt of the delivery held (`land_tally.held_shas`, so a co
 what an earlier one took): `released` (freed, free already, at another sha, or the delivery has no attempt) or
 `unreleased` (any failure, `detail`); it never answers `error`. `release --repo-root <path> --issue <n> --repo
 <owner/name> --holder <h> --items <json>` frees it the same way after a call of the attempt and answers
-`items[0].end` when it is one of `RELEASE_ENDS` (else `land`), or `unreleased`; it never answers `error` either.
+`items[0].end` when it is one of `RELEASE_ENDS` (which includes `awaiting-look`, a head that needs a new look; else
+`land`), or `unreleased`; it never answers `error` either.
 
 `head --worktree-path <w>` prints `clean` or `dirty` (`git status --porcelain --untracked-files=no` prints anything, so an untracked file the fix left is not dirty) with `head`, the
 worktree's `HEAD`. `probe --worktree-path <w> --integration-branch <i>` fetches `origin`, then runs `git merge-tree
@@ -77,6 +113,8 @@ ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merg
 `fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
+With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
+commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
 
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
@@ -107,10 +145,10 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import issue_branch, land_tally
+from agent_tools.delivery import issue_branch, land_tally, look_approval
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import forge_api
-from agent_tools.verification import verified_tree
+from agent_tools.verification import verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
 CHECK_POLL_SECONDS = 30
@@ -125,7 +163,7 @@ LOCK_HELD = ("already_held", "moved")
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
-                "merge", "unreleased-lock")
+                "merge", "unreleased-lock", "awaiting-look")
 # The poll's clock and sleep, module level so a test can move time (as forge_land_lock does).
 monotonic = time.monotonic
 sleep = time.sleep
@@ -278,6 +316,10 @@ def pull(args: argparse.Namespace) -> dict:
         raise Failure("payload_invalid", "the pull request list is not an array of objects")
     into = [entry for entry in listing if entry.get("baseRefName") == args.integration_branch]
     if not into:
+        opened = (_tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
+                         lambda result: _int_pr(result) is not None) if args.holder else None)
+        if opened is not None:
+            return {"verdict": "closed", "pr": opened["pr"]}
         return {"verdict": "absent"}
     if len(into) > 1:
         raise Failure("ambiguous_pull", [entry.get("number") for entry in into])
@@ -286,6 +328,52 @@ def pull(args: argparse.Namespace) -> dict:
         raise Failure("payload_invalid", "the pull request has no number or head")
     return {"verdict": "open", "pr": only["number"], "head": only["headRefOid"],
             "url": only.get("url") or ""}
+
+
+def _int_pr(result: dict | None) -> int | None:
+    pr = result.get("pr") if isinstance(result, dict) else None
+    return pr if isinstance(pr, int) and not isinstance(pr, bool) else None
+
+
+def _head_of(result: dict | None) -> str | None:
+    head = result.get("head") if isinstance(result, dict) else None
+    return head if isinstance(head, str) and TREE_ID.match(head) else None
+
+
+def looked(args: argparse.Namespace) -> dict:
+    place = placement(args.repo_root, args.issue)
+    where = {key: place[key] for key in ("worktree_path", "branch", "integration_branch")}
+    read = _tally(land_tally.recorded, args.holder, land_tally.LOOK_READS)
+    published = _tally(land_tally.recorded, args.holder, land_tally.OPENED, None,
+                       lambda result: _int_pr(result) is not None and _head_of(result) is not None)
+    if _int_pr(published) is None or _head_of(published) is None:
+        return {"verdict": "first", **where}
+    pr, head = published["pr"], published["head"]
+    view = _forge(["pr", "view", str(pr), "--repo", args.repo, "--json", "state,headRefOid"])
+    if not isinstance(view, dict) or not isinstance(view.get("state"), str):
+        raise Failure("payload_invalid", "the pull request has no state")
+    if view["state"] != "OPEN":
+        return {"verdict": "closed", "pr": pr, "state": view["state"]}
+    remote = view.get("headRefOid") if isinstance(view.get("headRefOid"), str) else ""
+    worktree = _git(place["worktree_path"], "rev-parse", "HEAD").strip()
+    dirty = bool(_git(place["worktree_path"], "status", "--porcelain", "--untracked-files=no").strip())
+    # a commit made after publishing is the delivery's own, to be verified and pushed, once its reviews passed;
+    # one that no review passed (or that a review rejected) is never pushed by a continue
+    unreviewed = worktree != head and _tally(land_tally.unreviewed, args.holder)
+    pushed_by_hand = remote == worktree and worktree != head and not unreviewed
+    detail = ("the pull request's head is not the one the delivery published" if remote != head and not pushed_by_hand
+              else "the worktree's head is not the one the delivery published" if unreviewed
+              else "the worktree has uncommitted edits" if dirty else "")
+    if detail:
+        return {"verdict": "moved", "pr": pr, "head": head, "remote": remote, "worktree": worktree,
+                "dirty": dirty, "detail": detail}
+    # the owner was asked about the published head only while the worktree and the pull request still sit at it: a
+    # reviewed commit kept from the push (or pushed by hand) is a new head, taken by the first path to publish it
+    asked = (read is not None and read.get("verdict") in ("approved", "needed") and read.get("pr") == pr
+             and read.get("head") == head and worktree == head and remote == head)
+    if asked:
+        return {"verdict": "open", "pr": pr, "head": head, **where}
+    return {"verdict": "first", **where}
 
 
 def merged(args: argparse.Namespace) -> dict:
@@ -339,7 +427,20 @@ def lock(args: argparse.Namespace) -> dict:
 
 def held(args: argparse.Namespace) -> dict:
     status, answer = _land_lock("acquire", args, wait=False)
-    return _lock_reading(status, answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
+    reading = _lock_reading(status, answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
+    if reading["verdict"] != "held" or args.holder is None or not _tally(land_tally.looked, args.holder):
+        return reading
+    if args.issue is None or args.pr is None:
+        raise Failure("usage", "held in a marked delivery needs --issue and --pr")
+    try:
+        look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
+    except forge_api.ForgeError as error:
+        return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
+    if look["verdict"] == "approved":
+        return {**reading, "pr": args.pr, "head": args.head}
+    if look["verdict"] == "needed":
+        return {"verdict": "look", "pr": args.pr, "head": args.head, "lock": reading["lock"]}
+    return {"verdict": "look-refused", "look": look["verdict"], "detail": f"the look reads {look['verdict']}"}
 
 
 def _tally(read, *args):
@@ -379,7 +480,9 @@ def _is_behind(worktree: str, integration_branch: str) -> bool:
 
 def pending(args: argparse.Namespace) -> dict:
     attempt = _tally(land_tally.current, args.holder)
-    spent = land_tally.pending_spent(_tally(land_tally.transitions, attempt))
+    trans = _tally(land_tally.transitions, attempt)
+    look = _tally(land_tally._procedure, attempt) == land_tally.LOOK
+    spent = land_tally.look_pending_spent(trans) if look else land_tally.pending_spent(trans)
     return {"verdict": "spent" if spent else "wait"}
 
 
@@ -394,7 +497,7 @@ def red(args: argparse.Namespace) -> dict:
         verdict = "stale"
     elif behind:
         verdict = "sync" if land_tally.held(trans) else "presync"
-    elif _tally(land_tally.entered, _tally(land_tally.attempts, args.holder), land_tally.CI_FIX) >= 1:
+    elif _tally(land_tally.entered, _tally(land_tally.counting, args.holder), land_tally.CI_FIX) >= 1:
         verdict = "checks"
     else:
         verdict = "fix"
@@ -408,7 +511,7 @@ def lock_budget(args: argparse.Namespace) -> dict:
 
 
 def sync_fixes(args: argparse.Namespace) -> dict:
-    spent = _tally(land_tally.entered, _tally(land_tally.attempts, args.holder), land_tally.SYNC_FIX) >= 1
+    spent = _tally(land_tally.entered, _tally(land_tally.counting, args.holder), land_tally.SYNC_FIX) >= 1
     return {"verdict": "spent" if spent else "fix"}
 
 
@@ -545,8 +648,46 @@ def checks(args: argparse.Namespace) -> dict:
         sleep(CHECK_POLL_SECONDS)
 
 
+def required(args: argparse.Namespace) -> dict:
+    """`_required_reading`, repeated every `CHECK_POLL_SECONDS` while pending, for at most `CHECK_BOUND_SECONDS`."""
+    started = monotonic()
+    while True:
+        reading = _required_reading(args)
+        if reading["verdict"] != "pending" or monotonic() - started >= CHECK_BOUND_SECONDS:
+            return reading
+        sleep(CHECK_POLL_SECONDS)
+
+
+def _required_reading(args: argparse.Namespace) -> dict:
+    try:
+        pull_request = forge_api.api_get(f"repos/{args.repo}/pulls/{args.pr}")
+        state = pull_request.get("state") if isinstance(pull_request, dict) else None
+        if not isinstance(state, str):
+            raise Failure("payload_invalid", "the pull request has no state")
+        if state != "open":
+            return {"verdict": "closed", "state": state}
+        head_ref = pull_request.get("head") if isinstance(pull_request, dict) else None
+        remote = head_ref.get("sha") if isinstance(head_ref, dict) else None
+        if not isinstance(remote, str) or not remote:
+            raise Failure("payload_invalid", "the pull request has no head sha")
+        if remote != args.head:
+            return {"verdict": "moved", "remote": remote}
+        state, detail = verify_checks.pr_green_state(args.repo, args.pr)
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    if detail["head"] != args.head:
+        # `pr_green_state` reads the pull request afresh: judge no head but the one asked about.
+        return {"verdict": "moved", "remote": detail["head"]}
+    if state == "failed":
+        return {"verdict": "red", "failing": sorted(detail.get("failing") or [])}
+    if state == "pending":
+        return {"verdict": "pending",
+                "pending": sorted({*(detail.get("pending") or []), *(detail.get("missing") or [])})}
+    return {"verdict": "green"}
+
+
 def head(args: argparse.Namespace) -> dict:
-    sha = _git(args.worktree_path, "rev-parse", "HEAD").strip()
+    sha =_git(args.worktree_path, "rev-parse", "HEAD").strip()
     dirty = bool(_git(args.worktree_path, "status", "--porcelain", "--untracked-files=no").strip())
     return {"verdict": "dirty" if dirty else "clean", "head": sha}
 
@@ -576,6 +717,16 @@ def merge_of(args: argparse.Namespace) -> dict:
     return {"verdict": "clean" if clean else "review", "merge_commit": merge, "head": sha}
 
 
+def _one_commit(worktree: str, commit: str, head: str) -> bool:
+    """Whether `commit` is the worktree's `HEAD` and has `head` as its one parent: the fix is one commit on `head`."""
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+        parents = _git(worktree, "rev-list", "--parents", "--max-count=1", commit).split()
+    except Failure:
+        return False
+    return tip == commit and parents == [commit, head]
+
+
 def fixed(args: argparse.Namespace) -> dict:
     try:
         tests = json.loads(args.tests)
@@ -585,6 +736,9 @@ def fixed(args: argparse.Namespace) -> dict:
     if args.commit and args.commit != args.head and not tested:
         return {"verdict": "untested"}
     if args.status != "done" or args.start_head != args.head or not args.commit:
+        return {"verdict": "not-done"}
+    if args.worktree_path and args.commit != args.head and not _one_commit(args.worktree_path, args.commit,
+                                                                          args.head):
         return {"verdict": "not-done"}
     if args.commit == args.head:
         return {"verdict": "unchanged" if args.notes.strip() else "silent"}
@@ -628,6 +782,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--branch", required=True)
     sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--holder")
+    sub = commands.add_parser("looked")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--holder", required=True)
     sub = commands.add_parser("merged")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -637,6 +797,10 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--repo", required=True)
         sub.add_argument("--integration-branch", required=True)
         sub.add_argument("--head", required=True)
+        if name == "held":
+            sub.add_argument("--holder")
+            sub.add_argument("--issue", type=number)
+            sub.add_argument("--pr", type=number)
     for name in ("pending", "lock-budget", "sync-fixes"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
@@ -663,6 +827,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
         sub.add_argument(f"--{name}", required=True)
+    sub.add_argument("--worktree-path")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -675,11 +840,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("required")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
     return parser
 
 
-COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "merged": merged, "lock": lock,
-            "checks": checks, "held": held, "pending": pending, "red": red,
+COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
+            "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head}

@@ -15,6 +15,10 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
 - `direct-fixed`: a fix reply -> done or not-done (keys on the suffixes).
 - `direct-settled`: a re-review reply -> unusable, findings or clean (keys on
   the suffixes).
+- `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated,
+  findings or clean. `restated` is a blocking, kept finding whose `restates` names a known earlier finding: one
+  that is not of the graded re-review itself and that `_earlier` resolves. `names` lists each, as
+  `<re-review step>:<place>` with the first known ref it restates, its file and its summary.
 - `plan-settled`: a plan review's reply, as `direct-settled` grades it, except that a `findings` verdict with no
   finding at all is unusable.
 - The drop rule: a finding of kind `other` (a missing kind reads as `other`) naming at least one criterion of
@@ -22,7 +26,8 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   and only criteria whose kind is in `NON_CODE_KINDS` is dropped, whatever its severity. A finding of any other
   kind (security included) is a defect in code and is kept. A finding whose `restates` names earlier findings
   (`<step>:<n>`) is dropped only when every one of them is in the results and is itself dropped by that rule
-  (a settled step reads the earlier reviews' findings for this); otherwise it is kept. An id declared with two
+  (a settled step reads the earlier reviews' findings for this; a `round-<k>` ref resolves through `run.rounds`,
+  and `direct-round-settled` decides `restated` after the drops); otherwise it is kept. An id declared with two
   kinds has no kind, so its findings are kept. The four review graders above (the tallies and `direct-settled`)
   grade as if a dropped finding were absent, and their `drops` lists, for the steps whose `.verdict` they read,
   each one as `<step>:<place>`.
@@ -33,6 +38,11 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   failing ids needs every condition, else all).
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or
   standard, by `lane_rule.choose`, with an unknown marker read as marked.
+- `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
+- `look-answer`: the re-read answer and its words -> changes or fix (with non-blank words), wordless (that
+  answer with blank or non-string words) or unanswered (anything else).
+- `look-reviewed`: the owner-fix review -> clear only for a `pass` verdict with a list of findings none of which
+  is blocking, else findings.
 - `outline-mapped`: an outline's slices, criteria and the issue text (read by the suffixes `.slices`, `.criteria`
   and `.issue_text`, so every planner step shares it) -> mapped when the slice numbers are exactly 1..n in list
   order, every criterion names a string id and the number of a slice, and the upper-cased ids are distinct and
@@ -62,6 +72,7 @@ class Grader:
     outcomes: tuple[str, ...]
     grade: Callable[[Mapping[str, object]], str]
     drops: Callable[[Mapping[str, object]], tuple[dict, ...]] = _no_drops
+    names: Callable[[Mapping[str, object]], tuple[dict, ...]] = _no_drops
 
 
 def _names(text: str, cid: str) -> bool:
@@ -127,6 +138,34 @@ def _own(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[str
     return named if all(kinds[cid] in NON_CODE_KINDS for cid in named) else []
 
 
+def visible_rounds(rounds: object, continues: int) -> object:
+    """The `run.rounds` a decision sees once `continues` `continued` events have been walked: the entries with a
+    `from` (the ordinal of the continue that recorded the round) at or below `continues` and no `until` (the ordinal
+    of the continue that rewound past it) at or below it, as `{"round", "findings"}`. An entry with neither member
+    is always visible; anything but a list is returned as it is."""
+    if not isinstance(rounds, list):
+        return rounds
+    seen = [r for r in rounds if not isinstance(r, Mapping) or (
+        r.get("from", 0) <= continues and (r.get("until") is None or continues < r["until"]))]
+    return [{"round": r["round"], "findings": r["findings"]} if isinstance(r, Mapping) and "from" in r else r
+            for r in seen]
+
+
+def _earlier(results: Mapping[str, object], step: str, place: int) -> object:
+    """The finding `<step>:<place>` names, `None` when no recorded one: `round-<k>` is the `run.rounds` entry
+    numbered `k`, any other step reads `<step>.findings`; a round number too long to be one is not known."""
+    rounds = results.get("run.rounds")
+    if step.startswith("round-") and step[6:].isdecimal() and isinstance(rounds, list):
+        if len(step) > 16:
+            return None
+        k = int(step[6:])
+        entry = rounds[k - 1] if 1 <= k <= len(rounds) else None
+        earlier = entry.get("findings") if isinstance(entry, Mapping) and entry.get("round") == k else None
+    else:
+        earlier = results.get(f"{step}.findings")
+    return earlier[place - 1] if isinstance(earlier, list) and 1 <= place <= len(earlier) else None
+
+
 def _about(finding: Mapping[str, object], results: Mapping[str, object], kinds: Mapping[str, object]) -> list[str]:
     """The criteria a finding is dropped for, none when it is kept: its own (`_own`), or, when it restates findings
     (kind `other` only, naming no code criterion itself), those of each finding it restates that `results` holds
@@ -139,8 +178,7 @@ def _about(finding: Mapping[str, object], results: Mapping[str, object], kinds: 
         return []
     found: list[str] = []
     for step, place in refs:
-        earlier = results.get(f"{step}.findings")
-        original = earlier[place - 1] if isinstance(earlier, list) and 1 <= place <= len(earlier) else None
+        original = _earlier(results, step, place)
         about = _own(original, kinds) if isinstance(original, Mapping) else []
         if finding.get("kind", "other") != "other" or not about:
             return []
@@ -176,6 +214,27 @@ def _own_findings(results: Mapping[str, object]) -> object:
     """The findings of the step whose `.verdict` the results hold (the first), `None` when none."""
     path = next((p for p in results if p.endswith(".verdict")), None)
     return None if path is None else results.get(f"{path[:-len('.verdict')]}.findings")
+
+
+def restated(results: Mapping[str, object]) -> tuple[dict, ...]:
+    """Each kept, blocking finding of the graded re-review (the step of the first `.verdict`) that restates a known
+    earlier finding, as `{"finding": "<step>:<place>", "restates": <ref>, "file", "summary"}`; places number the
+    stored list, and a ref is known when `_earlier` resolves it and its step is not the re-review itself."""
+    path = next((p for p in results if p.endswith(".verdict")), None)
+    step = "" if path is None else path[:-len(".verdict")]
+    findings = results.get(f"{step}.findings")
+    kinds = _kinds(results.get("implement.acceptance"))
+    found = []
+    for place, finding in enumerate(findings if isinstance(findings, list) else [], 1):
+        if not isinstance(finding, Mapping) or _about(finding, results, kinds) or not _blocking([finding]):
+            continue
+        text = finding.get("restates")
+        known = [f"{s}:{n}" for s, n in (_refs(text) if isinstance(text, str) else [])
+                 if s != step and isinstance(_earlier(results, s, n), Mapping)]
+        if known:
+            found.append({"finding": f"{step}:{place}", "restates": known[0],
+                          "file": finding.get("file") or "", "summary": finding.get("summary") or ""})
+    return tuple(found)
 
 
 def _toy_tally(results: Mapping[str, object]) -> str:
@@ -294,6 +353,18 @@ def _direct_settled(results: Mapping[str, object]) -> str:
     return "findings" if _blocking(findings) else "clean"
 
 
+def _round_settled(results: Mapping[str, object]) -> str:
+    """`direct-settled`, except that an absent reply is `unusable` and a blocking finding that `restated` names
+    (decided after the drops) is `restated`, before `findings`."""
+    kept = _kept(results)
+    verdict, findings = _suffixed(kept, ".verdict"), _own_findings(kept)
+    if _absent(verdict, findings) or _unusable(findings):
+        return "unusable"
+    if restated(results):
+        return "restated"
+    return "findings" if _blocking(findings) else "clean"
+
+
 def _plan_settled(results: Mapping[str, object]) -> str:
     """`direct-settled`, except that a `findings` verdict naming no finding at all is `unusable`, never `clean`."""
     if _suffixed(results, ".verdict") == "findings" and _own_findings(results) == []:
@@ -341,6 +412,23 @@ def _lane_rule(results: Mapping[str, object]) -> str:
                             lane_paths=results.get("issue.lane_paths")).lane
 
 
+def _look_marked(results: Mapping[str, object]) -> str:
+    return "unmarked" if results.get("issue.marked") is False else "marked"
+
+
+def _look_answer(results: Mapping[str, object]) -> str:
+    answer = results.get("reread.answer")
+    if answer not in ("changes", "fix"):
+        return "unanswered"
+    return "wordless" if _blank(results.get("reread.words")) else str(answer)
+
+
+def _look_reviewed(results: Mapping[str, object]) -> str:
+    findings = results.get("owner-review.findings")
+    clear = results.get("owner-review.verdict") == "pass" and isinstance(findings, list) and not _blocking(findings)
+    return "clear" if clear else "findings"
+
+
 def _integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -385,10 +473,15 @@ GRADERS: Mapping[str, Grader] = {
         ("no-review", "unusable", "codex-unavailable", "findings", "clean"), _direct_full_tally, drops=dropped),
     "direct-fixed": Grader(("done", "not-done"), _direct_fixed),
     "direct-settled": Grader(("unusable", "findings", "clean"), _direct_settled, drops=dropped),
+    "direct-round-settled": Grader(
+        ("unusable", "restated", "findings", "clean"), _round_settled, drops=dropped, names=restated),
     "plan-settled": Grader(("unusable", "findings", "clean"), _plan_settled),
     "verify-fixed": Grader(("unrelated", "not-done", "done"), _verify_fixed),
     "verify-narrowing": Grader(("unusable", "findings", "rerun-failed-only", "rerun-all"), _verify_narrowing),
     "lane-rule": Grader(("direct", "standard"), _lane_rule),
+    "look-marked": Grader(("marked", "unmarked"), _look_marked),
+    "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
+    "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),
 }

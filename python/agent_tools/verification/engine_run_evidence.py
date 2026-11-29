@@ -43,10 +43,13 @@ EVENT_MEMBERS = {
     "call": ("step", "visit", "child", "index", "items"),
     "keep_alive_ran": ("step", "visit", "attempt", "verdict"),
     "run_continued": (),
+    "review_round": ("stop", "findings"),
+    "issue_read": ("state", "digest"),
     "run_done": (),
 }
-EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"), "transition_taken": ("dropped",),
-                  "run_continued": ("step", "visit")}
+EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
+                  "transition_taken": ("dropped", "named"), "stop_reached": ("named",),
+                  "run_continued": ("step", "visit", "answer")}
 
 
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
@@ -73,6 +76,14 @@ def _is_dropped(one: object) -> bool:
             and isinstance(one["finding"], str) and DROPPED_FINDING_RE.fullmatch(one["finding"]) is not None
             and isinstance(one["criteria"], list) and bool(one["criteria"])
             and all(isinstance(c, str) and c for c in one["criteria"]))
+
+
+def _is_named(one: object) -> bool:
+    """One entry of a `named`, as the ledger reads it."""
+    return (isinstance(one, dict) and set(one) == {"finding", "restates", "file", "summary"}
+            and all(isinstance(one[k], str) and DROPPED_FINDING_RE.fullmatch(one[k]) is not None
+                    for k in ("finding", "restates"))
+            and isinstance(one["file"], str) and isinstance(one["summary"], str))
 
 
 def _name(value: object) -> bool:
@@ -105,7 +116,10 @@ MEMBER_CHECKS = {
     "tokens": lambda v: isinstance(v, dict) and set(v) == TOKEN_COUNTS and all(_int(n, 0) for n in v.values()),
     "head": _text(HEAD_RE), "stage": lambda v: v in STAGES, "role": lambda v: v in ROLES,
     "need": lambda v: v in NEEDS, "wait": lambda v: v in WAITS, "result": _name,
-    "dropped": lambda v: isinstance(v, list) and bool(v) and all(_is_dropped(one) for one in v)}
+    "dropped": lambda v: isinstance(v, list) and bool(v) and all(_is_dropped(one) for one in v),
+    "named": lambda v: isinstance(v, list) and bool(v) and all(_is_named(one) for one in v),
+    "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
+    "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 
 def _strict(text: str) -> object:

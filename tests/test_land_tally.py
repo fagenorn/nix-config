@@ -73,6 +73,25 @@ class PendingTest(unittest.TestCase):
         self.assertIs(land_tally.pending_spent(trans), False)
 
 
+class LookPendingTest(unittest.TestCase):
+    def test_a_look_runs_pending_count_survives_a_red_read(self):
+        trans = [("gate", "pending"), ("stalled", "clean"), ("gate", "pending"), ("stalled", "clean"),
+                 ("gate", "red"), ("red", "fix"), ("gate", "pending"), ("stalled", "clean")]
+        self.assertIs(land_tally.look_pending_spent(trans), True)
+        self.assertIs(land_tally.pending_spent(trans), False)
+
+    def test_a_pending_read_that_found_the_branch_behind_is_a_counted_pending_wait(self):
+        trans = [("gate", "pending"), ("stalled", "behind"), ("presync", "done"), ("gate", "pending"),
+                 ("stalled", "clean"), ("gate", "pending")]
+        self.assertIs(land_tally.look_pending_spent(trans), True)
+        self.assertIs(land_tally.look_pending_spent(trans[:-1]), False)
+
+    def test_a_required_read_that_is_pending_counts_like_a_gate_read(self):
+        trans = [("gate", "green"), ("required", "pending"), ("gate", "green"), ("required", "pending"),
+                 ("gate", "green"), ("required", "pending")]
+        self.assertIs(land_tally.look_pending_spent(trans), True)
+
+
 class StaleTest(unittest.TestCase):
     def test_only_the_first_red_after_a_rerun_is_stale_eligible(self):
         rerun = [("ci-fixed", "unchanged"), ("gate", "pending"), ("gate", "red")]
@@ -82,6 +101,15 @@ class StaleTest(unittest.TestCase):
         answered = [("ci-fixed", "silent"), ("gate", "pending"), ("stale", "real"), ("gate", "red")]
         self.assertIs(land_tally.stale_eligible(answered), False)
 
+    def test_a_forge_required_red_after_a_green_gate_read_is_the_first_poll_after_a_rerun(self):
+        look = [("ci-fixed", "unchanged"), ("gate", "green"), ("required", "red")]
+        self.assertIs(land_tally.stale_eligible(look), True)
+        pending = [("ci-fixed", "silent"), ("gate", "pending"), ("gate", "green"), ("required", "pending"),
+                   ("gate", "green"), ("required", "red")]
+        self.assertIs(land_tally.stale_eligible(pending), True)
+        self.assertIs(land_tally.stale_eligible(look + [("gate", "green"), ("required", "red")]), False)
+        self.assertIs(land_tally.stale_eligible([("ci-fixed", "unchanged"), ("gate", "green")]), False)
+
 
 class LedgerMaker:
     """Builds runs, calls and step visits with `engine_ledger` under `use_home`'s runs root."""
@@ -90,7 +118,7 @@ class LedgerMaker:
         self.home = home
         self.procedures = home / "procedures"
         self.procedures.mkdir(exist_ok=True)
-        for name in ("deliver", "land", "land-attempt"):
+        for name in ("deliver", "land", "land-attempt", "look", "verify"):
             (self.procedures / f"{name}.json").write_text("{}", encoding="utf-8")
         self.token = iter("abcdefghijklmnopqrstuvwxyz")
 
@@ -147,6 +175,61 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land_tally.attempts("host-a/" + root.name), [a1, a2])
         self.assertEqual(land_tally.current("host-a/" + root.name), a2)
 
+    def test_looked_is_whether_the_delivery_has_a_look_run(self):
+        root, _, _, _, _ = self.delivery()
+        self.assertIs(land_tally.looked("host-a/" + root.name), False)
+        marked = self.run_of("deliver")
+        self.call(marked, self.run_of("look", parent=marked))
+        self.assertIs(land_tally.looked("host-a/" + marked.name), True)
+
+    def test_a_commit_is_unreviewed_until_a_review_of_its_kind_passes(self):
+        cases = (
+            ("look", [("ci-fixed", "committed")], True),
+            ("look", [("ci-fixed", "committed"), ("ci-review", "findings")], True),
+            ("look", [("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified")], False),
+            ("land-attempt", [("merge-of", "review"), ("merge-review", "pass")], False),
+            ("land-attempt", [("merge-of", "review"), ("merge-review", "findings"), ("merge-fixed", "committed"),
+                              ("merge-rereview", "findings")], True),
+            ("look", [("owner-fixed", "committed"), ("owner-graded", "clear")], False),
+            ("look", [("merge-of", "clean")], False),
+            ("verify", [("fixed", "done")], True),
+            ("verify", [("fixed", "unrelated")], True),
+            ("verify", [("fixed", "done"), ("round", "passed")], False),
+        )
+        self.check_unreviewed(cases)
+
+    def test_a_fix_that_stopped_where_it_may_have_committed_is_unreviewed_until_a_review_passes(self):
+        """`untested`, `not-done` and `silent` of a fix step raise the flag a `committed` one does; `unchanged`
+        made no commit."""
+        cases = [(proc, [(step, outcome)], True)
+                 for proc, step in (("look", "owner-fixed"), ("look", "ci-fixed"), ("land-attempt", "merge-fixed"))
+                 for outcome in ("untested", "not-done", "silent")]
+        cases += [
+            ("look", [("owner-fixed", "untested"), ("owner-fixed", "committed"), ("owner-graded", "clear")], False),
+            ("look", [("owner-fixed", "unchanged")], False),
+        ]
+        self.check_unreviewed(cases)
+
+    def check_unreviewed(self, cases) -> None:
+        for procedure, visits, want in cases:
+            with self.subTest(procedure=procedure, visits=visits):
+                root = self.run_of("deliver")
+                run = self.run_of(procedure, parent=root)
+                self.call(root, run)
+                for at, (step, outcome) in enumerate(visits):
+                    self.visit(run, step, 1 + sum(1 for earlier, _ in visits[:at] if earlier == step), outcome, {})
+                self.assertIs(land_tally.unreviewed("host-a/" + root.name), want)
+
+    def test_a_passing_verify_run_does_not_review_a_rejected_ci_fix(self):
+        root = self.run_of("deliver")
+        look, verify = self.called(root, "look", 1), self.called(root, "verify", 2)
+        self.visit(look, "ci-fixed", 1, "committed", {})
+        self.visit(look, "ci-review", 1, "findings", {})
+        self.visit(verify, "round", 1, "passed", {})
+        self.assertIs(land_tally.unreviewed("host-a/" + root.name), True)
+        self.visit(look, "ci-review", 2, "pass", {})
+        self.assertIs(land_tally.unreviewed("host-a/" + root.name), False)
+
     def test_a_holder_with_no_run_or_no_attempt_is_a_tally_error(self):
         with self.assertRaises(land_tally.TallyError) as missing:
             land_tally.delivery_runs("host-a/9-20261124T090000Z-zzzz")
@@ -155,6 +238,72 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         with self.assertRaises(land_tally.TallyError) as none:
             land_tally.current("host-a/" + root.name)
         self.assertEqual(none.exception.code, "no_attempt")
+
+    def called(self, parent: Path, procedure: str, visit: int) -> Path:
+        child = self.run_of(procedure, parent=parent)
+        self.call(parent, child, visit)
+        return child
+
+    def test_the_current_run_is_the_last_look_or_attempt_run(self):
+        root = self.run_of("deliver")
+        holder = "host-a/" + root.name
+        self.called(root, "land-attempt", 1)
+        self.called(root, "verify", 2)
+        look = self.called(root, "look", 3)
+        self.assertEqual(land_tally.current(holder), look)
+        only_verify = self.run_of("deliver")
+        self.called(only_verify, "verify", 1)
+        with self.assertRaises(land_tally.TallyError) as none:
+            land_tally.current("host-a/" + only_verify.name)
+        self.assertEqual(none.exception.code, "no_attempt")
+
+    def test_a_ci_fix_entered_in_a_look_run_spends_the_deliverys_one_red_check_fix(self):
+        root = self.run_of("deliver")
+        look = self.called(root, "look", 1)
+        self.enter(look, land_tally.CI_FIX)
+        self.called(root, "land-attempt", 2)
+        holder = "host-a/" + root.name
+        self.assertEqual(land_tally.entered(land_tally.counting(holder), land_tally.CI_FIX), 1)
+
+    def test_recorded_is_the_latest_result_of_the_last_run_that_has_one(self):
+        root = self.run_of("deliver")
+        first, second, third = (self.called(root, "look", number) for number in (1, 2, 3))
+        self.visit(first, "opened", 1, "open", {"verdict": "open", "pr": 11})
+        self.visit(second, "opened", 1, "open", {"verdict": "open", "pr": 12})
+        self.visit(second, "answer", 1, "needed", {"verdict": "needed", "pr": 12})
+        holder = "host-a/" + root.name
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED), {"verdict": "open", "pr": 12})
+        self.assertEqual(land_tally.recorded(holder, land_tally.LOOK_READS), {"verdict": "needed", "pr": 12})
+        self.assertEqual(land_tally.recorded(holder, ("reread",)), None)
+        self.assertEqual(third.name, land_tally.counting(holder)[-1].name)
+
+    def test_recorded_with_keep_passes_over_results_it_refuses(self):
+        root = self.run_of("deliver")
+        first, second = (self.called(root, "look", number) for number in (1, 2))
+        self.visit(first, "opened", 1, "open", {"verdict": "open", "pr": 12})
+        self.visit(second, "opened", 1, "error", {"verdict": "error", "code": "gh_failed"})
+        self.visit(second, "opened", 2, "absent", {"verdict": "absent"})
+        holder = "host-a/" + root.name
+
+        def has_pr(result: dict) -> bool:
+            return isinstance(result.get("pr"), int)
+
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED), {"verdict": "absent"})
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED, keep=has_pr), {"verdict": "open", "pr": 12})
+        self.assertEqual(land_tally.recorded(holder, land_tally.OPENED, keep=lambda result: False), None)
+
+    def test_a_verify_run_of_the_same_delivery_does_not_count(self):
+        root = self.run_of("deliver")
+        self.enter(self.called(root, "verify", 1), land_tally.CI_FIX)
+        self.enter(self.called(root, "look", 2), land_tally.CI_FIX)
+        holder = "host-a/" + root.name
+        self.assertEqual(land_tally.entered(land_tally.counting(holder), land_tally.CI_FIX), 1)
+
+    def test_a_look_run_holds_no_land_lock_sha(self):
+        root = self.run_of("deliver")
+        look = self.called(root, "look", 1)
+        self.visit(look, "lock", 1, "held", {"verdict": "held", "lock": {"lock_sha": "1" * 40}})
+        self.assertEqual(land_tally.held_shas("host-a/" + root.name), set())
 
     def test_ci_fixes_count_every_attempt_run_of_the_delivery_and_no_other(self):
         root, _, a1, _, a2 = self.delivery()

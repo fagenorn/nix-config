@@ -24,7 +24,7 @@ from tests.test_suite_tiers import SUITE_RECIPE, justfile_text, recipe_paths
 
 TIER = "fast"  # reads the shipped procedure files and the justfile, copies a few small files
 
-STUBBED_RUN = "tests.test_engine_stubbed_run"
+STUBBED_VERIFY = "tests.test_engine_stubbed_verify"
 LAND_RECOVERY = "tests.test_engine_land_recovery"
 VERIFY_ROUNDS = "tests.test_engine_verify_rounds"
 
@@ -74,13 +74,14 @@ class ProcedureScopeTest(unittest.TestCase):
         self.assertIsNone(check_scopes(PROCEDURES, given))
         self.assertEqual(
             reachable(PROCEDURES),
-            ("close-out", "deliver", "direct", "land", "land-attempt", "setup", "verify"))
+            ("close-out", "deliver", "direct", "land", "land-attempt", "look", "setup", "verify"))
         self.assertEqual(
             reachable(PROCEDURES, "outline"),
-            ("close-out", "land", "land-attempt", "outline", "outline-build", "outline-slice", "setup", "verify"))
+            ("close-out", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup",
+             "verify"))
         self.assertEqual(ENTRIES, ("deliver", "outline"))
         self.assertEqual(set(given), set(COVERAGE_MODULES))
-        self.assertIn("verify", given[STUBBED_RUN])
+        self.assertIn("verify", given[STUBBED_VERIFY])
         self.assertIn("verify", given[VERIFY_ROUNDS])
 
     def test_a_procedure_only_outline_reaches_is_reachable(self):

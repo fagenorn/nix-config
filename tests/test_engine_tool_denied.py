@@ -19,6 +19,7 @@ from agent_tools.delivery import engine_session, engine_shell, engine_stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import SHA, Scenario
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject
 from tests.test_engine_fanout import FAN, REVIEWS, child, children_of, roots, with_session_files
@@ -26,7 +27,6 @@ from tests.test_engine_session import (
     REPO_ROOT, RESULT_LIMIT, RESULT_MISSING, after, agent_step, canned_result, copy_roles, install_answers,
     install_stub, one_step, write_procedures, REVIEW_REPLY, DRAFT_REPLY,
 )
-from tests.test_engine_stubbed_run import SHA, Scenario
 
 TIER = "integration"  # every case runs the engine as a child process or in process on a built project
 

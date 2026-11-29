@@ -1029,7 +1029,7 @@ class RecapTest(Case):
         self.assertEqual((report["next"], report["paused"]), ("deploy", "release in progress"))
         self.assertNotIn("wait_until", report)
         until = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2)
-        svc.send_report(sid, secret, {**REPORT, "wait_until": until.isoformat()})
+        svc.send_report(sid, secret, {**REPORT, "wait_until": until.isoformat(), "wait_reason": "a build"})
         report = svc.recap(sid, secret)["report"]
         self.assertEqual(report["wait_until"], until.isoformat())
         self.assertNotIn("paused", report)
@@ -1190,7 +1190,7 @@ class ManagerContractTest(unittest.TestCase):
             text.partition("## A look before merge\n")[2].partition("\n## ")[0].split())
         for needle in ("`look`", "`issue`", "`pr`", "`head`", "`approve`",
                        "the console records the approval", "never record an approval yourself",
-                       "an approve with the owner's words is an ordinary answer",
+                       "an approve with the owner's words beside it is refused",
                        "whenever the head of a pull request changes while its look card is open",
                        "replace that card at once with `replaces`",
                        "A look card you opened without a `look` member",

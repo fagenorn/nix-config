@@ -17,9 +17,9 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_stubbed_run import Scenario
 
 TIER = "integration"  # every case builds a repository and runs the real guard and the fake forge as child processes
 

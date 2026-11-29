@@ -6,7 +6,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
 `action`. Exit 0 success, 1 a refusal or a forge error, 2 usage.
 
     look-approval post --repo <owner/name> --issue <n> --pr <n> --head <sha> --answer <approved|changes> --message <id>
-    look-approval post ... --answer fix --message <id> --words-file <path|->
+    look-approval post ... --answer <fix|changes> --message <id> --words-file <path|->
     look-approval status --repo <owner/name> --issue <n> --pr <n> --head <sha> [--merge-commit <sha>]
     look-approval tick --repo <owner/name> --issue <n> --pr <n> --head <sha> [--merge-commit <sha>]
     look-approval marked --repo <owner/name> --issue <n>
@@ -19,20 +19,26 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    else `untrusted` (exit 1: the comment stays and never counts). Output keys: `repo`, `issue`,
    `pr`, `head`, `answer`, `message`, `verdict`, `comment_id`. The answer `fix` approves the head
    with one fix and takes `--words-file <path>` (the owner's words, UTF-8; `-` reads stdin), which
-   goes into the comment as `look_marker.approval_body` renders it; `--words-file` with another
-   answer, `fix` without it, an unreadable file and words `approval_body` rejects are usage errors
+   goes into the comment as `look_marker.approval_body` renders it. The answer `changes` takes
+   `--words-file` too (optional): its words go in as line 3 `The changes: <words>`, and a `changes`
+   without the option is the two-line comment as before. `--words-file` with `approved`, `fix` without
+   it, an unreadable file and words `approval_body` rejects are usage errors
    (exit 2) before any `gh` call. The output gains nothing.
 2. `status` reads the issue body and comments and prints `verdict`: `unmarked` (the body carries no
    look marker), `approved` (the latest trusted live `look` marker naming this issue, pull request
    and head has `answer=approved`) or `needed`; a matching marker with no `answer` field approves
    nothing but, being the latest, still decides. Exit 0. Output keys: `repo`, `issue`, `pr`,
    `head`, `verdict`, `covers` (the criteria text), `answer` (the latest marker's, or null),
-   `comment_id` (the latest marker's, or null) and `kept_from`. An issue object with no `body` key
+   `words` (`look_marker.answer_words` of that latest exact marker: the owner's words of a `fix` or
+   `changes` answer; null for any other answer, for a `changes` answer with no words, for an
+   `unmarked` issue whatever comment remains, for no exact marker and for a verdict resting on a kept
+   approval), `comment_id` (the latest marker's, or null) and `kept_from`. An issue object with no `body` key
    is a forge error (`payload_invalid`, exit 1), never an unmarked issue.
    When the issue is marked and no trusted live look marker names the head, but
    `look_marker.carry_candidate` names an earlier approval, `status` reads `repos/<repo>/pulls/<pr>`
    once and asks `look_marker.settle` for the pinned base B, reading through `gh api` with a 404 as
-   an absent read. For a pull request merged at `head` (`look_marker.merged_head`), B is the merge
+   an absent read. `read_status(repo, issue, pr, head, merge_commit=None)` is the same reading, returned as
+   the object `status` prints (`landing held` reads it in a marked delivery). For a pull request merged at `head` (`look_marker.merged_head`), B is the merge
    commit's first parent, read as `tick` reads it (`look_marker.merged_under_look`:
    `repos/<repo>/commits/<merge_commit_sha>`), never the base branch after the merge. Any other pull
    request keeps the base branch tip: its `base.ref` and `repos/<repo>/branches/<ref>`
@@ -262,11 +268,11 @@ def forge_out(args: argparse.Namespace, error: forge_api.ForgeError) -> int:
 
 
 def _words(args: argparse.Namespace) -> str | None:
-    """The owner's fix words of `--words-file` (`-` is stdin); None without the option."""
+    """The owner's words of `--words-file` (`-` is stdin); None without the option."""
     if args.words_file is None:
         return None
-    if args.answer != "fix":
-        raise UsageError("--words-file goes with the answer fix and no other")
+    if args.answer not in ("fix", "changes"):
+        raise UsageError("--words-file goes with the answers fix and changes and no other")
     try:
         if args.words_file == "-":
             return sys.stdin.read()
@@ -330,11 +336,19 @@ def _base_tip(args: argparse.Namespace, pull: Any) -> str:
 
 
 def status(args: argparse.Namespace) -> int:
+    emit(read_status(args.repo, args.issue, args.pr, args.head, args.merge_commit))
+    return 0
+
+
+def read_status(repo: str, issue: int, pr: int, head: str, merge_commit: str | None = None) -> dict[str, Any]:
+    """The object `status` prints, computed and not printed; a forge failure is a `forge_api.ForgeError`."""
+    args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, merge_commit=merge_commit)
     body = _issue_body(args)
     comments = forge_markers.list_comments(args.repo, args.issue)
     look = lm.read_look(body)
     marker = lm.look_answer(comments, args.issue, args.pr, args.head)
     answer = marker.fields.get("answer") if marker else None
+    words = lm.answer_words(marker) if look.marked else None
     comment_id = marker.comment_id if marker else None
     kept_from = None
     verdict = "unmarked" if not look.marked else "approved" if answer == "approved" else "needed"
@@ -350,10 +364,9 @@ def status(args: argparse.Namespace) -> int:
             raise forge_api.ForgeError("payload_invalid", str(error)) from None
         if holds:
             verdict, answer, comment_id, kept_from = "approved", candidate.answer, candidate.comment_id, candidate.head
-    emit({"command": COMMAND, "action": "status", "repo": args.repo, "issue": args.issue, "pr": args.pr,
-          "head": args.head, "verdict": verdict, "covers": list(look.covers), "answer": answer,
-          "comment_id": comment_id, "kept_from": kept_from})
-    return 0
+    return {"command": COMMAND, "action": "status", "repo": args.repo, "issue": args.issue, "pr": args.pr,
+            "head": args.head, "verdict": verdict, "covers": list(look.covers), "answer": answer,
+            "words": words, "comment_id": comment_id, "kept_from": kept_from}
 
 
 def tick(args: argparse.Namespace) -> int:

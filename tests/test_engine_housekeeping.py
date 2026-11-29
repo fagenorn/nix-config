@@ -1479,8 +1479,8 @@ class DeliverHousekeepingTest(unittest.TestCase):
             self.assertEqual(deliver(project, 806, procedures, at=T1)[0], 0)
         self.assertEqual([run.name.split("-")[0] for run in project.runs()],
                          ["801", "802", "803", "804", "806"])
-        self.assertEqual(sorted(asked),
-                         [f"repos/example/engine/issues/{n}" for n in range(801, 806)])
+        self.assertEqual(sorted(asked),  # the sweep reads each older issue once, the call reads its own issue once
+                         [f"repos/example/engine/issues/{n}" for n in range(801, 807)])
 
 
 if __name__ == "__main__":

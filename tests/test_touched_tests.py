@@ -910,6 +910,35 @@ class RecipeTest(unittest.TestCase):
                     build_globs=values("--build-when"))
                 self.assertNotIn("tests/test_touched_tests.py", result["selected"])
 
+    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+        words = shlex.split(self.recipe.splitlines()[-1])
+        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
+        pairs, covers = {}, {}
+        for flag, table in (("--pair", pairs), ("--cover", covers)):
+            for value in values(flag):
+                source, member = value.split("=", 1)
+                table.setdefault(source, []).append(member)
+        return selection(
+            changed, suite_members(self.justfile),
+            lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
+            source_roots=values("--source-root"), pairs=pairs, covers=covers,
+            build_globs=values("--build-when"))["selected"]
+
+    def test_a_change_to_a_step_coverage_member_or_a_procedure_selects_the_check_that_every_step_is_judged(self):
+        judged = "tests/test_step_coverage_judged.py"
+        for changed in ("tests/test_engine_" + "land_conflict_review.py", "tests/engine_step_coverage.py",
+                        f"{DELIVERY}/procedures/land-attempt.json"):
+            with self.subTest(changed=changed):
+                self.assertIn(judged, self.selected_by_the_recipe([changed]))
+
+    def test_a_change_to_the_recorded_times_selects_the_test_that_reads_them(self):
+        self.assertIn("tests/test_suite_runner_split.py",
+                      self.selected_by_the_recipe([f"{DELIVERY}/suite_timings.json"]))
+
+    def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
+        self.assertIn("tests/test_stubbed_run_guard.py",
+                      self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
+
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile))
 
