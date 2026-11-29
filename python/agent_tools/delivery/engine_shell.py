@@ -181,9 +181,7 @@ Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdou
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
-import json
 import os
 import secrets
 import shutil
@@ -208,6 +206,9 @@ from agent_tools.delivery import (
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
 from agent_tools.delivery.engine_ledger import creation_lock_path
+from agent_tools.delivery.engine_locks import (
+    LOCK_NAME, lock_creation as _lock_creation, lock_holder, release as _release, take_run_lock as _take_run_lock,
+)
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
 
@@ -218,7 +219,6 @@ EXIT_STOP = 3
 EXIT_RUNNING = 4
 KEEP_ALIVE_SECONDS = 1200
 API_RETRY_SECONDS = 30
-LOCK_NAME = "lock"
 ENTRY = "deliver"
 STARTER_ENV = "CLAUDE_CODE_SESSION_ID"
 SUPPLIED_INPUTS = ("holder", "issue", "repo", "repo_root")
@@ -417,41 +417,6 @@ def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: s
         raise Refused(str(error)) from error
     _refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS + engine_rounds.LEDGER_INPUTS + supplied, entry)
     return procedure
-
-
-def lock_holder(run_dir: Path) -> dict | None:
-    """The `{"pid", "started"}` of the process holding `run_dir/lock`, or None (never creates it)."""
-    try:
-        descriptor = os.open(Path(run_dir) / LOCK_NAME, os.O_RDONLY)
-    except FileNotFoundError:
-        return None
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            try:  # a holder that wrote no document (a housekeeping sweep) is no deliver process
-                with os.fdopen(os.dup(descriptor), encoding="utf-8") as handle:
-                    document = json.load(handle)
-                return {"pid": document["pid"], "started": document["started"]}
-            except (ValueError, KeyError, TypeError):
-                return None
-        return None
-    finally:
-        os.close(descriptor)
-
-
-def _take_run_lock(run_dir: Path, at: str) -> int:
-    descriptor = os.open(run_dir / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.ftruncate(descriptor, 0)
-        os.write(descriptor, json.dumps({"pid": os.getpid(), "started": at},
-                                        sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        os.fsync(descriptor)
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
 
 
 def _running(runs: list[Path], issue: int) -> tuple[int, dict] | None:
@@ -714,23 +679,6 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     if answer is not None:
         event["answer"] = answer
     engine_ledger.append_event(run_dir, event)
-
-
-def _lock_creation(issue: int) -> int:
-    root = engine_ledger.runs_root()
-    engine_ledger.make_root(root)
-    descriptor = os.open(creation_lock_path(root, issue), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
-
-
-def _release(held: list[int]) -> None:
-    while held:
-        os.close(held.pop())
 
 
 def _record_grades(run_dir: Path, ledger: list[dict],
