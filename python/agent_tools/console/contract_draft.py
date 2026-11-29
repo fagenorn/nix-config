@@ -1023,14 +1023,17 @@ def _carry(fields: list[dict], name: str, remotes: int) -> list[dict]:
                              for f in fields if f["field"] in FACTS)]
 
 
-# Refusals and the replan sentence an earlier console saved in a draft, by the words it used then.
+# Refusals and the replan sentence an earlier console saved in a draft, by the words it used then: the labels
+# an earlier table named, then every current label in the noun wording, each read as the one wording of today.
+_REFUSED = "The plan refused your answer to \u201c{}\u201d:"
 LEGACY_REASONS = (
-    ("The plan refused the lint command:", f"The plan refused the {LABELS['lint-command']}:"),
-    ("The plan refused the commits run in its development shell:",
-     f"The plan refused the {LABELS[ENVIRONMENT_FIELD]}:"),
+    *((f"The plan refused the {old}:", _REFUSED.format(LABELS[field])) for old, field in (
+        ("lint command", "lint-command"),
+        ("commits run in its development shell", ENVIRONMENT_FIELD),
+        ("branch finished work merges into", "integration-branch"))),
     ("choose the branch finished work merges into to go on.", PLAN_AGAIN.split(": ", 1)[1]),
-    ("The plan refused the branch finished work merges into:",
-     f"The plan refused the {LABELS['integration-branch']}:"),
+    *((f"The plan refused the {LABELS[field]}:", _REFUSED.format(LABELS[field]))
+      for field in (*FIELDS, *PROPOSED)),
 )
 
 

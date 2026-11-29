@@ -537,6 +537,22 @@ class ContractDraftTest(unittest.TestCase):
                         f"The plan refused your answer to “{cd.LABELS[refused[0]]}”: "),
                     refused)
 
+    def test_a_refusal_saved_in_any_earlier_wording_reads_in_todays_wording(self):
+        earlier = ("lint command", "commits run in its development shell",
+                   "branch finished work merges into",
+                   *(cd.LABELS[field] for field in (*cd.FIELDS, *cd.PROPOSED)))
+        self.assertIn("finished work merges into", earlier)
+        for label in earlier:
+            saved = f"The plan refused the {label}: m"
+            read = cd.current_reason(saved)
+            self.assertTrue(read.startswith("The plan refused your answer to \u201c"), read)
+            self.assertEqual(read.partition("\u201d: ")[2], "m")
+            self.assertEqual(cd.current_reason(read), read)
+        self.assertEqual(cd.current_reason("The plan refused the finished work merges into: m"),
+                         "The plan refused your answer to \u201cfinished work merges into\u201d: m")
+        self.assertEqual(cd.current_reason("The plan refused the lint command: m"),
+                         f"The plan refused your answer to \u201c{cd.LABELS['lint-command']}\u201d: m")
+
     def test_choices_and_typed_values_are_checked_before_the_contract(self):
         root, fields = self.remote_fields()
 
