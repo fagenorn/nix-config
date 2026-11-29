@@ -32,7 +32,9 @@ TOOL_DENIED = "tool-denied"
 TOOL_DENIED_NEED = "owner-decision"
 PROCEDURE_MOVED = "procedure-moved"
 PROCEDURE_MOVED_NEED = "owner-decision"
-ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED)
+ENGINE_UPDATED = "engine-updated"
+ENGINE_UPDATED_NEED = "retry"
+ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED)
 SUPERSEDED = "superseded"
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")

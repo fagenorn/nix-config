@@ -180,6 +180,7 @@ Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdou
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -192,7 +193,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping
@@ -750,9 +751,20 @@ class _Scope:
     root: Path
     holder: Mapping[str, object]
     slots: int
+    installed: Mapping[str, str | None] = field(default_factory=lambda: installed_fingerprint())
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
+
+
+INSTALLED_FILES = ("platform-revision.json", "host-declaration.json")
+
+
+def installed_fingerprint() -> dict[str, str | None]:
+    """The sha256 of each installed file the process depends on (`$HOME/.agents/share/<name>`), None for a missing one."""
+    share = Path(os.environ.get("HOME", "")) / ".agents/share"
+    return {name: hashlib.sha256((share / name).read_bytes()).hexdigest() if (share / name).is_file() else None
+            for name in INSTALLED_FILES}
 
 
 def _forced(action, steps: dict[str, dict], first: bool):
@@ -826,6 +838,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                          f"{action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named), stop, named)
         _refuse_when_ending(run_dir, action.step)
+        if (now := installed_fingerprint()) != scope.installed:
+            return _engine_updated(run_dir, action.step, scope, now)
         action = _forced(action, steps, recheck)
         if isinstance(action, engine_core.StartSession):
             try:
@@ -878,6 +892,15 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
         else:
             raise Fault(f"step {action.step} needs {type(action).__name__}, "
                         "which the engine does not run yet")
+
+
+def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None]) -> tuple[int, dict]:
+    """The stop before `step` when an installed file changed since the process started: `step` is not entered."""
+    engine_ledger.append_event(run_dir, {"event": "engine_reloading", "at": _now(),
+                                         "from": dict(scope.installed), "to": dict(now)})
+    return _stop(run_dir, step, procedure_terms.ENGINE_UPDATED, procedure_terms.ENGINE_UPDATED_NEED,
+                 f"Run {run_dir.name} stopped before step {step}: an installed file changed since this engine started.",
+                 scope.stop)
 
 
 def _refuse_when_ending(run_dir: Path, step: str) -> None:

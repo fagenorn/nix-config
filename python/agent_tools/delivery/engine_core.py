@@ -42,72 +42,56 @@ Actions (`Action`)
     An `entered` event for the pending step does not change the action.
 
 Visits
-    An arrival is the walk reaching a `command`, `agent`, `decide`, `group` or `call` step within
-    its visit bound (a group's members have none of their own); `decide` arrivals are recorded too. An action's `visit` is
-    the count of every arrival of the step in the run, rewound ones included,
-    so a number is never reused. Every entry of a step counts a visit. Entry `max_visits + 1` (`max_visits`
-    defaults to 1) takes `on["exhausted"]` with no action and records
-    `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step grades
-    `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]`
-    and follows the returned outcome; the transition carries the findings the grader's `drops` lists
-    (`Transition.dropped`) and its `names` lists (`Transition.named`); no event is involved. A decide step reads
-    `run.rounds` as `engine_graders.visible_rounds` shows it after the `continued` events walked so far.
+    An arrival is the walk reaching a `command`, `agent`, `decide`, `group` or `call` step within its visit bound (a
+    group's members have none of their own); `decide` arrivals are recorded too. An action's `visit` is the count of
+    every arrival of the step in the run, rewound ones included, so a number is never reused. Every entry of a step
+    counts a visit. Entry `max_visits + 1` (`max_visits` defaults to 1) takes `on["exhausted"]` with no action and
+    records `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step
+    grades `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]` and follows the returned
+    outcome; the transition carries the findings the grader's `drops` lists (`Transition.dropped`) and its `names` lists
+    (`Transition.named`); no event is involved. A decide step reads `run.rounds` as `engine_graders.visible_rounds`
+    shows it after the `continued` events walked so far.
 
 Groups
-    Entering a group counts a visit of the group and of every member (each member visit number is
-    the member's total arrivals, never reused). A member
-    past its own `max_visits` takes the outcome `exhausted` with no action; a
-    `decide` member is graded at once and publishes `{"verdict": ...}` under
-    its own id; a member that is a `call` raises `CoreError`. The members left
-    run beside each other. The shell reports the group's `entered` first, then
-    for each member in any order its `entered` and `outcome`; a member's
-    `result` is stored under the member's own id. When no member waits, the
-    group follows `pass` if every member outcome is in that member's `pass`,
-    else `blocked`, and records `Transition(group, outcome, target)`. A group
-    with no member to run is graded at once. `Replay.graded` lists every group
-    grade, one `Graded(group, visit, outcome, target)` per graded visit, in
-    order; it never holds `exhausted`, since a group past its bound is not
-    graded. A `decide` step reads `None` for a member of a group member's result that is absent:
-    no reply, a fired bound, a refusal or `exhausted` store none.
+    Entering a group counts a visit of the group and of every member (each member visit number is the member's total
+    arrivals, never reused). A member past its own `max_visits` takes the outcome `exhausted` with no action; a `decide`
+    member is graded at once and publishes `{"verdict": ...}` under its own id; a member that is a `call` raises
+    `CoreError`. The members left run beside each other. The shell reports the group's `entered` first, then for each
+    member in any order its `entered` and `outcome`; a member's `result` is stored under the member's own id. When no
+    member waits, the group follows `pass` if every member outcome is in that member's `pass`, else `blocked`, and
+    records `Transition(group, outcome, target)`. A group with no member to run is graded at once. `Replay.graded` lists
+    every group grade, one `Graded(group, visit, outcome, target)` per graded visit, in order; it never holds
+    `exhausted`, since a group past its bound is not graded. A `decide` step reads `None` for a member of a group
+    member's result that is absent: no reply, a fired bound, a refusal or `exhausted` store none.
 
 Continuing
-    `continued(X, v)` rewinds the walk to the arrival of X's visit v: the visit
-    counts, stored results, recorded heads and transitions return to their
-    values at that arrival, which is then arrived at again under a new visit
-    number without counting a visit (a `command`, `agent`, `group` or `call` step is pending and
-    not entered; a `decide` step is graded again and the walk settles from its
-    target). Rewinding to the pending arrival that has no `entered` event
-    changes nothing. `continued(X, None)` enters X fresh and is valid only at a
-    stop. A rewind owes a check for every entered arrival it discards:
-    `owed[step, args]` grows by those arrivals (keyed by the step and the
-    arguments resolved at the arrival), shrinks by one at each later `entered`
-    event of the same step and arguments and is never restored by a snapshot;
-    `RunCommand.recheck` is true exactly for a pending `command` step, or a
-    waiting `command` member of a pending group, with `mutates` true whose
-    `owed` for its step is above zero; a group member entered in a discarded
-    group arrival is owed too. `RunCall.recheck` is true exactly for a pending
-    `call` step whose `owed` is above zero: the shell then checks the first
-    visit of every mutating command in the call's child runs.
-    `reentry(procedure, inputs, events, head)` answers where a continue should
-    re-enter: the earliest stale result by arrival order (`live` and `read` are always
-    stale, `head` is stale when the recorded head is absent, `head` is None or
-    they differ, `run` never; only a step's latest outcome is judged), else the
-    pending step, else the stop's `reenter` step with its latest arrival's visit
-    (None when never reached); a run at a stop declared `pinned` skips the stale rule and
-    re-enters at the stop's `reenter` step with an empty `stale` (the stop comes after an effect no
-    earlier step may redo, such as a merge). `stale` lists every stale step in arrival order; a stale
-    group member names its group and the group's visit, once.
+    `continued(X, v)` rewinds the walk to the arrival of X's visit v: the visit counts, stored results, recorded heads
+    and transitions return to their values at that arrival, which is then arrived at again under a new visit number
+    without counting a visit (a `command`, `agent`, `group` or `call` step is pending and not entered; a `decide` step
+    is graded again and the walk settles from its target). Rewinding to the pending arrival that has no `entered` event
+    changes nothing. `continued(X, None)` enters X fresh and is valid only at a stop. A rewind owes a check for every
+    entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
+    resolved at the arrival), shrinks by one at each later `entered` event of the same step and arguments and is never
+    restored by a snapshot; `RunCommand.recheck` is true exactly for a pending `command` step, or a waiting `command`
+    member of a pending group, with `mutates` true whose `owed` for its step is above zero; a group member entered in a
+    discarded group arrival is owed too. `RunCall.recheck` is true exactly for a pending `call` step whose `owed` is
+    above zero: the shell then checks the first visit of every mutating command in the call's child runs.
+    `reentry(procedure, inputs, events, head)` answers where a continue should re-enter: the earliest stale result by
+    arrival order (`live` and `read` are always stale, `head` is stale when the recorded head is absent, `head` is None
+    or they differ, `run` never; only a step's latest outcome is judged), else the pending step, else the stop's
+    `reenter` step with its latest arrival's visit (None when never reached); a run at a stop declared `pinned` skips
+    the stale rule and re-enters at the stop's `reenter` step with an empty `stale` (the stop comes after an effect no
+    earlier step may redo, such as a merge). `stale` lists every stale step in arrival order; a stale group member names
+    its group and the group's visit, once.
 
 Calls
-    A call's items are the list `each` reads: every item is a string or a
-    non-boolean integer (a child run input), checked before the action is
-    returned. The shell reports `entered` then an `outcome` whose `result` is
-    `{"items": [{"end": <end>, ...}, ...]}`, one entry per item (one entry for
-    a call without `each`; a `sequential` call that halted reports the children
-    that ran, the last one the only end that is not `done`). The outcome must be `call_outcome` of those ends:
-    `done` when every end is `done` (and for no ends), else the first end that
-    is not `done`, in list order. The result may carry other members beside
-    `items` (those the call's `returns` names), readable as `<call>.<member>`.
+    A call's items are the list `each` reads: every item is a string or a non-boolean integer (a child run input),
+    checked before the action is returned. The shell reports `entered` then an `outcome` whose `result` is `{"items":
+    [{"end": <end>, ...}, ...]}`, one entry per item (one entry for a call without `each`; a `sequential` call that
+    halted reports the children that ran, the last one the only end that is not `done`). The outcome must be
+    `call_outcome` of those ends: `done` when every end is `done` (and for no ends), else the first end that is not
+    `done`, in list order. The result may carry other members beside `items` (those the call's `returns` names),
+    readable as `<call>.<member>`.
 
 `CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; an
 `entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second

@@ -1,47 +1,40 @@
 """Finding, running and grading one command step of an engine procedure (#1512).
 
-A `command` step names an id, looked up in the platform table (`PLATFORM_MODULES`) first, then in the
-snapshot's project commands; an id in neither is an `UnknownCommand` that starts no process. A
-platform id runs as its packaged sibling module (`siblings.sibling_argv`, agent-helpers rule 3) in
-the snapshot's project root, with its subcommand then its arguments, each as the flag its member
-names (`run.repo_root` is `--repo-root`) except an id in `POSITIONAL`, whose arguments are bare
-words; a project id runs its snapshot argv then its arguments, in the entry's own cwd, with no
-subcommand. `PLATFORM_MODULES` mirrors the `lib/agent-tools.nix` rows of the commands that have a declaration in `command_verdicts.json`;
-tests/test_engine_commands.py pins the mirror.
+A `command` step names an id, looked up in the platform table (`PLATFORM_MODULES`) first, then in the snapshot's project
+commands; an id in neither is an `UnknownCommand` that starts no process. A platform id runs as its packaged sibling
+module (`siblings.sibling_argv`, agent-helpers rule 3) in the snapshot's project root, with its subcommand then its
+arguments, each as the flag its member names (`run.repo_root` is `--repo-root`) except an id in `POSITIONAL`, whose
+arguments are bare words; a project id runs its snapshot argv then its arguments, in the entry's own cwd, with no
+subcommand. `PLATFORM_MODULES` mirrors the `lib/agent-tools.nix` rows of the commands that have a declaration in
+`command_verdicts.json`; tests/test_engine_commands.py pins the mirror.
 
-Grading: stdout is parsed strictly as one JSON document; the outcome is its `verdict` when that is a
-non-empty string, else `ok` for exit 0 and `failed` otherwise. A document that is not an object is no
-result (`{}`).
+Grading: stdout is parsed strictly as one JSON document; the outcome is its `verdict` when that is a non-empty string,
+else `ok` for exit 0 and `failed` otherwise. A document that is not an object is no result (`{}`).
 
-A command that cannot start (an `OSError` from the spawn) is `failed` with exit 127 and no pid, and
-`on_start` is not called. When `on_start` raises, the process is killed and reaped before the error
-propagates. Every run is the leader of its own process group, and any exception while it waits (a
-SIGTERM to the engine, raised as `SystemExit`, and a failing `on_start` included) kills that group
-and closes its pipes without waiting for EOF. A timed run (`timeout` given) also has captured
-stderr, kills the group at the timeout and bounds the drain by `DRAIN_SECONDS`; the timeout counts
-from the spawn, `on_start` included. The deadline is armed (a `Watchdog` thread) before `on_start`
-runs, so a stalled `on_start` cannot keep the group past its bound; the SIGTERM handler is
-installed before the spawn, timed or not, and defers a signal until the group is owned, so a
-SIGTERM in the spawn interval still ends the group, and the previous handler returns with the run.
-`Ran.timed_out` says the timeout fired. A run given `stop` raises `Stopped` when it is true before
-the process starts, polls it while the process runs (`engine_stop.communicate`) and raises
-`Stopped` once it is true, also when the process has already ended. `Ran.stdout`/`stderr` are what
-it printed (stderr is empty untimed).
+A command that cannot start (an `OSError` from the spawn) is `failed` with exit 127 and no pid, and `on_start` is not
+called. When `on_start` raises, the process is killed and reaped before the error propagates. Every run is the leader of
+its own process group, and any exception while it waits (a SIGTERM to the engine, raised as `SystemExit`, and a failing
+`on_start` included) kills that group and closes its pipes without waiting for EOF. A timed run (`timeout` given) also
+has captured stderr, kills the group at the timeout and bounds the drain by `DRAIN_SECONDS`; the timeout counts from the
+spawn, `on_start` included. The deadline is armed (a `Watchdog` thread) before `on_start` runs, so a stalled `on_start`
+cannot keep the group past its bound; the SIGTERM handler is installed before the spawn, timed or not, and defers a
+signal until the group is owned, so a SIGTERM in the spawn interval still ends the group, and the previous handler
+returns with the run. `Ran.timed_out` says the timeout fired. A run given `stop` raises `Stopped` when it is true before
+the process starts, polls it while the process runs (`engine_stop.communicate`) and raises `Stopped` once it is true,
+also when the process has already ended. `Ran.stdout`/`stderr` are what it printed (stderr is empty untimed).
 
-Four lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only
-slot values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them
-like any command.
+Four lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
+values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
 
-The platform command table holds each platform id's wall bound (`PLATFORM_WALL_SECONDS`) and the one
-bound of every project command (`PROJECT_WALL_SECONDS`); the engine times every step run by it and
-captures its stderr. The module runs processes, so the pure engine core never imports it.
+The platform command table holds each platform id's wall bound (`PLATFORM_WALL_SECONDS`) and the one bound of every
+project command (`PROJECT_WALL_SECONDS`); the engine times every step run by it and captures its stderr. The module runs
+processes, so the pure engine core never imports it.
 
-Every command passes the lifecycle guard first, in the guard's accepted spelling (`command_text`),
-and runs marked as an agent session so the pre-push hook judges a push it makes (issue 1515). A
-refusal, a timeout or an unusable guard is the outcome `refused`, with the guard's reason as the
-result and no process. A run given `stop` polls it while the guard runs and checks it before a
-refusal is returned: a stop raises `Stopped` there, the guard reaped, and no refusal is graded.
-"""
+Every command passes the lifecycle guard first, in the guard's accepted spelling (`command_text`), and runs marked as an
+agent session so the pre-push hook judges a push it makes (issue 1515). A refusal, a timeout or an unusable guard is the
+outcome `refused`, with the guard's reason as the result and no process. A run given `stop` polls it while the guard
+runs and checks it before a refusal is returned: a stop raises `Stopped` there, the guard reaped, and no refusal is
+graded. """
 
 from __future__ import annotations
 

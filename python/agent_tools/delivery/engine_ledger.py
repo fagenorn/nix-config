@@ -40,7 +40,8 @@ grader named restated findings (a re-review finding that restates an earlier one
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
 non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated`
-(`engine_migrate`) is a swap's intent. `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex
+(`engine_migrate`) is a swap's intent. `engine_reloading` records the `from` and `to` fingerprints of the installed files
+(`engine_shell`): each maps a file name to its sha256, or null for a missing file. `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex
 characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that created a root run read them;
 it is that run's first event, appended to the staged directory before the run is published, and a root run created while the
 issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for
@@ -116,6 +117,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
     "procedure_migrated": frozenset(("from", "to", "changed")),
+    "engine_reloading": frozenset(("from", "to")),
     "review_round": frozenset(("stop", "findings")),
     "issue_read": frozenset(("state", "digest")),
     "run_done": frozenset(),
@@ -454,6 +456,10 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "digest":
         if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
             raise LedgerError("digest must be 16 lowercase hex characters")
+    elif kind == "engine_reloading" and key in ("from", "to"):
+        if not (isinstance(value, dict) and all(digest is None or (isinstance(digest, str) and re.fullmatch(
+                r"[0-9a-f]{64}", digest)) for digest in value.values())):
+            raise LedgerError(f"{key} is not a fingerprint of installed files")
     elif kind == "procedure_migrated" and key in ("from", "to"):
         if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
             raise LedgerError(f"{key} is not a sha256 digest")
