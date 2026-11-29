@@ -405,11 +405,9 @@ def _indent(line: str) -> int:
 def criterion_parts(body: str, criterion: Criterion) -> dict[str, str]:
     """The `why`, `steps` (with its `steps_label`, `Steps` or `Where`) and `pass` lines nested under a criterion.
 
-    Read from the lines after the checkbox line that are indented deeper than it, outside fences, up to the first
-    non-blank line indented no deeper. What is fenced is the acceptance parser's own reading
-    (`acceptance_criteria.body_lines`): its opener, closer and dedent rules, never a copy of them. A label is read
-    case-insensitively after an optional list marker, its text stripped and whitespace-collapsed; an empty text is
-    no part and the first line of a part wins. A missing part is `""`."""
+    Read from the lines indented deeper than the checkbox line, outside fences as `acceptance_criteria.body_lines`
+    reads them. A label is read case-insensitively after an optional list marker, its text stripped and
+    whitespace-collapsed; the first non-empty line of a part wins and a missing part is `""`."""
     parts = {"why": "", "steps": "", "steps_label": "", "pass": ""}
     read = body_lines(body)
     if not 0 <= criterion.line < len(read):
