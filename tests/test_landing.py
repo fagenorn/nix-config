@@ -309,6 +309,12 @@ class ChecksTest(unittest.TestCase):
                 if failing is not None:
                     self.assertEqual(answer["failing"], failing)
 
+    def test_a_green_answer_names_the_head_it_read(self):
+        land = self.world()
+        self.read(land, [check_run("Fixture Checks")])
+        status, answer = self.checks(land)
+        self.assertEqual((status, answer), (0, {"verdict": "green", "head": SHA}))
+
     def test_checks_with_no_declared_check_need_every_entry_green(self):
         land = self.world(NoDeclaredChecks)
         with mock.patch.dict(os.environ, land.env):
