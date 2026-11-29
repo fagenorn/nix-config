@@ -144,7 +144,7 @@ class Elem {
     this.kids = [];
     this.parentNode = null;
   }
-  // The node's elements as the browser's HTMLCollection holds them: indexed, with a length and iterable, but no array methods (a text node is no member).
+  // The node's elements as an HTMLCollection holds them: indexed and iterable, no array methods, no text nodes.
   get children() {
     return Object.setPrototypeOf(this.kids.filter((c) => !c.isText), COLLECTION);
   }
