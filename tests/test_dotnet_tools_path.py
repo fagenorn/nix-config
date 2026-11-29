@@ -34,8 +34,7 @@ def copy_solution(source_root, destination):
     """Copy the solution and the guide its tests read, leaving out every `bin` and `obj`.
 
     The solution tests find the guide at `../docs/guides/architecture.md` from the solution
-    root, so both land under `destination` at the same relative paths. Earlier build outputs
-    stay behind: a run builds clean, and two runs never share intermediates.
+    root, so both land at the same relative paths and a run builds clean.
     """
     shutil.copytree(
         source_root / "dotnet", destination / "dotnet",
