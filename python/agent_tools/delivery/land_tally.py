@@ -284,12 +284,10 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
 
 
 def unreviewed(holder: str, root: Path | None = None) -> bool:
-    """Whether a run of the delivery may have left a local commit that no review passed and no push published.
+    """Whether a run may have left a local commit that no review passed and no push published.
 
-    A commit-making outcome (`COMMITS`: a fix that committed, or stopped where it may have) raises the flag of its
-    kind, the review outcome that settles it
-    (`REVIEWED`) lowers that kind's flag. A fix to a red check or a merge is one kind and a verify fix another, so
-    a verify run that passes never clears a CI fix its review rejected."""
+    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix and a verify
+    fix are two kinds, so a passing verify never clears a CI fix its review rejected."""
     flags: dict[str, bool] = {"review": False, "verify": False}
     for run in delivery_runs(holder, root):
         procedure = _procedure(run)
