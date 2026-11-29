@@ -3201,12 +3201,13 @@ The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only g
   if (pics.some(x => !USABLE_PICTURE.test(x.path))) { lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`; return lookWaitStop(pr, H) }
   return askCarry(pr, H, S, pics)
 }
-// The look-carry call and its verdicts, for the pictures given (the delivery's own, or the owner's from a pictures resume).
-const askCarry = async (pr, H, S, pics) => {
+// The look-carry call and its verdicts, for the pictures given; with onMoved a pull request past H answers 'moved'.
+const askCarry = async (pr, H, S, pics, onMoved = false) => {
   const reply = await call(`${CTX}
 Record whether the owner's look approval of issue #${ISSUE} of ${SLUG} carries from ${S} to the head ${H} of PR #${pr}. Run alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H}${pics.map(x => ` --${x.kind} ${shq(x.path)}`).join('')}
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
 ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
+  if (onMoved && isEntry(reply) && reply.verdict === 'moved') return 'moved'
   if (isEntry(reply) && reply.verdict === 'approved') { log(`look-carry: the owner approved ${H} itself; nothing to carry`); ownerHead = H; return null }
   if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files' || reply.rule === 'own-files')) {
     log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`); return null
@@ -3250,40 +3251,41 @@ if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.an
   approvedHead = null
   const S = LOOK_ANSWER.answer === 'pictures' ? lookAt.from : null
   lookAt = { pr: P, head: lookAt.head }
-  const hd = await recall(() => call(`${CTX}
+  // The head of PR P as { hd }, or { row } for a stop; a failed read reports the read, never a missing approval.
+  const headRead = async () => {
+    const hd = await recall(() => call(`${CTX}
 ${RENEW_FIRST}
 Then read the head of PR #${P}, changing nothing: run ${UNSET}gh pr view ${P} --repo ${SLUG} --json state,headRefOid and return state and head (headRefOid, the full sha). Run nothing else.
 ${RULES}`, { label: 'look-head', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: withRenew(LOOK_HEAD_SCHEMA) }), r => r.renew)
-  // A failed read says nothing about whether the owner recorded the approval: report the read, never a missing
-  // approval.
-  const UNREAD = { details: `the approval of ${A} could not be checked: PR #${P}'s head could not be read; the verified head is ${V0}`, result: hd }
-  if (!hd) return stop('look-approve', UNREAD)
-  const lostLook = renewed(hd.renew, 'look-approve')
-  if (lostLook) return lostLook
-  if (!complete(hd, LOOK_HEAD_SCHEMA) || !SHA_RE.test(hd.head)) return stop('look-approve', UNREAD)
-  if (hd.state !== 'OPEN') return stop('look-approve', { details: `${NOT_RECORDED}: PR #${P} is ${hd.state}, not open, at head ${hd.head}` })
+    const UNREAD = { details: `the approval of ${A} could not be checked: PR #${P}'s head could not be read; the verified head is ${V0}`, result: hd }
+    if (!hd) return { row: stop('look-approve', UNREAD) }
+    const lostLook = renewed(hd.renew, 'look-approve'); if (lostLook) return { row: lostLook }
+    if (!complete(hd, LOOK_HEAD_SCHEMA) || !SHA_RE.test(hd.head)) return { row: stop('look-approve', UNREAD) }
+    return hd.state === 'OPEN' ? { hd } : { row: stop('look-approve', { details: `${NOT_RECORDED}: PR #${P} is ${hd.state}, not open, at head ${hd.head}` }) }
+  }
+  let { hd, row: unread } = await headRead()
+  if (unread) return unread
   const lookRead = () => call(`${CTX}
 Read the owner's look approval of issue #${ISSUE} of ${SLUG}; it was recorded where the owner answered, so post nothing. Run alone and exactly: look-approval status --repo ${SLUG} --issue ${ISSUE} --pr ${P} --head ${A}
 It prints one JSON line. Return its verdict, kept_from and any detail. Run nothing else.
 ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_STATUS_SCHEMA })
   const answeredOf = read => `look-approval status answered ${read ? (read.verdict || 'no verdict') : 'nothing'}${read && present(read.detail) ? `: ${read.detail}` : ''}`
   // A pictures answer at the head it names: the owner's pictures are compared with the ones the owner approved, and the
-  // approval lands only once look-approval status reads it back (a carry line is recorded, never an approval).
+  // approval lands only once look-approval status reads it back (a carry line is recorded, never an approval). A head
+  // that moved while they were taken is read again, and their pictures of the old head reach no later carry.
   if (S && sameSha(hd.head, A)) {
-    verify = { ...verify, pictures: LOOK_ANSWER.pictures.map(p => ({ kind: p.kind, path: p.path })) }
+    const V = verify; verify = { ...verify, pictures: LOOK_ANSWER.pictures.map(p => ({ kind: p.kind, path: p.path })) }
     ownerHead = S
-    const row = await askCarry(P, A, S, picturesOf(verify))
-    if (row) return row
+    const row = await askCarry(P, A, S, picturesOf(verify), true)
+    if (row === 'moved') { verify = V; ({ hd, row: unread } = await headRead()); if (unread) return unread } else if (row) return row
   }
   if (!sameSha(hd.head, A)) {
-    // Only a stop for a new look says the approval was not recorded: a read that failed, a carry and every later stop
-    // speak for themselves.
+    // Only a stop for a new look says the approval was not recorded; a failed read, a carry and later stops speak for themselves.
     const MOVED = `${NOT_RECORDED}: PR #${P}'s head is now ${hd.head}`
     // The live lane lands only the commit its one reviewer read: a moved head is never read or carried there.
     if (LANE === 'live') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }
-    // The approval is read for A; a head moved outside the delivery (a merge made by hand) is verified, then carried
-    // under the landing's rules.
-    const read = await lookRead()
+    // A head moved outside the delivery (a merge made by hand) is verified, then carried under the landing's rules, from S for a pictures answer.
+    const read = S ? { verdict: 'approved', kept_from: S } : await lookRead()
     const answered = answeredOf(read)
     if (!read || typeof read.verdict !== 'string' || read.verdict === 'error') return stop('look-approve', { details: `the approval of ${A} could not be checked: PR #${P}'s head is now ${hd.head} and ${answered}`, result: read })
     if (read.verdict === 'needed') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }

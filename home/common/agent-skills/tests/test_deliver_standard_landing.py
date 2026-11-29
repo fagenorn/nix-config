@@ -834,6 +834,37 @@ class PicturesCarryTest(unittest.TestCase):
         out = self.resume(stop, self.SHOTS, replies, patch=patch)
         self.assertIn(" --from " + SHA + " --head " + E, prompt(out["calls"], "look-carry-own"))
 
+    def test_a_head_moved_before_the_carry_asks_for_pictures_of_the_newer_head(self):
+        E = "e" * 40
+        stop, _ = self.picture_stop()
+        replies = {"look-carry-verify": {"head": E, "clean": True, "merge_only": True, "results": LookCarryLandingTest.OK}, "look-carry": self.MANAGER}
+        out = self.resume(stop, self.SHOTS, replies, patch={"look-head": {"head": E}})
+        result, calls, got = out["result"], out["calls"], labels(out["calls"])
+        self.assertEqual((result["stage"], result["head"], result["from"]), ("look-pictures", E, SHA))
+        self.assertEqual(result["cont"]["look"], {"pr": 42, "head": E, "from": SHA})
+        self.assertNotIn("look-read", got)
+        self.assertNotIn("merge", got)
+        self.assertEqual(got.count("look-carry"), 1)
+        self.assertIn(" --from " + SHA + " --head " + E, prompt(calls, "look-carry"))
+        self.assertNotIn("/r/shots/", prompt(calls, "look-carry"))
+
+    def test_a_head_that_moves_during_the_carry_is_read_again_without_the_old_pictures(self):
+        E = "e" * 40
+        merge = "c0ffee" + "0" * 34
+        stop, _ = self.picture_stop()
+        replies = {"look-head": [{"head": D, "state": "OPEN", "merge": merge}, {"head": E, "state": "OPEN", "merge": merge}],
+                   "look-carry": [{"verdict": "moved"}, self.MANAGER],
+                   "look-carry-verify": {"head": E, "clean": True, "merge_only": True, "untouched": True, "results": []}}
+        out = self.resume(stop, self.SHOTS, replies)
+        result, calls = out["result"], out["calls"]
+        self.assertEqual((result["stage"], result["head"], result["from"]), ("look-pictures", E, SHA))
+        self.assertEqual(labels(calls).count("look-head"), 2)
+        carries = [c["prompt"] for c in calls if c["label"] == "look-carry"]
+        self.assertEqual(len(carries), 2)
+        self.assertIn(" --head " + D + " --before /r/shots/after-sync/host-alerts-before.png", carries[0])
+        self.assertIn(" --head " + E, carries[1])
+        self.assertNotIn("/r/shots/", carries[1])
+
 
 class LandQueueDemoTest(unittest.TestCase):
     """The demo (D20): two green approved pull requests queue; the second lands after one sync and one rerun."""
