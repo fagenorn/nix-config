@@ -16,6 +16,12 @@ belongs to a declared owner: the agent user, or a CI runner user.
 
 Protected processes are never in a workload: pids 0 and 1, the oMLX server and every descendant of
 it, and each service process the host runs for the system (the process only, not its children).
+So is a process launchd started (its parent is pid 1 and its program is under `/System/`,
+`/usr/libexec/`, `/usr/sbin/` or `/sbin/`) of the agent user or a runner user: a climb stops at it,
+so an agent-user process below it with its own cwd in a root is the root of its own tree. The tree
+below such a process (it and the owner's descendants no workload holds) is refused: never a
+candidate, never held back for, and logged once per root pid while it stays as
+`refused_root reason=launchd_service owner= root_pid= root= processes= tree_gib=`, whatever its size.
 
 Each workload group has a class, and the floor ends trees in the class order `CLASSES`: `agent_run`
 (agent work no verify slot holds), `verify_run` (a verify-slot holder and the agent-user processes
@@ -73,9 +79,10 @@ import struct
 import sys
 import time
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from agent_tools.delivery import verify_queue, verify_slot
 from agent_tools.hosts.omlx_memory_watch import (
@@ -108,6 +115,8 @@ JETSAM_PRIORITY_MAX = 210
 CLASSES = ("agent_run", "verify_run", "agent_session", "ci_job")
 VERIFY_SLOT_MODULE = "agent_tools.delivery.verify_slot"
 HOLDER_READ_BYTES = 65536
+# A process whose parent is launchd and whose program lives here is a service launchd runs for a user.
+LAUNCHD_SERVICE_PREFIXES = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
 
 
 @dataclass(frozen=True)
@@ -139,6 +148,25 @@ class Workload:
     pids: tuple[int, ...]
     size: int
     cls: str
+
+
+@dataclass(frozen=True)
+class Refused:
+    """A tree rooted at a process launchd started: never a workload, so never signalled."""
+
+    owner: str
+    root_pid: int
+    root_command: str
+    pids: tuple[int, ...]
+    size: int
+
+
+class Candidates(NamedTuple):
+    workloads: list[Workload]
+    omlx_pid: int | None
+    refused: list[Refused]
+    table: dict[int, Proc]
+    protected: set[int]
 
 
 def parse_ps(text: str) -> dict[int, tuple[int, int, str]]:
@@ -260,10 +288,32 @@ def _depth(table: dict[int, Proc], pid: int) -> int:
     return depth
 
 
+def launchd_started(proc: Proc) -> bool:
+    """Whether launchd started the process: its parent is pid 1 and its program is a system one."""
+    if proc.ppid != 1:
+        return False
+    words = proc.command.split(None, 1)
+    program = proc.executable if proc.executable is not None else (words[0] if words else "")
+    return program.startswith(LAUNCHD_SERVICE_PREFIXES)
+
+
 def workloads(
     table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset()
 ) -> list[Workload]:
+    return selection(table, owners, protected, holders)[0]
+
+
+def selection(
+    table: dict[int, Proc], owners: Owners, protected: set[int], holders: Collection[int] = frozenset()
+) -> tuple[list[Workload], list[Refused]]:
+    """The workloads in class order, and the trees refused because launchd started their root."""
     runner_names = dict(owners.runners)
+    owner_names = {owners.agent_uid: owners.agent_user, **runner_names}
+    started = {
+        pid for pid, p in table.items()
+        if pid > 1 and pid not in protected and p.uid in owner_names and launchd_started(p)
+    }
+    guarded = protected | started
     slot_holders = {pid for pid in holders if pid in table and _is_verify_slot(table[pid])}
     held: dict[int, int | None] = {}
     assigned: dict[int, tuple[str, str] | None] = {}
@@ -272,7 +322,7 @@ def workloads(
         if pid in assigned:
             return assigned[pid]
         proc = table.get(pid)
-        if proc is None or pid <= 1 or pid in protected or pid in visiting:
+        if proc is None or pid <= 1 or pid in guarded or pid in visiting:
             return None
         found = None
         if proc.uid == owners.agent_uid:
@@ -300,7 +350,7 @@ def workloads(
         """The child of the nearest session program above `pid`, for an unrooted agent-user process."""
         proc = table[pid]
         if (
-            proc.uid != owners.agent_uid or pid <= 1 or pid in protected
+            proc.uid != owners.agent_uid or pid <= 1 or pid in guarded
             or _is_program(proc, owners.agent_sessions)
         ):
             return None
@@ -312,7 +362,7 @@ def workloads(
                 return None
             if _is_program(above, owners.agent_sessions):
                 return current
-            if parent in protected:
+            if parent in guarded:
                 return None
             seen.add(parent)
             current = parent
@@ -323,7 +373,7 @@ def workloads(
             return held[pid]
         proc = table.get(pid)
         found = None
-        if proc is not None and pid > 1 and pid not in protected and pid not in visiting and proc.uid == owners.agent_uid:
+        if proc is not None and pid > 1 and pid not in guarded and pid not in visiting and proc.uid == owners.agent_uid:
             if pid in slot_holders:
                 found = pid
             elif not _is_program(proc, owners.agent_sessions):
@@ -371,7 +421,35 @@ def workloads(
                 cls=cls,
             )
         )
-    return sorted(result, key=lambda w: (CLASSES.index(w.cls), -w.size, w.key, w.root_pid))
+    return (
+        sorted(result, key=lambda w: (CLASSES.index(w.cls), -w.size, w.key, w.root_pid)),
+        _refusals_of(table, started, guarded, {pid for _, pids in members.values() for pid in pids}, owner_names),
+    )
+
+
+def _refusals_of(
+    table: dict[int, Proc], started: set[int], guarded: set[int], member_pids: set[int], owner_names: dict[int, str]
+) -> list[Refused]:
+    """Each launchd-started process with the owner's descendants that no workload and no guard holds."""
+    children: dict[int, list[int]] = {}
+    for proc in table.values():
+        children.setdefault(proc.ppid, []).append(proc.pid)
+    refused = []
+    for root in started:
+        uid = table[root].uid
+        pids, pending = [root], [root]
+        while pending:
+            for child in sorted(children.get(pending.pop(), ())):
+                if table[child].uid == uid and child not in member_pids and child not in guarded and child not in pids:
+                    pids.append(child)
+                    pending.append(child)
+        refused.append(
+            Refused(
+                owner=owner_names[uid], root_pid=root, root_command=table[root].command,
+                pids=tuple(pids), size=sum(table[pid].footprint for pid in pids),
+            )
+        )
+    return sorted(refused, key=lambda r: (-r.size, r.root_pid))
 
 
 @dataclass(frozen=True)
@@ -415,6 +493,7 @@ class Loop:
     priority_resets: int = 0
     priority_set: bool = False
     priority_kept_pid: int | None = None
+    refused_logged: set[int] = field(default_factory=set)
 
 
 def restore_loop(record: dict) -> Loop:
@@ -508,10 +587,22 @@ def _timed(limits: Limits, io: Io, record: dict, out: Callable[[str], None], nam
             out(f"{at} slow_reading reading={name} seconds={elapsed:.1f}\n")
 
 
+def _refusals(io: Io, loop: Loop, refused: list[Refused], out: Callable[[str], None]) -> None:
+    """Log one line per refused root not logged by the last read; a root that left logs again on return."""
+    at = io.now().isoformat(timespec="seconds")
+    for r in refused:
+        if r.root_pid not in loop.refused_logged:
+            out(
+                f"{at} refused_root reason=launchd_service owner={r.owner} root_pid={r.root_pid}"
+                f" root={json.dumps(r.root_command[:200])} processes={len(r.pids)} tree_gib={r.size / GIB:.1f}\n"
+            )
+    loop.refused_logged = {r.root_pid for r in refused}
+
+
 def _candidates(
-    limits: Limits, io: Io, owners: Owners, record: dict, out: Callable[[str], None]
-) -> tuple[list[Workload], int | None] | None:
-    """The workloads in class order and the oMLX pid; None, after naming the cause, when an input is unreadable."""
+    limits: Limits, io: Io, owners: Owners, loop: Loop, record: dict, out: Callable[[str], None]
+) -> Candidates | None:
+    """The workloads in class order, the oMLX pid and the refused trees; None, naming the cause, when unreadable."""
     try:
         services = _timed(limits, io, record, out, "services", io.services)
         omlx_pid = _timed(limits, io, record, out, "omlx_pid", io.omlx_pid)
@@ -520,7 +611,10 @@ def _candidates(
     except ReadingError as error:
         _complain(error)
         return None
-    return workloads(table, owners, protected_pids(table, omlx_pid, services), holders), omlx_pid
+    protected = protected_pids(table, omlx_pid, services)
+    found, refused = selection(table, owners, protected, holders)
+    _refusals(io, loop, refused, out)
+    return Candidates(found, omlx_pid, refused, table, protected)
 
 
 def enforce_once(
@@ -565,7 +659,7 @@ def enforce_once(
         out(kill_line(entry))
         return readable
 
-    first = _candidates(limits, io, owners, record, out)
+    first = _candidates(limits, io, owners, loop, record, out)
     fresh = first
     unreadable = first is None
     for workload in first[0] if first else ():
@@ -580,7 +674,7 @@ def enforce_once(
             unreadable = True
             break
     while not unreadable and loop.streak >= limits.floor_samples:
-        again, fresh = fresh or _candidates(limits, io, owners, record, out), None
+        again, fresh = fresh or _candidates(limits, io, owners, loop, record, out), None
         if again is None:
             break
         # A tree under the minimum is never signalled, but it keeps every later class out of the candidates.

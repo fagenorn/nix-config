@@ -283,6 +283,7 @@ agent-workflow-tests *args:
     tests/test_memory_floor_check.py \
     tests/test_memory_floor_speed.py \
     tests/test_memory_floor_classes.py \
+    tests/test_memory_floor_roots.py \
     tests/test_interrupted_reruns_check.py \
     tests/test_verify_checks.py \
     tests/test_loopback_server.py \

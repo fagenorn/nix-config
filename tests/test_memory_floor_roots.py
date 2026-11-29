@@ -1,0 +1,159 @@
+"""The memory floor never roots a tree at a process launchd started, and logs each refusal.
+
+A process whose parent is launchd and whose program is a system one (`/usr/libexec/lsd`) is a
+service a user's launchd domain runs: it is never a member of a workload, so it is never signalled,
+and the tree below it is refused with one `refused_root` line.
+
+Run: just agent-workflow-tests
+"""
+
+import dataclasses
+import re
+import unittest
+
+from agent_tools.hosts.memory_floor import Refused, launchd_started, protected_pids, selection
+
+from .test_memory_floor import OWNERS, W1, W2, W4, proc, table_of
+from .test_memory_floor_classes import ClassIo, daemon_of, every_class, termed
+
+TIER = "fast"
+
+RUNNER = "_github-runner-jarbird"
+
+
+class RootIo(ClassIo):
+    """The class readings plus the oMLX pid and a table that grows once something has been signalled."""
+
+    def __init__(self, *args, omlx=None, late=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.omlx = omlx
+        self.late = dict(late or {})
+
+    def omlx_pid(self):
+        return self._read("omlx_pid") or self.omlx
+
+    def table(self):
+        found = super().table()
+        if self.signals:
+            found.update({pid: p for pid, p in self.late.items() if pid not in self.dead})
+        return found
+
+    def io(self):
+        return dataclasses.replace(super().io(), omlx_pid=self.omlx_pid)
+
+
+def daemon_of_roots(readings, table, **kwargs):
+    daemon = daemon_of(readings, table)
+    daemon.fake = RootIo(readings, table, **kwargs)
+    daemon.io = daemon.fake.io()
+    return daemon
+
+
+def lsd(pid, ppid=1, uid=534, gib=0.1):
+    return dataclasses.replace(
+        proc(pid, ppid, uid, None, gib, "/usr/libexec/lsd"), executable="/usr/libexec/lsd"
+    )
+
+
+def refused_lines(daemon):
+    return [line for line in daemon.lines if " refused_root " in line]
+
+
+class RootTest(unittest.TestCase):
+    def test_a_tree_rooted_at_a_launchd_service_is_refused_with_a_line_and_never_ended(self):
+        table = every_class()
+        table.update(
+            table_of(
+                lsd(800),
+                proc(801, 800, 534, None, 20, "node worker"),
+                proc(900, 1, 501, W1, 150, "omlx serve"),
+                proc(901, 900, 501, W1, 30),
+                proc(902, 1, 501, W2, 120, "agent-console serve"),
+            )
+        )
+        daemon = daemon_of_roots([10], table, holders={710}, services={902}, omlx=900)
+        daemon.sample(3)
+        self.assertEqual([e["root_pid"] for e in daemon.record["recent"]], [720, 730, 710, 700, 601])
+        signalled = {pid for _, pid in daemon.fake.signals}
+        self.assertEqual(signalled & {600, 800, 801, 900, 901, 902}, set())
+        lines = refused_lines(daemon)
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(
+            lines[0],
+            r"2026-11-24T12:33:05\+00:00 refused_root reason=launchd_service owner=_github-runner-jarbird"
+            r' root_pid=800 root="/usr/libexec/lsd" processes=2 tree_gib=20\.1\n',
+        )
+        self.assertTrue(re.fullmatch(r".*\n", lines[0]))
+
+    def test_the_root_stops_below_a_launchd_started_agent_process(self):
+        table = table_of(
+            dataclasses.replace(
+                proc(810, 1, 501, W1, 0.2, "/usr/libexec/xpchelper"), executable="/usr/libexec/xpchelper"
+            ),
+            proc(811, 810, 501, W1, 3, "node vitest"),
+        )
+        found, refused = selection(table, OWNERS, protected_pids(table, None, set()))
+        self.assertEqual(
+            [(w.key, w.cls, w.root_pid, w.pids) for w in found],
+            [("agent:" + W1, "agent_run", 811, (811,))],
+        )
+        self.assertEqual(
+            refused,
+            [Refused("anis", 810, "/usr/libexec/xpchelper", (810,), int(0.2 * 1024**3))],
+        )
+
+    def test_launchd_started_needs_launchd_as_parent_and_a_system_program(self):
+        rows = (
+            ("/usr/libexec/lsd", "/usr/libexec/lsd", 1, True),
+            ("/System/Library/Frameworks/Security.framework/trustd", None, 1, True),
+            ("/usr/sbin/cfprefsd agent", None, 1, True),
+            ("/sbin/thing", None, 1, True),
+            ("/bin/zsh -c x", "/bin/zsh", 1, False),
+            ("/usr/bin/make", "/usr/bin/make", 1, False),
+            ("/nix/store/x-node/bin/node", None, 1, False),
+            ("/usr/libexec/lsd", "/usr/libexec/lsd", 600, False),
+            ("node", "/usr/libexec/odd", 1, True),
+        )
+        for command, executable, ppid, expected in rows:
+            with self.subTest(command=command, executable=executable, ppid=ppid):
+                made = dataclasses.replace(proc(5, ppid, 534, None, 0, command), executable=executable)
+                self.assertIs(launchd_started(made), expected)
+
+    def test_a_refused_tree_logs_once_while_it_stays_and_again_after_it_returns(self):
+        table = table_of(lsd(800), proc(801, 800, 534, None, 2), proc(720, 1, 501, W1, 3, "node vitest run"))
+        daemon = daemon_of_roots([40], table)
+        daemon.sample(1)
+        daemon.sample(1)
+        self.assertEqual(len(refused_lines(daemon)), 1)
+        gone = {pid: daemon.fake.base.pop(pid) for pid in (800, 801)}
+        daemon.sample(1)
+        daemon.fake.base.update(gone)
+        daemon.sample(1)
+        self.assertEqual(len(refused_lines(daemon)), 2)
+        self.assertEqual(daemon.fake.signals, [])
+
+    def test_a_small_runner_owned_refused_root_is_logged(self):
+        daemon = daemon_of_roots([40], table_of(lsd(800, gib=0.5)))
+        daemon.sample(1)
+        lines = refused_lines(daemon)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith('root_pid=800 root="/usr/libexec/lsd" processes=1 tree_gib=0.5\n'))
+        self.assertEqual(daemon.fake.signals, [])
+
+    def test_a_refused_root_found_on_a_re_read_after_a_kill_is_logged(self):
+        table = table_of(proc(720, 1, 501, W1, 4, "node vitest run"), proc(730, 1, 501, W4, 3, "cargo test"))
+        late = table_of(lsd(800), proc(801, 800, 534, None, 0.4))
+        daemon = daemon_of_roots([10], table, late=late)
+        daemon.sample(3)
+        self.assertEqual(termed(daemon)[0], 720)
+        lines = refused_lines(daemon)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("root_pid=800 ", lines[0])
+        self.assertIn("processes=2 ", lines[0])
+        kill_at = next(i for i, line in enumerate(daemon.lines) if " memory_kill " in line)
+        self.assertGreater(daemon.lines.index(lines[0]), kill_at)
+        self.assertEqual({pid for _, pid in daemon.fake.signals} & {800, 801}, set())
+
+
+if __name__ == "__main__":
+    unittest.main()

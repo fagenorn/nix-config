@@ -247,7 +247,15 @@ rooted workload). The CI runner accounts count too: a `Runner.Worker` starts a j
 workload. A process of any other user is never ended.
 
 Protected, whatever its owner: pids 0 and 1, the oMLX server and everything it
-started, and each service process the host runs for the system.
+started, each service process the host runs for the system, and any process
+launchd started (its parent is pid 1 and its program is under `/System/`,
+`/usr/libexec/`, `/usr/sbin/` or `/sbin/`), such as a per-user `lsd`. A tree
+below such a process is never a workload and never ended: an agent-user process
+under it with its own working directory in a declared root is the root of its
+own tree. The floor logs one `refused_root` line per such root, whatever its
+size, the first time it sees it and again when it returns after leaving:
+`refused_root reason=launchd_service owner= root_pid= root= processes=
+tree_gib=`. A refused tree never holds a class back.
 
 It samples available memory every `fastSampleSeconds` when it is under
 `floorGiB` + `floorMarginGiB`, or fell by `floorFallGiB` since the last sample,
