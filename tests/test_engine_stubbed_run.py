@@ -9,6 +9,7 @@ the delivery is the scenario modules' `tests/test_engine_stubbed_*.py`.
 from __future__ import annotations
 
 import ast
+import importlib
 import io
 import json
 import os
@@ -297,6 +298,17 @@ def flattened(suite):
             yield test
 
 
+SCENARIO_SUPPORT: tuple[str, ...] = ("tests/engine_stubbed_scenario.py", "tests/engine_planned_support.py",
+                                     "tests/engine_close_out_support.py")
+
+
+def stubbed_modules() -> tuple[types.ModuleType, ...]:
+    """Every scenario module beside this one; the world's own tests build runs directly, so they are left out."""
+    stems = sorted(path.stem for path in Path(__file__).parent.glob("test_engine_stubbed_*.py")
+                   if path.stem != "test_engine_stubbed_world")
+    return tuple(importlib.import_module(f"tests.{stem}") for stem in stems)
+
+
 class StepCoverageTest(Scenario):
     ID = "m.T.test_a"
 
@@ -318,24 +330,26 @@ class StepCoverageTest(Scenario):
         self.assertIn(self.id(), STEPS.selected_ids())
 
     def test_every_test_class_of_the_module_is_a_scenario(self):
-        module = sys.modules[type(self).__module__]
+        for module in stubbed_modules():
+            with self.subTest(module=module.__name__):
+                loaded = list(flattened(unittest.TestLoader().loadTestsFromModule(module)))
 
-        loaded = list(flattened(unittest.TestLoader().loadTestsFromModule(module)))
-
-        self.assertTrue(loaded)
-        for test in loaded:
-            self.assertIsInstance(test, Scenario, test.id())
+                self.assertTrue(loaded)
+                for test in loaded:
+                    self.assertIsInstance(test, Scenario, test.id())
 
     def test_every_run_of_the_module_is_built_through_the_shared_helper(self):
-        module = sys.modules[type(self).__module__]
-        tree = ast.parse(Path(module.__file__).read_text("utf-8"))
-        allowed = {id(call) for function in ast.walk(tree)
-                   if isinstance(function, ast.FunctionDef) and function.name == "stubbed"
-                   for call in ast.walk(function)}
-
-        direct = [call.lineno for call in ast.walk(tree)
-                  if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                  and call.func.id == "StubbedRun" and id(call) not in allowed]
+        root = Path(__file__).resolve().parents[1]
+        files = [Path(module.__file__) for module in stubbed_modules()] + [root / path for path in SCENARIO_SUPPORT]
+        direct = []
+        for file in files:
+            tree = ast.parse(file.read_text("utf-8"))
+            allowed = {id(call) for function in ast.walk(tree)
+                       if isinstance(function, ast.FunctionDef) and function.name == "stubbed"
+                       for call in ast.walk(function)}
+            direct += [f"{file.resolve().relative_to(root)}:{call.lineno}" for call in ast.walk(tree)
+                       if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                       and call.func.id == "StubbedRun" and id(call) not in allowed]
 
         self.assertEqual(direct, [], "build a run with self.stubbed so it adopts the shared fixture and records its steps")
 
