@@ -16,7 +16,8 @@ FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.p
 
 class Landing(Scenario):
     def land_run(self, run: StubbedRun) -> Path:
-        return self.child(run, "land")
+        """The latest land run: a continue re-enters the verification, which calls the landing again."""
+        return self.child(run, "land", last=True)
 
     def attempt(self, run: StubbedRun) -> Path:
         """The last child of the land run that runs `land-attempt`."""

@@ -238,6 +238,7 @@ agent-workflow-tests *args:
     tests/test_engine_stubbed_close_out_continue.py \
     tests/test_engine_stubbed_guard.py \
     tests/test_engine_stubbed_findings.py \
+    tests/test_engine_stubbed_lane.py \
     tests/test_engine_stubbed_rounds.py \
     tests/test_engine_stubbed_world.py \
     tests/test_engine_plan_facts.py \
@@ -268,6 +269,14 @@ agent-workflow-tests *args:
     tests/test_engine_land_red_check_stops.py \
     tests/test_engine_land_lock.py \
     tests/test_engine_land_lock_wait.py \
+    tests/test_engine_look.py \
+    tests/test_engine_look_stops.py \
+    tests/test_engine_look_closed.py \
+    tests/test_engine_look_red_check.py \
+    tests/test_engine_look_sync.py \
+    tests/test_engine_look_land.py \
+    tests/test_engine_look_moves.py \
+    tests/test_engine_look_shape.py \
     tests/test_engine_verify_rounds.py \
     tests/test_engine_verify_rounds_stops.py \
     tests/test_engine_verify_retest.py \
@@ -324,6 +333,7 @@ agent-workflow-tests *args:
     tests/test_forge_markers.py \
     tests/test_look_marker.py \
     tests/test_look_approval.py \
+    tests/test_look_approval_judge.py \
     tests/test_look_lint.py \
     tests/test_program_bridge.py \
     tests/test_look_gate_end_to_end.py \

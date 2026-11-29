@@ -23,6 +23,8 @@ FINDING = {"severity": "important", "file": "fixture/farewell.py:2", "failing_in
 CLEAN_FULL = {key: value for key, value in CLEAN_LITE.items() if key != "escalate"}
 CLEAN_REREVIEW = {"verdict": "pass", "findings": []}
 SHA = "a" * 40
+LOOK_BODY = ("Add a greet() function.\n\n## Acceptance criteria\n\n"
+             "- [ ] [human] before merge: the greeting text — measured: the owner, on the pull request\n")
 SYNCED = {"reply": {"status": "done", "notes": "n", "tests": ["checks/check_greet.py"]}, "merge": {}}
 CONFLICTED = {"reply": {"status": "conflicted", "notes": "n", "tests": []}, "merge": {}}
 RESOLVED_TEXT = IMPLEMENTED["commit"]["text"] + "OTHER = 1\n"

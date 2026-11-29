@@ -48,8 +48,6 @@ def part_finished() -> None:
 
 
 STEPS = StepCoverage(PROCEDURES, ("setup",))
-LOOK_BODY = ("Add a greet() function.\n\n## Acceptance criteria\n\n"
-             "- [ ] [human] before merge: the greeting text — measured: the owner, on the pull request\n")
 SETUP_WALK = [("contract", "ok"), ("review", "clear"), ("preflight", "clear"), ("existing", "absent"),
               ("applies", "applies"), ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
 
@@ -70,8 +68,9 @@ class StubbedRunTest(Scenario):
         self.assertEqual([(e["step"], e["verdict"]) for e in renewals], [("worktree", "renewed")])
         self.assertEqual(run.transitions(root), [("start", "done"), ("issue", "read"), ("lane", "direct"),
                                                  ("direct-lane", "done"), ("verification", "done"),
-                                                 ("landing", "done"), ("closing", "done")])
-        direct = self.child(run, "direct")
+                                                 ("look-gate", "unmarked"), ("landing", "done"),
+                                                 ("closing", "done")])
+        direct =self.child(run, "direct")
         transitions = run.transitions(direct)
         for edge in (("implement", "done"), ("implemented", "lite"), ("lite-group", "pass"),
                      ("lite-tally", "clean")):
@@ -119,14 +118,6 @@ class LaneTest(Scenario):
         self.assertEqual(len(run.claims()), 1)
         self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 
-    def test_a_body_naming_a_lane_path_is_planned(self):
-        run = self.stubbed(body="Fix `secrets/x.yaml`.\n\n## Acceptance criteria\n\n- [ ] c\n",
-                           replies=REFUSED_REPLIES)
-
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.assertEqual(self.keys(run)[:2], ["applies", "plan"])
-
     def test_a_continued_plan_stop_reads_the_issue_again(self):
         # The behaviour, not the stop's `reenter` value: a continue re-plans from the issue as it stands now.
         run = self.stubbed(body=self.OVER_THE_RULE, replies=REFUSED_REPLIES)
@@ -138,24 +129,6 @@ class LaneTest(Scenario):
         events = run.events(run.runs()[0])
         self.assertEqual([e["event"] for e in events].count("run_continued"), 1)
         self.assertEqual(len([e for e in events if e["event"] == "step_entered" and e.get("step") == "plan-preflight"]), 2)
-
-    def test_an_issue_with_a_look_marker_stops_at_look_not_on_engine_and_never_asks_the_lane(self):
-        run = self.stubbed(body=LOOK_BODY)
-
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
-
-        self.assertEqual(run.transitions(self.child(run, "setup"))[-1], ("look", "marked"))
-        self.assertEqual(self.keys(run), ["applies"])
-
-    def test_a_continued_run_reattaches_a_worktree_left_on_a_clean_detached_head_at_the_tip(self):
-        run = self.stubbed(body=LOOK_BODY)
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
-        run.world.git(run.worktree_path, "checkout", "--detach")
-        self.assertEqual(self.branch_here(run, run.worktree_path), "")
-
-        self.stopped(run, run.deliver(), "look-not-on-engine", "nothing")
-
-        self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 
 
 class RefusalTest(Scenario):

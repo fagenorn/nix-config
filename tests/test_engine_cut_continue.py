@@ -99,6 +99,41 @@ class ReentryTest(unittest.TestCase):
 
                 self.assertEqual((point.step, point.visit), ("verification", 1))
 
+    def marked_walk(self) -> tuple[dict, list[dict]]:
+        """The shipped `deliver` with the standard lane sent to `direct-lane`, and a marked delivery's ledger prefix."""
+        document = deliver_document()
+        lane = next(step for step in document["steps"] if step["id"] == "lane")
+        lane["on"]["standard"] = "direct-lane"
+        events = [*called("start"),
+                  {"type": "entered", "step": "issue"},
+                  {"type": "outcome", "step": "issue", "outcome": "read", "result": dict(ISSUE, marked=True)},
+                  *called("direct-lane"), *called("verification")]
+        return document, events
+
+    def test_a_marked_run_cut_between_the_merge_and_the_close_out_re_enters_at_the_close_out(self):
+        document, events = self.marked_walk()
+        events += [*called("looking"), *called("landing"), {"type": "entered", "step": "closing"}]
+
+        self.assertEqual(engine_core.reentry(document, INPUTS, events, "a" * 40),
+                         engine_core.Reentry("closing", 1, ()))
+
+    def test_a_marked_run_stopped_at_an_unpinned_look_stop_re_enters_the_verification(self):
+        for stop in ("look", "look-approve", "look-fix", "look-fix-review"):
+            with self.subTest(stop=stop):
+                document, events = self.marked_walk()
+                events += called("looking", stop)
+
+                point = engine_core.reentry(document, INPUTS, events, "a" * 40)
+
+                self.assertEqual((point.step, point.visit), ("verification", 1))
+
+    def test_a_marked_run_stopped_at_awaiting_look_re_enters_the_looking_with_nothing_stale(self):
+        document, events = self.marked_walk()
+        events += called("looking", "awaiting-look")
+
+        self.assertEqual(engine_core.reentry(document, INPUTS, events, "a" * 40),
+                         engine_core.Reentry("looking", 1, ()))
+
     def test_a_run_stopped_at_a_pinned_landing_stop_re_enters_the_landing(self):
         events = [*self.setup_walk(), *called("direct-lane"), *called("verification"),
                   *called("landing", "merge")]

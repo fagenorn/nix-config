@@ -5,6 +5,7 @@ the coverage of the `deliver` steps it judges (`JUDGED`)."""
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import unittest
 
@@ -14,8 +15,8 @@ from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_PASS_BLOCKED, PLAN
 from tests.engine_planned_support import Planned
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import Scenario
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
@@ -37,7 +38,7 @@ def part_finished() -> None:
 
 JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-read", "plan-review", "plan-graded",
           "plan-revise", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
-          "direct-lane", "verification", "landing", "closing")
+          "direct-lane", "verification", "look-gate", "looking", "landing", "closing")
 STEPS = StepCoverage(PROCEDURES, ("deliver",), only=JUDGED)
 
 
@@ -51,7 +52,8 @@ class PlannedRouteTest(Planned):
                          [("start", "done"), ("issue", "read"), ("lane", "standard"), ("plan-preflight", "clear"),
                           ("plan", "planned"), ("plan-read", "read"), ("plan-review", "pass"),
                           ("plan-graded", "clean"), ("plan-note", "posted"), ("direct-lane", "done"),
-                          ("verification", "done"), ("landing", "done"), ("closing", "done")])
+                          ("verification", "done"), ("look-gate", "unmarked"), ("landing", "done"),
+                          ("closing", "done")])
         self.assertEqual(self.keys(run), ["applies", "plan", "plan-review", "implement", "lite-review"])
         self.assertIn(str(run.worktree_path), self.launch(run, "plan")["prompt"])
         self.assertIn(PLAN_TEXT, self.launch(run, "plan-review")["prompt"])
@@ -99,6 +101,27 @@ class PlannedRouteTest(Planned):
 
         self.assertEqual(run.pulls(), [])
         self.assertEqual(self.branch_commits(run), [])
+
+    def test_a_marked_issue_plans_on_the_standard_lane_and_stops_at_awaiting_look(self):
+        run = self.stubbed(body=LOOK_BODY, replies=PLANNED_REPLIES)
+
+        done = run.deliver()
+
+        self.stopped(run, done, "awaiting-look", "owner-look")
+        transitions = run.transitions(run.runs()[0])
+        walked = [edge for edge in transitions if edge in (
+            ("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"), ("verification", "done"),
+            ("look-gate", "marked"))]
+        self.assertEqual(walked, [("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"),
+                                  ("verification", "done"), ("look-gate", "marked")])
+        self.assertEqual(transitions[-1], ("looking", "awaiting-look"))
+        self.assertEqual(self.keys(run)[:3], ["applies", "plan", "plan-review"])
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["OPEN"])
+        seen = self.stored(self.child(run, "look"), "answer")
+        head = run.origin_tip(run.branch)
+        self.assertEqual((seen["verdict"], seen["head"]), ("needed", head))
+        self.assertNotEqual(subprocess.run([REAL_GIT, "-C", run.bare, "merge-base", "--is-ancestor", head, "main"],
+                                           check=False).returncode, 0)
 
     def test_a_plan_that_mentions_nohup_is_posted_and_briefs_the_implementer(self):
         replies = {**PLANNED_REPLIES, "plan": {"reply": PLANNED, "leave": plan_file(NOHUP_PLAN_TEXT)}}

@@ -35,7 +35,7 @@ commit to `main` and fail as not up to date; `merge_policy` makes each of the fi
 on the base branch policy, after which one read of `mergeStateStatus` answers `BLOCKED`. A pull
 request's `mergeStateStatus` is `BEHIND` while `main` is not an ancestor of its head, else `CLEAN`.
 The environment always sets `LANDING_BOUND_SECONDS` to 0 (no wait on a lock or a pending check).
-The replies' `merge`, `same_head`, `leave`, `switch` and `upstream` effects (see the launcher stand-in) are given the
+The replies' `commit_again`, `merge`, `same_head`, `leave`, `switch` and `upstream` effects (see the launcher stand-in) are given the
 run's worktree and bare origin when they name none. `extra_files` (relative path to text) is passed to
 `FixtureProject`: each file is committed on `main` after the adoption, outside every branch diff.
 A resumed session that answered replays its recorded answer and runs no effect again. `deliver_until(cut)` starts
@@ -48,6 +48,14 @@ the scenario file (`self.scenario`) the stub reads, so the next `deliver()` answ
 The issue read answers the issue's `repository_url`, so the engine reads it as the repository's own;
 `edit_issue(body=, state=)` changes the body and/or state every later read of it answers, as an owner's edit would.
 
+`forge_required` is the rulesets' required checks (`{"context", "integration_id"}` entries; none by
+default): the fake forge's rules read answers them and its check-run and status reads answer the
+rollup of the head asked about, so `verify_checks.pr_green_state` runs against the world. Compare and
+contents reads are 404s. Between runs, `post_comment(body)` adds a trusted owner comment (its id),
+`set_body(body)` makes the issue read answer a new body, `close_pull(n)` closes pull request `n` and
+`commit_to_main(path, text)` commits to the bare's `main` and returns the new tip. The event
+`close-pull` closes a pull request after its first `statusCheckRollup` read.
+
 `blocks` is the issue numbers the issue blocks (the answer to the hold path's blocking read; none by
 default). The world also answers the `needs-verification` label creation of the hold path and of its
 split children, and registers no `gh auth status`, so the close-out's `verify-pending run` does nothing. `fail_once` is the tracker's one-shot
@@ -57,6 +65,7 @@ failures, as `ForgeWorld.comment_store` takes them (a bare operation kind, or `a
 from __future__ import annotations
 
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -64,9 +73,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -138,7 +148,7 @@ class StubbedRun:
                  rollup: list | None = None, forge_events=(), lock_release_fails: bool = False,
                  before_pull_request: bool = False, rollups: list[list] | None = None,
                  advance_main: int = 0, main_change: dict | None = None, merge_behind: int = 0,
-                 merge_policy: int = 0, blocks=(), fail_once=(),
+                 merge_policy: int = 0, blocks=(), fail_once=(), forge_required: Sequence[dict] = (),
                  fixtures: AdoptedFixtures | None = None,
                  extra_files: Mapping[str, str] | None = None) -> None:
         self.test = test_case
@@ -183,7 +193,8 @@ class StubbedRun:
         pulls_bin = self._install_pulls(
             forge_gh, slug, GREEN if rollup is None else rollup, forge_events,
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
-             "merge_behind": merge_behind, "merge_policy": merge_policy})
+             "merge_behind": merge_behind, "merge_policy": merge_policy,
+             "forge_required": [dict(entry) for entry in forge_required]})
         self.env["PATH"] = os.pathsep.join(
             [str(stub_bin), str(pulls_bin), str(forge_gh.parent), self.world.env["PATH"]])
         self.env["FORGE_WORLD"] = str(self.forge.state)
@@ -217,6 +228,7 @@ class StubbedRun:
         filled = copy.deepcopy(replies)
         for entry in filled.values():
             for effect, member, value in (("commit", "worktree", self.worktree_path),
+                                          ("commit_again", "worktree", self.worktree_path),
                                           ("merge", "worktree", self.worktree_path),
                                           ("same_head", "worktree", self.worktree_path),
                                           ("leave", "worktree", self.worktree_path),
@@ -439,6 +451,58 @@ class StubbedRun:
     def pulls(self) -> list[dict]:
         """The fake forge's pull requests now."""
         return json.loads(self.pulls_state.read_text(encoding="utf-8"))["pulls"]
+
+    def post_comment(self, body: str) -> int:
+        """Append a trusted (`OWNER`) comment with a fresh id to the issue, between two runs; its id."""
+        path = self.forge.state / "store.json"
+        store = json.loads(path.read_text(encoding="utf-8"))
+        number = store["next_id"]
+        store["next_id"] = number + 1
+        path.write_text(json.dumps(store), encoding="utf-8")
+        stamp = store["clock"]
+        self.forge.append_comment({"id": number, "body": body, "author_association": "OWNER",
+                                   "created_at": stamp, "updated_at": stamp})
+        return number
+
+    def set_body(self, body: str) -> None:
+        """Answer the issue read with `body`, every other member (title, state, labels) unchanged.
+
+        `ForgeWorld.respond` keys an answer by its argv, so registering the read again replaces it."""
+        self.edit_issue(body=body)
+
+    def close_pull(self, number: int) -> None:
+        """Set pull request `number` to `CLOSED` in the fake forge's state, under the lock it takes."""
+        with open(f"{self.pulls_state}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(self.pulls_state.read_text(encoding="utf-8"))
+            found = [pull for pull in state["pulls"] if pull["number"] == number]
+            self.test.assertEqual(len(found), 1, f"no pull request {number}")
+            found[0]["state"] = "CLOSED"
+            scratch_file = Path(f"{self.pulls_state}.tmp")
+            scratch_file.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(scratch_file, self.pulls_state)
+
+    def commit_to_main(self, path: str, text: str) -> str:
+        """Commit `path` with `text` onto the bare's `main` through a scratch clone, unsigned and with
+        the fake forge's fixed identity; the new tip of `main`."""
+        plain = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                 "GIT_AUTHOR_NAME": "forge", "GIT_AUTHOR_EMAIL": "forge@example.invalid",
+                 "GIT_COMMITTER_NAME": "forge", "GIT_COMMITTER_EMAIL": "forge@example.invalid"}
+
+        def git(*args: str, cwd: str | None = None) -> str:
+            done = subprocess.run([REAL_GIT, *args], cwd=cwd, env=plain, capture_output=True, text=True)
+            self.test.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+
+        with tempfile.TemporaryDirectory(prefix="main-commit-") as clone:
+            git("clone", "--quiet", "--branch", "main", self.bare, clone)
+            target = Path(clone, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+            git("-C", clone, "add", path)
+            git("-C", clone, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", f"move main: {path}")
+            git("-C", clone, "push", "--quiet", self.bare, "HEAD:refs/heads/main")
+        return self.origin_tip("main")
 
     def lock_refs(self) -> dict:
         """The land lock refs of the tracker fake's ref store now."""

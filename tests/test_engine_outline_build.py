@@ -14,7 +14,7 @@ from tests.engine_outline_fixtures import READS, SLICE_ONE, SLICE_TWO, TWO_SLICE
 from tests.engine_outline_scenario import BLOCKED_BUILD, OutlineScenario, building, procedure_of, session_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import SHA, Scenario
+from tests.engine_stubbed_scenario import LOOK_BODY, SHA, Scenario
 from tests.engine_stubbed_world import APPLIES, IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -22,7 +22,7 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
+JUDGED = ("outline.start", "outline.issue", "outline.look-gate", "outline.looking","outline.plan-preflight", "outline.outline", "outline.outline-mapped",
           "outline.outline-proven", "outline.outline-read", "outline.design-review", "outline.design-graded",
           "outline.outline-note", "outline.build", "outline.verification", "outline.landing", "outline.closing",
           "outline-build.preflight", "outline-build.build-slices", "outline-build.implement",
@@ -46,6 +46,17 @@ def part_finished() -> None:
 
 
 class OutlineBuildTest(OutlineScenario):
+    def test_a_marked_issue_on_the_outline_route_stops_at_awaiting_look_with_the_pull_request_open(self):
+        run = self.outlined(body=LOOK_BODY)
+
+        self.finish(run, "awaiting-look", "owner-look")
+
+        root = run.runs()[0]
+        self.assertIn(("look-gate", "marked"), run.transitions(root))
+        self.assertEqual(self.entered(run, root)[-1], "looking")
+        self.assertNotIn("landing", self.entered(run, root))
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["OPEN"])
+
     def test_each_slice_is_a_fresh_implementer_session_given_the_outline_facts_and_planner_reads(self):
         pulls = [{"number": 5, "state": "MERGED", "headRefName": "docs-5", "closingIssuesReferences": []}]
         fact = "SETUP FACT: greet() is missing"

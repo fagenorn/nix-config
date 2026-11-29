@@ -74,6 +74,16 @@ class PendingTest(Landing):
         self.assertEqual(walk.count(("gate", "pending")), 3)
         self.assertNotIn("lock", {step for step, _ in walk})
 
+    def test_a_pull_request_closed_between_two_attempts_stops_at_land_and_opens_no_other(self):
+        run = self.stubbed(rollup=[])
+        self.finish(run, "checks-pending", "retry")
+        run.close_pull(run.pulls()[0]["number"])
+
+        self.finish(run, "land", "owner-decision")
+
+        self.assertIn(("find-pull", "closed"), self.walk(run))
+        self.assertEqual(len(run.pulls()), 1)
+
     def test_a_passed_poll_naming_no_passing_check_counts_as_pending(self):
         run = self.stubbed(rollup=OTHER)
 
