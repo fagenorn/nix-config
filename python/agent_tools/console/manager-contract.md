@@ -134,6 +134,12 @@ A delivery that stops at `look-pictures` asks you for pictures, not the owner fo
 2. When a round is already open, send a round that replaces every question of it still open, each carried again with its `replaces`, and adds the held question, as Questions items 3 and 4 allow, so the hold is asked now and not after that round ends. A round carries at most ten questions: when more than nine are open, even across two rounds, first take back as many as it takes to leave nine, choosing those whose answers matter least, each with `sprint withdraw-question`, then send the round of the nine replacements and the held question at once, and ask the ones you took back again as answers free places.
 3. Keep the work held until the answer arrives in `sprint inbox`, then act on it as Questions item 5 says. A sprint that holds an issue with nothing running and no card or question open for an hour is shown on the console as a card carrying your last status line; that card does not ask for the action, so it never replaces yours.
 
+## A held check with no steps
+
+1. A message of kind `steps` in `sprint inbox` names a held check of one of your issues whose criterion gives no steps and no pass condition. The owner is not asked until it has them: its card is withheld, and the console sends you this message once.
+2. Edit the issue body with the tracker CLI's issue edit. Under that criterion's checkbox, add indented lines `- Why: ...` (why only the owner can check it), `- Steps: ...` or `- Where: ...` (the link, host or account to use) and `- Pass: ...` (what a pass looks like). The card reaches the owner at the console's next read after the body changes.
+3. Never tick the box yourself. Answer the message with `sprint reply`, saying what you added.
+
 ## A live fault
 
 1. When an issue of this sprint is a fault live in production, declare it at once with `sprint live-fault --fault-file -`, one JSON object on standard input of four members, all required: `issue`, the issue's number, which must be one your latest report names, so report it first; `observed`, what was observed in production; `when`, when it was observed; and `proven`, how it was proven. `observed` and `proven` are each one line of at most 400 characters and `when` one line of at most 140, e.g. `{"issue": 12, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today", "proven": "a saved form read back from the production database"}`. The declaration needs no go-ahead: never ask the owner about it. It prints `sprint: live fault <id> declared`.

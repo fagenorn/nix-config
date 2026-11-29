@@ -58,10 +58,21 @@ class Criterion:
     line: int
 
 
-def acceptance_criteria(body: str) -> list[Criterion]:
-    """The checkbox lines of the first `Acceptance criteria` section of an issue body, outside fences."""
-    criteria: list[Criterion] = []
-    inside = False
+@dataclass(frozen=True)
+class BodyLine:
+    """A line of an issue body as the parser reads it: its 0-based `number`, its `text` without a trailing `\\r`,
+    whether it is `fenced` (an opener, a closer or content of a fenced block) and whether it lies `in_item`
+    (inside a list item's content column)."""
+    number: int
+    text: str
+    fenced: bool
+    in_item: bool
+
+
+def body_lines(body: str) -> list[BodyLine]:
+    """Every line of `body` read with the fence and list-item rules in the module docstring: the one reading
+    `acceptance_criteria` and a criterion's nested parts share, so they never disagree on what is fenced."""
+    found: list[BodyLine] = []
     fence: tuple[re.Pattern, int, int] | None = None
     containers: list[int] = []
     for number, raw in enumerate(body.split("\n")):
@@ -75,6 +86,7 @@ def acceptance_criteria(body: str) -> list[Criterion]:
             else:
                 if closing and len(closing.group(1).expandtabs(4)) <= limit:
                     fence = None
+                found.append(BodyLine(number, line, True, bool(containers)))
                 continue
         if line.strip():
             while containers and indent < containers[-1]:
@@ -82,19 +94,30 @@ def acceptance_criteria(body: str) -> list[Criterion]:
         base = containers[-1] if containers else 0
         opened = _FENCE_OPEN.match(line)
         if opened and indent - base <= 3:
-            run = opened.group(2)
-            fence = _fence(run, base)
+            fence = _fence(opened.group(2), base)
+            found.append(BodyLine(number, line, True, bool(containers)))
             continue
         columns, rest = _list_prefixes(line)
         containers.extend(columns)
         sheltered = _FENCE_RUN.match(rest) if columns else None
         if sheltered:
             fence = _fence(sheltered.group(1), columns[-1])
+        found.append(BodyLine(number, line, sheltered is not None, bool(containers)))
+    return found
+
+
+def acceptance_criteria(body: str) -> list[Criterion]:
+    """The checkbox lines of the first `Acceptance criteria` section of an issue body, outside fences."""
+    criteria: list[Criterion] = []
+    inside = False
+    for read in body_lines(body):
+        if read.fenced:
             continue
+        line, number = read.text, read.number
         if not inside:
             inside = bool(_AC_HEADING.match(line))
             continue
-        if _HEADING.match(line) and not containers:
+        if _HEADING.match(line) and not read.in_item:
             break
         box = _CRITERION.match(line)
         if not box:

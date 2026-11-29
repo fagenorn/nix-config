@@ -86,7 +86,8 @@ issue, as the owner (`forge_api.run_gh` drops the tokens). `answer` is `passed` 
 3. The issue must carry `inbox.HELD_LABEL` and its `author_association` must be in `verify_answer.TRUSTED`,
    else `Refused(REVIEW_GONE)`.
 4. The criterion `index` of `inbox.acceptance_criteria` must exist and be `human`, else `REVIEW_GONE`.
-5. Its `inbox.criterion_version` must equal `version`, else `Refused(REVIEW_EDITED)`.
+5. Its `inbox.review_version` (its `criterion_version`, and the why, steps and pass lines under it when it has
+   any) must equal `version`, else `Refused(REVIEW_EDITED)`.
 6. A criterion already ticked: `passed` returns with no write, `note` is `Refused(REVIEW_ALREADY)`.
 7. Another unticked criterion whose kind is outside `inbox.MET_KINDS` is `Refused(REVIEW_GONE)`.
 8. The comments of the issue are read again (`forge_markers.list_comments`), because the card was built at the
@@ -399,7 +400,7 @@ def answer_criterion(slug: str, issue: int, index: int, answer: str, *, version:
         criterion = next((c for c in criteria if c.index == index), None)
         if criterion is None or criterion.kind != "human":
             raise Refused(REVIEW_GONE)
-        if inbox.criterion_version(issue, criterion) != version:
+        if inbox.review_version(issue, criterion, body) != version:
             raise Refused(REVIEW_EDITED)
         if criterion.ticked:
             if answer == "passed":
