@@ -531,7 +531,7 @@ class IdleServiceTest(IdleCase):
     def test_a_wait_until_two_hours_ahead_holds_every_idle_nudge_and_the_card_until_that_time(self):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
-        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 60 + 7200)})
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 60 + 7200), "wait_reason": "a build"})
         for seconds in (300, 900, 1500, 2100, 2700, 3600, 5400, 7259.999):
             self.poll(svc, seconds)
         self.assertEqual(self.continues(), [])
@@ -540,10 +540,28 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(self.continues(), [
             nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])
 
+    def test_a_stated_wait_holds_the_nudge_the_card_and_the_count_until_its_time_and_then_the_card_returns(self):
+        svc, sid = self.idle_service()
+        self.now[0] = T0 + 60
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 60 + 7200),
+                                                "wait_reason": "the daily verification workflow"})
+        for seconds in (300, 3600, 7259.999):
+            self.poll(svc, seconds)
+            self.assertEqual(self.continues(), [])
+            self.assertEqual(self.rows("manager.no_progress"), [])
+            self.assertEqual(self.entry(svc, sid)["now_reason"], "the daily verification workflow")
+            self.assertEqual(self.live(svc)["statement"]["inbox_items"], 0)
+        for seconds in (7260, 7860, 8460, 9060):
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.continues()), 3)
+        self.assertEqual(len(self.rows("manager.no_progress")), 1)
+        self.assertIsNone(self.entry(svc, sid)["now_reason"])
+        self.assertEqual(self.live(svc)["statement"]["inbox_items"], 1)
+
     def test_a_wait_until_with_a_fractional_millisecond_holds_through_its_last_tick(self):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
-        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 7260, 500)})
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": at(T0 + 7260, 500), "wait_reason": "a build"})
         self.poll(svc, 7260)
         self.assertEqual(self.continues(), [])
         self.poll(svc, 7261)
@@ -553,7 +571,8 @@ class IdleServiceTest(IdleCase):
         svc, sid = self.idle_service()
         self.now[0] = T0 + 60
         svc.send_report(sid, self.secret(sid),
-                        {**REPORT, "wait_until": at(T0 + 7260).replace("+00:00", ".0000001Z")})
+                        {**REPORT, "wait_until": at(T0 + 7260).replace("+00:00", ".0000001Z"),
+                         "wait_reason": "a build"})
         self.poll(svc, 7260)
         self.assertEqual(self.continues(), [])
         self.poll(svc, 7261)
@@ -573,7 +592,7 @@ class IdleServiceTest(IdleCase):
         self.assertEqual(len(self.continues()), 1)
 
     def test_a_message_or_an_answer_reaches_a_waiting_or_paused_manager_at_once(self):
-        for extra in ({"wait_until": at(T0 + 60 + 7200)}, {"paused": "the lead freed the account"}):
+        for extra in ({"wait_until": at(T0 + 60 + 7200), "wait_reason": "a build"}, {"paused": "the lead freed the account"}):
             with self.subTest(extra=sorted(extra)):
                 self.setUp()
                 svc, sid = self.idle_service()
@@ -593,7 +612,7 @@ class IdleServiceTest(IdleCase):
                 self.assertEqual([n.route for n in self.nudges], ["relay"])
 
     def test_a_message_or_an_answer_sent_while_an_idle_nudge_is_queued_reaches_a_holding_manager_at_once(self):
-        for extra in ({"wait_until": at(T0 + 300 + 7200)}, {"paused": "the lead freed the account"}):
+        for extra in ({"wait_until": at(T0 + 300 + 7200), "wait_reason": "a build"}, {"paused": "the lead freed the account"}):
             for send in ("message", "answer"):
                 with self.subTest(extra=sorted(extra), send=send):
                     self.setUp()
@@ -936,6 +955,48 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual(self.revives(), [])
         self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
         self.assertIs(self.launches.calls[-1].takeover, True)
+
+    def test_a_gone_manager_whose_stated_wait_is_ahead_still_moves_to_an_account_with_room(self):
+        svc, sid = self.start_out(listed=False)
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": at(RESET), "wait_reason": "the work account's usage resets"})
+        self.gone(svc)
+        real = svc._quota_target
+        targets = []
+
+        def spy(sprint, now):
+            targets.append(real(sprint, now))
+            return targets[-1]
+
+        with mock.patch.object(svc, "_quota_target", spy):
+            self.poll(svc, 600)
+        self.assertEqual(self.revives(), [])
+        self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
+        self.assertIs(self.launches.calls[-1].takeover, True)
+        self.assertEqual(targets[-1:], ["home"])
+
+    def test_a_gone_manager_without_a_session_moves_during_a_stated_wait_to_the_target_the_quota_chose(self):
+        dirs = self.profiles(work=None, home=None)
+        svc = self.begin(profile_dirs=list(dirs.values()))
+        sid = self.on_track(svc, seen=False)
+        self.nudges.clear()
+        self.out_readings(svc)
+        svc.poll_sessions()
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": at(RESET), "wait_reason": "the work account's usage resets"})
+        self.gone(svc)
+        self.assertIsNone(svc._sprints[sid].manager_session)
+        real = svc._quota_target
+        targets = []
+
+        def spy(sprint, now):
+            targets.append(real(sprint, now))
+            return targets[-1]
+
+        with mock.patch.object(svc, "_quota_target", spy):
+            self.poll(svc, 600)
+        self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
+        self.assertEqual(targets[-1:], ["home"])
 
     def test_a_manager_whose_record_lost_its_name_to_a_gone_row_and_a_resume_hook_is_moved(self):
         """A gone row drops the folded session and the next hook rebuilds it with no name.

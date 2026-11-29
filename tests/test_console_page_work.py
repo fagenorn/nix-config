@@ -50,6 +50,18 @@ class SprintWorkPageTest(unittest.TestCase):
         self.assertEqual(total, len(pips["children"]))
         self.assertEqual(total, 5)
 
+    def test_a_stated_wait_reads_its_time_then_its_reason(self) -> None:
+        waiting = {**REPORTED, "now_text": "waiting until", "now_until": "2026-11-12T12:00:00+00:00"}
+        for reason, text in (("the daily verification workflow",
+                              "waiting until Thu 12:00: the daily verification workflow"),
+                             (None, "waiting until Thu 12:00")):
+            with self.subTest(reason=reason):
+                (snap,) = render([START, {"frame": with_sprints([{**waiting, "now_reason": reason}])},
+                                  {"snapshot": True}])
+                (node,) = [n for n in nodes(snap["projects"]) if n["tag"] == "p" and has_class(n, "sp-now")]
+                self.assertEqual(full(node), text)
+                self.assertEqual(node["title"], text)
+
     def test_a_running_sprints_face_names_its_work_by_title_with_no_number_or_own_title(self) -> None:
         it = folded(FIRST, SECOND)
         titles = {it.project_id: TITLES}
