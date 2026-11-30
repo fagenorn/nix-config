@@ -12,11 +12,18 @@ branch measure or the cap, and the text a reviewer reads. A never-rise finding's
 CR, LF, `:` and `,` and a message escaping `%`, CR and LF, as GitHub's runner reads them; an
 engine breach has no `file` or `line`. The count is not bounded here: GitHub shows the first ten
 of a step, and the job log holds them all.
+
+`worktree_size_findings(root, contract, timeout)` is the same list read over a worktree for
+`landing prepare`: the reporting never-rise enforcers (`never_rise_enforcers` less the gating
+ones) judged against the merge base with the contract's integration branch, then the size-cap
+breaches of the shipped procedures. It raises `Unavailable` with the reason when the history,
+an enforcer or the procedure check cannot be read.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import NamedTuple, Protocol
 
 from agent_tools.delivery import never_rise
@@ -66,3 +73,32 @@ def annotation(finding: SizeFinding) -> str:
         properties.append(f"line={finding.line}")
     properties.append(f"title={_escape(f'{finding.rule} size finding', True)}")
     return f"::warning {','.join(properties)}::{_escape(finding.text, False)}"
+
+
+class Unavailable(Exception):
+    """The findings of a worktree could not be read; the reason is the message."""
+
+
+def worktree_size_findings(root: Path, contract: Mapping, timeout: float) -> tuple[SizeFinding, ...]:
+    """Every size finding of the worktree at `root` against its merge base; see the module docstring."""
+    from agent_tools.delivery import engine_commands, procedure_check
+    from agent_tools.project_contract import conformance_checks as checks
+    branch = contract["bindings"]["vcs"]["integration_branch"]
+    pair = never_rise.revisions(root, branch, timeout)
+    if pair is None:
+        raise Unavailable(f"no readable merge base with {branch}")
+    reporting = tuple(e for e in checks.never_rise_enforcers(contract, pair)
+                      if e.reports or e.reports_kinds)
+    try:
+        verdict = never_rise.judge(root, branch, reporting, timeout)
+    except never_rise.EnforcerFailed as error:
+        raise Unavailable(f"{error.enforcer} could not judge: {error.reason}") from None
+    if verdict is None:
+        raise Unavailable(f"the history of {branch} is unavailable")
+    try:
+        table = engine_commands.CommandTable(
+            engine_commands.PLATFORM_MODULES, contract["bindings"]["commands"], str(root))
+        _, breaches = procedure_check.verdict(checks.SHIPPED_PROCEDURES, table.project_ids())
+    except (procedure_check.DeclarationError, ValueError, OSError) as error:
+        raise Unavailable(f"the procedure check is unusable: {error}") from None
+    return size_findings(verdict.findings, breaches)

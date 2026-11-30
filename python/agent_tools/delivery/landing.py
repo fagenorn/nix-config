@@ -15,7 +15,12 @@ a dirty worktree; else `unverified`. `head` is the worktree's `HEAD`. `title` is
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
 the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true, else
-`Refs #<n>. Delivered by the engine.`.
+`Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and every size finding of the worktree
+against the merge base with `refs/remotes/origin/<integration>` (`size_findings.worktree_size_findings`: the
+reporting rules' findings, then the shipped procedures' cap breaches) joined by `; `, passed through the
+filter of `title`, so the pull request's record names them all; when none is found nothing is added, and when
+they cannot be read it ends `Size findings unavailable: <reason>`. Findings inform and never gate: the verdict
+is that of the worktree and the tree alone.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -163,7 +168,7 @@ from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
-from agent_tools.project_contract import resolve_project
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
 
@@ -291,6 +296,18 @@ def _forge(argv: list[str]):
         raise Failure(error.code, error.detail, error.transient) from None
 
 
+def findings_text(repo_root: str, worktree: str) -> str:
+    """`Size findings: ...` for the pull request's body, `Size findings unavailable: ...` when unread, else ``."""
+    try:
+        with _own_repository():
+            found = size_findings.worktree_size_findings(
+                Path(worktree), _resolve(repo_root), GIT_TIMEOUT)
+    except Exception as error:
+        reason = error.detail if isinstance(error, Failure) else str(error)
+        return safe_title(f"Size findings unavailable: {reason or type(error).__name__}")
+    return safe_title(f"Size findings: {'; '.join(f.text for f in found)}") if found else ""
+
+
 def prepare(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     issue = _forge(["api", f"repos/{args.repo}/issues/{args.issue}"])
@@ -314,7 +331,9 @@ def prepare(args: argparse.Namespace) -> dict:
     return {"verdict": "ready" if ready else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
-            "body": f"{'Closes' if closes else 'Refs'} #{args.issue}. Delivered by the engine.",
+            "body": " ".join(filter(None, (
+                f"{'Closes' if closes else 'Refs'} #{args.issue}. Delivered by the engine.",
+                findings_text(args.repo_root, path)))),
             "detail": detail}
 
 

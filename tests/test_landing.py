@@ -569,6 +569,40 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(shlex.split(engine_commands.command_text(argv)), argv)
 
 
+class BigBase(FixtureProject):
+    """The fixture whose `origin/main` already holds a file just under the size line."""
+
+    def __init__(self, test_case, world, **options):
+        super().__init__(test_case, world, **options,
+                         extra_files={"big.py": "x = 1\n" * 1490})
+
+
+class PrepareFindingsTest(unittest.TestCase):
+    def test_prepare_lists_every_size_finding_in_the_body(self):
+        land = LandingWorld(self, project=BigBase)
+        worktree = land.worktree()
+        (worktree / "big.py").write_text("x = 1\n" * 1530, encoding="utf-8")
+        wide = "# " + "w" * 130
+        (worktree / "notes.py").write_text(
+            "".join(f"n{i} = {i}\n{wide}\n" for i in range(9)), encoding="utf-8")
+        land.world.git(worktree, "add", "big.py", "notes.py")
+        land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                       "commit", "--quiet", "-m", "grow")
+        with mock.patch.dict(os.environ, land.env):
+            status, verified = verified_tree.run(worktree)
+        self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
+        code, ready = land.prepare()
+        self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
+        findings = ["B17 big.py:1530 1490->1530"] + [f"B19 notes.py:{line} 0->9"
+                                                      for line in range(2, 19, 2)]
+        self.assertEqual(
+            ready["body"],
+            "Closes #41. Delivered by the engine. Size findings: " + "; ".join(findings))
+        argv = ["gh", "pr", "create", "--repo", SLUG, "--base", "main", "--head", ready["branch"],
+                "--title", ready["title"], "--body", ready["body"]]
+        self.assertEqual(shlex.split(engine_commands.command_text(argv)), argv)
+
+
 class PushedTest(unittest.TestCase):
     def test_pushed_compares_origins_branch_with_the_head(self):
         land = LandingWorld(self)
