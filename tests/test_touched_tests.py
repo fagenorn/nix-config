@@ -9,7 +9,6 @@ every command it would start, and `RecipeTest` reads the repository's justfile.
 
 import contextlib
 import fnmatch
-import importlib
 import io
 import json
 import os
@@ -1305,85 +1304,84 @@ class RecipeTest(unittest.TestCase):
                          {"CLAUDE_SETTINGS_PATH": listing[1],
                           "CLAUDE_GUARD_BASE_POLICY_PATH": listing[2]})
 
-    def test_the_recipe_covers_the_engine_with_its_tier(self):
-        for source in [f"{DELIVERY}/engine*.py",
-                       f"{DELIVERY}/host_admission.py",
-                       f"{DELIVERY}/procedure_check.py",
-                       f"{DELIVERY}/procedure_terms.py",
-                       f"{DELIVERY}/size_caps.py",
-                       f"{DELIVERY}/lane_rule.py",
-                       f"{DELIVERY}/rule_reader.py",
-                       f"{DELIVERY}/procedures/*",
-                       "tests/engine_*.py", "tests/fixtures/engine-*"]:
-            self.assertIn(f"--cover '{source}=tests/test_engine_*.py'", self.recipe)
-        self.assertTrue(any(fnmatch.fnmatchcase(m, "tests/test_engine_*.py")
-                            for m in suite_members(self.justfile, REPO_ROOT)))
+    def recipe_words(self) -> list[str]:
+        return shlex.split(self.recipe.splitlines()[-1])
 
-    def test_the_recipe_covers_every_engine_module_with_the_engine_tier(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        covers = [words[i + 1].split("=", 1) for i, w in enumerate(words) if w == "--cover"]
-        caps = importlib.import_module("agent_tools.delivery.size_caps")
-        modules = [p.relative_to(REPO_ROOT).as_posix()
-                   for p in caps.engine_modules(REPO_ROOT / "python/agent_tools/delivery")]
-        self.assertIn(f"{DELIVERY}/procedure_terms.py", modules)
-        for module in modules:
-            with self.subTest(module=module):
-                self.assertTrue(any(fnmatch.fnmatchcase(module, source)
-                                    and fnmatch.fnmatchcase("tests/test_engine_*.py", member)
-                                    for source, member in covers))
+    def recipe_values(self, flag: str) -> list[str]:
+        words = self.recipe_words()
+        return [words[i + 1] for i, w in enumerate(words) if w == flag]
 
-    def test_an_engine_diff_selects_the_engine_tier_and_not_this_file(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile, REPO_ROOT)
-        engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
-        for name in ["engine_slots", "engine_core", "host_admission", "procedure_check"]:
-            with self.subTest(module=name):
-                result = selection(
-                    [f"{DELIVERY}/{name}.py", f"tests/test_{name}.py"], members,
-                    lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-                    source_roots=values("--source-root"), pairs=pairs, covers=covers,
-                    build_globs=values("--build-when"))
-                self.assertNotIn("tests/test_touched_tests.py", result["selected"])
-                self.assertEqual(set(engine_tier) - set(result["selected"]), set())
-
-    def test_a_diff_to_any_engine_tier_member_does_not_select_this_file(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile, REPO_ROOT)
-        engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
-        for member in engine_tier:
-            with self.subTest(member=member):
-                result = selection(
-                    [member], members,
-                    lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-                    source_roots=values("--source-root"), pairs=pairs, covers=covers,
-                    build_globs=values("--build-when"))
-                self.assertNotIn("tests/test_touched_tests.py", result["selected"])
+    def recipe_table_path(self) -> Path:
+        return REPO_ROOT / DELIVERY / "step_covers.json"
 
     def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
+            for value in self.recipe_values(flag):
                 source, member = value.split("=", 1)
                 table.setdefault(source, []).append(member)
+        paths = self.recipe_values("--cover-table")
+        cover_table = json.loads((REPO_ROOT / paths[0]).read_text(encoding="utf-8")) if paths else None
         return selection(
             changed, suite_members(self.justfile, REPO_ROOT),
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-            source_roots=values("--source-root"), pairs=pairs, covers=covers,
-            build_globs=values("--build-when"))["selected"]
+            source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))["selected"]
+
+    def engine_tests(self) -> set[str]:
+        return {m for m in suite_members(self.justfile, REPO_ROOT)
+                if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
+
+    def step_members(self, *steps: str) -> set[str]:
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        return {m for m in self.engine_tests() for step in steps
+                if any(fnmatch.fnmatchcase(m, g) for g in table["steps"][step]["members"])}
+
+    def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
+        selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
+        land = self.step_members("land")
+        self.assertIn("tests/test_engine_" + "look_land.py", land)
+        self.assertGreater(len(land), 3)
+        self.assertEqual(land - selected, set())
+        self.assertEqual(selected & self.step_members("verify", "outline"), set())
+        self.assertEqual((selected & self.step_members("look")) - land, set())
+        self.assertLess(selected & self.engine_tests(), self.engine_tests())
+
+    def test_the_engine_core_and_a_new_engine_file_select_every_engine_test(self):
+        engine_tests = self.engine_tests()
+        self.assertGreater(len(engine_tests), 50)
+        for changed in (f"{DELIVERY}/engine_core.py", f"{DELIVERY}/engine_brand_new.py"):
+            with self.subTest(changed=changed):
+                self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
+
+    def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
+        covered = [v for v in self.recipe_values("--cover")
+                   if fnmatch.fnmatchcase(v.split("=", 1)[1], "tests/test_engine_*.py")
+                   or fnmatch.fnmatchcase("tests/test_engine_*.py", v.split("=", 1)[1])]
+        self.assertEqual(covered, [])
+        paths = self.recipe_values("--cover-table")
+        self.assertEqual(len(paths), 1)
+        self.assertTrue((REPO_ROOT / paths[0]).is_file())
+        self.assertEqual((REPO_ROOT / paths[0]).parent, REPO_ROOT / DELIVERY)
+        self.assertTrue((REPO_ROOT / DELIVERY / "suite_patterns.py").is_file())
+
+    def test_every_glob_of_the_step_table_matches_an_existing_file(self):
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        tests = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts]
+        tracked = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        existing = sorted(set(tracked) | set(tests))
+        for name, group in {**table["steps"], "catch_all": table["catch_all"]}.items():
+            for kind in ("sources", "members"):
+                for glob in group[kind]:
+                    with self.subTest(group=name, kind=kind, glob=glob):
+                        self.assertTrue(any(fnmatch.fnmatchcase(p, glob) for p in existing))
+
+    def test_a_diff_to_any_engine_tier_member_does_not_select_this_file(self):
+        for member in sorted(self.engine_tests()):
+            with self.subTest(member=member):
+                self.assertNotIn("tests/test_touched_tests.py", self.selected_by_the_recipe([member]))
 
     def test_a_change_to_a_step_coverage_member_or_a_procedure_selects_the_check_that_every_step_is_judged(self):
         judged = "tests/test_step_coverage_judged.py"
