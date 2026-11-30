@@ -1,6 +1,7 @@
 """Run the agent workflow suite's members, each in its own process, at most --jobs at a time (issue 436).
 
-`just agent-workflow-tests` hands its curated member list to this module
+`just agent-workflow-tests` hands its member entries to this module, paths, patterns and `!` exceptions that
+`agent_tools.delivery.suite_patterns` expands against the working directory
 (`python -m agent_tools.delivery.suite_runner`; it has no command-table row). Each member runs from
 the working directory with the recipe's environment plus two git configuration entries and
 the run's bytecode cache: a `.py` member as `python -m unittest -v <path>`, a `.sh` member
@@ -173,10 +174,11 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Mapping, Sequence
+from typing import BinaryIO, Callable, Iterable, Mapping, Sequence
 
 from agent_tools.delivery import host_admission
 from agent_tools.delivery.suite_part import FAILED_CLASSES
+from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
 
 PREFIX = "suite-runner:"
@@ -433,8 +435,13 @@ def assign_shards(members: Sequence[str], timings: Mapping[str, float],
 SUITE_RECIPE = "agent-workflow-tests *args:"
 
 
-def suite_members(justfile_text: str) -> list[str]:
-    """The suite's members: the recipe `SUITE_RECIPE` is their registration, one per line after the runner line."""
+def suite_members(justfile_text: str, where: Path | Iterable[str] | None = None) -> list[str]:
+    """The suite's members: the entries after the runner line of the recipe `SUITE_RECIPE`, expanded.
+
+    An entry is a path, a pattern or a `!` exception (`agent_tools.delivery.suite_patterns`),
+    expanded against the working tree at `where` when it is a directory path, else against the
+    paths `where` lists; with none, a pattern names nothing.
+    """
     lines = justfile_text.splitlines()
     if SUITE_RECIPE not in lines:
         raise ValueError(f"justfile has no {SUITE_RECIPE!r} recipe")
@@ -443,7 +450,9 @@ def suite_members(justfile_text: str) -> list[str]:
         if not line.startswith("  "):
             break
         body.append(line.strip().removesuffix(" \\"))
-    return body[1:]
+    listing = (directory_listing(where) if isinstance(where, Path)
+               else path_listing(where or ()))
+    return expand(body[1:], listing)
 
 
 def member_command(member: str) -> list[str]:
@@ -1013,7 +1022,9 @@ def _parser() -> argparse.ArgumentParser:
              f"the host declaration's suite_jobs, else min({MAX_DEFAULT_JOBS}, CPUs - {RESERVED_CPUS}))")
     parser.add_argument(
         "members", nargs="+", metavar="member",
-        help="a test file (.py, run by unittest) or a shell script (.sh, run by bash)")
+        help="a test file (.py, run by unittest) or a shell script (.sh, run by bash); "
+             "a pattern in the last segment names every file there that matches, and "
+             "`!` before a path or a pattern removes the files it names")
     return parser
 
 
@@ -1026,8 +1037,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except UsageError as error:
             parser.error(str(error))
     try:
+        args.members = expand(args.members, directory_listing(Path.cwd()))
         validate_members(args.members, Path.cwd())
-    except UsageError as error:
+    except (UsageError, ValueError) as error:
         parser.error(str(error))
     try:
         shard = shard_from(os.environ)

@@ -14,6 +14,7 @@ import unittest
 
 from agent_tools import instruction_load, skill_lint
 from agent_tools.agent_model_matrix import MATRIX_PATH
+from agent_tools.delivery.suite_runner import suite_members
 
 
 REPO_ROOT = Path(__file__).parents[4]
@@ -395,9 +396,7 @@ class LiveTreeTest(unittest.TestCase):
 
     def test_the_required_suite_runs_the_skill_lint(self):
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-        recipe = re.search(r"^agent-workflow-tests.*?(?:\n\n|\Z)", justfile, re.M | re.S)
-        self.assertIsNotNone(recipe)
-        self.assertIn("home/common/agent-skills/tests/test_skill_lint.py", recipe.group(0))
+        self.assertIn("home/common/agent-skills/tests/test_skill_lint.py", suite_members(justfile, REPO_ROOT))
         protection = json.loads(
             (REPO_ROOT / ".github/branch-protection.json").read_text(encoding="utf-8"))
         contexts = [check["context"]

@@ -1172,7 +1172,7 @@ class RecipeTest(unittest.TestCase):
                        "tests/engine_*.py", "tests/fixtures/engine-*"]:
             self.assertIn(f"--cover '{source}=tests/test_engine_*.py'", self.recipe)
         self.assertTrue(any(fnmatch.fnmatchcase(m, "tests/test_engine_*.py")
-                            for m in suite_members(self.justfile)))
+                            for m in suite_members(self.justfile, REPO_ROOT)))
 
     def test_the_recipe_covers_every_engine_module_with_the_engine_tier(self):
         words = shlex.split(self.recipe.splitlines()[-1])
@@ -1195,7 +1195,7 @@ class RecipeTest(unittest.TestCase):
             for value in values(flag):
                 source, member = value.split("=", 1)
                 table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile)
+        members = suite_members(self.justfile, REPO_ROOT)
         engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
         for name in ["engine_slots", "engine_core", "host_admission", "procedure_check"]:
             with self.subTest(module=name):
@@ -1215,7 +1215,7 @@ class RecipeTest(unittest.TestCase):
             for value in values(flag):
                 source, member = value.split("=", 1)
                 table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile)
+        members = suite_members(self.justfile, REPO_ROOT)
         engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
         for member in engine_tier:
             with self.subTest(member=member):
@@ -1235,7 +1235,7 @@ class RecipeTest(unittest.TestCase):
                 source, member = value.split("=", 1)
                 table.setdefault(source, []).append(member)
         return selection(
-            changed, suite_members(self.justfile),
+            changed, suite_members(self.justfile, REPO_ROOT),
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=values("--source-root"), pairs=pairs, covers=covers,
             build_globs=values("--build-when"))["selected"]
@@ -1256,7 +1256,7 @@ class RecipeTest(unittest.TestCase):
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
 
     def test_this_test_is_a_suite_member(self):
-        self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile))
+        self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))
 
 
 if __name__ == "__main__":
