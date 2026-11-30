@@ -25,10 +25,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, landing, look_marker
+from agent_tools.delivery import landing, look_marker
 from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
-from tests.engine_look_support import ASKED, HOLDER, PLACED, WORKTREE, edges_of, events_of, sessions_along, step_argv
+from tests.engine_look_support import ASKED, HOLDER, PLACED, WORKTREE, Replayed, edges_of, ended, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -63,11 +63,6 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
-def ended(end: str, **returned) -> dict:
-    """What a `call` step reports for one child that ended `end`."""
-    return {"items": [{"end": end}], **returned}
-
-
 def published(head: str) -> list[tuple]:
     """A run's steps from `expect` to the pull request it opened at `head`."""
     return [("expect", "clean", {"head": head}), ("push", "ok"), ("pushed", "pushed"),
@@ -79,30 +74,12 @@ def read_at(head: str) -> list[tuple]:
     return [*published(head), ("gate", "green"), ("required", "green"), ("probe", "clean")]
 
 
-class Replayed(unittest.TestCase):
-    def run(self, result=None):
-        # the runner runs only the tests it selected: select on the coverage of this module
-        STEPS.select(self.id())
-        return super().run(result)
-
-    def walk(self, procedure: str, *steps: tuple) -> engine_core.Replay:
-        """The shipped `procedure` replayed over `(step, outcome[, result])` triples, each an entered and an outcome
-        event: the action the core takes next and the transitions it took. A decide step is no triple."""
-        result = engine_core.replay(self.document(procedure), HOLDER, events_of(steps))
-        if procedure == "look":
-            reached = {step for step, _ in edges_of(result)}
-            self.addCleanup(lambda: STEPS.record({("look", step) for step in reached}))
-        return result
-
-    def sessions(self, procedure: str, *steps: tuple) -> list[tuple[str, int]]:
-        """The `StartSession` actions the core takes along `steps`: the action after each prefix of them."""
-        return sessions_along(lambda *prefix: self.walk(procedure, *prefix), *steps)
+class LookLandTest(LedgerMaker, Replayed):
+    steps = STEPS
 
     def document(self, procedure: str) -> dict:
         return json.loads((PROCEDURES / f"{procedure}.json").read_text("utf-8"))
 
-
-class LookLandTest(LedgerMaker, Replayed):
     def held(self, approved: str) -> tuple[int, dict]:
         """`landing held` at head h2 of a marked delivery, run as the shipped `recheck` step names it, over the fake
         forge: the issue carries a look marker, the owner's trusted approval is of `approved`, the pull request is at

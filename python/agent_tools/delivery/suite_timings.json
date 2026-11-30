@@ -83,6 +83,7 @@
  "tests/test_docs_tree.py": 18.7,
  "tests/test_touched_tests.py": 18.3,
  "tests/test_release_command.py": 18.2,
+ "tests/test_landing_look.py": 17.7,
  "tests/test_console_service.py": 16.5,
  "tests/test_engine_slots.py": 16.4,
  "tests/test_engine_resume.py": 16.0,

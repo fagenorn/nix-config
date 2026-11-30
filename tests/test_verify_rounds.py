@@ -151,12 +151,18 @@ class RoundTest(LedgerCase):
             self.enter(look, step)
         return look
 
+    def verify_run_in(self, look: Path) -> Path:
+        """A run of `verify` the `look` run called itself, as the shipped procedure does after the owner's fix."""
+        run = self.run_of("verify", parent=look)
+        self.call(look, run, 1)
+        return run
+
     def test_a_failure_fixed_before_the_look_is_no_repeat_for_the_verify_run_after_the_owners_look_fix(self):
         first = self.verify_run()
         self.graded(first, 1, FAILED)
         self.fix(first)
-        self.look_run("owner-fix")
-        self.verified(FAILED)
+        look = self.look_run("owner-fix")
+        self.verified(FAILED, run=self.verify_run_in(look))
 
         answer = self.round()
 

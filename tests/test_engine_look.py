@@ -54,6 +54,7 @@ class LookTest(LookRun):
         head land moved), and as a whole delivery in `test_engine_look_sync`."""
         run = self.stubbed(body=LOOK_BODY, replies=FIXING)
         procedures, pr, h1 = self.asked(run)
+        self.assertEqual(run.lock_refs(), {})  # a look takes no lock, so the first stop leaves none on the forge
         self.changes(run, pr, h1, answer="fix", words="make it bold")
 
         self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
