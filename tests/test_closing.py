@@ -20,10 +20,17 @@ from agent_tools.delivery import closing, holding
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
 
+from .engine_fixture import AdoptedFixtures
 from .forge_world import ForgeWorld
 from .test_landing import BODY, ISSUE, SLUG, LandingWorld
 
 TIER = "integration"
+
+FIXTURES = AdoptedFixtures()  # the fixture project, adopted once and copied into every world
+
+
+def setUpModule() -> None:
+    unittest.addModuleCleanup(FIXTURES.close)
 
 ISSUE_READ = ["api", f"repos/{SLUG}/issues/{ISSUE}"]
 PR_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-41-add-a-greeting", "--state", "merged",
@@ -97,7 +104,7 @@ class IssueTest(unittest.TestCase):
 
 class GitTest(unittest.TestCase):
     def setUp(self):
-        self.landing = LandingWorld(self)
+        self.landing = LandingWorld(self, fixtures=FIXTURES)
         self.world = self.landing.world
         self.root = self.landing.fixture.root
         self.env = self.landing.env
