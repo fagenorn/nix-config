@@ -66,6 +66,14 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
                 self.assertRegex(text, r"(?i)the wider touched set is the checks step's job.{0,60}never run it",
                                  "does not leave the touched set to the checks step")
 
+    def test_red_and_removal_runs_stay_exceptions_to_the_run_once_rule(self):
+        for name in ("direct-implement", "outline-slice"):
+            text = read(name)
+            with self.subTest(procedure=name):
+                self.assertRegex(text, r"(?i)apart from the red run and the removal runs above, run only the test files you wrote",
+                                 "the run-once rule does not except the red run and the removal runs")
+                self.assertNotRegex(text, r"(?i)run the targeted tests", "a second 'run once' rule survives beside the own-test-files rule")
+
     def test_failed_member_briefs_name_the_failed_members_of_their_input_as_the_only_ones_to_run(self):
         for name, source in FAILED_MEMBER_BRIEFS.items():
             with self.subTest(procedure=name):
@@ -77,7 +85,8 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
             for sentence in re.split(r"(?<=[.:])\s+", path.read_text(encoding="utf-8")):
                 if re.search(r"(?i)tests? covering the files (you|it) changed", sentence):
                     with self.subTest(procedure=path.stem, sentence=sentence[:80]):
-                        self.assertRegex(sentence, r"(?i)\b(never|do not)\b", "tells the session to run the tests covering the files it changed")
+                        self.assertRegex(sentence, r"(?i)\b(never|do not)\b[^;]*\b(run|runs|running)\b[^;]*tests? covering the files (you|it) changed",
+                                         "tells the session to run the tests covering the files it changed")
 
 
 if __name__ == "__main__":

@@ -74,7 +74,7 @@ _PUSHES_NEXT = "The program pushes this fix to the open pull request next, so be
 
 FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
     "verify-fix.md": (
-        "Before returning, run only the failed members the problems name, once each, after your last edit, and the cheap guards.",
+        "Before returning, run only the failed members the problems name, once each, after your last edit, plus the tests and cheap guards named below.",
         "For each problem with status fail, run only the members its summary names as failed: each failing test file "
         "in full and on its own, and each failed member of a guard, lint or check (one rule or one check of it) "
         "alone, never its id's whole command when that command runs several members; an id whose command is one "
