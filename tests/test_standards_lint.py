@@ -391,7 +391,7 @@ class SizeMeasureTest(unittest.TestCase):
 class RoutedSetBudgetTest(unittest.TestCase):
     # The routed-set bytes alone: the fixture's shards are over 8,192 bytes, a measure of its own.
     ROUTED = never_rise.Enforcer("B26", standards_lint.routed_bytes_violations,
-                                 per_file=True, reports=True)
+                                 per_file=True, reports=True, size=standards_lint.routed_set_size)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -423,7 +423,7 @@ class RoutedSetBudgetTest(unittest.TestCase):
             base, branch, {}, [self.ROUTED])
 
         self.assertEqual(risen, ())
-        self.assertEqual(found, (Finding("B26", "big/x.py", 25192, 0, 1),))
+        self.assertEqual(found, (Finding("B26", "big/x.py", 1, 16192, 25192),))
 
     def test_a_path_at_24_kb_is_no_violation_and_one_byte_more_is(self):
         at = self.snapshot({"a.md": (16384, "big/**")})
@@ -431,7 +431,7 @@ class RoutedSetBudgetTest(unittest.TestCase):
 
         self.assertEqual(standards_lint.routed_bytes_violations(at), [])
         self.assertEqual(standards_lint.routed_bytes_violations(over),
-                         [Violation("B26", "big/x.py", 24577, 1)])
+                         [Violation("B26", "big/x.py", 1, 24577)])
 
     def test_an_over_budget_path_that_grows_does_not_rise(self):
         base = self.snapshot({"a.md": (8000, "big/**"), "b.md": (9000, "big/**")})
@@ -474,8 +474,8 @@ class RoutedSetBudgetTest(unittest.TestCase):
                         paths=frozenset(contents) | {"a/X.cs", "b/Y.cs"})
 
         self.assertEqual(standards_lint.routed_set_violations(snap),
-                         [Violation("B26", "b/B.csproj", 24577, 1),
-                          Violation("B26", "b/Y.cs", 24577, 1)])
+                         [Violation("B26", "b/B.csproj", 1, 24577),
+                          Violation("B26", "b/Y.cs", 1, 24577)])
 
     def committed_snapshot(self, manifest: bytes):
         write_files(self.root / "standards", {
@@ -496,8 +496,8 @@ class RoutedSetBudgetTest(unittest.TestCase):
         snapshot = self.committed_snapshot(text.encode("utf-16"))
 
         self.assertEqual(standards_lint.routed_set_violations(snapshot),
-                         [Violation("B26", "app/App.csproj", 24577, 1),
-                          Violation("B26", "app/X.cs", 24577, 1)])
+                         [Violation("B26", "app/App.csproj", 1, 24577),
+                          Violation("B26", "app/X.cs", 1, 24577)])
 
     def test_an_empty_project_file_fails_the_enforcer_naming_it(self):
         snapshot = self.committed_snapshot(b"")

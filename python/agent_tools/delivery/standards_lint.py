@@ -67,8 +67,8 @@ characters, over 100`, and `no planning rule` when the section holds none.
    (`never_rise_enforcers`) runs and which reports and never fails: `lint` and this command
    never judge it. A path of the snapshot whose routed set (`routing.single_path_bytes`: the
    bar, its stack and project shards and its areas' decision index) is over 24,576 bytes is a
-   violation `B26 <path>:<bytes>` of measure 1, so a path already over on the merge base does
-   not report when it grows. A snapshot with no path reads nothing; a platform standards
+   violation `B26 <path>:1` whose measure is those bytes, so a path already over on the merge
+   base reports when it grows. A snapshot with no path reads nothing; a platform standards
    directory with no bar, or a routed stack shard it lacks, raises `EnforcerFailed`, as does
    a project or build file that is not well-formed XML. The same enforcer reports the size
    measures the lint once failed, one violation per file and measure `kind`, its measure the
@@ -76,7 +76,9 @@ characters, over 100`, and `no planning rule` when the section holds none.
    snapshot, over 8192 bytes), `heading` (the longest heading over 100 characters, at its
    line), `index` (`docs/standards/README.md` over 40 lines), `hint` (a hint file over 60
    lines), `map` (the context map over `context_map_lint.MAP_BUDGET` lines) and `area` (an
-   area file the map links over its front-matter `budget:` lines).
+   area file the map links over its front-matter `budget:` lines). The enforcer's `size` of a
+   path and kind is that measure at the merge base, over or under its cap, so a first crossing
+   reads `8188->8230` and not `0->8230`.
 
 With `--index` the problems still print and set exit status 1, and the rule index
 follows them on stdout, computed on the run and written to no file: for each rule
@@ -295,48 +297,85 @@ def _is_hint(path: str) -> bool:
     return directory == hint_phases.HINT_DIR and name in hint_phases.HINT_FILES
 
 
+def _text(snapshot: Snapshot, path: str) -> str:
+    return snapshot.contents[path].decode("utf-8", "replace")
+
+
+def _longest_heading(text: str) -> tuple[int, int]:
+    """`(length, line number)` of the longest heading, the first of equals, `(0, 0)` with none."""
+    long = [(len(line), number) for number, line, content in scan(text)
+            if HEADING_LINE.match(content)]
+    if not long:
+        return 0, 0
+    length, number = max(long, key=lambda found_: (found_[0], -found_[1]))
+    return length, number
+
+
+def _linked_areas(text: str) -> set[str]:
+    """The area files the context map's Areas table links, as repository paths."""
+    areas: set[str] = set()
+    for row in table_rows(section(text, "Areas")):
+        link = LINK_RE.search(row[1]) if len(row) > 1 else None
+        if link:
+            areas.add(posixpath.normpath(posixpath.join(
+                posixpath.dirname(routing.CONTEXT_MAP), link.group(1).split("#", 1)[0])))
+    return areas
+
+
 def measure_violations(snapshot: Snapshot) -> list[Violation]:
     """The size measures of the standards and the context map over their caps, one violation
     per file and measure kind, its measure the size (see the module docstring)."""
     found: list[Violation] = []
     contents = snapshot.contents
-
-    def text_of(path: str) -> str:
-        return contents[path].decode("utf-8", "replace")
-
     for path in sorted(contents):
-        data = contents[path]
         if _is_layer2_shard(path) or _is_platform_shard(path):
-            if len(data) > SHARD_MAX_BYTES:
-                found.append(Violation(ROUTED_SET_RULE, path, 1, len(data), "shard"))
-            long = [(len(line), number) for number, line, content in scan(text_of(path))
-                    if HEADING_LINE.match(content) and len(line) > HEADING_MAX_CHARS]
-            if long:
-                length, number = max(long, key=lambda found_: (found_[0], -found_[1]))
+            if len(contents[path]) > SHARD_MAX_BYTES:
+                found.append(Violation(ROUTED_SET_RULE, path, 1, len(contents[path]), "shard"))
+            length, number = _longest_heading(_text(snapshot, path))
+            if length > HEADING_MAX_CHARS:
                 found.append(Violation(ROUTED_SET_RULE, path, number, length, "heading"))
-        elif path == routing.LAYER2_INDEX and line_count(text_of(path)) > INDEX_MAX_LINES:
+        elif path == routing.LAYER2_INDEX and line_count(_text(snapshot, path)) > INDEX_MAX_LINES:
             found.append(Violation(
-                ROUTED_SET_RULE, path, INDEX_MAX_LINES + 1, line_count(text_of(path)), "index"))
-        elif _is_hint(path) and line_count(text_of(path)) > HINT_MAX_LINES:
+                ROUTED_SET_RULE, path, INDEX_MAX_LINES + 1, line_count(_text(snapshot, path)),
+                "index"))
+        elif _is_hint(path) and line_count(_text(snapshot, path)) > HINT_MAX_LINES:
             found.append(Violation(
-                ROUTED_SET_RULE, path, HINT_MAX_LINES + 1, line_count(text_of(path)), "hint"))
+                ROUTED_SET_RULE, path, HINT_MAX_LINES + 1, line_count(_text(snapshot, path)),
+                "hint"))
     if routing.CONTEXT_MAP in contents:
-        text = text_of(routing.CONTEXT_MAP)
+        text = _text(snapshot, routing.CONTEXT_MAP)
         if line_count(text) > MAP_BUDGET:
             found.append(Violation(
                 ROUTED_SET_RULE, routing.CONTEXT_MAP, MAP_BUDGET + 1, line_count(text), "map"))
-        areas: set[str] = set()
-        for row in table_rows(section(text, "Areas")):
-            link = LINK_RE.search(row[1]) if len(row) > 1 else None
-            if link:
-                areas.add(posixpath.normpath(posixpath.join(
-                    posixpath.dirname(routing.CONTEXT_MAP), link.group(1).split("#", 1)[0])))
-        for path in sorted(areas & contents.keys()):
-            budget = budget_of(text_of(path))
-            if budget is not None and line_count(text_of(path)) > budget:
+        for path in sorted(_linked_areas(text) & contents.keys()):
+            budget = budget_of(_text(snapshot, path))
+            if budget is not None and line_count(_text(snapshot, path)) > budget:
                 found.append(Violation(
-                    ROUTED_SET_RULE, path, budget + 1, line_count(text_of(path)), "area"))
+                    ROUTED_SET_RULE, path, budget + 1, line_count(_text(snapshot, path)), "area"))
     return found
+
+
+def _measure_of(snapshot: Snapshot, path: str, kind: str) -> int:
+    """The size of `path` for a measure `kind` of `measure_violations`, 0 when the path is
+    absent or is no file of that kind, over its cap or not."""
+    if path not in snapshot.contents:
+        return 0
+    if kind == "shard":
+        return len(snapshot.contents[path]) if _is_layer2_shard(path) or _is_platform_shard(path) else 0
+    if kind == "heading":
+        in_shard = _is_layer2_shard(path) or _is_platform_shard(path)
+        return _longest_heading(_text(snapshot, path))[0] if in_shard else 0
+    if kind == "index":
+        return line_count(_text(snapshot, path)) if path == routing.LAYER2_INDEX else 0
+    if kind == "hint":
+        return line_count(_text(snapshot, path)) if _is_hint(path) else 0
+    if kind == "map":
+        return line_count(_text(snapshot, path)) if path == routing.CONTEXT_MAP else 0
+    if kind == "area":
+        linked = routing.CONTEXT_MAP in snapshot.contents and path in _linked_areas(
+            _text(snapshot, routing.CONTEXT_MAP))
+        return line_count(_text(snapshot, path)) if linked else 0
+    return 0
 
 
 def routed_set_violations(snapshot: Snapshot) -> list[Violation]:
@@ -344,38 +383,66 @@ def routed_set_violations(snapshot: Snapshot) -> list[Violation]:
     return routed_bytes_violations(snapshot) + measure_violations(snapshot)
 
 
+def _routing_inputs(snapshot: Snapshot) -> tuple[routing.Project, routing.Platform]:
+    """The project the snapshot's input files declare and the platform it routes against.
+
+    A manifest is read from the raw blobs: `contents` drops a UTF-16 file (it holds a NUL)
+    and an empty one, which the router reads and judges. Raises `ValueError`.
+    """
+    platform = routing.load_platform(agent_platform.standards_dir())
+    inputs = {path: content for path, content in snapshot.contents.items()
+              if routing.is_input(path)}
+    inputs.update({path: content for path, content in snapshot.blobs.items()
+                   if routing.is_manifest(path)})
+    return routing.read_project(inputs), platform
+
+
+def _routed_key(project: routing.Project, path: str) -> tuple:
+    return (routing.routed_stacks(project, path),
+            tuple(s.path for s in project.shards
+                  if any(routing.glob_matches(g, path) for g in s.globs)),
+            tuple(a.name for a in project.areas
+                  if any(routing.glob_matches(g, path) for g in a.globs)))
+
+
 def routed_bytes_violations(snapshot: Snapshot) -> list[Violation]:
+    """The path of the snapshot whose routed set is over the budget, at line 1, its measure
+    the routed bytes."""
     if not snapshot.paths:
         return []
     try:
-        platform = routing.load_platform(agent_platform.standards_dir())
-        # A manifest is read from the raw blobs: `contents` drops a UTF-16 file (it holds a NUL)
-        # and an empty one, which the router reads and judges.
-        inputs = {path: content for path, content in snapshot.contents.items()
-                  if routing.is_input(path)}
-        inputs.update({path: content for path, content in snapshot.blobs.items()
-                       if routing.is_manifest(path)})
-        project = routing.read_project(inputs)
+        project, platform = _routing_inputs(snapshot)
         sizes: dict[tuple, int] = {}
         found = []
         for path in sorted(snapshot.paths):
-            key = (routing.routed_stacks(project, path),
-                   tuple(s.path for s in project.shards
-                         if any(routing.glob_matches(g, path) for g in s.globs)),
-                   tuple(a.name for a in project.areas
-                         if any(routing.glob_matches(g, path) for g in a.globs)))
+            key = _routed_key(project, path)
             if key not in sizes:
                 sizes[key] = routing.single_path_bytes(project, platform, path)
             if sizes[key] > ROUTED_SET_BUDGET:
-                found.append(Violation(ROUTED_SET_RULE, path, sizes[key], 1))
+                found.append(Violation(ROUTED_SET_RULE, path, 1, sizes[key]))
     except ValueError as error:
         raise EnforcerFailed(ROUTED_SET_RULE, str(error)) from error
     return found
 
 
+def routed_set_size(snapshot: Snapshot, path: str, kind: str) -> int:
+    """The enforcer's size of `path` and measure `kind` on `snapshot`: for a kind of
+    `measure_violations`, that measure; for no kind, the routed-set bytes of the path (0 when
+    the snapshot lists no such path). Raises `EnforcerFailed` as the enforcer does."""
+    if kind:
+        return _measure_of(snapshot, path, kind)
+    if path not in snapshot.paths:
+        return 0
+    try:
+        project, platform = _routing_inputs(snapshot)
+        return routing.single_path_bytes(project, platform, path)
+    except ValueError as error:
+        raise EnforcerFailed(ROUTED_SET_RULE, str(error)) from error
+
+
 ROUTED_SET_ENFORCER = Enforcer(
     ROUTED_SET_RULE, routed_set_violations, per_file=True, reports=True,
-    reads=routing.is_manifest)
+    reads=routing.is_manifest, size=routed_set_size)
 
 
 def main(argv: list[str] | None = None) -> int:

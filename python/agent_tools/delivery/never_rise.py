@@ -58,8 +58,8 @@ A reporting enforcer (`reports=True`) never fails the comparison: a rise of its 
 `Finding` (rule, path, line, base measure, branch measure; `Finding.text()` is `<rule>
 <path>:<line> <base>-><branch>`) on `Verdict.findings`, and not a `Rise`. A per-file rule's
 base measure is the matched base violation's measure; when the base holds none it is the
-enforcer's optional `size(snapshot, path)` of the matched base path, else 0, so a file that
-crosses its line reads 1490->1530 and not 0->1530. A count rule's are the base and branch
+enforcer's optional `size(snapshot, path, kind)` of the matched base path and the violation's
+kind, else 0, so a file that crosses its line reads 1490->1530 and not 0->1530. A count rule's are the base and branch
 counts. `compare_all` returns `(rises, findings)`; `compare` returns the rises alone.
 A reporting rule's base side is counted from all its violations before reasoned suppressions
 and its branch side from those left after them, so removing a reasoned marker over an existing
@@ -253,7 +253,7 @@ class Enforcer:
     fix: Callable[[Snapshot, Sequence[str]], Fix] | None = None
     follows_renames: bool = True
     reports: bool = False
-    size: Callable[[Snapshot, str], int] | None = None
+    size: Callable[[Snapshot, str, str], int] | None = None
     reports_kinds: frozenset[str] = frozenset()
 
     def reporting(self, violation: "Violation") -> bool:
@@ -625,14 +625,13 @@ def _bare(snapshot: Snapshot, rule: str) -> list[Violation]:
 def _per_file_base(enforcer: Enforcer, base: Snapshot, renamed: Mapping[str, str],
                    kept_before: Sequence[Violation], violation: Violation) -> int:
     """The base measure a finding starts from: the matched base violation's of the same
-    kind, else (a violation of no kind only) the enforcer's `size` of the matched base
-    path, else 0."""
+    kind, else the enforcer's `size` of the matched base path and that kind, else 0."""
     matched = renamed.get(violation.path, violation.path)
     for earlier in kept_before:
         if earlier.path == matched and earlier.kind == violation.kind:
             return earlier.magnitude()
-    if enforcer.size is not None and not violation.kind:
-        return enforcer.size(base, matched)
+    if enforcer.size is not None:
+        return enforcer.size(base, matched, violation.kind)
     return 0
 
 
