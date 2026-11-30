@@ -4,9 +4,11 @@ over several files in one process. The contract declares that command and the ju
 
 from __future__ import annotations
 
+import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.project_contract import resolve_project
 
@@ -28,13 +30,20 @@ class ProcedureTestCommand(unittest.TestCase):
             text = read(name)
             with self.subTest(procedure=name):
                 self.assertIn("`test-files`", text, "does not name the test-files command")
+                self.assertRegex(text, r"(?is)run your \.py and \.sh test files with the project's declared `test-files` command.{0,200}all of them in one call",
+                                 "does not tell the session to run all its .py and .sh test files in one test-files call")
+                self.assertRegex(text, r"(?i)any other test file.{0,80}with its own project's runner.{0,80}`test-files` accepts only \.py and \.sh files",
+                                 "does not send other test kinds to their own runner")
+                self.assertNotRegex(text, r"(?i)never (use|run) [^.]*`test-files`", "forbids the test-files command")
                 self.assertRegex(text, r"(?s)exit 75.{0,200}no-slot line.{0,300}identical call",
                                  "does not say to rerun the identical call on exit 75 with the no-slot line")
                 self.assertRegex(text, r"(?i)never run several test files in one process with python3 -m unittest",
                                  "does not forbid unittest over several files in one process")
 
     def test_the_contract_declares_test_files(self):
-        commands = resolve_project.resolve(str(REPO_ROOT))["bindings"]["commands"]
+        manifest_dir = REPO_ROOT / "home/common/agent-skills"
+        with mock.patch.dict(os.environ, {"AGENT_PLATFORM_ROOT": str(manifest_dir)}):
+            commands = resolve_project.resolve(str(REPO_ROOT))["bindings"]["commands"]
         self.assertIn("test-files", commands)
         self.assertEqual(commands["test-files"]["argv"], ["just", "test-files"])
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")

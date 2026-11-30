@@ -106,8 +106,9 @@ test:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command test
 
 # Run the named test files in parallel through the suite runner and name each failed file (the `test-files` command); the runner's own default sets the parallelism. It runs inside one of the host's verify slots and waits at most 600 s for one (ADR-delivery-014 D9): when none comes free it exits 75 with verify-slot's no-slot line and nothing ran, and the caller runs the identical call again (same files, same order, same directory), which takes back its reserved queue place (ADR-delivery-022). The recipe does not retry.
+[positional-arguments]
 test-files +files:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" "$tools/bin/verify-slot" run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner {{files}}
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && platform="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform')" && test -n "$platform" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" "$platform/bin/verify-slot" run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner "$@"
 
 # Run the suite members this branch touches, or the whole suite when a build input changes (the `test-touched` command).
 test-touched:
