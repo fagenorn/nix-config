@@ -1,5 +1,6 @@
 """Scenario tests for the slices and the revision of the shipped outline route: a slice reply that is not kept as built,
-the slices read from the approved record and the one revision of the outline. Each case runs the engine as a child
+the slices read from the approved record and the review prompts of the revision of the outline (the revision's own
+branches are replayed in `tests/test_outline_route_steps.py`). Each case runs the engine as a child
 process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The
 module's coverage judges the steps of the outline procedures it judges (`JUDGED`)."""
 
@@ -11,7 +12,7 @@ import unittest
 
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import (DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE, SLICE_TWO, TWO_SLICES,
-                                           UNPROVEN, with_reads)
+                                           with_reads)
 from tests.engine_outline_scenario import OutlineScenario, building
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
@@ -25,14 +26,14 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
-          "outline.outline-proven", "outline.outline-fix", "outline.fix-mapped", "outline.fix-proven",
-          "outline.outline-read", "outline.design-review", "outline.design-graded", "outline.outline-revise",
-          "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread", "outline.design-rereview",
-          "outline.design-regraded", "outline.outline-note", "outline.outline-revised-note", "outline.build",
-          "outline.verification", "outline.landing", "outline.closing", "outline-build.preflight",
-          "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",
-          "outline-build.lite-group", "outline-build.lite-review", "outline-build.lite-independent",
-          "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build", "outline-slice.slice-built")
+          "outline.outline-proven", "outline.outline-read", "outline.design-review", "outline.design-graded",
+          "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
+          "outline.design-rereview", "outline.design-regraded", "outline.outline-note",
+          "outline.outline-revised-note", "outline.build", "outline.verification", "outline.landing",
+          "outline.closing", "outline-build.preflight", "outline-build.build-slices", "outline-build.implement",
+          "outline-build.implemented", "outline-build.lite-group", "outline-build.lite-review",
+          "outline-build.lite-independent", "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build",
+          "outline-slice.slice-built")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice"), only=JUDGED)
 
 
@@ -101,26 +102,6 @@ class OutlineBuildTest(OutlineScenario):
 
 
 class OutlineRevisionTest(OutlineScenario):
-    REVISED = {"outline": UNPROVEN, "outline-fix": OUTLINE, "design-review": DESIGN_FINDINGS,
-               "outline-revise": OUTLINE, "design-rereview": DESIGN_FINDINGS}
-
-    def test_one_revision_with_findings_again_ends_at_plan_refused(self):
-        run = self.outlined(self.REVISED)
-
-        self.finish(run, "plan-refused", "owner-decision")
-
-        self.assertEqual(len(self.launched(run, "design-review")), 1)
-        self.assertEqual(len(self.launched(run, "design-rereview")), 1)
-        self.assertEqual(self.launched(run, "build"), [])
-
-    def test_a_revision_the_rereview_passes_is_posted_and_built(self):
-        run = self.outlined({**self.REVISED, "design-rereview": DESIGN_PASS})
-
-        self.finish(run, "done")
-
-        self.assertIn(("outline-revised-note", "posted"), run.transitions(run.runs()[0]))
-        self.assertEqual(len(self.launched(run, "build")), 1)
-
     def test_both_design_reviews_are_given_the_issue_checkout_and_the_rereview_the_reviewed_outline_too(self):
         run = self.outlined({"outline": dict(OUTLINE, approach="FIRST APPROACH"), "design-review": DESIGN_FINDINGS,
                              "outline-revise": dict(OUTLINE, approach="REVISED APPROACH"),
