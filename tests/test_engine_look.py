@@ -122,7 +122,8 @@ class LookTest(LookRun):
 
     def test_a_fix_answer_makes_one_fix_one_review_and_a_second_awaiting_look_at_the_new_head(self):
         """The one delivery of the owner-fix scenario: the helper's verdict decides the moved head. The answer
-        `changes` takes the same route in `test_engine_look_land` and `test_engine_look_sync`."""
+        `changes` takes the same route as a replay of the shipped `look` procedure in `test_engine_look_land` (for the
+        head land moved), and as a whole delivery in `test_engine_look_sync`."""
         run = self.stubbed(body=LOOK_BODY, replies=FIXING)
         procedures, pr, h1 = self.asked(run)
         self.changes(run, pr, h1, answer="fix", words="make it bold")
