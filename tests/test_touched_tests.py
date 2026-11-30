@@ -163,6 +163,51 @@ class SelectionTableTest(unittest.TestCase):
                      "selected": selected})
 
 
+class CoverTableTest(unittest.TestCase):
+    TABLE = {"steps": {"land": {"sources": ["procs/land*", "src/landing.py"],
+                                "members": ["tests/test_land_*.py"]},
+                       "look": {"sources": ["procs/look*", "src/landing.py"],
+                                "members": ["tests/test_look_*.py"]}},
+             "catch_all": {"sources": ["src/motor*.py"], "members": ["tests/test_motor_*.py"]}}
+    MEMBERS = ["tests/test_motor_core.py", "tests/test_motor_misc.py",
+               "tests/test_land_attempt.py", "tests/test_look_scene.py",
+               "tests/test_unrelated.py"]
+
+    def selected(self, *changed):
+        return select(list(changed), self.MEMBERS, reader({}), cover_table=self.TABLE)
+
+    def test_a_step_source_selects_only_its_step_and_an_unnamed_engine_file_selects_every_engine_test(self):
+        self.assertEqual(self.selected("procs/land-attempt.json"), ["tests/test_land_attempt.py"])
+        self.assertEqual(self.selected("src/motor_brand_new.py"),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py"])
+        self.assertEqual(self.selected("src/other.json"), [])
+
+    def test_a_path_matching_several_steps_selects_the_union_of_their_members(self):
+        self.assertEqual(self.selected("src/landing.py"),
+                         ["tests/test_land_attempt.py", "tests/test_look_scene.py"])
+
+    def test_a_step_source_is_not_also_caught_by_the_catch_all(self):
+        table = {**self.TABLE, "catch_all": {"sources": ["procs/*"], "members": ["tests/test_motor_*.py"]}}
+        self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({}), cover_table=table),
+                         ["tests/test_land_attempt.py"])
+        self.assertEqual(select(["procs/other.json"], self.MEMBERS, reader({}), cover_table=table),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py"])
+
+    def test_each_path_is_resolved_on_its_own(self):
+        self.assertEqual(self.selected("procs/land-x.json", "src/motor_core.py"),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py",
+                          "tests/test_land_attempt.py"])
+
+    def test_the_table_never_selects_a_non_member_and_the_selection_takes_it(self):
+        chosen = selection(["procs/land-x.json"], self.MEMBERS, reader({}), cover_table=self.TABLE)
+        self.assertEqual(chosen["selected"], ["tests/test_land_attempt.py"])
+        self.assertEqual(select(["procs/land-x.json"], ["tests/test_other.py"], reader({}),
+                                cover_table=self.TABLE), [])
+
+    def test_no_table_selects_as_before(self):
+        self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({})), [])
+
+
 class BuildTriggerTest(unittest.TestCase):
     def test_a_build_glob_matches_nested_paths(self):
         self.assertEqual(build_trigger(["hosts/darwin/m/default.nix"], ["*.nix"]),
@@ -299,6 +344,38 @@ class TouchedTestsTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
             main(["--base", "HEAD", "--root", str(self.root), "--cover", "a.py"])
         self.assertEqual(raised.exception.code, 2)
+
+    TABLE = {"steps": {"land": {"sources": ["python/pkg/alpha.py"], "members": ["tests/test_beta.py"]}},
+             "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_alpha.py"]}}
+
+    def table_file(self, text=None):
+        path = self.root / "table.json"
+        path.write_text(json.dumps(self.TABLE) if text is None else text, encoding="utf-8")
+        return str(path)
+
+    def test_the_cover_table_flag_selects_by_the_table_and_is_recorded_in_the_selection(self):
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--cover-table", self.table_file())
+        document = json.loads(out.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(document["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertEqual(document["rules"]["cover_table"], self.TABLE)
+
+    def test_a_missing_bad_or_malformed_cover_table_is_a_usage_error(self):
+        malformed = [json.dumps({"steps": {}}),
+                     json.dumps({**self.TABLE, "steps": {"land": {"sources": ["a"]}}}),
+                     json.dumps({**self.TABLE, "catch_all": {"sources": [], "members": ["t"]}}),
+                     json.dumps({**self.TABLE, "steps": {"land": {"sources": "a", "members": ["t"]}}}),
+                     json.dumps([])]
+        for name, argument in {"missing": str(self.root / "absent.json"),
+                               "bad json": self.table_file("{"),
+                               **{f"malformed {i}": self.table_file(t) for i, t in enumerate(malformed)}
+                               }.items():
+            with self.subTest(table=name), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD", "--root", str(self.root), "--cover-table", argument])
+            self.assertEqual(raised.exception.code, 2)
 
     def test_the_commands_main_starts_do_not_see_the_selection_variable(self):
         probe = "import os, sys; sys.exit(3 if 'VERIFIED_TREE_SELECTION' in os.environ else 0)"
@@ -910,6 +987,14 @@ class CompareTest(unittest.TestCase):
         selected = compare(self.root, "main", self.RULES)
         self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
         self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
+
+    def test_compare_replays_the_cover_table_the_rules_carry_and_an_older_record_without_one_selects_as_before(self):
+        self.main_moves("notes.txt", "two\n")
+        table = {"steps": {}, "catch_all": {"sources": ["notes.txt"], "members": ["tests/test_beta.py"]}}
+        replayed = compare(self.root, "main", {**self.RULES, "cover_table": table})
+        self.assertEqual(replayed["moved"]["selected"], ["tests/test_beta.py"])
+        older = compare(self.root, "main", self.RULES)
+        self.assertEqual(older["moved"]["selected"], [])
 
     def test_a_full_side_counts_as_overlap(self):
         self.main_moves("flake.nix", "{ }\n")
