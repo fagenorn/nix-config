@@ -551,6 +551,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock))
         if continued:
             origin = _reload_origin(run_dir)
+            parked = _parked_stop(run_dir)
             _continue(run_dir, table, inputs, answer)
             if origin is not None:
                 engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
@@ -558,7 +559,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
         return _parked(table, guard, run_dir, supplied["repo"], issue,
-                       _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock))
+                       _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock,
+                                      renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
@@ -572,6 +574,12 @@ def _parked(table: CommandTable, guard: engine_guard.Hook, run_dir: Path, repo: 
     if code == EXIT_STOP and line.get("need") == OWNER_DECISION:
         engine_runs.park_claim(table, guard, run_dir, repo, issue, line["end"])
     return ended
+
+
+def _parked_stop(run_dir: Path) -> bool:
+    """Whether the run's last stop is one for the owner's decision, which `_parked` left its claim marked `stopped` at."""
+    stops = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"]
+    return bool(stops) and stops[-1]["need"] == OWNER_DECISION
 
 
 def _reload_origin(run_dir: Path) -> dict | None:
@@ -786,10 +794,11 @@ def _forced(action, steps: dict[str, dict], first: bool):
 _WALK_ERRORS = (Fault, engine_ledger.LedgerError, engine_core.CoreError, UnknownCommand, OSError, ValueError, KeyError)
 
 
-def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False) -> tuple[int, dict]:
+def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False,
+                   renew_first: bool = False) -> tuple[int, dict]:
     """`_walk` the run, then append its history line: done or a stop, or the fault (any error in `_WALK_ERRORS`)."""
     try:
-        code, line = _walk(run_dir, table, scope, recheck)
+        code, line = _walk(run_dir, table, scope, recheck, renew_first)
     except _WALK_ERRORS:
         engine_housekeeping.record_history(run_dir, clock, fault=True)
         raise
@@ -799,7 +808,9 @@ def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Cal
 
 
 def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
-          recheck: bool = False) -> tuple[int, dict]:
+          recheck: bool = False, renew_first: bool = False) -> tuple[int, dict]:
+    """Walk the run to its end. With `renew_first` (a continued run), the claim is renewed before the first step, which
+    removes the `stopped` mark `forge-claim park` left, so no fresh run is handed the claim of a run that works again."""
     run = engine_ledger.read_run(run_dir)
     name = run["procedure"]
     procedure = _load(run_dir / "procedure" / f"{name}.json")
@@ -842,6 +853,12 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
         action = _forced(action, steps, recheck)
+        if renew_first and "keep_alive" in procedure:
+            renew_first = False
+            try:
+                _unpark(run_dir, table, procedure, inputs, action.step, action.visit, stop)
+            except engine_stop.Stopped:
+                return _stopped(run_dir, action.step)
         if isinstance(action, engine_core.StartSession):
             try:
                 if steps[action.step].get("mutates") is True and "keep_alive" in procedure:
@@ -978,6 +995,22 @@ def request_stop(run_dir: Path) -> dict | None:
             return None
         engine_stop.write_request(run_dir, holder)
         return holder
+
+
+def _unpark(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
+            step: str, visit: int, stop: Callable[[], bool]) -> None:
+    """Run the keep-alive once as a continued run starts, which removes the `stopped` mark its claim was parked with.
+
+    Its verdict is recorded and never stops the run: a run that stopped before it held a claim is `not_held` here,
+    and a claim another holder took is found by the renewal before the next step that mutates."""
+    keep_alive = procedure["keep_alive"]
+    args = tuple((path, inputs[path.split(".", 1)[1]]) for path in keep_alive["in"])
+    ran = engine_commands.run(table, keep_alive["command"], keep_alive.get("subcommand"),
+                              args, guard=_guard(), on_start=lambda pid: None,
+                              timeout=KEEP_ALIVE_SECONDS, stop=stop)
+    verdict = "failed" if ran.outcome == "renewed" and ran.exit_code != 0 else ran.outcome
+    engine_ledger.append_event(run_dir, {"event": "keep_alive_ran", "at": _now(), "step": step,
+                                         "visit": visit, "attempt": 1, "verdict": verdict})
 
 
 def _renew(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,

@@ -71,10 +71,17 @@ def procedure_steps(run_dir: Path) -> dict[str, dict]:
 def latest(run_dir: Path, step: Callable[[Mapping], bool],
            result: Callable[[Mapping], bool] = lambda r: True) -> dict | None:
     """The result of the last `result_stored` event whose step passes `step` and whose result passes `result`."""
+    found = latest_at(run_dir, step, result)
+    return None if found is None else found[1]
+
+
+def latest_at(run_dir: Path, step: Callable[[Mapping], bool],
+              result: Callable[[Mapping], bool] = lambda r: True) -> tuple[int, dict] | None:
+    """`latest` with the position of its event in the run's ledger, so two results can be ordered."""
     run_dir = Path(run_dir)
     steps = procedure_steps(run_dir)
     found = None
-    for event in engine_ledger.replay(run_dir / "events.jsonl"):
+    for index, event in enumerate(engine_ledger.replay(run_dir / "events.jsonl")):
         if event["event"] != "result_stored" or event["step"] not in steps:
             continue
         if not step(steps[event["step"]]):
@@ -84,7 +91,7 @@ def latest(run_dir: Path, step: Callable[[Mapping], bool],
         except (OSError, ValueError) as error:
             raise RecordError("run_unknown", f"cannot read {event['result']} of run {run_dir.name}") from error
         if isinstance(stored, dict) and result(stored):
-            found = stored
+            found = (index, stored)
     return found
 
 

@@ -27,6 +27,7 @@ STEPS = StepCoverage(PROCEDURES, ())
 ANSWER = "Keep the greeting text as it is: only fix the test the finding names."
 FIRST = "FIRST REVISION OF THE OUTLINE"
 SECOND = "SECOND REVISION OF THE OUTLINE"
+REFUSED = "REVISION REFUSED AT ITS MAPPING"
 REVISE = {"blueprint": "plan-revise", "outline": "outline-revise", "default": "outline-revise"}
 SKIPPED = ("plan-preflight", "plan", "outline", "outline-fix")
 
@@ -50,6 +51,8 @@ class PlanRefusedContinueTest(OutlineScenario):
         events = run.events(run.runs()[0])
         continued = next(i for i, e in enumerate(events) if e["event"] == "run_continued")
         self.assertEqual(events[continued]["answer"], ANSWER)
+        after = [e["event"] for e in events[continued + 1:] if e["event"] in ("keep_alive_ran", "step_entered")]
+        self.assertEqual(after[:1], ["keep_alive_ran"], after)  # the claim's `stopped` mark is cleared before any step
         return [e["step"] for e in events[continued + 1:] if e["event"] == "step_entered"]
 
     def revisions(self, run: StubbedRun, step: str) -> list[str]:
@@ -98,6 +101,20 @@ class PlanRefusedContinueTest(OutlineScenario):
         self.assertIn("refused", prompt)
         self.assertIn(ANSWER, prompt)
         self.assertIn(UNMAPPED["approach"], prompt)
+
+    def test_an_outline_revision_refused_at_its_mapping_after_a_review_is_revised_from_the_review_and_a_finding_naming_the_refusal(self):
+        run = self.outlined({"outline": OUTLINE, "design-review": DESIGN_FINDINGS,
+                             "outline-revise#1": dict(UNMAPPED, approach=REFUSED), "outline-revise#2": dict(OUTLINE, approach=FIRST),
+                             "design-rereview": DESIGN_FINDINGS})
+        self.stopped(run, run.deliver(plan="outline"), "plan-refused", "owner-decision")
+        self.assertEqual(len(self.launched(run, "design-rereview")), 0)
+
+        self.check_entered(self.answered(run, "outline"), "outline")
+
+        prompt = self.revisions(run, "outline-revise")[1]
+        self.assertIn(FINDING["failing_input"], prompt)  # the review's finding the first revision answered
+        self.assertIn("refused", prompt)  # and the refusal of that revision
+        self.assertIn(REFUSED, prompt)
 
 
 if __name__ == "__main__":

@@ -621,17 +621,20 @@ def open_findings(args: argparse.Namespace) -> dict:
 
     `findings` are those of the run's latest review (a first review or a re-review: the last stored result of a step whose
     reply is `plan-review.reply.json`), `[]` when it holds none. On an outline route `text` is the run's latest outline,
-    rendered; an outline refused at its mapping before any review has one finding that names the refusal."""
+    rendered; an outline refused at its mapping before the review that is stored read it (none, or a revision made after
+    it) adds one finding that names the refusal."""
     run = outline_record.root_run(args.holder, args.issue)
-    review = outline_record.latest(run, lambda step: step.get("reply") == REVIEW_REPLY,
-                                   lambda result: isinstance(result.get("findings"), list))
+    found = outline_record.latest_at(run, lambda step: step.get("reply") == REVIEW_REPLY,
+                                     lambda result: isinstance(result.get("findings"), list))
+    review = found[1] if found else None
     out: dict = {"verdict": "read", "findings": [f for f in review["findings"] if isinstance(f, dict)] if review else []}
     try:
         out["text"] = outline_record.render(args.issue, outline_record.outline(run))
     except outline_record.RecordError:
         return out  # a route that plans no outline
-    if review is None:
-        out["findings"] = [REFUSED_OUTLINE]
+    drafted = outline_record.latest_at(run, lambda step: step.get("reply") == outline_record.OUTLINE_REPLY)
+    if found is None or (drafted is not None and drafted[0] > found[0]):
+        out["findings"] = [*out["findings"], REFUSED_OUTLINE]  # the latest outline was refused before a review read it
     return out
 
 
