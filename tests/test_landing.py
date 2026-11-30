@@ -7,6 +7,7 @@ repositories. No reading changes anything.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -513,6 +514,30 @@ class PrepareTest(unittest.TestCase):
         land.commit(worktree, "more.txt")
         code, moved = land.prepare()
         self.assertEqual((code, moved["verdict"]), (0, "unverified"), moved)
+
+    def test_prepare_is_ready_for_the_synced_tree_a_skipped_verification_recorded(self):
+        land = LandingWorld(self, project=functools.partial(FixtureProject, before_pull_request=True))
+        worktree = land.worktree()
+        land.commit(worktree, "pr.txt")
+        with mock.patch.dict(os.environ, land.env):
+            status, first = verified_tree.run(worktree)
+        self.assertEqual((status, first["verdict"]), (0, "passed"), first)
+        root = land.fixture.root
+        (root / "README.md").write_text((root / "README.md").read_text("utf-8") + "more\n", "utf-8")
+        land.world.git(root, "commit", "-qam", "unrelated")
+        land.world.git(root, "push", "-q", "origin", "main")
+        land.world.git(worktree, "fetch", "-q", "origin")
+        land.world.git(worktree, "merge", "-q", "--no-edit", "origin/main")
+        with mock.patch.dict(os.environ, land.env):
+            status, skipped = verified_tree.run(worktree)
+        self.assertEqual((status, skipped["synced_since"]), (0, first["head"]), skipped)
+        self.assertNotEqual(skipped["head"], first["head"])
+        self.assertEqual({r["status"] for r in skipped["results"]}, {"skipped"})
+
+        code, ready = land.prepare()
+
+        self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
+        self.assertEqual(ready["head"], skipped["head"])
 
     def test_prepare_refs_an_issue_with_a_criterion_measured_by_a_posted_result_so_the_merge_does_not_close_it(self):
         land = LandingWorld(self)

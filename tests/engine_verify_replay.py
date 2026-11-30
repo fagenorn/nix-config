@@ -19,7 +19,7 @@ from agent_tools.delivery.engine_core import StartSession, Stop
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_look_support import edges_of, sessions_along
-from tests.test_verify_rounds import FAILED, LedgerCase
+from tests.test_verify_rounds import FAILED, FINDING, MINOR, LedgerCase
 
 VERIFY = json.loads((PROCEDURES / "verify.json").read_text("utf-8"))
 INPUTS = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
@@ -33,9 +33,6 @@ NO_UNRELATED = {"test": "", "evidence": ""}
 PASS_ROWS = [{"id": "lint", "status": "pass"}, {"id": "test", "status": "pass"}]
 FAIL_ROWS = [{"id": "lint", "status": "pass"}, {"id": "test", "status": "fail", "summary": "s"}]
 ATTESTED = {"whitespace_insignificant": True, "whitespace_evidence": "indentation only"}
-FINDING = {"severity": "important", "file": "fixture/greeting.json:2", "failing_input": "indent 2",
-           "summary": "the moved test dropped an assertion", "kind": "weak-test"}
-MINOR = dict(FINDING, severity="minor", summary="a style point")
 UNNAMED = dict(FINDING, file="", failing_input="")
 PASSED_REVIEW = {"verdict": "pass", "findings": [], **ATTESTED}
 FOUND = {"verdict": "findings", "findings": [FINDING], **ATTESTED}

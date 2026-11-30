@@ -7,7 +7,7 @@ the delivery a `checks-fix` stop stopped re-enters its verification at the conti
 ledger of the delivery's two verify runs (`Verification`): the first passed at its head, the second, the continue's, read
 every check `skipped` with `synced_since` that head. The module's coverage judges the steps (`JUDGED`) from those transitions:
 a step it names is walked here and run at step level elsewhere (the skip itself, `verified-tree run`'s sync skip, in
-`tests/test_verified_tree.py`'s `SyncSkipTest`, which also holds that the skip runs no command and so takes no slot); the
+`tests/test_verified_tree.py`'s `SyncSkipTest`, which also holds that the skip runs no command and so takes no slot; the landing `prepare` that is ready for the synced tree the skip recorded is `tests/test_landing.py`'s `PrepareTest`); the
 checks verify selects are `tests/test_engine_stubbed_verify_selection.py`. The `deliver` replay of the second test walks no
 `verify` step: its coverage is the verify replay's."""
 

@@ -20,8 +20,8 @@ from __future__ import annotations
 import sys
 import unittest
 
-from agent_tools.delivery import engine_rounds, verify_rounds
-from agent_tools.delivery.engine_core import Done, Stop
+from agent_tools.delivery import engine_ledger, engine_rounds, verify_rounds
+from agent_tools.delivery.engine_core import Done, Stop, Transition
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -120,6 +120,9 @@ class StubbedVerifyTest(Verification, Replayed):
         self.assertEqual(self.halts(), [VERIFY_ROUND] * 2)
         self.assertEqual(self.replay(*self.walked).action, VERIFY)
         self.assertEqual([step for step, _ in self.sessions(*self.walked)].count("fix"), 2)
+        stop = Transition("round", "spent", "verify", visit=self.counts["round"])
+        ledger = engine_ledger.replay(self.verify / "events.jsonl")
+        self.assertEqual(engine_rounds.stop_names(self.verify, ledger, stop), named)
         self.assertEqual(engine_rounds.named_sentence(named), f" test: {MEMBER_A} restates round 1.")
 
     def test_a_verify_failing_on_a_new_check_in_each_of_three_rounds_fixes_each_and_passes_on_the_fourth(self):

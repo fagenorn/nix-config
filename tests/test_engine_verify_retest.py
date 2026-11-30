@@ -16,6 +16,7 @@ from __future__ import annotations
 import sys
 import unittest
 
+from agent_tools.delivery import verify_rounds
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_look_support import edges_of
@@ -26,6 +27,7 @@ from tests.engine_verify_replay import (FIRST, FOUND, PASSED_REVIEW, PREFLIGHT, 
                                         fix_reply, replayed_case, round_of)
 from tests.engine_verify_rounds_support import RoundsCase
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_verify_rounds import RoundCase
 
 TIER = "integration"  # the whole delivery builds a repository and runs the engine as a child process
 
@@ -37,12 +39,11 @@ JUDGED = ("preflight", "checks", "round", "fix", "fixed", "ws-check", "fix-revie
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
 Replayed = replayed_case(STEPS)
 
-# a verify run up to the retest of its untested fix: the round that asks for it and the retest session's reply
+# a verify run up to the retest of its untested fix: the round that asks for it; the retest reply and its verdict follow
 RETEST = [("preflight", "clear", PREFLIGHT), ("checks", "failed", {}), ("round", "fix", round_of("fix")),
           ("fix", "done", fix_reply(START, FIRST, tests=[])), ("ws-check", "read", fix_range(START, FIRST)),
           ("fix-review", "pass", PASSED_REVIEW), ("rerun", "passed", {"verdict": "passed", "head": FIRST}),
-          ("continued", "round"), ("round", "retest", round_of("retest", head=FIRST, start_head=START)),
-          ("retest", "done", {"status": "done", "tests": [], "clean": True})]
+          ("continued", "round"), ("round", "retest", round_of("retest", head=FIRST, start_head=START))]
 
 
 def setUpModule() -> None:
@@ -71,22 +72,45 @@ class RoundsTest(RoundsCase):
         prompt = self.launch(run, "retest")["prompt"]
         self.assertIn(self.stored(verify, "checks")["head"], prompt)
         self.assertIn(self.stored(verify, "rerun")["head"], prompt)
+        rerun = {r["id"]: r for r in self.stored(verify, "rerun")["results"]}
+        self.assertEqual(rerun["test"]["status"], "pass")
+        self.assertEqual(rerun["lint"]["carried_from"], self.stored(verify, "checks")["head"])
         self.merged(run)
 
 
-class RetestStopsTest(Verification, Replayed):
-    def test_a_retest_with_no_recorded_test_stops_verify_fix(self):
-        result = self.replay(*RETEST, ("retested", "untested"))
+class RetestStopsTest(RoundCase, Replayed):
+    """The retest's reply is stored in a fixture repository and graded by the real `verify-rounds retested`; its verdict is
+    what the replay's `retested` step is given."""
 
+    def retested(self, **reply) -> list[tuple]:
+        """The steps of `RETEST` followed by a retest whose reply was `reply` and the verdict the command answered."""
+        run = self.verify_run()
+        head = self.git("rev-parse", "HEAD")
+        self.visit(run, "round", 1, "retest", round_of("retest", head=head, start_head=START))
+        stored = {"status": "done", "start_head": head, "commit": head, "clean": True, "tests": ["just test"], **reply}
+        self.visit(run, "retest", 1, "done", stored)
+        answer = verify_rounds.retested(self.holder, str(self.repo))
+        return [*RETEST, ("retest", "done", stored), ("retested", answer["verdict"], answer)]
+
+    def test_a_retest_with_no_recorded_test_stops_verify_fix(self):
+        steps = self.retested(tests=[])
+
+        self.assertEqual(steps[-1][1], "untested")
+        result = self.replay(*steps)
         self.assertEqual(result.action, Stop("verify-fix", "owner-decision", "checks"))
         self.assertEqual(edges_of(result)[-2:], [("retest", "done"), ("retested", "untested")])
 
     def test_a_retest_that_leaves_the_tree_dirty_stops_verify_fix(self):
-        result = self.replay(*RETEST, ("retested", "dirty"))
+        (self.repo / "scratch.txt").write_text("x\n")  # the reply says clean: the worktree is what grades it
+        steps = self.retested()
 
+        self.assertEqual(steps[-1][1], "dirty")
+        result = self.replay(*steps)
         self.assertEqual(result.action, Stop("verify-fix", "owner-decision", "checks"))
         self.assertEqual(edges_of(result)[-2:], [("retest", "done"), ("retested", "dirty")])
 
+
+class RepeatedFailureTest(Verification, Replayed):
     def test_the_repeated_failure_stop_holds_across_a_stop_and_a_continue(self):
         self.failed_verification()
         self.read_round()
