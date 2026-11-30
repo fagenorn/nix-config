@@ -21,6 +21,9 @@ Inputs
                      produced at; `reentry` compares it with the current one.
                  {"type": "continued", "step": <id>, "visit": <int> | None}
                      the run was continued at step X (see Continuing).
+                 {"type": "reentered", "step": <id>, "visits": {<step>: <int>}}
+                     the run's procedure was replaced by one the earlier events no longer replay through; the
+                     walk starts again at step X (see Re-entry).
                A `decide` step publishes `{"verdict": <outcome>}` as its result
                each time it grades, so `<decide step>.verdict` is readable.
                Shell outcomes such as `no-reply`, `out-of-bounds` and `refused`
@@ -84,6 +87,16 @@ Continuing
     earlier step may redo, such as a merge). `stale` lists every stale step in arrival order; a stale group member names
     its group and the group's visit, once.
 
+Re-entry
+    The events before the latest `reentered` are not walked: they were made under another copy of the procedure.
+    They count only for the steps the procedure still has: the latest `outcome` result of each stays readable and
+    stale-checkable as an arrival of its own (its `visit` the event's, when it carries one), the `continued` events
+    still count for `run.rounds`, and `visits[step]` (the highest visit the ledger recorded for the step, decides and
+    group members included) sets the step's visit number, so a number is never reused; the `max_visits` bounds count
+    again from the re-entry, as after a continue that rewinds to the first arrival. The walk then starts at the event's step, which must be a step of the procedure. A mutating
+    `command` step or a `call` step the walk starts at (or reaches through `decide` steps) owes its check, as after a
+    rewind (`recheck`), and so does each mutating `command` member of a group it opens.
+
 Calls
     A call's items are the list `each` reads: every item is a string or a non-boolean integer (a child run input),
     checked before the action is returned. The shell reports `entered` then an `outcome` whose `result` is `{"items":
@@ -93,7 +106,8 @@ Calls
     `done`, in list order. The result may carry other members beside `items` (those the call's `returns` names),
     readable as `<call>.<member>`.
 
-`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; an
+`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; a `reentered` naming no step of
+the procedure; an
 `entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
 `entered` for the same visit; an `outcome` naming a step but the pending one, or before its `entered`; an `outcome`
 naming a pending group; any event once the run ended in a stop or `done`; an `outcome` reporting `exhausted`; any
@@ -115,7 +129,7 @@ from dataclasses import dataclass, field
 from agent_tools.delivery import engine_graders
 
 EXHAUSTED = "exhausted"
-EVENT_TYPES = ("entered", "outcome", "continued")
+EVENT_TYPES = ("entered", "outcome", "continued", "reentered")
 CORE_KINDS = ("command", "agent", "decide", "group", "call")
 
 
@@ -457,7 +471,59 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             return position, pending
         return rewind(arrival)
 
-    position, pending = settle(procedure["steps"][0]["id"])
+    def owe(waiting: _Pending) -> None:
+        """A step a re-entry starts at owes its check, as one a rewind discards does."""
+        step = waiting.step
+        if step["kind"] == "group":
+            for member in step["members"]:
+                owner = steps[member["step"]]
+                if member["step"] in waiting.waiting and owner["kind"] == "command" and owner.get("mutates") is True:
+                    key = _owed_key(member["step"], waiting.waiting[member["step"]])
+                    owed[key] = owed.get(key, 0) + 1
+        elif step["kind"] == "call" or (step["kind"] == "command" and step.get("mutates") is True):
+            key = _owed_key(step["id"], waiting.args)
+            owed[key] = owed.get(key, 0) + 1
+
+    def start_over(earlier: Sequence[Mapping], event: Mapping) -> tuple[str, _Pending | None]:
+        """Where a `reentered` event starts the walk; `earlier` are the events before it, which only leave their
+        results and visit numbers."""
+        target = event.get("step")
+        if not isinstance(target, str) or target not in steps:
+            raise CoreError(f"reentered names {target!r}, which is no step of the procedure")
+        latest: dict[str, tuple[int, Mapping]] = {}
+        for index, before in enumerate(earlier):
+            if not isinstance(before, Mapping) or before.get("type") not in EVENT_TYPES:
+                kind = before.get("type") if isinstance(before, Mapping) else before
+                raise CoreError(f"unknown event type {kind!r}")
+            if before["type"] == "continued":
+                continues.append(before)
+            elif before["type"] == "outcome" and before.get("step") in steps:
+                if not isinstance(before.get("result", {}), dict):
+                    raise CoreError(f"result of {before['step']!r} is not an object")
+                latest[before["step"]] = (index, before)
+        counted = event.get("visits", {})
+        for name, count in (counted.items() if isinstance(counted, Mapping) else ()):
+            if name in steps and isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                total[name] = count
+        for _, before in sorted(latest.values(), key=lambda item: item[0]):
+            name = before["step"]
+            visit = before.get("visit") if isinstance(before.get("visit"), int) else total.get(name, 1)
+            total[name] = max(total.get(name, 0), visit)
+            arrivals.append(_Arrival(name, visit, ({name: 1}, dict(results), dict(produced), 0), (), True))
+            results[name] = before.get("result", {})
+            produced[name] = (len(arrivals) - 1, visit, before.get("head"))
+        where, waiting = settle(target)
+        if waiting is not None:
+            owe(waiting)
+        return where, waiting
+
+    cut = max((index for index, event in enumerate(events)
+               if isinstance(event, Mapping) and event.get("type") == "reentered"), default=None)
+    if cut is None:
+        position, pending = settle(procedure["steps"][0]["id"])
+    else:
+        position, pending = start_over(events[:cut], events[cut])
+        events = events[cut + 1:]
     for event in events:
         if not isinstance(event, Mapping) or event.get("type") not in EVENT_TYPES:
             kind = event.get("type") if isinstance(event, Mapping) else event

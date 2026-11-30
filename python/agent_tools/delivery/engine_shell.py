@@ -134,8 +134,11 @@ check as before any visit of the step. A `run_continued` carries no `head`; a `r
 `outcome` and, for a command step that holds `head`, the repository head only when it is the same before and after the
 step's process. None are open: a new run is created. A copy the active commands refuse (`ProcedureRefused`) is migrated
 first (`engine_migrate`, ADR-delivery-027; a swap a kill cut is finished before the copy is read): from `procedures_dir`
-for a root run, from the parent's current copy for a child. A migration that is `Moved` (the source does not continue the
-ledger) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
+for a root run, from the parent's current copy for a child. A ledger that no longer replays through the source (a step it
+entered is renamed or gone) does not stop the run while the source has its procedure: the migration appends
+`procedure_reentered` (`engine_migrate`), the walk starts again at the step it names, and the continue goes on with that
+step, a mutating one checked first. A migration that is `Moved` (the source lacks the run's procedure, or no step of it
+survives, or the ledger reaches another pending action through it) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
 last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends
 the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). A
 `--answer` the staged copy would drop is refused before the swap. The command
@@ -269,19 +272,26 @@ def core_events(run_dir: Path, ledger: list[dict],
                 computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
 
-    An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped."""
+    An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
+    `reentered` carrying the highest visit each step has in the events before it."""
     heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
     stored = {key: e["result"] for key, e in heads.items()}
     events: list[dict] = []
-    for event in ledger:
+    for position, event in enumerate(ledger):
         if event["event"] == "step_entered":
             events.append({"type": "entered", "step": event["step"]})
         elif event["event"] == "run_continued":
             events.append({"type": "continued", "step": event.get("step"),
                            "visit": event.get("visit")})
+        elif event["event"] == "procedure_reentered":
+            visits: dict[str, int] = {}
+            for earlier in ledger[:position]:  # the highest visit any event recorded for each step, decides included
+                if "step" in earlier and isinstance(earlier.get("visit"), int):
+                    visits[earlier["step"]] = max(visits.get(earlier["step"], 0), earlier["visit"])
+            events.append({"type": "reentered", "step": event["step"], "visits": visits})
         elif event["event"] == "outcome_graded" and event["step"] not in computed:
             relative = stored[(event["step"], event["visit"])]
-            outcome = {"type": "outcome", "step": event["step"],
+            outcome = {"type": "outcome", "step": event["step"], "visit": event["visit"],
                        "outcome": event["outcome"], "result": _load(run_dir / relative)}
             if "head" in heads[(event["step"], event["visit"])]:
                 outcome["head"] = heads[(event["step"], event["visit"])]["head"]
@@ -633,7 +643,9 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     ledger = engine_resume.adopt_staged(
         run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action)
-    for entry in [e for e in ledger if e["event"] == "step_entered" and e["step"] not in computed]:
+    since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
+    # the visits before a re-entry were made under another copy of the procedure: none is graded again
+    for entry in [e for e in ledger[since:] if e["event"] == "step_entered" and e["step"] not in computed]:
         name, visit = entry["step"], entry["visit"]
         stored = [e for e in ledger if e["event"] == "result_stored"
                   and (e["step"], e["visit"]) == (name, visit) and "outcome" in e]
@@ -650,7 +662,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] != "procedure_migrated"][-1:] != ["stop_reached"]:
+    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] not in ("procedure_migrated", "procedure_reentered")][-1:] != ["stop_reached"]:
         return  # the owner never saw this stop: the walk reports it before anything is re-entered
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 

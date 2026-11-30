@@ -44,6 +44,7 @@ EVENT_MEMBERS = {
     "keep_alive_ran": ("step", "visit", "attempt", "verdict"),
     "run_continued": (),
     "procedure_migrated": ("from", "to", "changed"),
+    "procedure_reentered": ("from", "to", "step", "stood"),
     "engine_reloading": ("from", "to"),
     "run_reloaded": ("from", "to"),
     "review_round": ("stop", "findings"),
@@ -112,7 +113,7 @@ def _amount(value: object) -> bool:
 # The check of each member the ledger validates by name; any other member is a non-empty string.
 MEMBER_CHECKS = {
     "at": _instant, "started": _instant, "until": lambda v: v is None or _instant(v),
-    "step": _text(NAME_RE), "visit": lambda v: _int(v, 1), "attempt": lambda v: _int(v, 1),
+    "step": _text(NAME_RE), "stood": _text(NAME_RE), "visit": lambda v: _int(v, 1), "attempt": lambda v: _int(v, 1),
     "pid": lambda v: _int(v, 1), "child": _text(RUN_ID_RE), "index": lambda v: _int(v, 0),
     "items": lambda v: _int(v, 1), "turns": lambda v: _int(v, 0), "wall_seconds": _amount,
     "spend_usd": _amount, "startup_seconds": _amount,
@@ -129,6 +130,7 @@ _PROCEDURE_STEP = _text(re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*"))
 # The members the ledger validates by the event's type, which take no check by name.
 KIND_CHECKS = {
     ("procedure_migrated", "from"): _SHA256, ("procedure_migrated", "to"): _SHA256,
+    ("procedure_reentered", "from"): _SHA256, ("procedure_reentered", "to"): _SHA256,
     ("procedure_migrated", "changed"): lambda v: isinstance(v, list) and all(_PROCEDURE_STEP(one) for one in v),
     ("engine_reloading", "from"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
     ("engine_reloading", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),

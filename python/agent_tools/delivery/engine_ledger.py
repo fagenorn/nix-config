@@ -40,7 +40,10 @@ grader named restated findings (a re-review finding that restates an earlier one
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
 non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated`
-(`engine_migrate`) is a swap's intent. `engine_reloading` records the `from` and `to` fingerprints of the installed files
+(`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
+longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
+re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at
+the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files
 (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the
 same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from`
 is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears
@@ -119,6 +122,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
     "run_continued": frozenset(),
     "procedure_migrated": frozenset(("from", "to", "changed")),
+    "procedure_reentered": frozenset(("from", "to", "step", "stood")),
     "engine_reloading": frozenset(("from", "to")),
     "run_reloaded": frozenset(("from", "to")),
     "review_round": frozenset(("stop", "findings")),
@@ -419,9 +423,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "until":
         if value is not None:
             _instant(value, key)
-    elif key == "step":
+    elif key in ("step", "stood"):
         if not isinstance(value, str) or not NAME_RE.fullmatch(value):
-            raise LedgerError("step is not a step id")
+            raise LedgerError(f"{key} is not a step id")
     elif key in ("visit", "attempt", "pid"):
         if not _is_int(value) or value < 1:  # type: ignore[operator]
             raise LedgerError(f"{key} must be an integer of at least 1")
@@ -466,7 +470,7 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
         if not (isinstance(value, dict) and all(digest is None or (isinstance(digest, str) and re.fullmatch(
                 r"[0-9a-f]{64}", digest)) for digest in value.values())):
             raise LedgerError(f"{key} is not a fingerprint of installed files")
-    elif kind == "procedure_migrated" and key in ("from", "to"):
+    elif kind in ("procedure_migrated", "procedure_reentered") and key in ("from", "to"):
         if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
             raise LedgerError(f"{key} is not a sha256 digest")
     elif key == "changed":

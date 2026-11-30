@@ -81,6 +81,29 @@ def without_landing_step(tmp: Path) -> Path:
     return source
 
 
+def without_procedure(tmp: Path, name: str) -> Path:
+    """A copy of the shipped procedures with no `<name>.json`: the active procedures have no such procedure."""
+    source = tmp / f"procedures-without-{name}"
+    shutil.copytree(PROCEDURES, source)
+    (source / f"{name}.json").unlink()
+    return source
+
+
+def with_renamed_step(tmp: Path, procedure: str, step: str, renamed: str) -> Path:
+    """A copy of the shipped procedures whose `procedure` calls its `step` `renamed`, every pointer to it following."""
+    source = tmp / f"procedures-{procedure}-{renamed}"
+    shutil.copytree(PROCEDURES, source)
+    path = source / f"{procedure}.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for item in document["steps"]:
+        item["id"] = renamed if item["id"] == step else item["id"]
+        item["on"] = {outcome: renamed if target == step else target for outcome, target in item["on"].items()}
+    for stop in document["stops"].values():
+        stop["reenter"] = renamed if stop.get("reenter") == step else stop["reenter"]
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return source
+
+
 class EngineUpdateContinueTest(Scenario):
     def test_a_run_stopped_mid_landing_before_an_outcome_was_added_continues_to_a_merge_and_records_its_migration(self):
         run = self.stubbed(forge_events=("steal-lock",))
@@ -106,14 +129,73 @@ class EngineUpdateContinueTest(Scenario):
         self.assertEqual(sums_digest(root / "procedure"), migrated[0]["to"])
         self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)
 
-    def test_a_continue_whose_stop_step_is_gone_from_the_active_procedures_stops_procedure_moved(self):
+    def test_a_run_standing_in_a_landing_step_an_update_renames_continues_to_merge_and_records_its_reentry(self):
+        run = self.stubbed()
+        older = older_engine(run.tmp)
+
+        def attempt() -> Path | None:
+            return next((one for one in run.run_dirs() if not one.name.startswith(".") and (one / "events.jsonl").is_file()
+                         and json.loads((one / "run.json").read_text("utf-8"))["procedure"] == "land-attempt"), None)
+
+        def pushing() -> bool:  # the attempt entered its mutating push step
+            return attempt() is not None and any(e["event"] == "step_entered" and e["step"] == "push"
+                                                 for e in run.events(attempt()))
+        walking = subprocess.Popen(run._engine_argv(None), cwd=run.fixture.root, env=run._engine_env(older),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(run.end_started)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and walking.poll() is None and not pushing():
+            time.sleep(0.02)
+        os.killpg(walking.pid, signal.SIGKILL)  # the engine is killed while the attempt stands in its landing steps
+        walking.communicate()
+        root, landing = run.runs()[0], attempt()
+        self.assertFalse([e for e in run.events(root) if e["event"] == "stop_reached"])
+        entered = [e["step"] for e in run.events(landing) if e["event"] == "step_entered"]
+        stood = entered[-1]
+        earlier = next(step for step in reversed(entered) if step != stood)  # the nearest earlier step the update keeps
+        started_on = sums_digest(landing / "procedure")
+
+        done = run.deliver(with_renamed_step(run.tmp, "land-attempt", stood, f"{stood}-again"))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        reentered = [e for e in run.events(landing) if e["event"] == "procedure_reentered"]
+        self.assertEqual(len(reentered), 1)
+        self.assertEqual((reentered[0]["from"], reentered[0]["step"], reentered[0]["stood"]), (started_on, earlier, stood))
+        self.assertEqual(reentered[0]["to"], sums_digest(landing / "procedure"))
+        self.assertEqual(sums_digest(landing / f"procedure-{started_on}"), started_on)
+        self.assertEqual(run.events(root)[-1]["event"], "run_done")
+
+    def test_a_continue_whose_stop_step_is_gone_from_the_active_procedures_re_enters_at_the_nearest_surviving_step(self):
+        run = self.stubbed(lock_release_fails=True)
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        root = run.runs()[0]
+        entered = [e["step"] for e in run.events(root) if e["event"] == "step_entered"]
+        self.assertEqual(entered[-1], "landing")
+        started_on = sums_digest(root / "procedure")
+
+        moved = run.deliver(without_landing_step(run.tmp))  # the run's stand-in step is gone: it re-enters before it
+
+        self.stopped(run, moved, "unreleased-lock", "owner-decision")  # the same landing fault, reached through the new copy
+        events = run.events(root)
+        reentered = [e for e in events if e["event"] == "procedure_reentered"]
+        self.assertEqual(len(reentered), 1)
+        self.assertEqual((reentered[0]["from"], reentered[0]["to"], reentered[0]["step"], reentered[0]["stood"]),
+                         (started_on, sums_digest(root / "procedure"), entered[-2], "landing"))
+        self.assertEqual([e["event"] for e in events if e["event"] in ("procedure_migrated", "procedure_reentered")],
+                         ["procedure_migrated", "procedure_reentered"])
+        self.assertNotIn("procedure-moved", [e["stop"] for e in events if e["event"] == "stop_reached"])
+        self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)
+
+    def test_a_continue_whose_active_procedures_lack_the_run_procedure_stops_procedure_moved(self):
         run = self.stubbed(lock_release_fails=True)
         self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
         root = run.runs()[0]
         copy = {str(path.relative_to(root)): path.read_bytes() for path in sorted((root / "procedure").iterdir())}
         before = len(run.events(root))
 
-        moved = run.deliver(without_landing_step(run.tmp))
+        moved = run.deliver(without_procedure(run.tmp, "deliver"))
 
         line = self.stopped(run, moved, "procedure-moved", "owner-decision")
         self.assertEqual(line["run"], root.name)
@@ -141,7 +223,7 @@ class EngineUpdateContinueTest(Scenario):
             "event": "process_started", "at": "2026-11-29T00:00:00Z", "step": entered["step"],
             "visit": entered["visit"], "pid": leftover, "started": rfc(started)})
 
-        moved = run.deliver(without_landing_step(run.tmp))
+        moved = run.deliver(without_procedure(run.tmp, "deliver"))
 
         self.stopped(run, moved, "procedure-moved", "owner-decision")
         gone(self, leftover)
@@ -159,7 +241,7 @@ class EngineUpdateContinueTest(Scenario):
             "event": "process_started", "at": "2026-11-29T00:00:00Z", "step": entered["step"],
             "visit": entered["visit"], "pid": leftover, "started": rfc(started)})
 
-        moved = run.deliver(without_landing_step(run.tmp))
+        moved = run.deliver(without_procedure(run.tmp, "deliver"))
 
         self.stopped(run, moved, "procedure-moved", "owner-decision")
         gone(self, leftover)

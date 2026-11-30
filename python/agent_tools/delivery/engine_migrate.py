@@ -1,10 +1,19 @@
 """Migrate a run's procedure copy to its source when the active commands refuse the copy.
 
 `migrate(run_dir, source, table)` returns `Kept` (the copy checks; nothing is written), `Migrated` or `Moved` (nothing is
-changed: the source lacks the run's procedure or the ledger reaches another pending action through it); a source that
-is not a runnable set, as a new run's is judged, is refused. A migration appends `procedure_migrated {from, to, changed}`
-(the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/`
-and the staged `.procedure-next/` to `procedure/`; `finish` completes a swap cut after its event or between its renames."""
+changed: the source lacks the run's procedure, the ledger reaches another pending action through it, or the ledger does not
+replay through it and no step of it survives); a source that is not a runnable set, as a new run's is judged, is refused.
+A migration appends `procedure_migrated {from, to, changed}` (the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s
+whose `on` differs), renames the copy to `procedure-<from>/` and the staged `.procedure-next/` to `procedure/`; `finish`
+completes a swap cut after its event or between its renames.
+
+A ledger that does not replay through the source (a step it recorded is renamed or gone) does not stop the run while the
+source still has its procedure: the migration commits and appends `procedure_reentered {from, to, step, stood}` after
+`procedure_migrated` (ADR-delivery-027). `stood` is the step the run entered last; `step` is that step when the source has
+it and the ledger replays from it (every earlier step's result is still there for its inputs), else the nearest earlier
+entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and
+a step that mutates is checked first as on any continue. Only a ledger that replays through the source to another pending
+action stays `Moved`."""
 
 from __future__ import annotations
 
@@ -41,11 +50,35 @@ def digest(directory: Path) -> str | None:
     return hashlib.sha256(sums.read_bytes()).hexdigest() if sums.is_file() else None
 
 
-def _pending(run_dir: Path, directory: Path, run: dict) -> engine_core.Action:
+def _pending(run_dir: Path, directory: Path, run: dict, reentered: dict | None = None) -> engine_core.Action:
+    """The pending action the ledger reaches through `directory`'s procedure, `reentered` an event added to its end."""
     from agent_tools.delivery import engine_shell  # engine_shell imports this module
     procedure = load(directory / f"{run['procedure']}.json")
-    events = engine_shell.core_events(run_dir, engine_ledger.replay(run_dir / "events.jsonl"), engine_core.group_ids(procedure))
+    ledger = engine_ledger.replay(run_dir / "events.jsonl") + ([reentered] if reentered else [])
+    events = engine_shell.core_events(run_dir, ledger, engine_core.group_ids(procedure))
     return engine_core.replay(procedure, engine_rounds.run_inputs(run_dir, procedure, run["inputs"]), events).action
+
+
+def _reentry(run_dir: Path, staged: Path, run: dict, source: str, target: str) -> dict:
+    """The `procedure_reentered` event that re-enters the run in the staged copy, or `CoreError` when no step survives.
+
+    The steps tried are the one the run entered last, then each earlier entered step of the ledger, nearest first; the
+    first the staged procedure has and the ledger replays from (no input of it is missing) is taken."""
+    entered = [e["step"] for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "step_entered"]
+    if not entered:
+        raise engine_core.CoreError("the ledger entered no step to re-enter at")
+    present = {step["id"] for step in load(staged / f"{run['procedure']}.json")["steps"]}
+    for step in dict.fromkeys(reversed(entered)):
+        if step not in present:
+            continue
+        event = {"event": "procedure_reentered", "at": "", "from": source, "to": target, "step": step,
+                 "stood": entered[-1]}
+        try:
+            _pending(run_dir, staged, run, event)
+        except (engine_core.CoreError, KeyError):
+            continue
+        return event
+    raise engine_core.CoreError("the ledger does not replay through the source, and no step it entered survives there")
 
 
 def _on(directory: Path) -> dict[str, object]:
@@ -75,7 +108,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = Fal
     from agent_tools.delivery import engine_shell  # engine_shell imports this module
     finish(run_dir)
     run, copy, staged = engine_ledger.read_run(run_dir), run_dir / "procedure", run_dir / STAGED
-    name = run["procedure"]
+    name, reentered = run["procedure"], None
     if not engine_check.verdict(copy, table.project_ids(), caps=False)[1].get("refusals"):
         return Kept()
     try:
@@ -91,8 +124,14 @@ def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = Fal
         for needed in procedure["inputs"]:  # a built-in the run never recorded has no value for its walk
             if needed not in (*run["inputs"], *engine_rounds.LEDGER_INPUTS):
                 raise engine_core.CoreError(f"the run recorded no input {needed}")
-        if _pending(run_dir, copy, run) != _pending(run_dir, staged, run):
-            raise engine_core.CoreError("the ledger reaches another pending action through the source")
+        before = _pending(run_dir, copy, run)
+        try:
+            reached = _pending(run_dir, staged, run)
+        except (engine_core.CoreError, KeyError):  # the ledger does not replay through the source: re-enter in it
+            reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
+        else:
+            if before != reached:
+                raise engine_core.CoreError("the ledger reaches another pending action through the source")
         if answer:  # an answer the staged copy would drop is refused before the swap is committed
             engine_rounds.refuse_answer([run_dir], None, staged)
     except BaseException as error:
@@ -105,5 +144,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = Fal
     result = Migrated(digest(copy), digest(staged), tuple(changed))
     engine_ledger.append_event(run_dir, {"event": "procedure_migrated", "at": engine_shell._now(),
                                          "from": result.source, "to": result.target, "changed": changed})
+    if reentered is not None:
+        engine_ledger.append_event(run_dir, {**reentered, "at": engine_shell._now()})
     _swap(run_dir, result.source)
     return result

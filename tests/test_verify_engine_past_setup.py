@@ -406,6 +406,7 @@ class LedgerContractTest(unittest.TestCase):
             "keep_alive_ran": {**step, "attempt": 1, "verdict": "v"},
             "run_continued": {"step": "s", "visit": 1},
             "procedure_migrated": {"from": "a" * 64, "to": "b" * 64, "changed": ["deliver/plan"]},
+            "procedure_reentered": {"from": "a" * 64, "to": "b" * 64, "step": "expect", "stood": "push"},
             "engine_reloading": {"from": {"host-declaration.json": "a" * 64, "platform-revision.json": None},
                                  "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
             "run_reloaded": {"from": {"host-declaration.json": "a" * 64, "platform-revision.json": None},

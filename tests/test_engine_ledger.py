@@ -93,6 +93,8 @@ EXAMPLES = {
                      "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
     "procedure_migrated": {"event": "procedure_migrated", "at": AT, "from": "a" * 64, "to": "b" * 64,
                            "changed": ["land-attempt/find-pull"]},
+    "procedure_reentered": {"event": "procedure_reentered", "at": AT, "from": "a" * 64, "to": "b" * 64,
+                            "step": "expect", "stood": "push"},
     "review_round": {"event": "review_round", "at": AT, "stop": "again",
                      "findings": [{"severity": "major", "summary": "a gap"}]},
     "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
