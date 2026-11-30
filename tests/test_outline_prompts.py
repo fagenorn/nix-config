@@ -56,6 +56,22 @@ class OutlinePromptTest(unittest.TestCase):
         self.assertNotIn("Return no criterion that only restates", text)
         self.assertIn("including one that only restates a declared verification command passing", text)
 
+    def test_the_outline_and_design_review_prompts_name_carries_and_the_rubric_question(self):
+        outline = " ".join((PROCEDURES / "outline.md").read_text("utf-8").split())
+        review = " ".join((PROCEDURES / "design-review.md").read_text("utf-8").split())
+
+        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
+        self.assertIn("empty string when it carries nothing", outline)
+        rereview = " ".join((PROCEDURES / "design-rereview.md").read_text("utf-8").split())
+        rule = ("a slice whose change persists state between runs or rounds but whose `carries` is empty, "
+                "or whose `carries` names no invalidation")
+
+        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
+        self.assertIn("and how it is invalidated", outline)
+        self.assertIn("empty string when it carries nothing", outline)
+        self.assertIn(rule, review)
+        self.assertIn(rule, rereview)
+
 
 if __name__ == "__main__":
     unittest.main()

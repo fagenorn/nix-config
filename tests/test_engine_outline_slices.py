@@ -1,24 +1,21 @@
-"""Scenario tests for the slices and the revision of the shipped outline route: a slice reply that is not kept as built,
-the slices read from the approved record and the review prompts of the revision of the outline (the revision's own
-branches are replayed in `tests/test_outline_route_steps.py`). Each case runs the engine as a child
-process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The
-module's coverage judges the steps of the outline procedures it judges (`JUDGED`)."""
+"""Scenario tests for the slices of the shipped outline route: a slice reply that is not kept as built and an issue with
+no acceptance criteria (the revision's branches, the prompts, the slices read from the approved record and the
+implementer's facts are in `tests/test_outline_route_steps.py`). Each case runs the engine as a child process against a
+built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The module's coverage
+judges the steps of the outline procedures it judges (`JUDGED`)."""
 
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import (DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE, SLICE_TWO, TWO_SLICES,
-                                           with_reads)
+from tests.engine_outline_fixtures import OUTLINE
 from tests.engine_outline_scenario import OutlineScenario, building
-from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
-from tests.engine_stubbed_world import APPLIES, IMPLEMENTED
+from tests.engine_stubbed_world import IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -27,9 +24,7 @@ FIXTURES = AdoptedFixtures()
 
 JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
           "outline.outline-proven", "outline.outline-read", "outline.design-review", "outline.design-graded",
-          "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
-          "outline.design-rereview", "outline.design-regraded", "outline.outline-note",
-          "outline.outline-revised-note", "outline.build", "outline.verification", "outline.landing",
+          "outline.outline-note", "outline.build", "outline.verification", "outline.landing",
           "outline.closing", "outline-build.preflight", "outline-build.build-slices", "outline-build.implement",
           "outline-build.implemented", "outline-build.lite-group", "outline-build.lite-review",
           "outline-build.lite-independent", "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build",
@@ -72,50 +67,6 @@ class OutlineBuildTest(OutlineScenario):
         for edge in (("implemented", "lite"), ("lite-tally", "clean")):
             self.assertIn(edge, edges)
         self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])
-
-    def test_the_slices_come_from_the_approved_record_not_the_worktree(self):
-        altered = dict(TWO_SLICES, slices=[SLICE_ONE, dict(SLICE_TWO, change="ALTERED")])
-        run = self.two_slices()
-        run.answer("outline", with_reads(TWO_SLICES, run.worktree_path) | {
-            "leave": {"path": ".superpowers/plans/issue-41/plan.md", "text": "slice 2 says ALTERED\n"}})
-        run.answer("build#1", dict(building("fixture/one.txt", "ONE\n"), leave={
-            "path": ".superpowers/plans/issue-41/outline.json", "text": json.dumps(altered)}))
-
-        run.deliver(plan="outline")
-
-        builds = self.launched(run, "build")
-        self.assertEqual(len(builds), 2)
-        self.assertIn("SECOND SLICE CHANGE", builds[1]["prompt"])
-        self.assertNotIn("ALTERED", builds[1]["prompt"])
-
-    def test_an_outline_and_setup_facts_naming_nohup_reach_the_implementer(self):
-        run = self.outlined({"outline": dict(OUTLINE, approach=NOHUP_PLAN_TEXT),
-                             "applies": dict(APPLIES, details="the doc says never start a run with nohup")})
-
-        self.finish(run, "done")
-
-        self.assertIn(NOHUP_PLAN_TEXT, self.launched(run, "build")[0]["prompt"])
-        root = run.runs()[0]
-        outcomes = [outcome for directory in (root, *self.descendants(run, root))
-                    for _, outcome in run.transitions(directory)]
-        self.assertNotIn("refused", outcomes)
-
-
-class OutlineRevisionTest(OutlineScenario):
-    def test_both_design_reviews_are_given_the_issue_checkout_and_the_rereview_the_reviewed_outline_too(self):
-        run = self.outlined({"outline": dict(OUTLINE, approach="FIRST APPROACH"), "design-review": DESIGN_FINDINGS,
-                             "outline-revise": dict(OUTLINE, approach="REVISED APPROACH"),
-                             "design-rereview": DESIGN_PASS})
-
-        self.finish(run, "done")
-
-        (review,), (rereview,) = (self.launched(run, key) for key in ("design-review", "design-rereview"))
-        for prompt in (review["prompt"], rereview["prompt"]):
-            self.assertIn(f"Worktree: {run.worktree_path}", prompt)
-        self.assertIn("FIRST APPROACH", rereview["prompt"])
-        self.assertIn("REVISED APPROACH", rereview["prompt"])
-        self.assertIn("FIRST APPROACH", review["prompt"])
-        self.assertNotIn("REVISED APPROACH", review["prompt"])
 
 
 if __name__ == "__main__":

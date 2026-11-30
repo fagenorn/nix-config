@@ -12,7 +12,11 @@ The command steps (`outline-read`, `outline-reread`, `outline-note`, `outline-re
 a note is the shell's generic `keep_alive`, so the shape test names the procedure's `keep_alive`, its claim-lost stop and
 its two mutating note steps.
 
-The module's later slices add the prompts and the `outline-build` review half."""
+The prompts of the design reviews, the revision and the slice implementer are rendered here too:
+`engine_session.render_prompt` is applied to the shipped `.md` prompt with the arguments of the `StartSession` action the
+replay reaches, the outline and slice texts being those `outline_record.render` gives prepared replies.
+
+The module's later slice adds the `outline-build` review half."""
 
 from __future__ import annotations
 
@@ -26,13 +30,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, issue_setup, outline_record
+from agent_tools.delivery import engine_core, engine_session, issue_setup, outline_record
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
-from agent_tools.delivery.engine_core import RunCall, Stop
+from agent_tools.delivery.engine_core import RunCall, StartSession, Stop
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
-from tests.engine_outline_fixtures import (CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNPROVEN,
-                                           UNSTATED)
+from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE,
+                                           SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED)
+from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -47,6 +52,7 @@ JUDGED = ("outline.outline-revise", "outline.revise-mapped", "outline.revise-pro
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
+SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
 INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r"}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "details": "", "merged_refs": [], "branch": "b", "worktree_path": "/w"}
@@ -54,6 +60,7 @@ PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integrat
              "routed": None, "route_detail": None}
 FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
+SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 
 
 def tearDownModule() -> None:
@@ -73,21 +80,26 @@ def planned(outline: dict) -> list[dict]:
     return reported("outline", "planned", outline)
 
 
-def to_the_design_review(outline: dict, fixed: dict | None = None) -> list[dict]:
+def read_of(outline: dict, digest: str) -> dict:
+    """The reply of an outline read: the record text `outline_record.render` gives `outline`, and its digest."""
+    return {"text": outline_record.render(41, outline), "digest": digest}
+
+
+def to_the_design_review(outline: dict, fixed: dict | None = None, read: dict = FIRST_READ) -> list[dict]:
     """The events up to the first outline read: the outline, and `fixed` when the core refused it once."""
     events = (reported("start", "done", START) + reported("issue", "read", {"marked": False})
               + reported("plan-preflight", "clear", PREFLIGHT) + planned(outline))
     if fixed is not None:
         events += reported("outline-fix", "planned", fixed)
-    return events + reported("outline-read", "read", FIRST_READ)
+    return events + reported("outline-read", "read", read)
 
 
 def reviewed(review: dict) -> list[dict]:
     return reported("design-review", review["verdict"], review)
 
 
-def revised(outline: dict) -> list[dict]:
-    return reported("outline-revise", "planned", outline) + reported("outline-reread", "read", REREAD)
+def revised(outline: dict, reread: dict = REREAD) -> list[dict]:
+    return reported("outline-revise", "planned", outline) + reported("outline-reread", "read", reread)
 
 
 def rereviewed(review: dict) -> list[dict]:
@@ -145,6 +157,69 @@ class OutlineRouteTest(Replayed):
 
     def entries(self, edges: list[tuple[str, str]], step: str) -> int:
         return sum(1 for name, _ in edges if name == step)
+
+
+class OutlinePromptTest(Replayed):
+    """The prompts the replay's `StartSession` actions render: the shipped `.md` prompt with the action's own arguments."""
+
+    def rendered(self, action) -> str:
+        self.assertIsInstance(action, StartSession)
+        return engine_session.render_prompt((PROCEDURES / action.prompt).read_text("utf-8"), action.args)
+
+    def prompt_of(self, step: str, *events: list[dict]) -> str:
+        action = self.replay(*events).action
+        self.assertEqual(getattr(action, "step", None), step)
+        return self.rendered(action)
+
+    def slice_prompt(self, outline: dict, slice_: dict, details: str) -> str:
+        """The implementer's prompt for `slice_` of `outline`, the slice command's reply being the approved record's."""
+        read = {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
+                "slice": slice_, "outline": outline_record.render(41, outline), "details": details, "merged_refs": [],
+                "routed": None, "route_detail": None, "reads": [], "diff": ""}
+        action = engine_core.replay(SLICE_PROCEDURE, SLICE_INPUTS, reported("slice", "read", read)).action
+        self.assertEqual(getattr(action, "step", None), "build")
+        return self.rendered(action)
+
+    def reviews(self, first: dict, review: dict, second: dict) -> tuple[str, str, str]:
+        """The design-review, outline-revise and design-rereview prompts of an outline `first` that `second` revises."""
+        before = to_the_design_review(first, read=read_of(first, "d1"))
+        found = reviewed(review)
+        return (self.prompt_of("design-review", before),
+                self.prompt_of("outline-revise", before, found),
+                self.prompt_of("design-rereview", before, found, revised(second, read_of(second, "d2"))))
+
+    def test_both_design_reviews_are_given_the_issue_checkout_and_the_rereview_the_reviewed_outline_too(self):
+        review, _, rereview = self.reviews(dict(OUTLINE, approach="FIRST APPROACH"), DESIGN_FINDINGS,
+                                           dict(OUTLINE, approach="REVISED APPROACH"))
+
+        for prompt in (review, rereview):
+            self.assertIn("Worktree: /w", prompt)
+        self.assertIn("FIRST APPROACH", rereview)
+        self.assertIn("REVISED APPROACH", rereview)
+        self.assertIn("FIRST APPROACH", review)
+        self.assertNotIn("REVISED APPROACH", review)
+
+    def test_a_slice_that_persists_state_with_empty_carries_is_reviewed_then_revised_and_rereviewed_with_its_carries(self):
+        review, revise, rereview = self.reviews(UNSTATED, CARRIES_FINDINGS, STATED)
+
+        self.assertIn("- Carries: (empty)", review)
+        self.assertIn("slice 1 carries state but states none", revise)
+        self.assertIn("- Carries: (empty)", revise)
+        self.assertIn(f"- Carries: {CARRIES}", rereview)
+
+    def test_the_implementer_of_the_second_slice_is_given_its_change_and_the_outline(self):
+        prompt = self.slice_prompt(TWO_SLICES, SLICE_TWO, "greet() is still missing.")
+
+        self.assertIn("SECOND SLICE CHANGE", prompt)
+        self.assertIn("### Slice 2: SECOND SLICE CHANGE", prompt)
+        self.assertIn("### Slice 1: " + SLICE_ONE["change"], prompt)
+
+    def test_an_outline_and_setup_facts_naming_nohup_reach_the_implementer(self):
+        prompt = self.slice_prompt(dict(OUTLINE, approach=NOHUP_PLAN_TEXT), SLICE_ONE,
+                                   "the doc says never start a run with nohup")
+
+        self.assertIn(NOHUP_PLAN_TEXT, prompt)
+        self.assertIn("the doc says never start a run with nohup", prompt)
 
 
 class OutlineCommandStepTest(LedgerMaker, unittest.TestCase):

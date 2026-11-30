@@ -1,5 +1,6 @@
-"""Scenario tests for the shipped outline route: `engine deliver --plan outline` on the fixture project, its walk, the
-carries rule and the review half of the build. Each case runs the engine as a child process against a built fixture
+"""Scenario tests for the shipped outline route: `engine deliver --plan outline` on the fixture project, its walk and
+the review half of the build (the revision's branches and the prompts are in `tests/test_outline_route_steps.py` and
+`tests/test_outline_prompts.py`). Each case runs the engine as a child process against a built fixture
 project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The module's coverage judges the steps
 of the three outline procedures it judges (`JUDGED`); the build, slices and refusal modules judge the rest."""
 
@@ -10,7 +11,6 @@ import unittest
 from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import CARRIES, CARRIES_FINDINGS, DESIGN_PASS, STATED, UNSTATED
 from tests.engine_outline_scenario import ROOT_ORDER, OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -24,9 +24,7 @@ FIXTURES = AdoptedFixtures()
 
 JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
           "outline.outline-proven", "outline.outline-read", "outline.design-review", "outline.design-graded",
-          "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
-          "outline.design-rereview", "outline.design-regraded", "outline.outline-note",
-          "outline.outline-revised-note", "outline.build", "outline.verification", "outline.landing",
+          "outline.outline-note", "outline.build", "outline.verification", "outline.landing",
           "outline.closing", "outline-build.preflight", "outline-build.build-slices", "outline-build.implement",
           "outline-build.implemented", "outline-build.lite-group", "outline-build.lite-review",
           "outline-build.lite-independent", "outline-build.full-group", "outline-build.full-review",
@@ -78,40 +76,6 @@ class OutlineWalkTest(OutlineScenario):
         self.assertEqual(model_of(review[0]), "sonnet")
         argv = review[0]["argv"]
         self.assertIn("**Design review**", Path(argv[argv.index("--append-system-prompt-file") + 1]).read_text("utf-8"))
-
-
-class OutlineCarriesTest(OutlineScenario):
-    def test_the_outline_and_design_review_prompts_name_carries_and_the_rubric_question(self):
-        outline = " ".join((PROCEDURES / "outline.md").read_text("utf-8").split())
-        review = " ".join((PROCEDURES / "design-review.md").read_text("utf-8").split())
-
-        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
-        self.assertIn("empty string when it carries nothing", outline)
-        rereview = " ".join((PROCEDURES / "design-rereview.md").read_text("utf-8").split())
-        rule = ("a slice whose change persists state between runs or rounds but whose `carries` is empty, "
-                "or whose `carries` names no invalidation")
-
-        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
-        self.assertIn("and how it is invalidated", outline)
-        self.assertIn("empty string when it carries nothing", outline)
-        self.assertIn(rule, review)
-        self.assertIn(rule, rereview)
-
-    def test_a_design_review_flagging_a_slice_that_persists_state_with_empty_carries_sends_the_outline_to_its_revise(self):
-        run = self.outlined({"outline": UNSTATED, "design-review": CARRIES_FINDINGS, "outline-revise": STATED,
-                             "design-rereview": DESIGN_PASS})
-
-        self.finish(run, "done")
-
-        (review,), (revise,), (rereview,) = (self.launched(run, key)
-                                             for key in ("design-review", "outline-revise", "design-rereview"))
-        self.assertIn("- Carries: (empty)", review["prompt"])
-        self.assertIn("slice 1 carries state but states none", revise["prompt"])
-        self.assertIn(f"- Carries: {CARRIES}", rereview["prompt"])
-        edges = run.transitions(run.runs()[0])
-        self.assertIn(("design-review", "findings"), edges)
-        self.assertIn(("outline-revised-note", "posted"), edges)
-        self.assertEqual(len(self.launched(run, "build")), 1)
 
 
 class OutlineReviewHalfTest(OutlineScenario):
