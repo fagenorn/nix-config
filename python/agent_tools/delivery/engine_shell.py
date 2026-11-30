@@ -545,12 +545,9 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
 
 
 def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
-    """Keep the `started` of the run's last lock holder when it is this very process (the exec of `engine._reload`).
+    """Keep the last lock holder's `started` when that holder is this process: the exec of `engine._reload` keeps its pid.
 
-    The exec keeps the pid, so a request accepted for the old engine between its `engine-updated` stop and its lock
-    release names a holder the reloaded engine must still answer to; it takes the lock under that `started`. A holder
-    that is not this process, or whose `started` is not within `engine_stop.same_process`'s slack of this process's
-    start (a dead engine whose pid was reused), is not adopted."""
+    A pid another process reused fails `engine_stop.same_process`, so only the exec'd process is adopted."""
     previous = engine_ledger.read_holder(run_dir)
     if (previous is not None and previous["pid"] == holder["pid"]
             and engine_stop.same_process(previous["pid"], previous["started"])):
@@ -910,11 +907,8 @@ def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
 def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
-    None when no process holds the lock or the run already ended (`stop_reached` or `run_done`
-    recorded), so a request is never left behind by an engine that has finished. The `engine-updated` stop is no end
-    while a process holds the lock: the walk released it before the exec, so the holder is the reloaded engine, which
-    walks a call's kept child runs on and appends nothing to the root meanwhile, and before the exec the holder is the
-    old engine, which the reloaded one answers for (`_adopt_started`)."""
+    None when no process holds the lock or the run ended (`stop_reached` or `run_done`). The `engine-updated`
+    stop is no end while a process holds the lock: the holder is the old engine before its exec or the reloaded one."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:

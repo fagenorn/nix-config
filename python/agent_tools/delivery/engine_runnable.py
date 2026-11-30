@@ -1,4 +1,4 @@
-"""What the engine cannot run in a procedure set: `refuse_unrunnable` raises `Refused` for it (#1512).
+"""What the engine cannot run in a procedure set: `refuse_unrunnable` raises `Refused` for it .
 
 It reads the procedure and every child procedure a `call` step names, so it holds the engine's step kinds
 (`RUNNABLE_KINDS`) and the rules the shell's own header lists: no step of another kind, a `mutates: true` step only as a
