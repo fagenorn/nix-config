@@ -38,6 +38,10 @@ Rules, each with the program line it ports:
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
+- `synced_head(holder)`: the `head` of the delivery's latest `merge-of` result graded `clean`, across its counting runs
+  (the last run that has one first): the head a landing's own sync made, a merge commit with no commit of its own on it.
+  `landing prepare --holder` answers `synced` for a clean worktree on that head when `unreviewed(holder)` is false; the
+  gate's required checks on that head are its verification. None when no sync was clean.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
@@ -62,6 +66,7 @@ CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
+MERGE_OF = "merge-of"
 RERUN_FROM = "ci-fixed"
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
 LOOK_READS = ("answer", "reread", "recheck")
@@ -307,6 +312,17 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
                 if (procedure, step, outcome) in table:
                     flags[kind] = False
     return any(flags.values())
+
+
+def synced_head(holder: str, root: Path | None = None) -> str | None:
+    """The head of the delivery's latest `merge-of` result graded `clean`; None when none was (see the module docstring)."""
+    for run in reversed(counting(holder, root)):
+        for step, visit, outcome in reversed(_graded(run)):
+            if step == MERGE_OF and outcome == "clean":
+                head = stored(run, step, visit).get("head")
+                if isinstance(head, str) and head:
+                    return head
+    return None
 
 
 def latest_result(run_dir: Path, steps: Sequence[str],

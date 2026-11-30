@@ -173,7 +173,7 @@
   },
   "landing": {
     "subcommands": {
-      "prepare": ["ready", "unverified", "error"],
+      "prepare": ["ready", "synced", "unverified", "error"],
       "pushed": ["pushed", "head-moved", "absent", "error"],
       "pull": ["open", "absent", "closed", "error"],
       "looked": ["first", "open", "closed", "moved", "error"],
