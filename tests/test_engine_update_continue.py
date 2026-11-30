@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -81,6 +81,29 @@ def without_landing_step(tmp: Path) -> Path:
     return source
 
 
+def without_procedure(tmp: Path, name: str) -> Path:
+    """A copy of the shipped procedures with no `<name>.json`: the active procedures have no such procedure."""
+    source = tmp / f"procedures-without-{name}"
+    shutil.copytree(PROCEDURES, source)
+    (source / f"{name}.json").unlink()
+    return source
+
+
+def with_renamed_step(tmp: Path, procedure: str, step: str, renamed: str) -> Path:
+    """A copy of the shipped procedures whose `procedure` calls its `step` `renamed`, every pointer to it following."""
+    source = tmp / f"procedures-{procedure}-{renamed}"
+    shutil.copytree(PROCEDURES, source)
+    path = source / f"{procedure}.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for item in document["steps"]:
+        item["id"] = renamed if item["id"] == step else item["id"]
+        item["on"] = {outcome: renamed if target == step else target for outcome, target in item["on"].items()}
+    for stop in document["stops"].values():
+        stop["reenter"] = renamed if stop.get("reenter") == step else stop["reenter"]
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return source
+
+
 class EngineUpdateContinueTest(Scenario):
     def test_a_run_stopped_mid_landing_before_an_outcome_was_added_continues_to_a_merge_and_records_its_migration(self):
         run = self.stubbed(forge_events=("steal-lock",))
@@ -106,14 +129,73 @@ class EngineUpdateContinueTest(Scenario):
         self.assertEqual(sums_digest(root / "procedure"), migrated[0]["to"])
         self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)
 
-    def test_a_continue_whose_stop_step_is_gone_from_the_active_procedures_stops_procedure_moved(self):
+    def test_a_run_standing_in_a_landing_step_an_update_renames_continues_to_merge_and_records_its_reentry(self):
+        run = self.stubbed()
+        older = older_engine(run.tmp)
+
+        def attempt() -> Path | None:
+            return next((one for one in run.run_dirs() if not one.name.startswith(".") and (one / "events.jsonl").is_file()
+                         and json.loads((one / "run.json").read_text("utf-8"))["procedure"] == "land-attempt"), None)
+
+        def pushing() -> bool:  # the attempt entered its mutating push step
+            return attempt() is not None and any(e["event"] == "step_entered" and e["step"] == "push"
+                                                 for e in run.events(attempt()))
+        walking = subprocess.Popen(run._engine_argv(None), cwd=run.fixture.root, env=run._engine_env(older),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(run.end_started)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and walking.poll() is None and not pushing():
+            time.sleep(0.02)
+        os.killpg(walking.pid, signal.SIGKILL)  # the engine is killed while the attempt stands in its landing steps
+        walking.communicate()
+        root, landing = run.runs()[0], attempt()
+        self.assertFalse([e for e in run.events(root) if e["event"] == "stop_reached"])
+        entered = [e["step"] for e in run.events(landing) if e["event"] == "step_entered"]
+        stood = entered[-1]
+        earlier = next(step for step in reversed(entered) if step != stood)  # the nearest earlier step the update keeps
+        started_on = sums_digest(landing / "procedure")
+
+        done = run.deliver(with_renamed_step(run.tmp, "land-attempt", stood, f"{stood}-again"))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        reentered = [e for e in run.events(landing) if e["event"] == "procedure_reentered"]
+        self.assertEqual(len(reentered), 1)
+        self.assertEqual((reentered[0]["from"], reentered[0]["step"], reentered[0]["stood"]), (started_on, earlier, stood))
+        self.assertEqual(reentered[0]["to"], sums_digest(landing / "procedure"))
+        self.assertEqual(sums_digest(landing / f"procedure-{started_on}"), started_on)
+        self.assertEqual(run.events(root)[-1]["event"], "run_done")
+
+    def test_a_continue_whose_stop_step_is_gone_from_the_active_procedures_re_enters_at_the_nearest_surviving_step(self):
+        run = self.stubbed(lock_release_fails=True)
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        root = run.runs()[0]
+        entered = [e["step"] for e in run.events(root) if e["event"] == "step_entered"]
+        self.assertEqual(entered[-1], "landing")
+        started_on = sums_digest(root / "procedure")
+
+        moved = run.deliver(without_landing_step(run.tmp))  # the run's stand-in step is gone: it re-enters before it
+
+        self.stopped(run, moved, "unreleased-lock", "owner-decision")  # the same landing fault, reached through the new copy
+        events = run.events(root)
+        reentered = [e for e in events if e["event"] == "procedure_reentered"]
+        self.assertEqual(len(reentered), 1)
+        self.assertEqual((reentered[0]["from"], reentered[0]["to"], reentered[0]["step"], reentered[0]["stood"]),
+                         (started_on, sums_digest(root / "procedure"), entered[-2], "landing"))
+        self.assertEqual([e["event"] for e in events if e["event"] in ("procedure_migrated", "procedure_reentered")],
+                         ["procedure_migrated", "procedure_reentered"])
+        self.assertNotIn("procedure-moved", [e["stop"] for e in events if e["event"] == "stop_reached"])
+        self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)
+
+    def test_a_continue_whose_active_procedures_lack_the_run_procedure_stops_procedure_moved(self):
         run = self.stubbed(lock_release_fails=True)
         self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
         root = run.runs()[0]
         copy = {str(path.relative_to(root)): path.read_bytes() for path in sorted((root / "procedure").iterdir())}
         before = len(run.events(root))
 
-        moved = run.deliver(without_landing_step(run.tmp))
+        moved = run.deliver(without_procedure(run.tmp, "deliver"))
 
         line = self.stopped(run, moved, "procedure-moved", "owner-decision")
         self.assertEqual(line["run"], root.name)
@@ -141,7 +223,7 @@ class EngineUpdateContinueTest(Scenario):
             "event": "process_started", "at": "2026-11-29T00:00:00Z", "step": entered["step"],
             "visit": entered["visit"], "pid": leftover, "started": rfc(started)})
 
-        moved = run.deliver(without_landing_step(run.tmp))
+        moved = run.deliver(without_procedure(run.tmp, "deliver"))
 
         self.stopped(run, moved, "procedure-moved", "owner-decision")
         gone(self, leftover)
@@ -159,7 +241,7 @@ class EngineUpdateContinueTest(Scenario):
             "event": "process_started", "at": "2026-11-29T00:00:00Z", "step": entered["step"],
             "visit": entered["visit"], "pid": leftover, "started": rfc(started)})
 
-        moved = run.deliver(without_landing_step(run.tmp))
+        moved = run.deliver(without_procedure(run.tmp, "deliver"))
 
         self.stopped(run, moved, "procedure-moved", "owner-decision")
         gone(self, leftover)
@@ -264,7 +346,9 @@ class EngineUpdateContinueTest(Scenario):
         while time.monotonic() < deadline and walking.poll() is None and not run.asleep("lite-review"):
             time.sleep(0.05)
         self.assertTrue(run.asleep("lite-review"), "the reloaded engine never reached the kept child's session")
-        self.assertEqual(run.events(run.runs()[0])[-1]["stop"], "engine-updated")  # the root shows no sign of the walk
+        root = run.events(run.runs()[0])  # the reloaded engine's only mark on the root is run_reloaded after the stop
+        self.assertEqual([e["event"] for e in root[-2:]], ["stop_reached", "run_reloaded"])
+        self.assertEqual(root[-2]["stop"], "engine-updated")
 
         asked = subprocess.run([sys.executable, "-m", "agent_tools.delivery.engine", "stop", str(run.issue)],
                                cwd=run.fixture.root, env=run.env, capture_output=True, text=True, timeout=60)
@@ -275,6 +359,42 @@ class EngineUpdateContinueTest(Scenario):
         self.assertEqual(run.line(subprocess.CompletedProcess([], walking.returncode, stdout, stderr))["end"],
                          "stopped-by-request")
         self.assertEqual(run.events(run.runs()[0])[-1]["stop"], "stopped-by-request")
+
+    def test_a_reloaded_run_records_run_reloaded_and_its_status_names_the_current_step_and_no_stop(self):
+        run = self.stubbed()
+        installed = run.world.home / ".agents/share/host-declaration.json"
+        was = installed.read_bytes()
+        now = json.dumps({**json.loads(was), "schema_version": 1, "routes": {
+            **json.loads(was)["routes"], "engine": {"support": "supported", "agent_slots": 9}}}, indent=2) + "\n"
+        run.answer("implement#1", {**IMPLEMENTED, "install": {"path": ".agents/share/host-declaration.json", "text": now}})
+        self.stopped(run, run.deliver(), "engine-updated", "retry")
+        root = run.runs()[0]
+        called = run.events(root)[-1]["step"]
+        self.assertEqual(json.loads(run.status().stdout)["stop"]["name"], "engine-updated")
+        run.answer("lite-review", {"reply": CLEAN_LITE, "sleep": 120})  # the kept child's next session, still open
+        self.addCleanup(run.end_started)
+        walking = subprocess.Popen(run._engine_argv(None), cwd=run.fixture.root, env=run._engine_env(None),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(lambda: walking.poll() is None and os.killpg(walking.pid, signal.SIGKILL))
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and walking.poll() is None and not run.asleep("lite-review"):
+            time.sleep(0.05)
+        self.assertTrue(run.asleep("lite-review"), "the reloaded engine never reached the kept child's session")
+
+        status = json.loads(run.status().stdout)
+
+        reloaded = [e for e in run.events(root) if e["event"] == "run_reloaded"]
+        self.assertEqual(len(reloaded), 1)
+        self.assertEqual(reloaded[0]["from"], {"host-declaration.json": hashlib.sha256(was).hexdigest(),
+                                               "platform-revision.json": None})
+        self.assertEqual(reloaded[0]["to"], {"host-declaration.json": hashlib.sha256(now.encode("utf-8")).hexdigest(),
+                                             "platform-revision.json": None})
+        self.assertEqual((status["step"], status["stop"], status["done"]), (called, None, False))
+        asked = subprocess.run([sys.executable, "-m", "agent_tools.delivery.engine", "stop", str(run.issue)],
+                               cwd=run.fixture.root, env=run.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(asked.returncode, 0, asked.stdout + asked.stderr)
+        walking.communicate(timeout=120)
+        self.assertEqual(run.events(root)[-1]["stop"], "stopped-by-request")
 
     def test_a_stop_request_accepted_before_the_old_engine_released_its_lock_stops_the_reloaded_engine(self):
         run = self.stubbed()
@@ -530,6 +650,18 @@ class AdoptStartedTest(unittest.TestCase):
         began = engine_stop.process_started_at(os.getpid()).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         self.assertEqual(self.adopted(os.getpid(), began), began)
+
+    def test_a_holder_whose_started_lags_this_process_start_past_the_slack_is_kept_and_its_request_is_honoured(self):
+        lagged = (engine_stop.process_started_at(os.getpid()) + timedelta(seconds=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        kept = self.adopted(os.getpid(), lagged)
+
+        self.assertEqual(kept, lagged)
+        holder = {"pid": os.getpid(), "started": kept}
+        engine_stop.write_request(self.base, holder)
+        self.assertTrue(engine_stop.requested(self.base, holder))
+        engine_stop.clear(self.base)
+        self.assertFalse(engine_stop.requested(self.base, holder))
 
     def test_the_started_of_a_holder_that_began_long_before_this_process_is_not_kept(self):
         self.assertEqual(self.adopted(os.getpid(), "2001-01-01T00:00:00Z"), "2000-01-01T00:00:00Z")  # a reused pid

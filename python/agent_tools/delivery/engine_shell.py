@@ -134,15 +134,24 @@ check as before any visit of the step. A `run_continued` carries no `head`; a `r
 `outcome` and, for a command step that holds `head`, the repository head only when it is the same before and after the
 step's process. None are open: a new run is created. A copy the active commands refuse (`ProcedureRefused`) is migrated
 first (`engine_migrate`, ADR-delivery-027; a swap a kill cut is finished before the copy is read): from `procedures_dir`
-for a root run, from the parent's current copy for a child. A migration that is `Moved` (the source does not continue the
-ledger) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
+for a root run, from the parent's current copy for a child. A ledger that no longer replays through the source (a step it
+entered is renamed or gone) does not stop the run while the source has its procedure: the migration appends
+`procedure_reentered` (`engine_migrate`), the walk starts again at the step it names, and the continue goes on with that
+step, a mutating one checked first. A migration that is `Moved` (the source lacks the run's procedure, or no step of it
+survives, or the ledger reaches another pending action through it) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
 last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends
 the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). A
 `--answer` the staged copy would drop is refused before the swap. The command
 outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
 file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one
 changed records no result) is continued by `engine deliver`, which execs the active
-`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on.
+`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The
+reloaded engine that continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the
+continue (`from` the `engine_reloading` event's fingerprint, `to` this process's), which clears the folded stop.
+
+A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
+fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
+step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
 
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
@@ -255,6 +264,9 @@ def _guard(directory: str | None = None) -> engine_guard.Hook | engine_guard.Una
     return engine_guard.locate(engine_guard.settings_path(os.environ), directory)
 
 
+OWNER_DECISION = "owner-decision"
+
+
 def _host() -> str:
     return socket.gethostname().split(".")[0] or "unknown"
 
@@ -267,19 +279,26 @@ def core_events(run_dir: Path, ledger: list[dict],
                 computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
 
-    An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped."""
+    An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
+    `reentered` carrying the highest visit each step has in the events before it."""
     heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
     stored = {key: e["result"] for key, e in heads.items()}
     events: list[dict] = []
-    for event in ledger:
+    for position, event in enumerate(ledger):
         if event["event"] == "step_entered":
             events.append({"type": "entered", "step": event["step"]})
         elif event["event"] == "run_continued":
             events.append({"type": "continued", "step": event.get("step"),
                            "visit": event.get("visit")})
+        elif event["event"] == "procedure_reentered":
+            visits: dict[str, int] = {}
+            for earlier in ledger[:position]:  # the highest visit any event recorded for each step, decides included
+                if "step" in earlier and isinstance(earlier.get("visit"), int):
+                    visits[earlier["step"]] = max(visits.get(earlier["step"], 0), earlier["visit"])
+            events.append({"type": "reentered", "step": event["step"], "visits": visits})
         elif event["event"] == "outcome_graded" and event["step"] not in computed:
             relative = stored[(event["step"], event["visit"])]
-            outcome = {"type": "outcome", "step": event["step"],
+            outcome = {"type": "outcome", "step": event["step"], "visit": event["visit"],
                        "outcome": event["outcome"], "result": _load(run_dir / relative)}
             if "head" in heads[(event["step"], event["visit"])]:
                 outcome["head"] = heads[(event["step"], event["visit"])]["head"]
@@ -529,25 +548,73 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if moved is not None:
-            return _stop_moved(run_dir, moved, holder, clock)
+            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock))
         if continued:
+            origin = _reload_origin(run_dir)
+            parked = _parked_stop(run_dir)
             _continue(run_dir, table, inputs, answer)
+            if origin is not None:
+                engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
+                                                     "from": origin, "to": dict(installed)})
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
-        return _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock)
+        return _parked(table, guard, run_dir, supplied["repo"], issue,
+                       _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock,
+                                      renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
         _release(held)
 
 
+def _parked(table: CommandTable, guard: engine_guard.Hook, run_dir: Path, repo: str | None, issue: int,
+            ended: tuple[int, dict]) -> tuple[int, dict]:
+    """`ended` (a root run's end), after its claim is parked when the run stopped for the owner's decision."""
+    code, line = ended
+    if code == EXIT_STOP and line.get("need") == OWNER_DECISION:
+        engine_runs.park_claim(table, guard, run_dir, repo, issue, line["end"])
+    return ended
+
+
+def _parked_stop(run_dir: Path) -> bool:
+    """Whether the run's last stop is one for the owner's decision, which `_parked` left its claim marked `stopped` at."""
+    stops = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"]
+    return bool(stops) and stops[-1]["need"] == OWNER_DECISION
+
+
+def _reload_origin(run_dir: Path) -> dict | None:
+    """The `from` fingerprint of the `engine_reloading` behind the run's last stop when that stop is `engine-updated`.
+
+    None when the last of its `stop_reached`, `run_continued` and `run_reloaded` is not that stop, or no
+    `engine_reloading` is found: the one in the run's own ledger, else the latest in a child run a `call` names
+    (a call's stop is the child's)."""
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    last = next((e for e in reversed(ledger) if e["event"] in ("stop_reached", "run_continued", "run_reloaded")), None)
+    if last is None or last["event"] != "stop_reached" or last["stop"] != procedure_terms.ENGINE_UPDATED:
+        return None
+    return _reloading_from(run_dir, set())
+
+
+def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
+    seen.add(run_dir.name)
+    for event in reversed(engine_ledger.replay(run_dir / "events.jsonl")):
+        if event["event"] == "engine_reloading":
+            return dict(event["from"])
+        if event["event"] == "call" and event["child"] not in seen:
+            found = _reloading_from(engine_ledger.runs_root() / event["child"], seen)
+            if found is not None:
+                return found
+    return None
+
+
 def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
     """Keep the last lock holder's `started` when that holder is this process: the exec of `engine._reload` keeps its pid.
 
-    A pid another process reused fails `engine_stop.same_process`, so only the exec'd process is adopted."""
+    The holder's `started` may be taken any time after this process began, so `engine_stop.began_by` decides: a pid
+    another process reused began after that `started` and is refused, so only the exec'd process is adopted."""
     previous = engine_ledger.read_holder(run_dir)
     if (previous is not None and previous["pid"] == holder["pid"]
-            and engine_stop.same_process(previous["pid"], previous["started"])):
+            and engine_stop.began_by(previous["pid"], previous["started"])):
         holder["started"] = previous["started"]
 
 
@@ -601,7 +668,9 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     ledger = engine_resume.adopt_staged(
         run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action)
-    for entry in [e for e in ledger if e["event"] == "step_entered" and e["step"] not in computed]:
+    since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
+    # the visits before a re-entry were made under another copy of the procedure: none is graded again
+    for entry in [e for e in ledger[since:] if e["event"] == "step_entered" and e["step"] not in computed]:
         name, visit = entry["step"], entry["visit"]
         stored = [e for e in ledger if e["event"] == "result_stored"
                   and (e["step"], e["visit"]) == (name, visit) and "outcome" in e]
@@ -618,7 +687,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     action = engine_core.replay(procedure, inputs, events).action
     if isinstance(action, engine_core.Done):
         return
-    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] != "procedure_migrated"][-1:] != ["stop_reached"]:
+    if isinstance(action, engine_core.Stop) and [e["event"] for e in ledger if e["event"] not in ("procedure_migrated", "procedure_reentered")][-1:] != ["stop_reached"]:
         return  # the owner never saw this stop: the walk reports it before anything is re-entered
     point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
 
@@ -725,10 +794,11 @@ def _forced(action, steps: dict[str, dict], first: bool):
 _WALK_ERRORS = (Fault, engine_ledger.LedgerError, engine_core.CoreError, UnknownCommand, OSError, ValueError, KeyError)
 
 
-def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False) -> tuple[int, dict]:
+def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Callable[[], datetime], recheck: bool = False,
+                   renew_first: bool = False) -> tuple[int, dict]:
     """`_walk` the run, then append its history line: done or a stop, or the fault (any error in `_WALK_ERRORS`)."""
     try:
-        code, line = _walk(run_dir, table, scope, recheck)
+        code, line = _walk(run_dir, table, scope, recheck, renew_first)
     except _WALK_ERRORS:
         engine_housekeeping.record_history(run_dir, clock, fault=True)
         raise
@@ -738,7 +808,9 @@ def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Cal
 
 
 def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
-          recheck: bool = False) -> tuple[int, dict]:
+          recheck: bool = False, renew_first: bool = False) -> tuple[int, dict]:
+    """Walk the run to its end. With `renew_first` (a continued run), the claim is renewed before the first step, which
+    removes the `stopped` mark `forge-claim park` left, so no fresh run is handed the claim of a run that works again."""
     run = engine_ledger.read_run(run_dir)
     name = run["procedure"]
     procedure = _load(run_dir / "procedure" / f"{name}.json")
@@ -781,6 +853,12 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
         action = _forced(action, steps, recheck)
+        if renew_first and "keep_alive" in procedure:
+            renew_first = False
+            try:
+                _unpark(run_dir, table, procedure, inputs, action.step, action.visit, stop)
+            except engine_stop.Stopped:
+                return _stopped(run_dir, action.step)
         if isinstance(action, engine_core.StartSession):
             try:
                 if steps[action.step].get("mutates") is True and "keep_alive" in procedure:
@@ -919,6 +997,22 @@ def request_stop(run_dir: Path) -> dict | None:
         return holder
 
 
+def _unpark(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
+            step: str, visit: int, stop: Callable[[], bool]) -> None:
+    """Run the keep-alive once as a continued run starts, which removes the `stopped` mark its claim was parked with.
+
+    Its verdict is recorded and never stops the run: a run that stopped before it held a claim is `not_held` here,
+    and a claim another holder took is found by the renewal before the next step that mutates."""
+    keep_alive = procedure["keep_alive"]
+    args = tuple((path, inputs[path.split(".", 1)[1]]) for path in keep_alive["in"])
+    ran = engine_commands.run(table, keep_alive["command"], keep_alive.get("subcommand"),
+                              args, guard=_guard(), on_start=lambda pid: None,
+                              timeout=KEEP_ALIVE_SECONDS, stop=stop)
+    verdict = "failed" if ran.outcome == "renewed" and ran.exit_code != 0 else ran.outcome
+    engine_ledger.append_event(run_dir, {"event": "keep_alive_ran", "at": _now(), "step": step,
+                                         "visit": visit, "attempt": 1, "verdict": verdict})
+
+
 def _renew(run_dir: Path, table: CommandTable, procedure: dict, inputs: dict,
            step: str, visit: int, stop: Callable[[], bool]) -> tuple[int, dict] | None:
     """None when the claim is renewed before visit `visit` of `step`, else the `claim-lost` stop."""
@@ -1047,6 +1141,11 @@ def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
     if ran.outcome == procedure_terms.OUT_OF_BOUNDS:  # only the engine grades a fired bound
         raise Fault(f"step {name} has no mapping for the outcome {ran.outcome}")
     _graded(run_dir, step, visit, ran.outcome, member=member)
+    taken = ran.result.get("takeover") if isinstance(ran.result, dict) else None
+    if (step.get("command"), step.get("subcommand")) == ("forge-claim", "acquire") and isinstance(taken, dict) \
+            and taken.get("reason") == "handover" and isinstance(taken.get("claim"), int):
+        engine_ledger.append_event(run_dir, {"event": "claim_handover", "at": _now(), "claim": taken["claim"],
+                                             "holder": taken.get("holder")})
 
 
 def _member(run_dir: Path, table: CommandTable, step: dict,

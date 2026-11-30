@@ -14,6 +14,10 @@ A criterion is `Criterion(index, ticked, kind, text, line)`, `kind` being a lead
 `[human]` or `[note]` tag or None, and a checkbox line's bullet (`-`, `*` or `+`) may be followed by any run of
 spaces or tabs. `ac_id` is the id a verify block's `ac` uses for a criterion: `AC` and its 1-based index.
 
+`plain_ids(body)` is the ids of the plain criterion lines (`AC<n>` opening a list item or a line, no checkbox) of every
+`Acceptance criteria` section of `body`, outside fences, in order: a pure reader of what `acceptance_criteria` does not
+read, so a caller can tell an issue whose criteria are written without the checkbox form.
+
 `measure_clause(text)` is what follows the first `measured:` or `measure:` (any case) in a criterion's text, or None;
 `posted_measures(criteria)` is the criteria whose measure clause asks to post a result: it holds the word `post`,
 `posted` or `posting` (not as part of a hyphenated word, as in `post-deploy`), so
@@ -34,6 +38,7 @@ _AC_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+Acceptance criteria\s*:?\s*#*\s*$", 
 _CRITERION = re.compile(r"^\s*[-*+][ \t]+\[( |x|X)\][ \t]+(.*)$")
 _KIND = re.compile(r"\[(code|evidence|human|note)\]\s*(.*)$")
 _MEASURE = re.compile(r"\bmeasured?\s*:\s*(.*)$", re.IGNORECASE)
+_PLAIN = re.compile(r"^\s*(?:[-*+][ \t]+)?(?:\*\*|__)?(AC\d+)\b(?!\s*\])", re.IGNORECASE)
 _POST = re.compile(r"(?<![\w-])post(?:ed|ing)?(?![\w-])", re.IGNORECASE)
 
 
@@ -133,6 +138,23 @@ def acceptance_criteria(body: str) -> list[Criterion]:
         kind, rest = (tagged.group(1), tagged.group(2)) if tagged else (None, rest)
         criteria.append(Criterion(len(criteria) + 1, box.group(1) != " ", kind, " ".join(rest.split()), number))
     return criteria
+
+
+def plain_ids(body: str) -> list[str]:
+    """The ids (`AC<n>`, upper case) of the plain `AC<n>` lines of every `Acceptance criteria` section of `body`, outside
+    fences: a line, or a list item, that opens with the id and is no checkbox line."""
+    found: list[str] = []
+    inside = False
+    for read in body_lines(body):
+        if read.fenced:
+            continue
+        if _AC_HEADING.match(read.text):
+            inside = True
+        elif _HEADING.match(read.text) and not read.in_item:
+            inside = False
+        elif inside and not _CRITERION.match(read.text) and (plain := _PLAIN.match(read.text)):
+            found.append(plain.group(1).upper())
+    return found
 
 
 def ac_id(criterion: Criterion) -> str:

@@ -18,7 +18,9 @@ its closing references list the issue.
 `plan-preflight --repo-root <path> --issue <n> --branch <b> --worktree-path <p>` takes no holder: it runs
 `preflight` (same verdicts, exit codes and forge reads) for the branch and worktree the setup adopted, which
 it is handed and never derives again (a title edited since may select another branch), and prints its members
-but `merged_refs`, plus `routed` and `route_detail`.
+but `merged_refs`, plus `routed`, `route_detail` and `adopted`.
+`adopted` is `{branch, merge_base, commits}` (`commits` the `{sha, subject}` of the branch's commits beyond its
+merge base with `origin/<integration>`, oldest first), or null when the worktree is absent or the branch holds none.
 `routed` is `router`'s document at `planning` for the paths the issue text names (the lane rule's path
 grammar after a `:<line>` reference is dropped; a file the issue proposes to create counts), read in the
 issue worktree, never `--repo-root`; it is null, with `route_detail` saying why, when the text names no
@@ -83,12 +85,22 @@ slices}`, `slices` the approved slices' numbers in order. The location is the ap
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
 `{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
-route_detail, reads, diff}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in the
-worktree); a `k` the approved outline lacks is `error` `slice_unknown`.
+route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in
+the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
+
+`open-findings --holder <h> --issue <n>` prints `{verdict: "read", findings, text?}` for the revise step of a plan or outline
+route: `findings` those of the run's latest review (a first review or a re-review), `[]` when it has none, and, on an
+outline route, `text` the latest outline rendered; an outline refused at its mapping before any review has one finding
+naming the refusal. A plan-refused stop re-enters this step.
+
+`criteria-form --repo-root <path> --repo <owner/name> --issue <n>` reads the issue body from the forge and prints
+`{verdict, detail}`: `plain` when the `Acceptance criteria` sections, outside fences, hold plain `AC<n>` lines
+(`acceptance_criteria.plain_ids`) and no checkbox criterion, whose `detail` names the form the outline route reads
+(`- [ ] [code|evidence|human|note] ... — measured: ...`); otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
-commit and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
+commit, `notes` each slice's notes followed by `Holds: <the commit its build reported in `holds`>` and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
 assigns it to (none at all for an outline with no criterion); a slice without a done build is `error`
 `slice_unbuilt`, and a criterion whose slice returned no entry for it is `error` `acceptance_missing`. Git output is
 decoded as UTF-8 with undecodable bytes replaced.
@@ -130,7 +142,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import issue_branch, lane_rule, look_marker, outline_record, planner_reads, router
+from agent_tools.delivery import acceptance_criteria, issue_branch, lane_rule, look_marker, outline_record, planner_reads, router
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -282,11 +294,36 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
             "merged_refs": merged_refs(pulls, args.issue)}
 
 
+def _branch_commits(path: str, integration: str) -> tuple[str, list[dict]]:
+    """(merge base, commits) of HEAD in `path` beyond its merge base with origin/`integration`; ("", []) when unknown."""
+    if not Path(path).is_dir():
+        return "", []
+    try:
+        base = _git(path, "merge-base", f"origin/{integration}", "HEAD", check=False)
+        if base.returncode != 0 or not base.stdout.strip():
+            return "", []
+        merge_base = base.stdout.strip()
+        log = _git(path, "log", "--reverse", "--format=%H%x00%s", f"{merge_base}..HEAD", check=False)
+    except Failure:
+        return "", []
+    if log.returncode != 0:
+        return "", []
+    commits = [{"sha": sha, "subject": subject} for sha, _, subject in (line.partition("\0") for line in log.stdout.splitlines())]
+    return merge_base, commits
+
+
+def adopted_work(path: str, branch: str, integration: str) -> dict | None:
+    """The work an adopted branch already holds, or None when it holds none (see `plan-preflight`)."""
+    merge_base, commits = _branch_commits(path, integration)
+    return {"branch": branch, "merge_base": merge_base, "commits": commits} if commits else None
+
+
 def plan_preflight(args: argparse.Namespace) -> dict:
     adopted = {"branch": args.branch, "worktree_path": args.worktree_path}
     out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
     del out["merged_refs"]
     out["routed"] = None
+    out["adopted"] = adopted_work(out["worktree_path"], args.branch, out["integration_branch"])
     worktree = Path(out["worktree_path"])
     paths = planning_paths(out["issue_text"])
     if not paths:
@@ -335,6 +372,22 @@ def lane_paths(repo_root: str) -> dict[str, list[str]] | None:
 def _entry(entry: object) -> bool:
     return (isinstance(entry, str) and re.fullmatch(lane_rule.SHAPE, entry) is not None
             and not entry.startswith("/") and not {".", ".."} & set(entry.split("/")))
+
+
+CRITERIA_FORM = "- [ ] [code|evidence|human|note] ... \u2014 measured: ..."
+
+
+def criteria_form(args: argparse.Namespace) -> dict:
+    try:
+        body = _issue(args.repo, args.issue).get("body") or ""
+    except forge_api.ForgeError as error:
+        raise _forge_failure(error) from None
+    plain = acceptance_criteria.plain_ids(body)
+    if not plain or acceptance_criteria.acceptance_criteria(body) or lane_rule.criteria(body):
+        return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form or absent"}
+    return {"verdict": "plain",
+            "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
+                      f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
 
 
 def lane(args: argparse.Namespace) -> dict:
@@ -554,6 +607,37 @@ def _outline_record(args: argparse.Namespace, *, post: bool) -> dict:
     return {**posted, "digest": digest, "text": text, "outline": reply, "reads": reads, **facts}
 
 
+REVIEW_REPLY = "plan-review.reply.json"
+REFUSED_OUTLINE = {
+    "severity": "important", "file": "outline", "kind": "other",
+    "failing_input": "the outline was refused before any review: a criterion of the issue is mapped to no slice of it, "
+                     "or a slice names no proving test and assertion",
+    "summary": "revise the outline so that every criterion of the issue is mapped to a slice and every slice names its "
+               "proving test and what it asserts"}
+
+
+def open_findings(args: argparse.Namespace) -> dict:
+    """The findings a revise step answers, from the root run's store: `{verdict: "read", findings, text?}`.
+
+    `findings` are those of the run's latest review (a first review or a re-review: the last stored result of a step whose
+    reply is `plan-review.reply.json`), `[]` when it holds none. On an outline route `text` is the run's latest outline,
+    rendered; an outline refused at its mapping before the review that is stored read it (none, or a revision made after
+    it) adds one finding that names the refusal."""
+    run = outline_record.root_run(args.holder, args.issue)
+    found = outline_record.latest_at(run, lambda step: step.get("reply") == REVIEW_REPLY,
+                                     lambda result: isinstance(result.get("findings"), list))
+    review = found[1] if found else None
+    out: dict = {"verdict": "read", "findings": [f for f in review["findings"] if isinstance(f, dict)] if review else []}
+    try:
+        out["text"] = outline_record.render(args.issue, outline_record.outline(run))
+    except outline_record.RecordError:
+        return out  # a route that plans no outline
+    drafted = outline_record.latest_at(run, lambda step: step.get("reply") == outline_record.OUTLINE_REPLY)
+    if found is None or (drafted is not None and drafted[0] > found[0]):
+        out["findings"] = [*out["findings"], REFUSED_OUTLINE]  # the latest outline was refused before a review read it
+    return out
+
+
 def outline_preflight(args: argparse.Namespace) -> dict:
     record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
     return {"verdict": "clear", "worktree_path": record["worktree_path"], "branch": record["branch"],
@@ -587,10 +671,12 @@ def outline_slice(args: argparse.Namespace) -> dict:
     chosen = _approved_slice(record, args.item)
     path, integration = record["worktree_path"], record["integration_branch"]
     diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
+    commits = _branch_commits(path, integration)[1]
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": record["branch"],
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
             "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
-            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff}
+            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
+            "commits": commits}
 
 
 def outline_built(args: argparse.Namespace) -> dict:
@@ -616,7 +702,7 @@ def outline_built(args: argparse.Namespace) -> dict:
     return {"verdict": "built", "status": "done", "start_head": results[0]["start_head"],
             "commit": results[-1]["commit"], "acceptance": acceptance,
             "sensitive": any(r["sensitive"] for r in results), "ineligible": False,
-            "notes": "\n\n".join(r["notes"] for r in results),
+            "notes": "\n\n".join(f"{r['notes']}\nHolds: {r.get('holds', '')}" for r in results),
             "tests": list(dict.fromkeys(t for r in results for t in r["tests"]))}
 
 
@@ -827,7 +913,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--digest", required=True)
     sub.add_argument("--task-numbers", required=True, type=task_numbers)
     for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-slice",
-                 "outline-built"):
+                 "outline-built", "open-findings"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
@@ -840,6 +926,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("criteria-form")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
     sub = commands.add_parser("lane")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -849,9 +939,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
-            "plan-note": plan_note, "read": read, "lane": lane, "outline-read": outline_read,
+            "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
-            "outline-preflight": outline_preflight,
+            "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-slice": outline_slice, "outline-built": outline_built}
 
 

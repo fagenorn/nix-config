@@ -79,9 +79,10 @@ class PlannedRouteTest(Planned):
         brief = self.launch(run, "implement")["prompt"]
         self.assertIn(REVISED_PLAN_TEXT, brief)
         self.assertNotIn(PLAN_TEXT, brief)
-        self.assertEqual(run.transitions(run.runs()[0])[3:13],
+        self.assertEqual(run.transitions(run.runs()[0])[3:14],
                          [("plan-preflight", "clear"), ("plan", "planned"), ("plan-read", "read"),
-                          ("plan-review", "findings"), ("plan-graded", "findings"), ("plan-revise", "planned"),
+                          ("plan-review", "findings"), ("plan-graded", "findings"), ("open-findings", "read"),
+                          ("plan-revise", "planned"),
                           ("plan-reread", "read"), ("plan-rereview", "pass"), ("plan-regraded", "clean"),
                           ("plan-revised-note", "posted")])
 

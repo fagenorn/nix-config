@@ -38,6 +38,13 @@ Rules, each with the program line it ports:
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
+- `synced_head(holder)`: the head the delivery's landing itself made and, where it holds a commit, a review passed,
+  across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
+  commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
+  to: a `merge-of` that was `clean`, or a `merge-review` or `merge-rereview` that passed (a sync fix or merge fix tree
+  the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
+  `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
+  `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
 - `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
@@ -64,6 +71,12 @@ CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
+MERGE_OF = "merge-of"
+EXPECT = "expect"
+# The `(step, outcome)` of a graded step that leads straight to an `expect` of a head the landing itself made and a review
+# passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
+SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
+                       ("ci-review", "pass")})
 RERUN_FROM = "ci-fixed"
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
 LOOK_READS = ("answer", "reread", "recheck")
@@ -310,6 +323,21 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
                 if (procedure, step, outcome) in table:
                     flags[kind] = False
     return any(flags.values())
+
+
+def synced_head(holder: str, root: Path | None = None) -> str | None:
+    """The latest head the delivery's landing made that a review passed or that holds no commit of its own; None when
+    there is none (see the module docstring)."""
+    for run in reversed(counting(holder, root)):
+        graded = _graded(run)
+        for at in range(len(graded) - 1, -1, -1):
+            step, visit, outcome = graded[at]
+            led = at > 0 and (graded[at - 1][0], graded[at - 1][2]) in SYNCED_BY
+            if (step, outcome) == (MERGE_OF, "clean") or ((step, outcome) == (EXPECT, "clean") and led):
+                head = stored(run, step, visit).get("head")
+                if isinstance(head, str) and head:
+                    return head
+    return None
 
 
 def latest_result(run_dir: Path, steps: Sequence[str],

@@ -17,11 +17,13 @@ Setup facts (what still applies, where, and what already exists, from the setup'
 Merged pull requests that reference the issue, each {number, closes}: {{slice.merged_refs}}
 The routed set of the files the issue names (the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{slice.routed}} {{slice.route_detail}}
 The files the planner read while planning, as leads and not a list you must read: {{slice.reads}}
+The commits the branch already holds, each with its sha and subject: {{slice.commits}}
 The diff so far, the slices built before this one (git diff origin/{{slice.integration_branch}}...HEAD):
 {{slice.diff}}
 
 Test first:
-- Write the slice's proving test, run it and see it fail, then implement the slice.
+- When the slice's change already exists on the branch, run its proving test on the branch without red-first (the commits listed above and the diff show what exists): do not write the change again and do not remove it to see the test fail; if it passes, return status done with commit equal to start_head and `holds` set to the commit that holds the change (its full sha), and commit nothing. If it fails, or the change exists only in part, build the rest as below and set `holds` to the commit that holds the change, or to your own commit when you made it.
+- Otherwise write the slice's proving test, run it and see it fail, then implement the slice.
 - Run any changed script or recipe once.
 - Remove the code that satisfies the slice and run only its filtered tests (an incremental build, never a clean one): they must fail, and a run of zero tests shows nothing. Restore the code and commit.
 - Before committing, read git status in the worktree you commit in and stage by path only the files the slice itself changed or created; never run git add -A, git commit -a or git add on a directory (the dot included); a lock file, a generated file or an untracked file the slice did not need is left unstaged and named in notes.
@@ -36,4 +38,5 @@ Return:
 - start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit); commit equals start_head when you committed nothing. Both are full shas.
 - acceptance: every criterion of the outline, the issue's and the plan's own (the outline lists them, the plan's own as P1, P2 and so on), each with id, text, kind and result (its tests and what the removal check showed). For a criterion a later slice satisfies, the result says it is not built yet.
 - sensitive: true when the whole diff so far (the earlier slices and this one) touches authentication or authorization, permission or command guards, secrets or credentials, CI/CD or deploy config, or data migrations.
+- holds: the full sha of the commit that holds the slice's change (your commit, or the existing one).
 - ineligible: false. tests: the tests you ran.

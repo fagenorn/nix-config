@@ -19,3 +19,6 @@ Setup facts: {{start.details}}
 Merged pull requests that reference the issue, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names: {{plan-preflight.routed}} {{plan-preflight.route_detail}}
 Return the same members as the first outline (status planned, approach, rejected, slices, criteria, risks, questions), corrected. When the issue needs a decision only the owner can make, return status blocked with each question in questions.
+
+The adopted branch (what plan-preflight found already on the issue branch: the branch, its merge base with origin/{{plan-preflight.integration_branch}} and the commits beyond it, each with its sha and subject; null when the branch holds none): {{plan-preflight.adopted}}
+When the adopted branch holds commits, some of the issue's change may already exist: keep every slice whose change already exists (with its proving test and the criteria it satisfies), name the commit that holds it in that slice's change, and plan only the remaining work, or state that none remains. Never drop a slice because its change is already on the branch: its criteria would be left unmapped and the outline refused.

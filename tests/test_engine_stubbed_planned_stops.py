@@ -38,7 +38,7 @@ def part_finished() -> None:
 
 
 JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-read", "plan-review", "plan-graded",
-          "plan-revise", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
+          "open-findings", "plan-revise", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
           "direct-lane", "verification", "landing", "closing")
 STEPS = StepCoverage(PROCEDURES, ("deliver",), only=JUDGED)
 

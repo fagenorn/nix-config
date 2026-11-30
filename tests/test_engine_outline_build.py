@@ -10,7 +10,7 @@ import sys
 import unittest
 
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import READS, SLICE_ONE, SLICE_TWO, TWO_SLICES
+from tests.engine_outline_fixtures import READS, SLICE_ONE, SLICE_TWO, TWO_SLICES, holding
 from tests.engine_outline_scenario import BLOCKED_BUILD, OutlineScenario, building, procedure_of, session_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -137,7 +137,7 @@ class OutlineBuildTest(OutlineScenario):
         self.assertEqual(resumed[resumed.index("--resume") + 1], second[second.index("--session-id") + 1])
 
     def test_a_slice_reply_with_no_commit_is_not_kept_as_built_and_is_built_again_when_continued(self):
-        blank = {"reply": dict(IMPLEMENTED["reply"], start_head=SHA, commit="")}
+        blank = holding({"reply": dict(IMPLEMENTED["reply"], start_head=SHA, commit="")})
         run = self.outlined({"build#1": blank, "build#2": building("fixture/one.txt", "ONE\n")})
         self.finish(run, "task", "owner-decision")
 
@@ -149,6 +149,40 @@ class OutlineBuildTest(OutlineScenario):
 
         self.assertEqual(len(self.launched(run, "build")), 2)
         self.assertEqual(len(self.committed(run, "fixture/one.txt")), 1)
+
+    def test_a_fresh_run_on_a_branch_holding_every_slice_answers_each_built_with_its_existing_commit_and_reaches_verification_unchanged(self):
+        run = self.two_slices()
+        git = run.world.git
+        git(run.fixture.root, "worktree", "add", "--no-track", "-b", run.branch, str(run.worktree_path), "origin/main")
+        base = git(run.fixture.root, "rev-parse", "origin/main").strip()
+        held = []
+        for name, text in (("one", "ONE\n"), ("two", "TWO\n")):
+            (run.worktree_path / "fixture").mkdir(exist_ok=True)
+            (run.worktree_path / "fixture" / f"{name}.txt").write_text(text, encoding="utf-8")
+            git(run.worktree_path, "add", f"fixture/{name}.txt")
+            git(run.worktree_path, "-c", "commit.gpgsign=false", "commit", "-qm", f"add {name}")
+            held.append(git(run.worktree_path, "rev-parse", "HEAD").strip())
+        adopted = held[-1]
+        for key, commit in (("build#1", held[0]), ("build#2", held[1])):
+            run.answer(key, holding({"reply": dict(IMPLEMENTED["reply"], start_head=adopted, commit=adopted)}, commit))
+
+        self.finish(run, "done")
+
+        slices = sorted(self.named(run, "outline-slice"), key=lambda child: json.loads(
+            (child / "run.json").read_text("utf-8"))["inputs"]["item"])
+        self.assertEqual(len(slices), 2)
+        for child, commit in zip(slices, held):
+            self.assertIn(("slice-built", "done"), run.transitions(child))
+            built = self.stored(child, "build")
+            self.assertEqual((built["start_head"], built["commit"], built["holds"]), (adopted, adopted, commit))
+        implement = self.stored(self.named(run, "outline-build")[0], "implement")
+        for commit in held:
+            self.assertIn(commit, implement["notes"])
+        self.assertIn("verification", self.entered(run, run.runs()[0]))
+        self.assertEqual(self.committed(run, "fixture/one.txt"), [held[0]])
+        self.assertEqual(self.committed(run, "fixture/two.txt"), [held[1]])
+        self.assertEqual(git(run.fixture.root, "--git-dir", run.bare, "rev-list", "--no-merges", "--count",
+                             f"{base}..main").strip(), "2")
 
     def first_slice_children(self, run: StubbedRun) -> set[str]:
         """The children the `outline-build` run's `call` events of `build-slices` name at index 0."""

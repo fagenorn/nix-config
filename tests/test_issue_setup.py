@@ -978,9 +978,9 @@ class OutlineCommandsTest(unittest.TestCase):
         self.built_parents = []
         base = {"status": "done", "sensitive": False, "tests": []}
         self.build_slice(1, {**base, "start_head": "a", "commit": "b", "notes": "n1", "tests": ["t1", "t2"],
-                             "sensitive": False, "acceptance": first})
+                             "sensitive": False, "acceptance": first, "holds": "h1"})
         self.build_slice(2, {**base, "start_head": "b", "commit": "c", "notes": "n2", "tests": ["t2", "t3"],
-                             "sensitive": True, "acceptance": second})
+                             "sensitive": True, "acceptance": second, "holds": "h2"})
 
     def test_outline_built_sums_the_slices_up(self):
         self.store_note()
@@ -996,7 +996,8 @@ class OutlineCommandsTest(unittest.TestCase):
         code, report = self.command("outline-built", *self.holder_issue())
         self.assertEqual((code, report), (0, {
             "verdict": "built", "status": "done", "start_head": "a", "commit": "c", "acceptance": [entry],
-            "sensitive": True, "ineligible": False, "notes": "n1\n\nn2", "tests": ["t1", "t2", "t3"]}))
+            "sensitive": True, "ineligible": False, "notes": "n1\nHolds: h1\n\nn2\nHolds: h2",
+            "tests": ["t1", "t2", "t3"]}))
 
     def test_outline_built_keeps_the_evidence_of_the_slice_each_criterion_is_assigned_to(self):
         two = {**REPLY, "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"},

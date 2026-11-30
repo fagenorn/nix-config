@@ -54,6 +54,11 @@
         "lost_to",
         "error"
       ],
+      "park": [
+        "parked",
+        "not_held",
+        "error"
+      ],
       "release": [
         "released",
         "not_held",
@@ -88,8 +93,17 @@
   "issue-branch": null,
   "issue-setup": {
     "subcommands": {
+      "criteria-form": [
+        "clear",
+        "plain",
+        "error"
+      ],
       "note": [
         "posted",
+        "error"
+      ],
+      "open-findings": [
+        "read",
         "error"
       ],
       "outline-built": [
@@ -164,7 +178,7 @@
   },
   "landing": {
     "subcommands": {
-      "prepare": ["ready", "unverified", "error"],
+      "prepare": ["ready", "synced", "unverified", "error"],
       "pushed": ["pushed", "head-moved", "absent", "error"],
       "pull": ["open", "absent", "closed", "error"],
       "looked": ["first", "open", "closed", "moved", "error"],

@@ -22,7 +22,7 @@
   },
   "steps": [
     {"id": "renew", "stage": "landing", "kind": "command", "command": "forge-claim", "subcommand": "renew", "holds": "live", "in": ["run.repo", "run.issue", "run.holder"], "on": {"renewed": "prepare", "not_held": "claim-lost", "error": "claim", "refused": "claim"}},
-    {"id": "prepare", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "prepare", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo", "run.holder"], "on": {"ready": "settled", "unverified": "land", "error": "land", "refused": "land"}},
+    {"id": "prepare", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "prepare", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo", "run.holder"], "on": {"ready": "settled", "synced": "settled", "unverified": "land", "error": "land", "refused": "land"}},
     {"id": "settled", "stage": "landing", "kind": "command", "command": "closing", "subcommand": "read", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo", "prepare.head"], "on": {"merged": "done", "unmerged": "expect", "error": "expect", "refused": "expect"}},
     {"id": "expect", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "head", "holds": "live", "max_visits": 12, "in": ["prepare.worktree_path"], "on": {"clean": "push", "dirty": "land", "error": "land", "refused": "land", "exhausted": "land"}},
     {"id": "push", "stage": "landing", "kind": "command", "command": "git-push", "holds": "run", "max_visits": 12, "in": ["run.repo_root", "prepare.branch"], "on": {"ok": "pushed", "failed": "pushed", "refused": "land", "exhausted": "land"}},
