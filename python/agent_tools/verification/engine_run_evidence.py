@@ -45,6 +45,7 @@ EVENT_MEMBERS = {
     "run_continued": (),
     "procedure_migrated": ("from", "to", "changed"),
     "engine_reloading": ("from", "to"),
+    "run_reloaded": ("from", "to"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
     "run_done": (),
@@ -130,7 +131,9 @@ KIND_CHECKS = {
     ("procedure_migrated", "from"): _SHA256, ("procedure_migrated", "to"): _SHA256,
     ("procedure_migrated", "changed"): lambda v: isinstance(v, list) and all(_PROCEDURE_STEP(one) for one in v),
     ("engine_reloading", "from"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
-    ("engine_reloading", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values())}
+    ("engine_reloading", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
+    ("run_reloaded", "from"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
+    ("run_reloaded", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values())}
 
 
 def _strict(text: str) -> object:

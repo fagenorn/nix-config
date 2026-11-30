@@ -142,7 +142,9 @@ the leftover process groups of its run family first (a stop request the holder a
 outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
 file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one
 changed records no result) is continued by `engine deliver`, which execs the active
-`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on.
+`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on. The
+reloaded engine that continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the
+continue (`from` the `engine_reloading` event's fingerprint, `to` this process's), which clears the folded stop.
 
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
@@ -531,7 +533,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         if moved is not None:
             return _stop_moved(run_dir, moved, holder, clock)
         if continued:
+            origin = _reload_origin(run_dir)
             _continue(run_dir, table, inputs, answer)
+            if origin is not None:
+                engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
+                                                     "from": origin, "to": dict(installed)})
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
         return _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock)
@@ -539,6 +545,31 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise Fault(str(error)) from error
     finally:
         _release(held)
+
+
+def _reload_origin(run_dir: Path) -> dict | None:
+    """The `from` fingerprint of the `engine_reloading` behind the run's last stop when that stop is `engine-updated`.
+
+    None when the last of its `stop_reached`, `run_continued` and `run_reloaded` is not that stop, or no
+    `engine_reloading` is found: the one in the run's own ledger, else the latest in a child run a `call` names
+    (a call's stop is the child's)."""
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    last = next((e for e in reversed(ledger) if e["event"] in ("stop_reached", "run_continued", "run_reloaded")), None)
+    if last is None or last["event"] != "stop_reached" or last["stop"] != procedure_terms.ENGINE_UPDATED:
+        return None
+    return _reloading_from(run_dir, set())
+
+
+def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
+    seen.add(run_dir.name)
+    for event in reversed(engine_ledger.replay(run_dir / "events.jsonl")):
+        if event["event"] == "engine_reloading":
+            return dict(event["from"])
+        if event["event"] == "call" and event["child"] not in seen:
+            found = _reloading_from(engine_ledger.runs_root() / event["child"], seen)
+            if found is not None:
+                return found
+    return None
 
 
 def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:

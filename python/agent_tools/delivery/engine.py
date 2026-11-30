@@ -68,7 +68,8 @@ one faults; `engine status` reads the root run, never a child:
 
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
 PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
-it stands.
+it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the
+run at its current step with no stop.
 
 `--answer <file>` continues a run stopped at `direct-review` or `direct-fix` with the owner's binding answer, the file's
 UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps read
