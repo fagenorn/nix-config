@@ -62,6 +62,22 @@ FAILS_IN_TURN = {
     "checks/check_second.py": _fails_until("second", "fixture/third.py", after="fixture/second.py"),
     "checks/check_third.py": _fails_until("third", "fixture/fourth.py", after="fixture/third.py")}
 
+# Member A fails at first and again once the second fix has added fixture/third.py; member B fails in between.
+MEMBER_B = "checks/check_member_b.py"
+FAILS_ON_A_THEN_B_THEN_A = {
+    MEMBER_A: (
+        "import sys\nimport unittest\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\n"
+        "class MemberATest(unittest.TestCase):\n    def test_a(self):\n"
+        "        if (ROOT / 'fixture/second.py').exists() and not (ROOT / 'fixture/third.py').exists():\n"
+        "            return\n"
+        f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_A}\\n')\n        self.fail('a')\n"),
+    MEMBER_B: (
+        "import sys\nimport unittest\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\n"
+        "class MemberBTest(unittest.TestCase):\n    def test_b(self):\n"
+        "        if not (ROOT / 'fixture/second.py').exists() or (ROOT / 'fixture/third.py').exists():\n"
+        "            return\n"
+        f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_B}\\n')\n        self.fail('b')\n")}
+
 
 class StubbedVerifyTest(Scenario):
     def test_a_failing_verification_id_with_no_fix_reply_stops_verify_fix(self):
@@ -127,6 +143,20 @@ class StubbedVerifyTest(Scenario):
         self.assertEqual(spent["verdict"], "spent")
         self.assertIn(["test", MEMBER_A], spent["repeated"])
         self.assertEqual(spent["named"], [{"finding": f"test: {MEMBER_A}", "restates": "round 1"}])
+
+    def test_a_second_fix_that_leaves_a_failure_an_earlier_fix_addressed_stops_verify_naming_it(self):
+        run = self.stubbed(extra_files=FAILS_ON_A_THEN_B_THEN_A, replies={
+            "fix.1": fixing("fixture/second.py", "SECOND = 1\n", tests=[MEMBER_A]),
+            "fix.2": fixing("fixture/third.py", "THIRD = 1\n", tests=[MEMBER_B]), "fix-review": PASS_PLAIN})
+
+        line = self.finish(run, "verify", "owner-decision")
+
+        verify = self.child(run, "verify", last=True)
+        self.assertEqual(sum(1 for e in run.events(verify) if e["event"] == "step_entered" and e["step"] == "fix"), 2)
+        named = [{"finding": f"test: {MEMBER_A}", "restates": "round 1"}]
+        stop = [e for e in run.events(verify) if e["event"] == "stop_reached"][-1]
+        self.assertEqual(stop["named"], named)
+        self.assertTrue(line["detail"].endswith(f"test: {MEMBER_A} restates round 1."), line["detail"])
 
     def test_a_verify_failing_on_a_new_check_in_each_of_three_rounds_fixes_each_and_passes_on_the_fourth(self):
         run = self.stubbed(extra_files=FAILS_IN_TURN, replies={

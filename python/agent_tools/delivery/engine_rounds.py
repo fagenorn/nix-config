@@ -39,7 +39,9 @@ A procedure that declares no ledger input replays on its `run.json` inputs alone
 Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
 `transition_taken.named`, and the stop it reaches records them as `stop_reached.named` and ends its detail with
 `named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each
-child run that call visit started (`stop_names`), so the line printed at the root names the finding."""
+child run that call visit started (`stop_names`), so the line printed at the root names the finding. A stop reached
+from a command step names the `named` list that step's stored result holds (`verify-rounds` stores the failures a
+round repeats), so the `verify` stop names a repeated failure once, in its `stop_reached.named`."""
 
 from __future__ import annotations
 
@@ -173,10 +175,19 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
 
 
 def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.Transition) -> list[dict]:
-    """The restated findings the stop reached by `transition` names: its own `named`, or, when it is a call
-    step's, the `named` of the last `stop_reached` of each child run that visit's `call` events name."""
+    """The restated findings the stop reached by `transition` names: its own `named`, the `named` its command step
+    stored, or, when it is a call step's, the `named` of the last `stop_reached` of each child run that visit's
+    `call` events name."""
     if transition.named:
         return list(transition.named)
+    stored = next((e["result"] for e in ledger if e["event"] == "result_stored"
+                   and (e["step"], e["visit"]) == (transition.step, transition.visit)), None)
+    if stored is not None:
+        held = engine_runs.load(Path(run_dir) / stored).get("named")
+        found = [n for n in held if isinstance(n, dict) and set(n) == {"finding", "restates"}] \
+            if isinstance(held, list) else []
+        if found:
+            return found
     children = sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
                       and (e["step"], e["visit"]) == (transition.step, transition.visit))
     found: list[dict] = []
