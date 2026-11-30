@@ -755,7 +755,8 @@ def check_standards_lint(context: "Context") -> "Outcome":
     The platform directory is the installation's, so its absence is its own
     finding; an unreadable shard, or a repository git cannot list, names the
     authored standards paths, never the shard or the text that failed to decode.
-    A suppression naming a rule id in no layer is a finding of the lint.
+    A suppression naming a rule id in no layer is a finding of the lint. The shard, index,
+    hint and heading sizes are not the lint's: they report under B26 in the never-rise check.
     """
     platform = agent_platform.standards_dir()
     if not (platform / PLATFORM_STANDARDS_ANCHOR).is_file():

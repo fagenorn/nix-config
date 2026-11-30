@@ -13,7 +13,9 @@ this enforcer. `RecordHistoryTest` judges the record enforcers of
 `agent_tools.delivery.record_lint` against real git worlds.
 """
 
+import gzip
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -741,6 +743,30 @@ class SizeRuleTest(unittest.TestCase):
             write(root, "src/moved.py", numbered(1601))
         self.assertEqual(self.branch_over({"src/big.py": 1600}, move_and_grow),
                          (Finding("B17", "src/moved.py", 1601, 1600, 1601),))
+
+
+class ConsolePageGzipTest(unittest.TestCase):
+    """A console page over its gzip cap is a second B17 violation of the file, in compressed bytes."""
+
+    PAGE = "python/agent_tools/console/page.html"
+
+    @staticmethod
+    def snapshot(size):
+        noise = random.Random(7).randbytes(size)
+        return Snapshot("a" * 40, {}, contents={ConsolePageGzipTest.PAGE: noise})
+
+    def test_a_page_over_its_cap_reports_its_gzip_bytes_and_one_under_it_reports_nothing(self):
+        self.assertEqual(size_lint.find(self.snapshot(70000)), [])
+        over = size_lint.find(self.snapshot(80000))
+        compressed = len(gzip.compress(self.snapshot(80000).contents[self.PAGE], 9))
+        self.assertGreater(compressed, 77824)
+        self.assertEqual(over, [Violation("B17", self.PAGE, 1, compressed, "gzip")])
+
+    def test_a_page_that_grows_past_its_cap_is_a_finding_in_gzip_bytes(self):
+        rises, found = never_rise.compare_all(
+            self.snapshot(80000), self.snapshot(90000), {}, [size_lint.ENFORCER])
+        sizes = [len(gzip.compress(self.snapshot(n).contents[self.PAGE], 9)) for n in (80000, 90000)]
+        self.assertEqual((rises, found), ((), (Finding("B17", self.PAGE, 1, *sizes),)))
 
 
 class MergeOfMainTest(unittest.TestCase):

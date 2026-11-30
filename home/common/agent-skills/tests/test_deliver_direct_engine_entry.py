@@ -155,11 +155,6 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
         self.assertLess(raw.index("**Delivery programs.**"), start)
         self.assertEqual(hashlib.sha256(raw[start:].encode("utf-8")).hexdigest(), PROGRAM_DIGEST)
 
-    def test_the_session_text_stays_within_its_cap(self):
-        raw = self.read()
-        self.assertLessEqual(len(session(raw).encode("utf-8")), 1280)
-        self.assertLessEqual(len(raw.encode("utf-8")), 6400)
-
     def test_the_eval_cases_point_at_the_programs_steps(self):
         cases = json.loads((SKILL.parent / "evals/evals.json").read_text(encoding="utf-8"))["evals"]
         for case in cases:

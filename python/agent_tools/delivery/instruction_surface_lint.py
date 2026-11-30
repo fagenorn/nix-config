@@ -20,7 +20,10 @@ model measures no profile, and one with no skill tree measures no corpus.
 
 `ENFORCER` is a per-file rule for the never-rise check, matched by path alone
 (`follows_renames` is false, so a file git pairs as moved onto a synthetic path changes no
-verdict): a surface over its budget may not grow and one under it may grow up to it. The check
+verdict): a surface over its budget may not grow and one under it may grow up to it. A SKILL.md
+body over 500 reflowed lines (kind `body`) and a reference file over 100 (kind `reference`) are
+violations of their own file at line 1, their measure the reflowed lines, and they report as
+findings and never fail (`reports_kinds`); the budgets and the unmeasurable parts still gate. The check
 keeps the committed bytes of every path `reads` accepts, and a path measured but not kept
 fails loud (`EnforcerFailed`). That check, not this command's exit, is the gate.
 
@@ -129,14 +132,27 @@ def surfaces(snapshot: Snapshot) -> tuple[tuple[Surface, ...], tuple[str, ...]]:
     return tuple(found), tuple(sorted(unmeasurable))
 
 
+def _skill_size_violations(snapshot: Snapshot) -> list[Violation]:
+    """A SKILL.md body or a reference file over its line, one violation of that path and
+    kind at line 1, its measure the reflowed lines; a tree that cannot be read has none
+    (the `unmeasurable` part names it)."""
+    try:
+        measures = skill_lint.size_measures(_reader(snapshot))
+    except ValueError:
+        return []
+    return [Violation(RULE_ID, path, 1, lines, kind) for path, kind, lines in measures]
+
+
 def find(snapshot: Snapshot) -> list[Violation]:
     measured, unmeasurable = surfaces(snapshot)
     found = [Violation(RULE_ID, s.path, s.measured) for s in measured if s.measured > BUDGETS[s.kind]]
     found += [Violation(RULE_ID, path, 1) for path in unmeasurable]
-    return sorted(found, key=lambda v: (v.path, v.line))
+    found += _skill_size_violations(snapshot)
+    return sorted(found, key=lambda v: (v.path, v.line, v.kind))
 
 
-ENFORCER = Enforcer(RULE_ID, find, per_file=True, follows_renames=False, reads=reads)
+ENFORCER = Enforcer(RULE_ID, find, per_file=True, follows_renames=False, reads=reads,
+                    reports_kinds=frozenset({"body", "reference"}))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -17,7 +17,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from agent_tools.delivery import context_map_lint, standards_lint
+from agent_tools import instruction_load
+from agent_tools.delivery import context_map_lint, hint_phases, standards_lint
 from agent_tools.project_contract import resolve_project
 
 from .conformance_test_support import (
@@ -25,10 +26,21 @@ from .conformance_test_support import (
     commit_all, doctor, fixture, git, load_module, make_root, platform_env, run,
     write_clean_map,
 )
+from .test_instruction_load import CORPUS_FILES
+from .test_instruction_surface_lint import B, model_bytes, sized
+from .test_instruction_load import fixture_model
 from .test_resolve_project import STANDARDS
 
 
 RELEASE_FIXTURES = REPO_ROOT / "tests/fixtures/release"
+
+
+def write_instruction_files(root: Path, files: dict) -> None:
+    """The instruction-surface fixture files and their model, written under `root`."""
+    for path, content in {**files, instruction_load.MODEL_PATH: model_bytes(fixture_model())}.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
 
 
 def conformance_lint_facts(problems: list) -> dict:
@@ -1547,3 +1559,69 @@ class PromotedDuplicateResidueTest(ReportAssertions, unittest.TestCase):
             promoted(root, ["not-an-object", {"path": "notes/lesson.md"}], name="f.json")
             _, check = self.judge(root)
             self.assertEqual([check["status"], check["facts"]["count"]], ["passed", 0])
+
+
+class RoutedSetReportTest(ReportAssertions, unittest.TestCase):
+    """Issue 2077: the shard, index, hint, heading, map and skill-body measures report
+    findings under B26 and B25; B25's budget still fails."""
+
+    NEVER_RISE = "verification.violations.never_rise"
+    STUB = "home/common/agent-skills/skills/stub/SKILL.md"
+
+    def ci(self, root: Path) -> tuple[int, dict]:
+        code, out, err = run("run", "--purpose", "ci", "--repo-root", str(root))
+        self.assertIn(code, (0, 1), err)
+        report = json.loads(out)
+        return code, {c["id"]: c for c in report["checks"]}
+
+    def test_routed_set_and_skill_measures_report_under_their_rules(self):
+        index = ("# Project standards\n\n| Shard | governs | Gist |\n|---|---|---|\n"
+                 "| [big.md](big.md) | `src/**` | Big. |\n") + "\n" * 40
+        heading = "### P1. " + "x" * 100
+        shard = f"# Big\n\n{heading}\n\n" + "y" * 8200 + "\n"
+        area = CLEAN_AREA + "\n" * 21
+        stub_body = "line\n" * 600
+        with fixture() as tmp:
+            root = make_root(tmp)
+            write_instruction_files(root, CORPUS_FILES)
+            commit_all(root, "instruction surface")
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            base = git(root, "rev-parse", "HEAD").strip()
+            write_file(root, "docs/standards/README.md", index)
+            write_file(root, "docs/standards/big.md", shard)
+            write_file(root, "docs/CONTEXT-MAP.md", CLEAN_MAP + "\n" * 150)
+            write_file(root, "docs/fixture-CONTEXT.md", area)
+            write_file(root, ".agents/knowledge/hints/" + hint_phases.HINT_FILES[0],
+                       "hint\n" * 70)
+            write_file(root, self.STUB,
+                       "---\nname: stub\ndescription: Stubs. Use when testing.\n---\n" + stub_body)
+            commit_all(root, "grow")
+            code, by_id = self.ci(root)
+            for check_id in ("verification.standards.lint", "verification.context_map.lint"):
+                self.assertEqual([by_id[check_id]["status"], by_id[check_id]["facts"]],
+                                 ["passed", {}], check_id)
+            check = by_id[self.NEVER_RISE]
+            self.assertEqual([code, check["status"], check["reason_code"]], [0, "passed", None])
+            self.assertEqual(check["facts"]["merge_base"], base)
+            self.assertEqual(
+                sorted(check["facts"]["findings"]),
+                sorted([f"B25 {self.STUB}:1 0->600",
+                        f"B26 docs/standards/README.md:41 0->{len(index.splitlines())}",
+                        f"B26 docs/standards/big.md:1 0->{len(shard.encode())}",
+                        f"B26 docs/standards/big.md:3 0->{len(heading)}",
+                        f"B26 docs/CONTEXT-MAP.md:151 0->{len(CLEAN_MAP.splitlines()) + 150}",
+                        f"B26 docs/fixture-CONTEXT.md:21 0->{len(area.splitlines())}",
+                        f"B26 .agents/knowledge/hints/{hint_phases.HINT_FILES[0]}:61 0->70"]))
+            self.assertEqual(check["facts"]["finding_count"], 7)
+            hot = sized("always-loaded", B["always-loaded"] + 100, CORPUS_FILES)
+            write_instruction_files(root, {path: data for path, data in hot.items()
+                                           if CORPUS_FILES.get(path) != data})
+            commit_all(root, "always-loaded over its budget")
+            code, by_id = self.ci(root)
+            check = by_id[self.NEVER_RISE]
+            self.assertEqual(
+                [code, check["status"], check["reason_code"], check["facts"]["rule"],
+                 check["facts"]["violations"]],
+                [1, "failed", "violation_count_rose", "B25",
+                 [f"B25 instruction-surface/always-loaded/demo/claude:{B['always-loaded'] + 100}"]])
+            self.assertEqual(check["facts"]["finding_count"], 7)

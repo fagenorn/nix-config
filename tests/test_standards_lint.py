@@ -98,9 +98,9 @@ class StructureTest(unittest.TestCase):
         result = lint_fixture(self.repo, self.platform)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
-    def test_a_41_line_index_fails(self):
+    def test_a_41_line_index_passes_and_is_a_b26_measure(self):
         self.pad_index(41)
-        self.assert_fails_with("docs/standards/README.md: index is 41 lines, over 40")
+        self.assert_passes()
 
     def test_a_40_line_index_passes(self):
         self.pad_index(40)
@@ -212,12 +212,11 @@ class StructureTest(unittest.TestCase):
         self.assert_fails_with(
             "docs/standards/helpers.md: line 3: no well-formed id: ### Helpers live in the package")
 
-    def test_a_heading_over_100_characters_fails(self):
+    def test_a_heading_over_100_characters_passes_and_is_a_b26_measure(self):
         heading = "### P1. " + "x" * 93
         self.assertEqual(len(heading), 101)
         self.edit(self.helpers, "### P1. Helpers live in the package", heading)
-        self.assert_fails_with(
-            "docs/standards/helpers.md: line 3: heading is 101 characters, over 100")
+        self.assert_passes()
 
     def test_a_100_character_heading_passes(self):
         heading = "### P1. " + "x" * 92
@@ -231,17 +230,17 @@ class StructureTest(unittest.TestCase):
         if size == 8193:  # more bytes than characters, so a size read as len(text) passes
             self.assertEqual(len(path.read_text(encoding="utf-8")), 2793)
 
-    def test_a_shard_over_8_kb_fails(self):
+    def test_a_shard_over_8_kb_passes_and_is_a_b26_measure(self):
         self.sized(self.helpers, DASH * 2700 + "x" * 44, 8193)
-        self.assert_fails_with("docs/standards/helpers.md: is 8193 bytes, over 8192")
+        self.assert_passes()
 
     def test_an_8192_byte_shard_passes(self):
         self.sized(self.helpers, DASH * 2700 + "x" * 43, 8192)
         self.assert_passes()
 
-    def test_a_stack_shard_over_8_kb_fails(self):
+    def test_a_stack_shard_over_8_kb_passes_and_is_a_b26_measure(self):
         self.sized(self.python, DASH * 2700 + "x" * 60, 8193)
-        self.assert_fails_with("stacks/python.md: is 8193 bytes, over 8192")
+        self.assert_passes()
 
     def test_a_stack_shard_with_no_prefix_row_fails(self):
         write_files(self.platform, {"stacks/node.md": "# Node\n\n### NODE1. x\n\nbody\n"})
@@ -315,9 +314,9 @@ class HintTest(unittest.TestCase):
         self.assert_fails_with(
             ".agents/knowledge/hints/planning: named for no delivery phase that reads hints")
 
-    def test_a_hint_over_the_line_budget_fails(self):
+    def test_a_hint_over_the_line_budget_passes_and_is_a_b26_measure(self):
         write_files(self.repo, {".agents/knowledge/hints/planning.md": "step\n" * 61})
-        self.assert_fails_with(".agents/knowledge/hints/planning.md: is 61 lines, over 60")
+        self.assert_passes()
 
     def test_a_60_line_hint_passes(self):
         write_files(self.repo, {".agents/knowledge/hints/planning.md": "step\n" * 60})
@@ -343,7 +342,57 @@ class HintTest(unittest.TestCase):
             hint_phases.HINT_FILES, ("planning.md", "plan-review.md", "building.md", "final-review.md"))
 
 
+class SizeMeasureTest(unittest.TestCase):
+    """The size measures the lint once failed are one B26 violation per file and measure kind,
+    reported by the never-rise check and never failed."""
+
+    @staticmethod
+    def snapshot(files: dict[str, str]):
+        contents = {path: text.encode() for path, text in files.items()}
+        return Snapshot("a" * 40, {}, contents=MappingProxyType(contents))
+
+    def test_each_measure_over_its_cap_is_a_violation_of_its_kind_at_its_size(self):
+        heading = "### P1. " + "x" * 93
+        shard = f"# Shard\n\n{heading}\n\n" + "y" * 8200 + "\n"
+        snapshot = self.snapshot({
+            "docs/standards/README.md": "r\n" * 41,
+            "docs/standards/big.md": shard,
+            "docs/standards/small.md": "# S\n",
+            "home/x/standards/the-bar.md": "z" * 8193,
+            "home/x/standards/stacks/python.md": "z" * 8192,
+            ".agents/knowledge/hints/planning.md": "h\n" * 61,
+            ".agents/knowledge/hints/other.md": "h\n" * 61,
+            "docs/CONTEXT-MAP.md": ("## Areas\n\n| Area | Context file | Gist | governs |\n|---|---|---|---|\n"
+                                    "| A | [CONTEXT](./a/CONTEXT.md) | g | `x` |\n" + "\n" * 150),
+            "docs/a/CONTEXT.md": "---\narea: A\nbudget: 5\n---\n" + "l\n" * 3})
+        self.assertEqual(standards_lint.measure_violations(snapshot), [
+            Violation("B26", ".agents/knowledge/hints/planning.md", 61, 61, "hint"),
+            Violation("B26", "docs/standards/README.md", 41, 41, "index"),
+            Violation("B26", "docs/standards/big.md", 1, len(shard.encode()), "shard"),
+            Violation("B26", "docs/standards/big.md", 3, 101, "heading"),
+            Violation("B26", "home/x/standards/the-bar.md", 1, 8193, "shard"),
+            Violation("B26", "docs/CONTEXT-MAP.md", 151, 155, "map"),
+            Violation("B26", "docs/a/CONTEXT.md", 6, 7, "area")])
+
+    def test_two_measures_of_one_file_report_apart_and_each_trends_from_its_own_base(self):
+        enforcer = never_rise.Enforcer(
+            "B26", standards_lint.measure_violations, per_file=True, reports=True)
+        heading = "### P1. " + "x" * 93
+        base = self.snapshot({"docs/standards/big.md": f"# S\n\n{heading}\n" + "y" * 8200})
+        branch = self.snapshot({"docs/standards/big.md": f"# S\n\n{heading}x\n" + "y" * 8300})
+
+        rises, found = never_rise.compare_all(base, branch, {}, [enforcer])
+
+        self.assertEqual(rises, ())
+        self.assertEqual(found, (Finding("B26", "docs/standards/big.md", 1, 8307, 8408),
+                                 Finding("B26", "docs/standards/big.md", 3, 101, 102)))
+
+
 class RoutedSetBudgetTest(unittest.TestCase):
+    # The routed-set bytes alone: the fixture's shards are over 8,192 bytes, a measure of its own.
+    ROUTED = never_rise.Enforcer("B26", standards_lint.routed_bytes_violations,
+                                 per_file=True, reports=True)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -371,7 +420,7 @@ class RoutedSetBudgetTest(unittest.TestCase):
         branch = self.snapshot({"a.md": (8000, "big/**"), "b.md": (9000, "big/**")})
 
         risen, found = never_rise.compare_all(
-            base, branch, {}, [standards_lint.ROUTED_SET_ENFORCER])
+            base, branch, {}, [self.ROUTED])
 
         self.assertEqual(risen, ())
         self.assertEqual(found, (Finding("B26", "big/x.py", 25192, 0, 1),))
@@ -380,8 +429,8 @@ class RoutedSetBudgetTest(unittest.TestCase):
         at = self.snapshot({"a.md": (16384, "big/**")})
         over = self.snapshot({"a.md": (16385, "big/**")})
 
-        self.assertEqual(standards_lint.routed_set_violations(at), [])
-        self.assertEqual(standards_lint.routed_set_violations(over),
+        self.assertEqual(standards_lint.routed_bytes_violations(at), [])
+        self.assertEqual(standards_lint.routed_bytes_violations(over),
                          [Violation("B26", "big/x.py", 24577, 1)])
 
     def test_an_over_budget_path_that_grows_does_not_rise(self):
@@ -395,7 +444,7 @@ class RoutedSetBudgetTest(unittest.TestCase):
                   "c.md": (8000, "moved/**"), "d.md": (9000, "moved/**")}
         base = self.snapshot(shards, ("big/x.py",))
         branch = self.snapshot(shards, ("moved/x.py",))
-        enforcers = [standards_lint.ROUTED_SET_ENFORCER]
+        enforcers = [self.ROUTED]
 
         self.assertEqual(never_rise.compare(base, branch, {"moved/x.py": "big/x.py"}, enforcers), ())
         self.assertEqual(never_rise.compare_all(base, branch, {"moved/x.py": "big/x.py"}, enforcers)[1], ())

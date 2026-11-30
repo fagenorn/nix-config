@@ -20,30 +20,25 @@ runs no module; an argparse usage error exits 2 too. The lint reads no project
 policy.
 
 Checks, in output order:
-1. The platform. For `the-bar.md`, then each `stacks/*.md` by name: the size cap
-   and the heading cap; then the rule-id problems of the bar and of the stacks
-   together, where a stack file with no row in the README's `## Rule ids` table
-   reports `has no prefix row in README.md`; then `acceptance-planning.md`.
+1. The platform. The rule-id problems of the bar (`the-bar.md`) and of the stacks (each
+   `stacks/*.md` by name) together, where a stack file with no row in the README's
+   `## Rule ids` table reports `has no prefix row in README.md`; then `acceptance-planning.md`.
 2. The Layer 2 index, when `docs/standards` is a directory: a missing README
-   beside shards, an index over 40 lines, a header with no `governs` column, a
+   beside shards, a header with no `governs` column, a
    row naming no shard, a missing shard, or a shard an earlier row names, a
    `governs` cell that is prose, holds no code-span glob, holds a span that is no
    path glob, or one made only of `*` and `/`, and a shard with no row.
-3. The Layer 2 shards: the size cap, the heading cap, a numbered item written
-   without its `### P<n>.` heading (`line <n>: no well-formed id: <line>`), and
-   the rule-id problems of the shards together.
+3. The Layer 2 shards: a numbered item written without its `### P<n>.` heading
+   (`line <n>: no well-formed id: <line>`), and the rule-id problems of the shards together.
 4. The hint files, when `.agents/knowledge/hints` is a directory: each entry by
-   name that is not a regular file named in `hint_phases.HINT_FILES`, then a hint
-   file over the 60-line budget.
+   name that is not a regular file named in `hint_phases.HINT_FILES`.
 
-Reason formats: `is <n> bytes, over 8192`; `line <n>: heading is <n> characters,
-over 100`; `index is <n> lines, over 40`; `row <k> names no shard`; `row names a
+Reason formats: `row <k> names no shard`; `row names a
 missing shard <target>`; `row <k> repeats the shard <target>`; `<shard> governs
 prose, not path globs: <cell>`; `<shard> governs no path glob`; `<shard> governs
 `<glob>`, which is not a path glob` or `which matches every path`; `has no row in
-docs/standards/README.md`; `.agents/knowledge/hints/<name>: named for no delivery
-phase that reads hints` and `.agents/knowledge/hints/<name>: is <n> lines, over
-60`. A planning rule is a top-level `- ` item of the
+docs/standards/README.md` and `.agents/knowledge/hints/<name>: named for no delivery
+phase that reads hints`. A planning rule is a top-level `- ` item of the
 `## Rules` section of `acceptance-planning.md`, found by its place and never by
 the id it should carry: `line <n>: no well-formed id: <line>`, `more than one
 id`, `<id> should carry the prefix R`, `<id> repeats the id`, `rule title is <n>
@@ -68,14 +63,20 @@ characters, over 100`, and `no planning rule` when the section holds none.
    A marker naming no id is no problem here. `lint(repo, platform)`, which the conformance
    check runs, returns the first four checks and these suppression problems (the checks that
    need no enforcer), so every caller fails an unknown id.
-6. The routed-set enforcer of rule `standard:B26`, which only the never-rise check
-   (`never_rise_enforcers`) runs: `lint` and this command never judge it. A path of the
-   snapshot whose routed set (`routing.single_path_bytes`: the bar, its stack and
-   project shards and its areas' decision index) is over 24,576 bytes is a violation
-   `B26 <path>:<bytes>` of measure 1, so a path already over on the merge base does not rise
-   when it grows. A snapshot with no path reads nothing; a platform standards directory with
-   no bar, or a routed stack shard it lacks, raises `EnforcerFailed`, as does a project or
-   build file that is not well-formed XML.
+6. The B26 enforcer of rule `standard:B26`, which only the never-rise check
+   (`never_rise_enforcers`) runs and which reports and never fails: `lint` and this command
+   never judge it. A path of the snapshot whose routed set (`routing.single_path_bytes`: the
+   bar, its stack and project shards and its areas' decision index) is over 24,576 bytes is a
+   violation `B26 <path>:<bytes>` of measure 1, so a path already over on the merge base does
+   not report when it grows. A snapshot with no path reads nothing; a platform standards
+   directory with no bar, or a routed stack shard it lacks, raises `EnforcerFailed`, as does
+   a project or build file that is not well-formed XML. The same enforcer reports the size
+   measures the lint once failed, one violation per file and measure `kind`, its measure the
+   size: `shard` (a Layer 2 shard, or a platform `the-bar.md` or `stacks/*.md` shard of the
+   snapshot, over 8192 bytes), `heading` (the longest heading over 100 characters, at its
+   line), `index` (`docs/standards/README.md` over 40 lines), `hint` (a hint file over 60
+   lines), `map` (the context map over `context_map_lint.MAP_BUDGET` lines) and `area` (an
+   area file the map links over its front-matter `budget:` lines).
 
 With `--index` the problems still print and set exit status 1, and the rule index
 follows them on stdout, computed on the run and written to no file: for each rule
@@ -86,19 +87,22 @@ with a well-formed citation, sorted, each once, then `  reasoned suppressions: <
 enforcer cites) and `enforcers citing nothing: <m>` (existing registered enforcers
 holding neither a citation nor a decision-record id `ADR-<area>-NNN`).
 
-Caps: a shard is at most 8192 bytes, a heading line at most 100 characters, the
-Layer 2 index at most 40 lines, a hint file at most 60 lines.
+Caps, reported by the B26 enforcer and never failed: a shard is at most 8192 bytes, a heading
+line at most 100 characters, the Layer 2 index at most 40 lines, a hint file at most 60 lines.
+A planning rule title over 100 characters still fails here.
 """
 
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 import sys
 from pathlib import Path
 
 from agent_tools.delivery import citation_lint, hint_phases, routing
-from agent_tools.delivery.context_map_lint import CODE_RE, LINK_RE
+from agent_tools.delivery.context_map_lint import (
+    CODE_RE, LINK_RE, MAP_BUDGET, budget_of, line_count, section, table_rows)
 from agent_tools.delivery.never_rise import Enforcer, EnforcerFailed, Snapshot, Violation
 from agent_tools.delivery.routing import index_table
 from agent_tools.delivery.rule_ids import (
@@ -125,17 +129,6 @@ TOP_HEADING = re.compile(r"^#{1,2} ")
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def size_problems(label: str, path: Path) -> list[str]:
-    size = len(path.read_bytes())
-    return [f"{label}: is {size} bytes, over {SHARD_MAX_BYTES}"] if size > SHARD_MAX_BYTES else []
-
-
-def heading_length_problems(label: str, text: str) -> list[str]:
-    return [f"{label}: line {number}: heading is {len(line)} characters, over {HEADING_MAX_CHARS}"
-            for number, line, content in scan(text)
-            if HEADING_LINE.match(content) and len(line) > HEADING_MAX_CHARS]
 
 
 def planning_rule_problems(text: str) -> list[str]:
@@ -176,10 +169,6 @@ def platform_problems(platform: Path) -> list[str]:
     problems: list[str] = []
     bar = platform / "the-bar.md"
     stacks = sorted((platform / "stacks").glob("*.md"))
-    files = ([bar] if bar.is_file() else []) + stacks
-    for path in files:
-        label = path.relative_to(platform).as_posix()
-        problems += size_problems(label, path) + heading_length_problems(label, read(path))
     if bar.is_file():
         problems += layer_problems([("the-bar.md", table.get("the-bar.md", ""), read(bar))])
     rows: list[tuple[str, str, str]] = []
@@ -223,9 +212,6 @@ def index_problems(repo: Path) -> list[str]:
         return [f"{INDEX_LABEL}: missing, but the directory holds shards"] if shards else []
     text = read(readme)
     problems: list[str] = []
-    count = len(text.splitlines())
-    if count > INDEX_MAX_LINES:
-        problems.append(f"{INDEX_LABEL}: index is {count} lines, over {INDEX_MAX_LINES}")
     table = index_table(text)
     header, body = (table[0], table[1:]) if table else ([], [])
     governs = header.index("governs") if "governs" in header else None
@@ -261,7 +247,6 @@ def shard_problems(repo: Path, table: dict[str, str]) -> list[str]:
     for path in paths:
         label = f"{LAYER2_DIR}/{path.name}"
         text = read(path)
-        problems += size_problems(label, path) + heading_length_problems(label, text)
         lines = text.splitlines()
         problems += [f"{label}: line {n}: {REASON_NO_ID}: {lines[n - 1]}" for n in numbered_items(text)]
         files.append((label, table.get(f"{LAYER2_DIR}/", "P"), text))
@@ -277,10 +262,6 @@ def hint_problems(repo: Path) -> list[str]:
         label = f"{hint_phases.HINT_DIR}/{path.name}"
         if not path.is_file() or path.name not in hint_phases.HINT_FILES:
             problems.append(f"{label}: named for no delivery phase that reads hints")
-            continue
-        count = len(read(path).splitlines())
-        if count > HINT_MAX_LINES:
-            problems.append(f"{label}: is {count} lines, over {HINT_MAX_LINES}")
     return problems
 
 
@@ -296,7 +277,74 @@ def lint(repo: Path, platform: Path) -> list[str]:
     return shape_problems(repo, platform) + citation_lint.suppression_problems(repo, platform)
 
 
+def _is_platform_shard(path: str) -> bool:
+    parts = path.split("/")
+    return ((len(parts) >= 2 and parts[-2:] == ["standards", "the-bar.md"])
+            or (len(parts) >= 3 and parts[-3:-1] == ["standards", "stacks"]
+                and parts[-1].endswith(".md")))
+
+
+def _is_layer2_shard(path: str) -> bool:
+    parts = path.split("/")
+    return (len(parts) == 3 and path.startswith(LAYER2_DIR + "/") and parts[-1].endswith(".md")
+            and parts[-1] != "README.md")
+
+
+def _is_hint(path: str) -> bool:
+    directory, _, name = path.rpartition("/")
+    return directory == hint_phases.HINT_DIR and name in hint_phases.HINT_FILES
+
+
+def measure_violations(snapshot: Snapshot) -> list[Violation]:
+    """The size measures of the standards and the context map over their caps, one violation
+    per file and measure kind, its measure the size (see the module docstring)."""
+    found: list[Violation] = []
+    contents = snapshot.contents
+
+    def text_of(path: str) -> str:
+        return contents[path].decode("utf-8", "replace")
+
+    for path in sorted(contents):
+        data = contents[path]
+        if _is_layer2_shard(path) or _is_platform_shard(path):
+            if len(data) > SHARD_MAX_BYTES:
+                found.append(Violation(ROUTED_SET_RULE, path, 1, len(data), "shard"))
+            long = [(len(line), number) for number, line, content in scan(text_of(path))
+                    if HEADING_LINE.match(content) and len(line) > HEADING_MAX_CHARS]
+            if long:
+                length, number = max(long, key=lambda found_: (found_[0], -found_[1]))
+                found.append(Violation(ROUTED_SET_RULE, path, number, length, "heading"))
+        elif path == routing.LAYER2_INDEX and line_count(text_of(path)) > INDEX_MAX_LINES:
+            found.append(Violation(
+                ROUTED_SET_RULE, path, INDEX_MAX_LINES + 1, line_count(text_of(path)), "index"))
+        elif _is_hint(path) and line_count(text_of(path)) > HINT_MAX_LINES:
+            found.append(Violation(
+                ROUTED_SET_RULE, path, HINT_MAX_LINES + 1, line_count(text_of(path)), "hint"))
+    if routing.CONTEXT_MAP in contents:
+        text = text_of(routing.CONTEXT_MAP)
+        if line_count(text) > MAP_BUDGET:
+            found.append(Violation(
+                ROUTED_SET_RULE, routing.CONTEXT_MAP, MAP_BUDGET + 1, line_count(text), "map"))
+        areas: set[str] = set()
+        for row in table_rows(section(text, "Areas")):
+            link = LINK_RE.search(row[1]) if len(row) > 1 else None
+            if link:
+                areas.add(posixpath.normpath(posixpath.join(
+                    posixpath.dirname(routing.CONTEXT_MAP), link.group(1).split("#", 1)[0])))
+        for path in sorted(areas & contents.keys()):
+            budget = budget_of(text_of(path))
+            if budget is not None and line_count(text_of(path)) > budget:
+                found.append(Violation(
+                    ROUTED_SET_RULE, path, budget + 1, line_count(text_of(path)), "area"))
+    return found
+
+
 def routed_set_violations(snapshot: Snapshot) -> list[Violation]:
+    """The B26 enforcer's findings: the routed-set bytes of each path, then the size measures."""
+    return routed_bytes_violations(snapshot) + measure_violations(snapshot)
+
+
+def routed_bytes_violations(snapshot: Snapshot) -> list[Violation]:
     if not snapshot.paths:
         return []
     try:

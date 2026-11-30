@@ -656,7 +656,6 @@ class ConsoleCommentsStayShortTest(unittest.TestCase):
         ("python/agent_tools/console/service.py", "`read()` with retries:"),
         ("python/agent_tools/console/view.py", "What a running sprint is doing right now as one sentence"),
     )
-    PAGE = ("tests/test_console_page.py", "Raised from 75776 by the Host alerts panel")
 
     def flagged(self, path, anchor):
         text = (REPO_ROOT / path).read_text("utf-8")
@@ -669,10 +668,6 @@ class ConsoleCommentsStayShortTest(unittest.TestCase):
         for path, anchor in self.DOCSTRINGS:
             with self.subTest(path=path):
                 self.assertEqual(self.flagged(path, anchor)[1], [])
-
-    def test_the_page_size_note_has_no_line_over_the_cap(self):
-        hit, flagged = self.flagged(*self.PAGE)
-        self.assertNotIn(hit, flagged)
 
 
 if __name__ == "__main__":

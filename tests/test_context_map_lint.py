@@ -83,12 +83,12 @@ class ContextMapLintTest(unittest.TestCase):
         script.write_text(body)
         return [sys.executable, str(script)]
 
-    def test_without_a_repo_lint_the_map_budget_still_fails(self):
+    def test_without_a_repo_lint_the_map_budget_is_a_b26_measure_and_fails_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             result = self.run_lint(root, self.over_budget_map(root))
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("budget 150", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("budget", result.stderr)
 
     def test_a_map_the_repo_lint_accepts_is_not_failed(self):
         with tempfile.TemporaryDirectory() as temp:

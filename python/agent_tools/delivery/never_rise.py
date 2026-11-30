@@ -61,6 +61,11 @@ base measure is the matched base violation's measure; when the base holds none i
 enforcer's optional `size(snapshot, path)` of the matched base path, else 0, so a file that
 crosses its line reads 1490->1530 and not 0->1530. A count rule's are the base and branch
 counts. `compare_all` returns `(rises, findings)`; `compare` returns the rises alone.
+A violation may carry a `kind`, a second measure of one file: a per-file rule compares a
+violation with the base violation of the same path and kind, so two measures of one file
+never collide. An enforcer with `reports_kinds` reports the violations of those kinds
+and gates the rest; a finding's base for a kind other than `""` is the base violation's
+measure, else 0.
 
 A `Verdict` also lists the blob paths the head adds over the base (`added`, a
 rename target included), the renames git pairs (`renamed`, new path to old
@@ -172,6 +177,7 @@ class Violation(NamedTuple):
     path: str
     line: int
     measure: int | None = None
+    kind: str = ""
 
     def magnitude(self) -> int:
         return self.line if self.measure is None else self.measure
@@ -241,6 +247,10 @@ class Enforcer:
     follows_renames: bool = True
     reports: bool = False
     size: Callable[[Snapshot, str], int] | None = None
+    reports_kinds: frozenset[str] = frozenset()
+
+    def reporting(self, violation: "Violation") -> bool:
+        return self.reports or violation.kind in self.reports_kinds
 
 
 class HistoryUnavailable(Exception):
@@ -559,12 +569,12 @@ def _carried_source(enforcer: Enforcer, base: Snapshot, branch: Snapshot,
 
 
 def _base_measure(enforcer: Enforcer, base: Snapshot, branch: Snapshot,
-                  renamed: Mapping[str, str], base_measure: Mapping[str, int],
+                  renamed: Mapping[str, str], base_measure: Mapping[tuple[str, str], int],
                   violation: Violation) -> int:
     if violation.path not in renamed:
-        return base_measure.get(violation.path, 0)
+        return base_measure.get((violation.path, violation.kind), 0)
     source = _carried_source(enforcer, base, branch, renamed, violation.path)
-    return 0 if source is None else base_measure.get(source, 0)
+    return 0 if source is None else base_measure.get((source, violation.kind), 0)
 
 
 def counted(enforcer: Enforcer, snapshot: Snapshot) -> tuple[list[Violation], list[Violation]]:
@@ -600,14 +610,15 @@ def _bare(snapshot: Snapshot, rule: str) -> list[Violation]:
 
 
 def _per_file_base(enforcer: Enforcer, base: Snapshot, renamed: Mapping[str, str],
-                   kept_before: Sequence[Violation], path: str) -> int:
-    """The base measure a finding starts from: the matched base violation's, else the
-    enforcer's `size` of the matched base path, else 0."""
-    matched = renamed.get(path, path)
-    for violation in kept_before:
-        if violation.path == matched:
-            return violation.magnitude()
-    if enforcer.size is not None:
+                   kept_before: Sequence[Violation], violation: Violation) -> int:
+    """The base measure a finding starts from: the matched base violation's of the same
+    kind, else (a violation of no kind only) the enforcer's `size` of the matched base
+    path, else 0."""
+    matched = renamed.get(violation.path, violation.path)
+    for earlier in kept_before:
+        if earlier.path == matched and earlier.kind == violation.kind:
+            return earlier.magnitude()
+    if enforcer.size is not None and not violation.kind:
         return enforcer.size(base, matched)
     return 0
 
@@ -632,27 +643,30 @@ def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
         new: list[Violation] = []
         trend: dict[Violation, tuple[int, int]] = {}
         if enforcer.per_file:
-            base_measure = {v.path: v.magnitude() for v in kept_before}
+            base_measure = {(v.path, v.kind): v.magnitude() for v in kept_before}
             moved = renamed if enforcer.follows_renames else MappingProxyType({})
             new = [v for v in kept_after
                    if not (enforcer.exempts_carried
                            and _carried_source(enforcer, base, branch, moved, v.path) is not None)
                    and _base_measure(enforcer, base, branch, moved, base_measure, v)
                    < v.magnitude()]
-            if enforcer.reports:
-                trend = {v: (_per_file_base(enforcer, base, moved, kept_before, v.path),
-                             v.magnitude()) for v in new}
+            trend = {v: (_per_file_base(enforcer, base, moved, kept_before, v), v.magnitude())
+                     for v in new if enforcer.reporting(v)}
             if len(marked_after) > len(marked_before):
                 added = _added(marked_after, marked_before)
                 new += added
-                trend.update({v: (len(marked_before), len(marked_after)) for v in added})
+                trend.update({v: (len(marked_before), len(marked_after))
+                              for v in added if enforcer.reporting(v)})
         elif after > before:
             new = _added(kept_after + marked_after, kept_before + marked_before)
-            trend = {v: (before, after) for v in new}
-        if new and enforcer.reports:
-            found.extend(Finding(v.rule, v.path, v.line, *trend[v]) for v in new)
-        elif new:
-            rises.append(Rise(enforcer.rule, before, after, tuple(new)))
+            trend = {v: (before, after) for v in new if enforcer.reporting(v)}
+        found.extend(Finding(v.rule, v.path, v.line, *trend[v]) for v in new if enforcer.reporting(v))
+        gating = [v for v in new if not enforcer.reporting(v)]
+        if gating:
+            if enforcer.reports_kinds:
+                before = sum(1 for v in (*kept_before, *marked_before) if not enforcer.reporting(v))
+                after = sum(1 for v in (*kept_after, *marked_after) if not enforcer.reporting(v))
+            rises.append(Rise(enforcer.rule, before, after, tuple(gating)))
     held = {enforcer.rule for enforcer in enforcers}
     for rule in sorted({s.rule for snapshot in (base, branch) for s in snapshot.suppressions
                         if s.rule is not None and not s.reasoned} - held):
