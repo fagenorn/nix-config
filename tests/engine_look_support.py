@@ -25,15 +25,12 @@ CI_FIXING = {"ci-fix": CI_FIXED, "ci-review": PASSING}
 LOOK = json.loads((PROCEDURES / "look.json").read_text("utf-8"))
 HEAD = "a" * 40
 WORKTREE = {"worktree_path": "/w", "branch": "b", "integration_branch": "main", "title": "t", "body": "b"}
+PLACED = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}  # what `landing looked` returns first
 OPENED = ("opened", "open", {"pr": 7})
-# a look run's steps up to its first checks read, and the steps a head that was pushed again goes through to it
-FIRST_READ = [("renew", "renewed"), ("looked", "first", {"pr": 7, "head": HEAD, "worktree_path": "/w"}),
+# a look run's steps up to its first checks read
+FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
               ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
               ("pushed", "pushed"), ("find-pull", "open"), OPENED]
-PUSHED_AGAIN = [("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
-                ("pushed", "pushed"), ("find-pull", "open"), OPENED]
-# a continue's look run up to its read of the owner's answer
-REREAD = [("renew", "renewed"), ("looked", "open", {"pr": 7, "head": HEAD, "worktree_path": "/w"})]
 
 
 def replayed(*steps: tuple) -> engine_core.Replay:

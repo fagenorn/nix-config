@@ -10,10 +10,9 @@ from __future__ import annotations
 import sys
 import unittest
 
-from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_look_support import FIRST_READ, FIXED, HEAD, PASSING, REREAD, LookRecovery, edges_of, replayed
+from tests.engine_look_support import FIRST_READ, FIXED, PASSING, LookRecovery, edges_of, replayed
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import FINDING, LOOK_BODY, SYNCED, Scenario
@@ -90,26 +89,17 @@ class LookStopsTest(LookRecovery):
 
         self.assertIn(("gate", "moved"), run.transitions(self.child(run, "look")))
 
-    def test_a_changes_answer_with_no_words_stops_at_look_and_starts_no_fix(self):
-        """No delivery: the comment is the one `changes` posts with no words, read by `look_marker` as `look_approval`
-        reads it, and the route from that answer is the look procedure's through the `look-answer` grader."""
-        comment = {"id": 1, "author_association": "OWNER", "updated_at": "2026-01-01T00:00:00Z",
-                   "body": look_marker.approval_body(1, 7, HEAD, "changes", "m2", words=None)}
-        marker = look_marker.look_answer([comment], 1, 7, HEAD)
-        reread = {"verdict": "needed", "answer": marker.fields["answer"], "words": look_marker.answer_words(marker)}
-
-        result = replayed(*REREAD, ("reread", "needed", reread))
-
-        self.assertEqual((reread["answer"], reread["words"]), ("changes", None))
-        self.assertEqual(result.action, Stop("look", "owner-decision", "renew"))
-        self.assertEqual(edges_of(result)[-2:], [("reread", "needed"), ("reasked", "wordless")])
-        self.assertNotIn("owner-fix", {step for step, _ in edges_of(result)})
-
-    def test_a_fix_with_no_commit_stops_at_look_fix(self):
+    def test_a_wordless_changes_answer_stops_at_look_with_no_fix_then_a_fix_with_no_commit_stops_at_look_fix(self):
         nothing = {"reply": {"status": "done", "notes": "nothing to change", "tests": [], "declines": []},
                    "same_head": {}}
         run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": nothing, "owner-review": PASSING})
         procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1, words=None)
+
+        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
+
+        self.assertIn(("reasked", "wordless"), run.transitions(self.newest(run)))
+        self.assertNotIn("owner-fix", self.keys(run))
         self.changes(run, pr, h1)
 
         self.stopped(run, run.deliver(procedures), "look-fix", "owner-decision")
