@@ -190,7 +190,8 @@ class Context:
     the never-rise check found the branch adds, whole and unbounded, for the
     stderr listing the report's fact bounds cannot carry; `findings` is every finding of a
     reporting never-rise rule, whole, for the `size finding` stderr lines;
-    `engine_findings` is every size-cap breach of the shipped procedures, whole.
+    `engine_findings` is every size-cap breach (`size_caps.Breach`) of the shipped procedures, whole;
+    the `ci` run annotates every finding of both (`size_findings`).
     """
 
     root: Path

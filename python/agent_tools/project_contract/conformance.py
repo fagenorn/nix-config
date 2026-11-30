@@ -30,7 +30,10 @@ adds, so the job log names every one whatever their number and length; control
 characters and backslashes in a path are backslash-escaped to keep it one line,
 and the report's facts keep their bounds and list at most `MAX_FACT_LIST` of them. A `ci`
 run also writes one `size finding <rule> <path> <base>-><head>` line for each finding of a
-reporting rule (`never_rise.Finding`), the full list the facts bound.
+reporting rule (`never_rise.Finding`), the full list the facts bound, and then one GitHub
+`::warning` annotation for each of those findings and each size-cap breach of the shipped
+procedures (`size_findings.annotation`: the file and line, an engine breach with none), all of
+them, so the job log carries every finding.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ import sys
 from agent_tools.delivery import lint_time
 from agent_tools.project_contract import conformance_checks as CHECKS_MODULE
 from agent_tools.project_contract import conformance_registry as registry
-from agent_tools.project_contract import resolve_project
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.project_contract.conformance_checks import bounded_run
 from agent_tools.project_contract.conformance_registry import (
     CHECK_MEMBERS, Check, Context, DOMAINS, FORBIDDEN_MEMBER_NAMES,
@@ -683,6 +686,8 @@ def command_run(args: argparse.Namespace) -> int:
             sys.stderr.write(ADDED_RECORD_PREFIX + escape_line_breaks(path) + "\n")
         for finding in context.findings:
             sys.stderr.write(finding.log_line() + "\n")
+        for record in size_findings.size_findings(context.findings, context.engine_findings):
+            sys.stderr.write(size_findings.annotation(record) + "\n")
     record = stopwatch.record() if stopwatch is not None else None
     if record is not None:
         sys.stderr.write(lint_time.record_line(record) + "\n")

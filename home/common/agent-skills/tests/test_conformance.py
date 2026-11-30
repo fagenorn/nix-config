@@ -22,9 +22,9 @@ import unittest
 from pathlib import Path
 
 from .conformance_test_support import (
-    REPO_ROOT, HERMETIC_ENV, PlatformHome, ReportAssertions,
-    Rebinding, doctor, fixture, load_module, make_root, make_stub_bin,
-    mutated_manifest, platform_env, run,
+    INTEGRATION_REF, REPO_ROOT, HERMETIC_ENV, PlatformHome, ReportAssertions,
+    Rebinding, commit_all, doctor, fixture, git, load_module, make_root,
+    make_stub_bin, mutated_manifest, platform_env, run,
 )
 from .test_resolve_project import make_project_root, source_contract
 from .test_resolve_schema_three import (
@@ -1175,3 +1175,38 @@ class AdmissionDeclarationCheckTest(ReportAssertions, unittest.TestCase):
         module = load_module()
         self.assertIn(self.CHECK_ID, [c.id for c in module.select("local")])
         self.assertNotIn(self.CHECK_ID, [c.id for c in module.select("workflow_entry")])
+
+
+class SizeFindingAnnotationTest(PlatformHome, Rebinding, ReportAssertions, unittest.TestCase):
+    """A `ci` run annotates every size finding on stderr, beyond the bounded facts."""
+
+    SOURCE = REPO_ROOT / "python/agent_tools/delivery/procedures"
+
+    def test_a_ci_run_annotates_every_size_finding(self):
+        names = [f"src/big{n}.py" for n in range(9)] + ["src/we,ird:name.py"]
+        with fixture() as tmp:
+            root = make_root(tmp)
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            for name in names:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x = 1\n" * 1600, encoding="utf-8")
+            commit_all(root, "ten files over the line")
+            procedures = shutil.copytree(self.SOURCE, tmp / "procedures")
+            (procedures / "oversize.md").write_bytes(b"x" * 8193)
+            module = load_module()
+            self.rebind(module.CHECKS_MODULE, "SHIPPED_PROCEDURES", procedures)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main(["run", "--purpose", "ci", "--offline", "--repo-root", str(root)])
+        self.assertEqual(code, 0, err.getvalue())
+        checks = {c["id"]: c for c in json.loads(out.getvalue())["checks"]}
+        self.assertEqual(checks["verification.violations.never_rise"]["facts"]["finding_count"], 10)
+        self.assertGreater(10, module.MAX_FACT_LIST)
+        warnings = [line for line in err.getvalue().splitlines() if line.startswith("::warning")]
+        expected = [
+            f"::warning file={name.replace(',', '%2C').replace(':', '%3A')},line=1600,"
+            f"title=B17 size finding::B17 {name}:1600 0->1600" for name in sorted(names)]
+        expected.append("::warning title=engine size finding::prompt oversize.md 8193 of 8192 bytes")
+        self.assertEqual(sorted(warnings), sorted(expected))
+        self.assertEqual(len(warnings), 11)

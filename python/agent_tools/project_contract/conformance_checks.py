@@ -26,7 +26,7 @@ from agent_tools.delivery import (
     host_admission, instruction_surface_lint, never_rise, node_lint, procedure_check,
     record_lint, ruff_lint, size_lint, skipped_test_lint, standards_lint,
 )
-from agent_tools.project_contract import agent_platform
+from agent_tools.project_contract import agent_platform, size_findings
 from agent_tools.release import release_adapter, release_profile
 from agent_tools.project_contract.conformance_registry import (
     CHILD_TIMEOUT_SECONDS, CODE_STAGES, Context, LIVE_OWNER, MAX_FACT_LIST,
@@ -871,8 +871,8 @@ def check_shipped_procedures(context: "Context") -> "Outcome":
     except (procedure_check.DeclarationError, ValueError, OSError) as error:
         return Outcome("failed", "procedure_check_unusable", repair,
                        {"reason": bound_fact(" ".join(str(error).split()))})
-    texts = [f"{b.thing} {b.size} of {b.cap} {b.unit}" for b in breaches]
-    context.engine_findings = tuple(texts)
+    texts = [size_findings.breach_text(b) for b in breaches]
+    context.engine_findings = tuple(breaches)
     found = {"findings": bound_facts(texts), "finding_count": len(texts)} if texts else {}
     if result.refusals:
         lines = [" ".join(f"{r.defect} {r.procedure} {r.step if r.step is not None else '-'}: "
