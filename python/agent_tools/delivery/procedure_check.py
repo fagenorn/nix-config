@@ -115,9 +115,10 @@ declaration of the same id (`declarations`); `--without-caps` measures nothing, 
 each value as `--option=<value>`, so a value that starts with `-` is never read as an option. Nothing else is an option.
 The line is the one `engine check` prints:
 
-- exit 0: `{"procedures": [<names>], "verdict": "ok"}`;
-- exit 1: `{"breaches": [...], "refusals": [...], "verdict": "refused"}`, both lists always present, at least one not empty,
-  the breaches of `size_caps.breaches` and the refusals of `check_directory` in their order;
+- exit 0: `{"breaches": [...], "procedures": [<names>], "verdict": "ok"}`, `breaches` always present, the breaches of
+  `size_caps.breaches` (a breach is reported, never refused: a set over a cap passes);
+- exit 1: `{"breaches": [...], "refusals": [...], "verdict": "refused"}`, both lists always present, `refusals` not
+  empty, the breaches beside them and the refusals of `check_directory` in their order;
 - exit 2, stdout empty and one stderr line `procedure-check: <reason>`: a usage error, `--procedures` not a directory, a
   directory with no procedure file, an invalid `command_verdicts.json`, or a file the measure cannot read.
 
@@ -1239,7 +1240,8 @@ def verdict(directory: Path, project_commands: Sequence[str],
             *, caps: bool = True) -> tuple[CheckResult, tuple[size_caps.Breach, ...]]:
     """The verdict the command prints, the one every judge of a procedure set in this process calls.
 
-    A set is refused when either part is non-empty: a refusal of the check or, with `caps`, a breach of a size cap.
+    A set is refused when the check has a refusal; with `caps`, its breaches of a size cap are returned beside the
+    result and never refuse it.
     """
     result = check_directory(directory, declarations(project_commands))
     breaches = size_caps.breaches(ENGINE_DIR, directory, engine_graders.GRADERS) if caps else ()
@@ -1283,12 +1285,13 @@ def main(argv: list[str] | None = None) -> int:
         result, breaches = verdict(args.procedures, args.project_command or (), caps=not args.without_caps)
     except (DeclarationError, ValueError, OSError) as error:
         return _usage(str(error))
-    if result.refusals or breaches:
-        sys.stdout.write(_line({"breaches": [b.as_json() for b in breaches],
+    listed = [b.as_json() for b in breaches]
+    if result.refusals:
+        sys.stdout.write(_line({"breaches": listed,
                                 "refusals": [r.as_json() for r in result.refusals],
                                 "verdict": "refused"}))
         return 1
-    sys.stdout.write(_line({"procedures": list(result.procedures), "verdict": "ok"}))
+    sys.stdout.write(_line({"breaches": listed, "procedures": list(result.procedures), "verdict": "ok"}))
     return 0
 
 

@@ -4,17 +4,18 @@
 directory) and prints one line of compact sorted-key JSON, starting one process, the procedure check (`python -m
 agent_tools.delivery.procedure_check`, whose contract is that module's docstring), and opening no socket:
 
-- exit 0: `{"procedures": [<names>], "verdict": "ok"}`;
-- exit 1: `{"breaches": [{"cap", "size", "thing", "unit"}, ...], "refusals": [{"defect",
-  "detail", "procedure", "step"}, ...], "verdict": "refused"}`, refusals ordered by
-  procedure name, phase, then step position, both members always present;
+- exit 0: `{"breaches": [{"cap", "size", "thing", "unit"}, ...], "procedures": [<names>], "verdict": "ok"}`,
+  `breaches` always present;
+- exit 1: `{"breaches": [...], "refusals": [{"defect", "detail", "procedure", "step"}, ...],
+  "verdict": "refused"}`, refusals (never empty) ordered by procedure name, phase, then step position, both
+  members always present;
 - exit 2, stdout empty and one stderr line: a usage error, `--procedures` not a directory, a
   directory with no procedure file, or an invalid `command_verdicts.json`.
 
 The procedure format and every refusal code are `procedure_check`'s contract. In a directory an onboarded project owns,
 the command ids checked are the platform's plus the project's, the ones `engine deliver` accepts; elsewhere they are the
 platform's. The check also lists in `breaches` each cap of `size_caps` the core, the engine package, a procedure, the
-graders or a prompt file exceeds; nothing changes a cap.
+graders or a prompt file exceeds; a breach is reported, never refused, and the check passes with it.
 
 `engine status <issue> [--project <slug>]` reads the newest run of the issue under `~/.agents/state/engine/runs/` and
 prints one line of compact sorted-key JSON, the state one fold of the run's `events.jsonl` derives, with the lock holder

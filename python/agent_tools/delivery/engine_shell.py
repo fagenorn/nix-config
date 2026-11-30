@@ -17,8 +17,8 @@ member of a group, no procedure that calls itself and no agent step whose role f
 reason code), checked after the guard; every child procedure a `call` names is refused on the same terms, with the
 parent's inputs (plus `item` under `each`) as the inputs it may declare. The same checks run again on the run's staged
 copy, which is the copy the loop reads (`<run>/procedure/`); a mutating command step needs its `check`, which the
-checker requires. A refused verdict (the procedure check, and for a new run the size caps too) raises
-`ProcedureRefused`. A new run's set is judged before the runs root or its creation lock is created when neither exists,
+checker requires. A refused verdict of the procedure check raises `ProcedureRefused`; a size-cap breach is reported by
+`engine check` and refuses nothing. A new run's set is judged before the runs root or its creation lock is created when neither exists,
 else under the lock after the running and open-run answers; a superseding run is judged on its staged copy before the
 old run is ended; a continued run checks its own staged copy only and is not judged again. The engine supplies four
 inputs, each only to a procedure that declares it: `issue` (the issue number), `repo` (the tracker's repository slug),
@@ -343,21 +343,18 @@ def check_project_commands() -> tuple[str, ...]:
 
 
 def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
-    """`directory`'s `entry` procedure, checked and runnable or `Refused`; `caps` adds size caps, `supplied` inputs."""
+    """`directory`'s `entry` procedure, checked and runnable or `Refused`; `caps` measures the size caps, whose breaches
+    never refuse, `supplied` inputs."""
     absent = (None if (directory / f"{entry}.json").is_file()
               else Refused(f"no {entry}.json in the procedures directory {directory}"))
     try:
         _, document = engine_check.verdict(directory, table.project_ids(), caps=caps)
     except engine_check.CheckError as error:
         raise (absent or Refused(str(error))) from error
-    if document.get("refusals") or document.get("breaches"):
-        if document["refusals"]:
-            first = document["refusals"][0]
-            message = (f"procedure {first['procedure']}, step {first['step']}: "
-                       f"{first['defect']}, {first['detail']}")
-        else:
-            first = document["breaches"][0]
-            message = f"{first['thing']} is {first['size']} {first['unit']}, over its cap of {first['cap']}"
+    if document.get("refusals"):
+        first = document["refusals"][0]
+        message = (f"procedure {first['procedure']}, step {first['step']}: "
+                   f"{first['defect']}, {first['detail']}")
         raise ProcedureRefused(message, document)
     if absent:
         raise absent

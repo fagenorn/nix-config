@@ -69,22 +69,14 @@ class StartCheckTest(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertFalse(runs_root(project).exists())
 
-    def test_a_cap_breach_alone_refuses_the_new_run_naming_the_breach(self):
+    def test_a_cap_breach_alone_does_not_refuse_the_new_run(self):
         project = EngineProject(self)
-        root = runs_root(project)
-        root.mkdir(parents=True, exist_ok=True)
-        before = listing(root)
         procedures = project.procedures([step("a", "standin-record", "done")])
         (procedures / "oversize.md").write_bytes(b"x" * 8193)
         done = project.deliver(procedures)
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "")
-        self.assertEqual(json.loads(done.stdout), {
-            "breaches": [{"cap": 8192, "size": 8193, "thing": "prompt oversize.md",
-                          "unit": "bytes"}],
-            "refusals": [], "verdict": "refused"})
-        self.assertEqual(listing(root), before)
-        self.assertFalse(project.record.exists())
+        self.assertEqual(len(project.runs()), 1)
 
     def test_a_set_with_no_entry_file_is_refused_by_the_verdict_not_on_stderr(self):
         project = EngineProject(self)
