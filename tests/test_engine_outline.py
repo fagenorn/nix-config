@@ -1,8 +1,12 @@
-"""Scenario tests for the shipped outline route: `engine deliver --plan outline` on the fixture project, its walk and
-the build (the revision's branches, the prompts and the build's review half are in `tests/test_outline_route_steps.py`
-and `tests/test_outline_prompts.py`). Each case runs the engine as a child process against a built fixture
-project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The module's coverage judges the steps
-of the three outline procedures it judges (`JUDGED`); the build, slices and refusal modules judge the rest."""
+"""Scenario test of the shipped outline route: the one whole stubbed delivery, `engine deliver --plan outline` on the
+fixture project, walked from the outline entry through the graders, the design review, the build, its review, the
+verification and the landing to done. The walk also asserts what `tests/test_engine_default_entry.py` once did: the root
+run's procedure is `outline` and no plan step is entered. The route's branches are tested in process, not by whole
+deliveries: the revision, the build's review half and the slices' builds in `tests/test_outline_route_steps.py`, the
+prompts in `tests/test_outline_prompts.py` and `tests/test_outline_route_steps.py`. The case runs the engine as a child
+process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The
+module's coverage judges exactly the steps the walk visits (`JUDGED`); the build, refusal and in-process modules judge
+the rest."""
 
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_scenario import ROOT_ORDER, OutlineScenario
+from tests.engine_outline_scenario import ROOT_ORDER, OutlineScenario, procedure_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario, model_of
@@ -53,7 +57,9 @@ class OutlineWalkTest(OutlineScenario):
         self.assertEqual(line["end"], "done")
         root = run.runs()[0]
         entered = self.entered(run, root)
+        self.assertEqual(procedure_of(root), "outline")
         self.assertEqual([step for step in entered if step in ROOT_ORDER], ROOT_ORDER)
+        self.assertNotIn("plan", entered)
         transitions = run.transitions(root)
         graded = [transitions.index(edge) for edge in (("outline-mapped", "mapped"), ("outline-proven", "proven"))]
         self.assertEqual(graded, sorted(graded))
