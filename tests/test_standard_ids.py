@@ -322,6 +322,11 @@ class LiveStandardsTest(unittest.TestCase):
                     self.assertIn(clause, rules[name])
 
 
+    def test_b1_states_a_caller_must_not_be_able_to_bypass_the_inner_check(self):
+        self.assertIn("because a malicious or buggy caller must not be able to bypass it",
+                      sections(BAR.read_text())["B1"])
+
+
 class RuleReaderTest(unittest.TestCase):
     BAR_TEXT = "# Bar\n\n### B1. One\n\nbody\n\n### P5. Misplaced\n\nbody\n\n```\n### B9. Fenced\n```\n"
     STACK_TEXT = "# Py\n\n### PY3. Three\n\nbody\n"

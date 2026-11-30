@@ -2,7 +2,7 @@
 
 ### B1. Defense in depth
 
-Every trust boundary is checked on both sides. The outer check exists for experience — fail fast, say something useful; the inner one for correctness, because a malicious or buggy caller must not bypass it.
+Every trust boundary is checked on both sides. The outer check exists for experience — fail fast, say something useful; the inner one for correctness, because a malicious or buggy caller must not be able to bypass it.
 
 ### B2. Production-grade by default
 

@@ -622,6 +622,27 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
                   "branch_count": 1, "violations": ["B20 src/todo.py:2"],
                   "rules": ["B20"]}])
 
+    def test_the_fullest_never_rise_failure_stays_under_the_fact_key_limit(self):
+        marker = "x = 1  # " + "suppress" + "-standard:B17 kept whole for one read"
+        record = "docs/areas/demo/adr/001-demo.md"
+        with fixture() as tmp:
+            root = make_root(tmp)
+            write_file(root, "src/todo.py", "x = 1\n# TODO: finish\n")
+            write_file(root, "src/big.py", "x = 1\n" * 1600)
+            write_file(root, "src/kept.py", marker + "\n")
+            write_file(root, record, "# ADR-demo-001 — Demo\n\nOne paragraph naming the rejected alternative.\n")
+            commit_all(root, "everything at once")
+            code, report, by_id = self.ci(root)
+            self.assertEqual(code, 1)
+            facts = by_id[self.CHECK_ID]["facts"]
+            self.assertEqual(
+                sorted(facts),
+                sorted(["merge_base", "rule", "base_count", "branch_count", "violations", "rules",
+                        "added_records", "added_record_count", "findings", "finding_count",
+                        "suppressions", "suppression_count"]))
+            self.assertLess(len(facts), load_module().MAX_FACT_KEYS)
+            self.assert_validates(report)
+
     def test_a_long_block_holding_a_fixme_turns_ci_red_naming_b20_and_reports_b19(self):
         with fixture() as tmp:
             root = make_root(tmp)

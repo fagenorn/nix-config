@@ -111,7 +111,7 @@ def _unreferenced_repair(report: dict) -> None:
 
 
 def _oversized_facts(report: dict) -> None:
-    report["checks"][0]["facts"] = {f"k{index}": index for index in range(13)}
+    report["checks"][0]["facts"] = {f"k{index}": index for index in range(17)}
 
 
 def _overlong_fact_string(report: dict) -> None:
