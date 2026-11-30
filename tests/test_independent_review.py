@@ -133,7 +133,7 @@ class FallbackTest(ReviewCase):
         self.assertEqual(reply["raw_summary"].splitlines()[-1],
                          f"fallback: Claude reviewer; Codex unavailable: {reason}")
         (launch,) = self.launches()
-        self.assertEqual(launch["prompt"], self.calls()[0]["stdin"])
+        self.assertEqual(launch["prompt"], self.calls()[0]["stdin"] + independent_review.FALLBACK_FORMAT)
         argv = launch["argv"]
         self.assertEqual(Path(argv[argv.index("--append-system-prompt-file") + 1]).name,
                          "independent-fallback.1.system.md")
@@ -414,6 +414,28 @@ class ContractTest(unittest.TestCase):
 
         self.assertEqual(found.groups(), (independent_review.MODEL, independent_review.EFFORT))
 
+
+
+class DecoratedHeadingTest(unittest.TestCase):
+    """A Claude reviewer decorates the three headings; Codex writes the bare word."""
+
+    def test_markdown_colon_and_qualifier_forms_are_the_heading(self):
+        for line in ("Critical", "## Critical", "**Critical**", "Critical:", "**Critical:**", "### Critical findings",
+                     "Critical (must-fix-before-merge)", "critical issues (0)"):
+            with self.subTest(line=line):
+                self.assertTrue(independent_review._is_heading(line, "Critical"))
+
+    def test_a_bullet_or_a_sentence_is_not_a_heading(self):
+        for line in ("- Critical: the lock is not released", "* Critical", "Critical path through the gate fails",
+                     "Importantly, nothing else", "Minority of cases"):
+            with self.subTest(line=line):
+                self.assertFalse(any(independent_review._is_heading(line, name)
+                                     for name in independent_review.HEADINGS))
+
+    def test_a_decorated_review_parses_to_its_findings(self):
+        review = "## Critical\nNone.\n\n## Important\n- F1 tests/a.py:3 the stub never fails\n\n**Minor:**\nNone."
+        findings = independent_review.parse_findings(review)
+        self.assertEqual(["important"], [finding["severity"] for finding in findings])
 
 if __name__ == "__main__":
     unittest.main()
