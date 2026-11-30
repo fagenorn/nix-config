@@ -92,8 +92,9 @@ class LookStopsTest(LedgerMaker, Replayed):
     def test_three_pending_reads_spend_the_bound_and_stop_checks_pending_before_any_answer(self):
         """The `spent` of `pending` is the verdict of the `landing pending` command that
         `test_a_forge_required_check_that_never_reported_keeps_the_look_pending` runs for its third read, and the three
-        waits of a pending rollup are counted by `test_engine_look_sync`'s test of a pending read on a behind branch;
-        the route from the verdict is the look procedure's."""
+        waits of a pending rollup are counted by `test_engine_look_sync`'s replay of a pending read on a behind branch
+        (over a look ledger, where `landing pending` answers them); the route from the verdict is the look
+        procedure's."""
         read = [("gate", "pending"), ("stalled", "clean")]
 
         result = self.replay(*FIRST_READ, *read, ("pending", "wait"), *read, ("pending", "wait"), *read,
