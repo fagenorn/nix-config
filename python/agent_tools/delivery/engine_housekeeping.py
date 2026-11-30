@@ -5,42 +5,38 @@ Layout, under `~/.agents/state/engine/` (mode 0700):
     history.jsonl         one compact sorted-key JSON line per run end, appended and fsynced
     .history.jsonl.lock   the exclusive flock every append and prune of the history holds
 
-A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`: `end` is
-`done`, `fault` (the run's walk raised a fault; `need` null) or the name of the stop the run reached,
-`need` the stop's need (null for done), `ended` the instant the line was written, in UTC, and `steps`
-the per-step summaries `engine_ledger.fold` derives. A step has `step`, `visit`, `outcome`,
-`wall_seconds`, `waits`, `tokens`, `spend_usd`, `account`, `role`, `turns`, `startup_seconds` (the
-answering launch's own, stored on its `result_stored`, never derived from waits), `procedure` and
-`bounds` (the bounds of its role in the revision that wrote the line, null for a step with no role).
-Every run appends a line of its own when it ends: a child run too, and a run whose walk faults. A run
-that is continued and ends again appends a second line; no earlier line is ever rewritten, so a run's
-last line is its complete one.
+A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`: `end` is `done`, `fault` (the
+run's walk raised a fault; `need` null) or the name of the stop the run reached, `need` the stop's need (null for done),
+`ended` the instant the line was written, in UTC, and `steps` the per-step summaries `engine_ledger.fold` derives. A step has
+`step`, `visit`, `outcome`, `wall_seconds`, `waits`, `tokens`, `spend_usd`, `account`, `role`, `turns`, `startup_seconds`
+(the answering launch's own, stored on its `result_stored`, never derived from waits), `procedure` and `bounds` (the bounds
+of its role in the revision that wrote the line, null for a step with no role). Every run appends a line of its own when it
+ends: a child run too, and a run whose walk faults. A run that is continued and ends again appends a second line; no earlier
+line is ever rewritten, so a run's last line is its complete one.
 
-A line holds no environment value, no credential, no prompt and no reply: only names, counts, outcomes
-and times from the ledger.
+A line holds no environment value, no credential, no prompt and no reply: only names, counts, outcomes and times from the
+ledger.
 
-`prune_history` drops a line whose `ended` is more than `HISTORY_DAYS` days before `now` and keeps every
-other line byte for byte, whatever it holds.
+`prune_history` drops a line whose `ended` is more than `HISTORY_DAYS` days before `now` and keeps every other line byte for
+byte, whatever it holds.
 
-Run directories expire `RUN_KEEP_DAYS` days after their issue closes. `sweep_runs` runs when the engine
-starts: it asks the tracker once per issue (an open issue never expires), skips an issue the tracker
-cannot read, and deletes nothing at all when the tracker call fails. A run whose lock another process
-holds, or whose issue has a delivery being created, is skipped and swept by a later start. A run is
-swept only under the tracker it was created under: `run.json` carries `tracker` (`tracker_identity`),
-and a run with another identity is kept, so re-pointing a project's tracker never lets another
-repository's issue of the same number expire a run; a run with none (made before the member existed) is
-swept only when the project id is the tracker's repository slug. The forge answer must come from the host
-`GH_HOST` names (github.com by default) and the read goes through the binding's `cli`. `forge_issue_reader` makes the
-same read and checks and answers an `IssueReading` (the issue's `state`, open or closed, and `issue_digest` of its title
-and body) for the engine's moved-issue rule (`engine_runs.moved`). A run is renamed
-under an exclusive run lock, so a reader holding the lock keeps it. Before a finished run (done or
-stopped) is renamed, its complete history line (all eight members) is appended if the history holds none
-for it and the run ended within the history's 180 days, and a run whose line cannot be appended is kept. The tracker budget (`SWEEP_SECONDS`) starts after the run directories are listed and read. A run is
-renamed to `.<run id>.expired` before it is removed, so a removal that fails is finished by the next
-sweep. Two removals of the same directory at once both succeed: a path the other already removed counts as
-removed, and each goes on until the directory is gone. `.sweep-cursor.json` remembers the last issue asked
-per project so that a sweep cut short by its time budget resumes after it.
-"""
+Run directories expire `RUN_KEEP_DAYS` days after their issue closes. `sweep_runs` runs when the engine starts: it asks the
+tracker once per issue (an open issue never expires), skips an issue the tracker cannot read, and deletes nothing at all when
+the tracker call fails. A run whose lock another process holds, or whose issue has a delivery being created, is skipped and
+swept by a later start. A run is swept only under the tracker it was created under: `run.json` carries `tracker`
+(`tracker_identity`), and a run with another identity is kept, so re-pointing a project's tracker never lets another
+repository's issue of the same number expire a run; a run with none (made before the member existed) is swept only when the
+project id is the tracker's repository slug. The forge answer must come from the host `GH_HOST` names (github.com by default)
+and the read goes through the binding's `cli`. `forge_issue_reader` makes the same read and checks and answers an
+`IssueReading` (the issue's `state`, open or closed, and `issue_digest` of its title and body) for the engine's moved-issue
+rule (`engine_runs.moved`). A run is renamed under an exclusive run lock, so a reader holding the lock keeps it. Before a
+finished run (done or stopped) is renamed, its complete history line (all eight members) is appended if the history holds
+none for it and the run ended within the history's 180 days, and a run whose line cannot be appended is kept. The tracker
+budget (`SWEEP_SECONDS`) starts after the run directories are listed and read. A run is renamed to `.<run id>.expired` before
+it is removed, so a removal that fails is finished by the next sweep. Two removals of the same directory at once both
+succeed: a path the other already removed counts as removed, and each goes on until the directory is gone.
+`.sweep-cursor.json` remembers the last issue asked per project so that a sweep cut short by its time budget resumes after
+it."""
 
 from __future__ import annotations
 
@@ -302,9 +298,8 @@ def tracker_identity(binding: Mapping) -> str:
 
 
 def _github_cli(binding: Mapping, root: str | Path | None) -> str:
-    """The binding's `cli`; one naming a path (it holds a `/`) is relative to the project `root`, as the
-    contract resolves it, so it is made absolute there: the CLI runs in whatever directory the engine
-    started in."""
+    """The binding's `cli`; one naming a path (it holds a `/`) is relative to the project `root`, as the contract
+    resolves it, so it is made absolute there: the CLI runs in whatever directory the engine started in."""
     cli = binding["cli"]
     if root is not None and isinstance(cli, str) and "/" in cli:
         cli = str(Path(root) / cli)

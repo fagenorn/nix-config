@@ -14,8 +14,7 @@ A criterion is `Criterion(index, ticked, kind, text, line)`, `kind` being a lead
 `[human]` or `[note]` tag or None, and a checkbox line's bullet (`-`, `*` or `+`) may be followed by any run of
 spaces or tabs. `ac_id` is the id a verify block's `ac` uses for a criterion: `AC` and its 1-based index.
 
-The module imports nothing but `re` and `dataclasses`: the engine core's purity test pins that.
-"""
+The module imports nothing but `re` and `dataclasses`: the engine core's purity test pins that."""
 
 from __future__ import annotations
 

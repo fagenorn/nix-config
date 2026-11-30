@@ -18,6 +18,7 @@ committed, or aborted when `resolve` is absent); `"same_head": {"worktree"}` ans
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
 `"leave": {"worktree", "path", "text"}` writes that file in the worktree after every other effect
 and neither adds nor commits it (one untracked file, no head moved);
+`"install": {"path", "text"}` writes that file, `path` relative to `$HOME`, after every other effect (an installed file an update replaced);
 `"switch": {"worktree", "branch"}` checks out a new branch of that name in the worktree after the
 others, and `"miss": true` gives no structured answer after every effect. An entry of the `{"reply": ...}` form
 may carry `"sleep": <seconds>`: the first launch of that entry that is not a `--resume` waits that long before any
@@ -140,6 +141,13 @@ def switch_effect(effect: dict) -> None:
     git_in(effect["worktree"], "checkout", "-q", "-b", effect["branch"])
 
 
+def install_effect(effect: dict) -> None:
+    """Write the effect's file under `$HOME`, as an update that replaced an installed file."""
+    target = Path(os.environ["HOME"]) / effect["path"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(effect["text"], encoding="utf-8")
+
+
 def session_number(log: str, key: str | None, session: str | None) -> int | None:
     """The k of `session` among the distinct session ids launched with `key` in `log`, counting from 1."""
     if session is None:
@@ -187,6 +195,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                 leave_effect(entry["leave"])
             if "switch" in entry:
                 switch_effect(entry["switch"])
+            if "install" in entry:
+                install_effect(entry["install"])
             if "reads" in entry:
                 reads_effect(entry["reads"], session)
             if "result" in entry:  # the bound result replaces the normal one, after every other effect

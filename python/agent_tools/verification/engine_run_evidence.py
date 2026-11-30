@@ -43,6 +43,8 @@ EVENT_MEMBERS = {
     "call": ("step", "visit", "child", "index", "items"),
     "keep_alive_ran": ("step", "visit", "attempt", "verdict"),
     "run_continued": (),
+    "procedure_migrated": ("from", "to", "changed"),
+    "engine_reloading": ("from", "to"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
     "run_done": (),
@@ -120,6 +122,15 @@ MEMBER_CHECKS = {
     "named": lambda v: isinstance(v, list) and bool(v) and all(_is_named(one) for one in v),
     "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
+
+_SHA256 = _text(re.compile(r"[0-9a-f]{64}"))
+_PROCEDURE_STEP = _text(re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*"))
+# The members the ledger validates by the event's type, which take no check by name.
+KIND_CHECKS = {
+    ("procedure_migrated", "from"): _SHA256, ("procedure_migrated", "to"): _SHA256,
+    ("procedure_migrated", "changed"): lambda v: isinstance(v, list) and all(_PROCEDURE_STEP(one) for one in v),
+    ("engine_reloading", "from"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
+    ("engine_reloading", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values())}
 
 
 def _strict(text: str) -> object:
@@ -203,7 +214,7 @@ def event(line: bytes) -> dict:
     if kind == "run_continued" and "visit" in loaded and "step" not in loaded:
         raise ValueError("run_continued names a visit without a step")
     for member, value in loaded.items():
-        if member != "event" and not MEMBER_CHECKS.get(member, _name)(value):
+        if member != "event" and not KIND_CHECKS.get((kind, member), MEMBER_CHECKS.get(member, _name))(value):
             raise ValueError(f"{member} of {kind} is not valid")
     if "result" in loaded and loaded["result"] != f"results/{loaded['step']}.{loaded['visit']}.json":
         raise ValueError("result does not name results/<step>.<visit>.json")

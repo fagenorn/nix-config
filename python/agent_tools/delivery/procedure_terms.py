@@ -1,9 +1,7 @@
 """The terms of the procedure format that the engine and the check share.
 
-The format's contract stays `procedure_check`'s docstring; this module holds only the names,
-patterns and declaration loader both sides read, so the engine takes them without importing the
-validator.
-"""
+The format's contract stays `procedure_check`'s docstring; this module holds only the names, patterns and declaration
+loader both sides read, so the engine takes them without importing the validator."""
 
 from __future__ import annotations
 
@@ -30,7 +28,11 @@ CLAIM_LOST = "claim-lost"
 QUOTA_WAIT = "quota-wait"
 TOOL_DENIED = "tool-denied"
 TOOL_DENIED_NEED = "owner-decision"
-ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED)
+PROCEDURE_MOVED = "procedure-moved"
+PROCEDURE_MOVED_NEED = "owner-decision"
+ENGINE_UPDATED = "engine-updated"
+ENGINE_UPDATED_NEED = "retry"
+ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED)
 SUPERSEDED = "superseded"
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
