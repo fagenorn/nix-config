@@ -277,6 +277,15 @@ class StartedProcessTest(unittest.TestCase):
             ["/bin/engine", "deliver", "7", "--plan", "outline"],
             ["/bin/engine", "deliver", "7", "--plan", "outline", "--procedures", str(engine.PROCEDURES_DIR)]])
 
+    def test_a_reload_names_the_plan_only_when_the_caller_did(self):
+        self.assertIsNone(engine.build_parser().parse_args(["deliver", "7"]).plan)
+        with mock.patch.object(engine.shutil, "which", return_value="/bin/engine"), mock.patch.object(engine.os, "execv") as execv:
+            engine._reload(7, None, None)
+            engine._reload(7, None, "blueprint")
+        self.assertEqual([call.args[1] for call in execv.call_args_list], [
+            ["/bin/engine", "deliver", "7"],
+            ["/bin/engine", "deliver", "7", "--plan", "blueprint"]])
+
 
 if __name__ == "__main__":
     unittest.main()

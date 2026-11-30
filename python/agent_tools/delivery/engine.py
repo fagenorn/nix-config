@@ -66,7 +66,8 @@ one faults; `engine status` reads the root run, never a child:
   `engine check`'s refused line instead, a new run's before any run directory is created.
 
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
-PATH, which `engine deliver` execs with `--plan` and an explicit `--procedures`, never `--answer`; with none it stands.
+PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
+it stands.
 
 `--answer <file>` continues a run stopped at `direct-review` or `direct-fix` with the owner's binding answer, the file's
 UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps read
@@ -226,14 +227,15 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
     return code
 
 
-def _reload(issue: int, procedures: Path | None, plan: str) -> None:
-    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan`, the explicit `--procedures`, never
+def _reload(issue: int, procedures: Path | None, plan: str | None) -> None:
+    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan` when given, the explicit `--procedures`, never
     `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
     target = shutil.which("engine")
+    chosen = ["--plan", plan] if plan is not None else []
     explicit = ["--procedures", str(procedures)] if procedures is not None else []
     try:
         if target is not None:
-            os.execv(target, [target, "deliver", str(issue), "--plan", plan, *explicit])
+            os.execv(target, [target, "deliver", str(issue), *chosen, *explicit])
     except OSError:
         pass  # none that can be run: the stop stands
 
