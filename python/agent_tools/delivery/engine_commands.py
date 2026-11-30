@@ -26,6 +26,9 @@ also when the process has already ended. `Ran.stdout`/`stderr` are what it print
 Four lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
 values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
 
+A test may supply a lifecycle id's result by name (`INJECTED`, issue 2090): `run` then returns that exit status and stdout
+graded as a run one, with no guard and no process, and `on_start` is not called. `INJECTED` is empty in production.
+
 The platform command table holds each platform id's wall bound (`PLATFORM_WALL_SECONDS`) and the one bound of every
 project command (`PROJECT_WALL_SECONDS`); the engine times every step run by it and captures its stderr. The module runs
 processes, so the pure engine core never imports it.
@@ -96,6 +99,16 @@ DRAIN_SECONDS = 5
 TEXT_VALUE_FLAGS = ("--body", "--subject", "--title")
 SHELL_ACTIVE = frozenset('"\\$`!')
 SESSION_MARKER = "CLAUDECODE"
+
+
+@dataclass(frozen=True)
+class Injection:
+    """The exit status and stdout a test supplies for a lifecycle id."""
+    exit_code: int
+    stdout: bytes = b""
+
+
+INJECTED: dict[str, Injection] = {}
 
 
 class UnknownCommand(LookupError):
@@ -266,6 +279,10 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting."""
     invocation = table.invocation(command, subcommand, args)
     started = time.monotonic()
+    if command in LIFECYCLE_ARGV and command in INJECTED:
+        injection = INJECTED[command]
+        outcome, result = grade(injection.stdout, injection.exit_code)
+        return Ran(outcome, result, injection.exit_code, time.monotonic() - started, injection.stdout)
     text = command_text(invocation.argv)
     if shlex.split(text) != list(invocation.argv):
         if stop is not None and stop():

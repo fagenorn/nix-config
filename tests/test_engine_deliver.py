@@ -1479,6 +1479,45 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(project.events(old)[-1]["stop"], "superseded")
 
 
+class InjectedLifecycleTest(unittest.TestCase):
+    """The step after an injected `pr-merge` sees the injected result, with no process started (#2090)."""
+
+    def deliver_with(self, injection: engine_commands.Injection) -> tuple[EngineProject, list[dict]]:
+        project = EngineProject(self)
+        merge = step("merge-pr", "pr-merge", "after")
+        merge["in"] = ["run.issue", "run.repo", "run.repo_root"]
+        procedures = project.procedures(
+            [merge, step("after", "standin-record", "done")], inputs=("issue", "repo", "repo_root"))
+        real_popen = subprocess.Popen
+        spawned: list[list[str]] = []
+
+        def popen(argv, *args, **kwargs):
+            spawned.append(list(argv))
+            return real_popen(argv, *args, **kwargs)
+
+        with project.inside(), mock.patch.dict(engine_commands.INJECTED, {"pr-merge": injection}), \
+                mock.patch.object(subprocess, "Popen", popen):
+            engine_shell.deliver(1512, procedures)
+        self.assertEqual([argv for argv in spawned if argv[:3] == ["gh", "pr", "merge"]], [])  # the engine's other reads still spawn
+        (run,) = project.runs()
+        return project, project.events(run)
+
+    def test_the_following_step_runs_on_an_injected_ok_with_no_merge_process(self):
+        project, events = self.deliver_with(engine_commands.Injection(0, b'{"merged":true}'))
+        graded = [(e["step"], e["outcome"]) for e in events if e["event"] == "outcome_graded"]
+        self.assertEqual(graded, [("merge-pr", "ok"), ("after", "ok")])
+        self.assertEqual(events[-1]["event"], "run_done")
+        self.assertEqual([e["step"] for e in events if e["event"] == "process_started"], ["after"])
+        self.assertEqual(len(payloads(project.record)), 1)  # the step after the merge ran its command
+
+    def test_an_injected_failure_routes_to_the_stop_and_the_following_step_never_runs(self):
+        project, events = self.deliver_with(engine_commands.Injection(1))
+        graded = [(e["step"], e["outcome"]) for e in events if e["event"] == "outcome_graded"]
+        self.assertEqual(graded, [("merge-pr", "failed")])
+        self.assertNotIn("run_done", [e["event"] for e in events])
+        self.assertFalse(project.record.exists())
+
+
 class ShapeTest(unittest.TestCase):
     def test_deliver_takes_only_an_issue_a_procedures_directory_and_a_plan(self):
         import argparse
