@@ -7,6 +7,7 @@ repositories. No reading changes anything.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -514,6 +515,30 @@ class PrepareTest(unittest.TestCase):
         code, moved = land.prepare()
         self.assertEqual((code, moved["verdict"]), (0, "unverified"), moved)
 
+    def test_prepare_is_ready_for_the_synced_tree_a_skipped_verification_recorded(self):
+        land = LandingWorld(self, project=functools.partial(FixtureProject, before_pull_request=True))
+        worktree = land.worktree()
+        land.commit(worktree, "pr.txt")
+        with mock.patch.dict(os.environ, land.env):
+            status, first = verified_tree.run(worktree)
+        self.assertEqual((status, first["verdict"]), (0, "passed"), first)
+        root = land.fixture.root
+        (root / "README.md").write_text((root / "README.md").read_text("utf-8") + "more\n", "utf-8")
+        land.world.git(root, "commit", "-qam", "unrelated")
+        land.world.git(root, "push", "-q", "origin", "main")
+        land.world.git(worktree, "fetch", "-q", "origin")
+        land.world.git(worktree, "merge", "-q", "--no-edit", "origin/main")
+        with mock.patch.dict(os.environ, land.env):
+            status, skipped = verified_tree.run(worktree)
+        self.assertEqual((status, skipped["synced_since"]), (0, first["head"]), skipped)
+        self.assertNotEqual(skipped["head"], first["head"])
+        self.assertEqual({r["status"] for r in skipped["results"]}, {"skipped"})
+
+        code, ready = land.prepare()
+
+        self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
+        self.assertEqual(ready["head"], skipped["head"])
+
     def test_prepare_refs_an_issue_with_a_criterion_measured_by_a_posted_result_so_the_merge_does_not_close_it(self):
         land = LandingWorld(self)
         body = BODY + "- [ ] [code] it is faster, measured: post the before and after numbers\n"
@@ -525,6 +550,17 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(code, 0, answer)
         self.assertIs(answer["closes"], True)
         self.assertEqual(answer["body"], "Refs #41. Delivered by the engine.")
+
+    def test_prepare_with_a_holder_naming_no_run_keeps_the_body(self):
+        land = LandingWorld(self)
+        worktree = land.worktree()
+        with mock.patch.dict(os.environ, land.env):
+            verified_tree.run(worktree)
+        _, plain = land.prepare()
+        code, held = land.call("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                               "--repo", SLUG, "--holder", "host-a/9-20261124T090000Z-zzzz")
+        self.assertEqual((code, held["verdict"]), (0, "ready"), held)
+        self.assertEqual(held["body"], plain["body"])
 
     def test_prepare_is_unverified_for_a_dirty_worktree_of_the_recorded_tree(self):
         land = LandingWorld(self)
@@ -908,6 +944,13 @@ class LookedTest(LedgerMaker, unittest.TestCase):
                          {"worktree_path": str(worktree), "integration_branch": "main"})
         self.assertIn("branch", answer)
 
+    def test_looked_is_open_for_the_published_head_whether_or_not_the_base_moved_since_the_owner_was_asked(self):
+        land, _, head = self.world()
+        land.world.advance(land.fixture.root, "main")
+        land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "open", 12, head), answer)
+
     def test_looked_is_first_with_no_look_read_of_the_published_head(self):
         land, _, head = self.world()
         land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
@@ -952,6 +995,31 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         _, answer = self.reviewed_fix(land, worktree, head, ("prepare", "unverified", {}))
         self.assertEqual(answer["verdict"], "first", answer)
         self.assertIn("worktree_path", answer)
+
+    def test_looked_is_first_for_a_repair_commit_after_a_verify_fix_retested_in_the_looks_own_verify_run(self):
+        """A CI fix passed its review, the look's nested verify run fixed a failure and retested, and the owner then
+        committed a repair: the worktree is a commit distinct from the reviewed fix, and `looked` still answers
+        `first` for it; a verify fix no retest followed stays `moved`."""
+        for retest, want in ((True, "first"), (False, "moved")):
+            with self.subTest(retest=retest):
+                land, worktree, head = self.world()
+                land.commit(worktree, "fix.txt")
+                repair = land.commit(worktree, "repair.txt")
+                land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+                root = self.run_of("deliver")
+                look = self.run_of("look", parent=root)
+                verify = self.run_of("verify", parent=look)
+                self.call(root, look, 1)
+                self.call(look, verify, 1)
+                self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+                for step, outcome in (("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified")):
+                    self.visit(look, step, 1, outcome, {})
+                self.visit(verify, "fixed", 1, "done", {})
+                if retest:
+                    self.visit(verify, "retested", 1, "done", {})
+                status, answer = self.looked(land, f"host-a/{root.name}")
+                self.assertEqual((status, answer["verdict"]), (0, want), answer)
+                self.assertNotEqual(repair, head)
 
     def test_looked_is_first_for_a_reviewed_commit_whose_push_failed(self):
         land, worktree, head = self.world()

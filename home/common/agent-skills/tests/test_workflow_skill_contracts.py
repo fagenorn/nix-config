@@ -2444,6 +2444,33 @@ class CodexCollaborationContractTest(unittest.TestCase):
                 self.assertIn(token, expected)
         self.assertLess(expected.index("available: true"), expected.index("available: false"))
 
+    @staticmethod
+    def heading_section(text, heading):
+        start = text.index("\n" + heading + "\n") + 1
+        end = text.find("\n## ", start + len(heading))
+        return text[start:] if end < 0 else text[start:end]
+
+    def test_the_codex_collaboration_skill_has_a_fallback_reviewer_for_three_causes_only(self):
+        skill = COLLABORATION.read_text(encoding="utf-8")
+        diff = DIFF_REVIEW.read_text(encoding="utf-8")
+        fallback = self.heading_section(skill, "## Fallback reviewer")
+        self.assertLess(skill.index("\n## Fallback reviewer\n"), skill.index("\n## Disposition\n"))
+        for token in ("usage or quota limit", "missing sign-in", "missing install",
+                      "fresh Claude reviewer", "same packet", "unsliced", "available: true",
+                      "available: false", "fallback: Claude reviewer; Codex unavailable:"):
+            with self.subTest(section="Fallback reviewer", token=token):
+                self.assertIn(token, fallback)
+        direct = self.heading_section(skill, "## Direct configured review")
+        for token in ("unless `## Fallback reviewer` applies", "available: false"):
+            with self.subTest(section="Direct configured review", token=token):
+                self.assertIn(token, direct)
+        for token in ("never another reviewer", "with its reset time"):
+            with self.subTest(section="Direct configured review", absent=token):
+                self.assertNotIn(token, direct)
+        rule = next(line for line in self.heading_section(diff, "## Disposition").splitlines()
+                    if line.startswith("4. "))
+        self.assertIn("A `## Fallback reviewer` review replaces all slices", rule)
+
     def test_the_skill_names_no_retired_pipeline(self):  # AC2
         for path in self.documents():
             text = path.read_text(encoding="utf-8")

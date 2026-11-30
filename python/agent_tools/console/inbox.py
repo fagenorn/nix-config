@@ -157,7 +157,25 @@ holds `1 + blocking` work, a `PullRequest` holds 1, any other node is refused.
 An `Issue` must also carry its `blocking` connection (at most 100 nodes read; `totalCount` above the
 nodes read is `payload_incomplete`, a malformed one `payload_invalid`), and `blocking` lists,
 ascending and without repeats, the open issues of the same repository (the slug compared
-case-insensitively) that the issue blocks; a pull request's is `[]`.
+case-insensitively) that the issue blocks; a pull request's is `[]`. It carries its `blockedBy`
+connection the same way (at most 100 nodes, the same refusals), and `blocked_by` lists, ascending and
+without repeats, the open issues of the same repository that block it; a pull request's is `[]`.
+
+The card that is not ready: an item is not ready when its `blocked_by` is a non-empty list of issue numbers
+(`is_not_ready`, over `open_blockers`). A `blocked_by` that is missing, not a list, or holds anything but integers
+reads as ready, so a malformed read never hides a card. Every reader of the owner's waiting items asks
+`is_not_ready` (the view's heading and cards, the manager's waiting count, the digest's moments), so none counts
+what the desk does not (`split_not_ready` splits inbox records into the ready and the not ready).
+
+The view keeps a not-ready item out of `inbox_items`, the headline, every sentence branch, `inbox.open`, the
+project entries' open records and so every sprint's `waiting` and `ball`, and lists it in `inbox.coming_up`,
+ordered like the open tracker items, each entry the item's inbox entry plus `"not_ready": {"text", "issues"}`
+(`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are the blockers ascending, and `text` is
+`NOT_READY_SPRINT_TEXT`, "Not ready yet; the <sprint title> sprint will tell you.", naming the first live drafted
+sprint of the item's project whose report names a blocker, else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
+first.", with the smallest blocker; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
+`"wait"`, the wait's text, so the row keeps what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
+drops the line on the next tracker read.
 
 `read_items` makes at most `MAX_CALLS` calls for each of its two searches and asks `cancelled()` before
 each one (`ForgeError` `cancelled`, no call made). In the owner search a search still paging after the last
@@ -177,7 +195,7 @@ is sorted by `key` and holds only JSON-native values; every item is
     {"key": "<slug>#<issue>/<comment id>", "project_id", "repo", "issue", "comment_id", "url",
      "reason", "kind", "question", "detail", "questions": [{"question", "options", "chosen", "recommended"}]
      (decision only), "items": [str] (conflict and needs-label only), "answers": [str], "paid": bool,
-     "confirm", "answered", "held_work", "blocking": [int]} and, for a verification prompt or a review item, "version", "check_id"
+     "confirm", "answered", "held_work", "blocking": [int], "blocked_by": [int]} and, for a verification prompt or a review item, "version", "check_id"
      and "reading" (and, for a review item only, "criterion"; its "comment_id" is None), and for a review item or a
      `verify-ask` prompt "held_check" and "steps_missing"
 (and, once `attach_pictures` has run, "pictures" and "missing_pictures")
@@ -222,7 +240,8 @@ from agent_tools.canonical import telemetry_digest
 from agent_tools.delivery import look_marker
 from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria, body_lines
 from agent_tools.console import pictures, sprints
-from agent_tools.console.sprints import MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, cut
+from agent_tools.console.sprints import (
+    MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, SprintState, cut, ended_at, sprint_title)
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_answer, verify_wait
 
@@ -255,6 +274,7 @@ QUERY = """query($search: String!, $after: String) {
         labels(first: 100) { nodes { name } }
         issueDependenciesSummary { blocking }
         blocking(first: 100) { totalCount nodes { number title state repository { nameWithOwner } } }
+        blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }
         comments(last: 100) { totalCount nodes { fullDatabaseId body authorAssociation createdAt updatedAt } }
       }
       ... on PullRequest {
@@ -314,25 +334,35 @@ def _held_work(node: dict) -> int:
     raise _invalid(f"search node type {kind!r}")
 
 
-def _blocking(node: dict, slug: str) -> list[int]:
-    """The open issues of `slug` that this issue blocks, ascending."""
+def _open_issues(node: dict, slug: str, field: str) -> list[int]:
+    """The open issues of `slug` in the `field` connection of an issue node, ascending and without repeats."""
     if node.get("__typename") == "PullRequest":
         return []
-    connection = node.get("blocking")
+    connection = node.get(field)
     if not isinstance(connection, dict) or not isinstance(connection.get("nodes"), list):
-        raise _invalid("issue blocking is not a connection")
+        raise _invalid(f"issue {field} is not a connection")
     nodes = connection["nodes"]
-    if _count(connection.get("totalCount"), "blocking.totalCount") > len(nodes):
+    if _count(connection.get("totalCount"), f"{field}.totalCount") > len(nodes):
         raise forge_api.ForgeError("payload_incomplete",
-                                   f"issue {node.get('number')} blocks more issues than read")
-    for blocked in nodes:
-        number = blocked.get("number") if isinstance(blocked, dict) else None
-        repository = blocked.get("repository") if isinstance(blocked, dict) else None
-        if (isinstance(number, bool) or not isinstance(number, int) or blocked.get("state") not in ("OPEN", "CLOSED")
+                                   f"issue {node.get('number')} has more {field} issues than read")
+    for other in nodes:
+        number = other.get("number") if isinstance(other, dict) else None
+        repository = other.get("repository") if isinstance(other, dict) else None
+        if (isinstance(number, bool) or not isinstance(number, int) or other.get("state") not in ("OPEN", "CLOSED")
                 or not isinstance(repository, dict) or not isinstance(repository.get("nameWithOwner"), str)):
-            raise _invalid("a blocked issue is malformed")
-    return sorted({b["number"] for b in nodes if b["state"] == "OPEN"
-                   and b["repository"]["nameWithOwner"].casefold() == slug.casefold()})
+            raise _invalid(f"a {field} issue is malformed")
+    return sorted({o["number"] for o in nodes if o["state"] == "OPEN"
+                   and o["repository"]["nameWithOwner"].casefold() == slug.casefold()})
+
+
+def _blocking(node: dict, slug: str) -> list[int]:
+    """The open issues of `slug` that this issue blocks, ascending."""
+    return _open_issues(node, slug, "blocking")
+
+
+def _blocked_by(node: dict, slug: str) -> list[int]:
+    """The open issues of `slug` that block this issue, ascending."""
+    return _open_issues(node, slug, "blockedBy")
 
 
 def _blocking_titles(node: dict, slug: str) -> dict[int, str]:
@@ -722,6 +752,7 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
         raise _invalid("search node is not an object")
     held_work = _held_work(node)
     blocks = _blocking(node, slug)
+    blockers = _blocked_by(node, slug)
     number = node.get("number")
     if isinstance(number, bool) or not isinstance(number, int):
         raise _invalid("search node number is not an integer")
@@ -788,6 +819,8 @@ def items_from_node(project_id: str, slug: str, node: dict, clock: Callable[[], 
                         item["wait"] = _wait_member(wait)
             else:
                 items.append(_waiting_item(project_id, slug, number, held_work, held, wait, blocks))
+    for item in items:
+        item["blocked_by"] = list(blockers)
     return sorted(items, key=lambda item: item["key"])
 
 
@@ -1148,6 +1181,38 @@ DONE_SENTENCE = "{working}; we'll put anything that needs you here."
 DONE_NONE_TEXT = "No sprint is working"
 DONE_ONE_TEXT = "1 sprint is working"
 DONE_MANY_TEXT = "{n} sprints are working"
+NOT_READY_SPRINT_TEXT = "Not ready yet; the {title} sprint will tell you."
+NOT_READY_ISSUE_TEXT = "Not ready yet; #{issue} comes first."
+
+
+def open_blockers(item: Mapping) -> list[int]:
+    """The open issues that block `item`, ascending; `[]` when `blocked_by` is missing or malformed, so a
+    malformed read never hides a card."""
+    found = item.get("blocked_by")
+    if not isinstance(found, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in found):
+        return []
+    return sorted(set(found))
+
+
+def is_not_ready(item: Mapping) -> bool:
+    """Whether `item` has open blockers: it waits on nobody and the view lists it in `coming_up`."""
+    return bool(open_blockers(item))
+
+
+def split_not_ready(records: Iterable) -> tuple[list, list]:
+    """`records` (inbox records) split in order into the ready ones and the not-ready ones."""
+    records = list(records)
+    return ([r for r in records if not is_not_ready(r.item)], [r for r in records if is_not_ready(r.item)])
+
+
+def not_ready_reason(item: Mapping, drafted: Iterable[SprintState], named: Callable[[SprintState], set]) -> dict:
+    """The not-ready line of `item`: the first live sprint of `drafted` whose `named` issues hold a blocker is the
+    one that will tell the owner, else the smallest blocker comes first."""
+    found = open_blockers(item)
+    sprint = next((s for s in drafted if ended_at(s) is None and not named(s).isdisjoint(found)), None)
+    text = (NOT_READY_SPRINT_TEXT.format(title=sprint_title(sprint)) if sprint is not None
+            else NOT_READY_ISSUE_TEXT.format(issue=found[0]))
+    return {"text": text, "issues": found}
 
 
 def _sprints(projects: Iterable[Mapping]) -> list[Mapping]:

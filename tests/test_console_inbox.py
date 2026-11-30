@@ -12,11 +12,9 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.claims import forge_markers as fm
-from agent_tools.claims import forge_owner_action as foa
+from agent_tools.claims import forge_markers as fm, forge_owner_action as foa
 from agent_tools import canonical
-from agent_tools.console import inbox, pictures
-from agent_tools.console import event_log, view
+from agent_tools.console import event_log, inbox, pictures, view
 from agent_tools.delivery import look_marker
 from agent_tools.system import forge_api
 from agent_tools.system.forge_api import ForgeError
@@ -54,11 +52,12 @@ def comment_node(cid, body, assoc="OWNER"):
             "updatedAt": "2026-11-10T09:00:00Z"}
 
 
-def issue_node(number, comments, blocking=0, blocks=()):
+def issue_node(number, comments, blocking=0, blocks=(), blockers=()):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": blocking},
             "blocking": {"totalCount": len(blocks),
                          "nodes": [{"number": n, "state": state, "repository": {"nameWithOwner": repo}}
                                    for n, state, repo in blocks]},
+            "blockedBy": {"totalCount": len(blockers), "nodes": list(blockers)},
             "comments": {"totalCount": len(comments), "nodes": comments}}
 
 
@@ -99,30 +98,31 @@ def graphql_read(*pages, **kwargs):
         text = " ".join(next(a for a in argv if a.startswith("query=")).split())
         fragment = text.split("... on Issue {", 1)[1].split("... on PullRequest", 1)[0]
         reply = copy.deepcopy(answers.pop(0) if answers else page([]))
-        selection = ""
-        if "blocking(first: 100) {" in fragment:
-            start = fragment.index("blocking(first: 100) {")
-            depth, end = 0, start
-            for end in range(fragment.index("{", start), len(fragment)):
-                depth += {"{": 1, "}": -1}.get(fragment[end], 0)
-                if depth == 0:
-                    break
-            selection = fragment[start:end + 1]
-        for node in reply["data"]["search"]["nodes"]:
-            if node.get("__typename") != "Issue":
-                continue
-            if not selection:
-                node.pop("blocking", None)
-                continue
-            connection = node["blocking"]
-            if not re.search(r"\btotalCount\b", selection):
-                connection.pop("totalCount", None)
-            for blocked in connection["nodes"]:
-                for name in ("number", "state", "repository"):
-                    if not re.search(rf"\b{name}\b", selection):
-                        blocked.pop(name, None)
-                if "repository" in blocked and not re.search(r"\bnameWithOwner\b", selection):
-                    blocked["repository"].pop("nameWithOwner", None)
+        for field in ("blocking", "blockedBy"):
+            selection = ""
+            if f"{field}(first: 100) {{" in fragment:
+                start = fragment.index(f"{field}(first: 100) {{")
+                depth, end = 0, start
+                for end in range(fragment.index("{", start), len(fragment)):
+                    depth += {"{": 1, "}": -1}.get(fragment[end], 0)
+                    if depth == 0:
+                        break
+                selection = fragment[start:end + 1]
+            for node in reply["data"]["search"]["nodes"]:
+                if node.get("__typename") != "Issue":
+                    continue
+                if not selection:
+                    node.pop(field, None)
+                    continue
+                conn = node[field]
+                if not re.search(r"\btotalCount\b", selection):
+                    conn.pop("totalCount", None)
+                for blocked in conn["nodes"]:
+                    for name in ("number", "state", "repository"):
+                        if not re.search(rf"\b{name}\b", selection):
+                            blocked.pop(name, None)
+                    if "repository" in blocked and not re.search(r"\bnameWithOwner\b", selection):
+                        blocked["repository"].pop("nameWithOwner", None)
         return reply
     return inbox.read_items(PROJECT, SLUG, call=answer, **kwargs)
 
@@ -132,7 +132,7 @@ def expected(issue, comment_id, reason, **fields):
             "comment_id": comment_id, "url": f"https://github.com/{SLUG}/issues/{issue}#issuecomment-{comment_id}",
             "reason": reason, "kind": reason, "question": foa.SENTENCES.get(reason), "detail": "",
             "questions": [], "items": [], "answers": [], "paid": False, "confirm": "",
-            "answered": False, "blocking": [], **fields}
+            "answered": False, "blocking": [], "blocked_by": [], **fields}
 
 
 MERGE = "a" * 40
@@ -635,7 +635,7 @@ class HeldReviewTest(unittest.TestCase):
                 "detail": text,
                 "check_id": "", "reading": "", "questions": [], "items": [], "answers": ["passed", "note"],
                 "paid": False, "confirm": "", "answered": False, "held_work": held_work, "blocking": [],
-                "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
+                "blocked_by": [], "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
                                                        "text": text}),
                 "criterion": index}
 
@@ -1070,7 +1070,7 @@ class WaitingCheckTest(unittest.TestCase):
             "url": f"https://github.com/{SLUG}/issues/7#issuecomment-10", "reason": "verify-wait",
             "kind": "waiting", "question": "Read the hourly rows.", "detail": "", "questions": [], "items": [],
             "answers": [], "paid": False, "confirm": "", "answered": False, "held_work": 1,
-            "blocking": [],
+            "blocking": [], "blocked_by": [],
             "wait": {"reason": "not_before", "until": "2026-11-18T10:00:00+00:00", "what": "Read the hourly rows."}})
 
     def test_a_live_command_with_no_text_waits_for_approval(self):

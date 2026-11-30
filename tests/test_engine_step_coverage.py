@@ -25,7 +25,7 @@ from tests.test_suite_tiers import REPO_ROOT, justfile_text
 
 TIER = "fast"  # reads the shipped procedure files and the justfile, copies a few small files
 
-STUBBED_VERIFY = "tests.test_engine_stubbed_verify"
+VERIFY = "tests.test_engine_verify"
 LAND_RECOVERY = "tests.test_engine_land_recovery"
 VERIFY_ROUNDS = "tests.test_engine_verify_rounds"
 
@@ -86,7 +86,7 @@ class ProcedureScopeTest(unittest.TestCase):
              "setup", "verify"))
         self.assertEqual(ENTRIES, ("deliver", "default", "outline"))
         self.assertEqual(set(given), set(COVERAGE_MODULES))
-        self.assertIn("verify", given[STUBBED_VERIFY])
+        self.assertIn("verify", given[VERIFY])
         self.assertIn("verify", given[VERIFY_ROUNDS])
 
     def test_a_procedure_only_outline_reaches_is_reachable(self):
