@@ -767,6 +767,44 @@ class ContinueTest(unittest.TestCase):
             reentry(toy(), INPUTS, DONE_EVENTS, "h1")
 
 
+def R(step_id: str, visits: dict[str, int]) -> dict:
+    return {"type": "reentered", "step": step_id, "visits": visits}
+
+
+def REVIEW(summary: str) -> StartSession:
+    return StartSession(step="review", visit=1, role="reviewer", prompt="review.md", reply="review.reply.json",
+                        args=(("draft.summary", summary),))
+
+
+class ReentryTest(unittest.TestCase):
+    def test_a_reentered_run_starts_at_its_step_with_the_results_of_the_steps_the_procedure_still_has(self) -> None:
+        gone = pair("a-step-an-update-removed", "ok", {"x": 1})
+        events = pair("scope", "ok") + pair("draft", "drafted", DRAFTED) + gone
+        events.append(R("review", {"scope": 1, "draft": 1, "a-step-an-update-removed": 4}))
+
+        self.assertEqual(next_action(toy(), INPUTS, events), REVIEW("s"))
+
+    def test_a_reentered_step_takes_the_next_visit_number_and_a_mutating_command_owes_its_check(self) -> None:
+        before = pair("a", "ok") + pair("m", "ok") + pair("m", "ok") + [{"type": "entered", "step": "m"}]
+        events = before + [R("m", {"a": 1, "m": 3})]
+
+        self.assertEqual(next_action(LOOP, INPUTS, events), M(4, True))
+        self.assertEqual(next_action(LOOP, INPUTS, events + [{"type": "entered", "step": "m"}]), M(4, False))
+        self.assertEqual(next_action(LOOP, INPUTS, events + pair("m", "ok")), M(5, False))
+
+    def test_only_the_latest_reentered_event_starts_the_walk_and_the_events_before_it_leave_their_latest_results(self) -> None:
+        events = (pair("scope", "ok") + pair("draft", "drafted", {"status": "drafted", "summary": "first"})
+                  + [R("draft", {"scope": 1, "draft": 1})]
+                  + pair("draft", "drafted", {"status": "drafted", "summary": "second"})
+                  + [R("review", {"scope": 1, "draft": 2})])
+
+        self.assertEqual(next_action(toy(), INPUTS, events), REVIEW("second"))
+
+    def test_a_reentered_event_naming_no_step_of_the_procedure_is_an_error(self) -> None:
+        with self.assertRaises(engine_core.CoreError):
+            next_action(toy(), INPUTS, pair("scope", "ok") + [R("renamed", {"scope": 1})])
+
+
 class EventErrorTest(unittest.TestCase):
     def test_an_unknown_event_type_raises(self) -> None:
         cases = (
@@ -1059,7 +1097,11 @@ class PurityTest(unittest.TestCase):
         core = (delivery / "engine_core.py").read_text(encoding="utf-8")
         graders = (delivery / "engine_graders.py").read_text(encoding="utf-8")
         common = {"__future__", "dataclasses", "typing", "collections.abc"}
-        self.assertEqual(impure(core, common | {"agent_tools.delivery.engine_graders"}), [])
+        actions = (delivery / "engine_actions.py").read_text(encoding="utf-8")
+        self.assertEqual(impure(actions, common), [])
+        action_names = ("Action", "Done", "Graded", "Replay", "RunCall", "RunCommand", "RunGroup", "StartSession", "Stop", "Transition")
+        core_imports = {"agent_tools.delivery.engine_graders"} | {f"agent_tools.delivery.engine_actions.{name}" for name in action_names}
+        self.assertEqual(impure(core, common | core_imports), [])
         lane_rule = (delivery / "lane_rule.py").read_text(encoding="utf-8")
         grading = {"agent_tools.delivery.lane_rule", "agent_tools.delivery.acceptance_criteria"}
         self.assertEqual(impure(graders, common | grading), [])

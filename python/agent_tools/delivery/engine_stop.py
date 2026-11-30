@@ -26,6 +26,9 @@ time that cannot be read is no match, and a process that does not match is never
 sends SIGTERM to the group, waits up to `LEFTOVER_GRACE_SECONDS` for it to be gone, then SIGKILL and waits up
 to the same bound again, and returns; a group left only as zombies (`PermissionError` on macOS) counts as gone.
 
+`began_by` is the looser reading `engine_shell._adopt_started` uses: the pid is alive and began no later than the
+recorded `started` plus the slack, however long before it.
+
 The module imports no other engine module, so `engine_commands` and `engine_session` can use it."""
 
 from __future__ import annotations
@@ -181,6 +184,21 @@ def same_process(pid: int, started: str) -> bool:
         return False
     actual = process_started_at(pid)
     return actual is not None and abs((recorded - actual).total_seconds()) <= START_SLACK_SECONDS
+
+
+def began_by(pid: int, started: str) -> bool:
+    """Whether `pid` is alive and its process start is no later than `started` plus `START_SLACK_SECONDS`.
+
+    A `started` taken long after the process start (an exec'd engine keeps its pid) still matches; one that precedes
+    the process start beyond the slack (a reused pid) does not."""
+    if pid <= 0:
+        return False
+    try:
+        recorded = parse_rfc3339_utc(started)
+    except ValueError:
+        return False
+    actual = process_started_at(pid)
+    return actual is not None and (actual - recorded).total_seconds() <= START_SLACK_SECONDS
 
 
 def _group_gone(pgid: int) -> bool:

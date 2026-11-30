@@ -24,6 +24,10 @@ An owner-action marker that carries questions a batch needs the owner to answer,
 Taking a live claim over at once, without the day's wait or the owner's tick, because its holder is a session of this host that provably no longer runs (this host's session registry, read whole, holds no running record of it) and the taker is a manager of the same sprint. A batch claim records its runner's process and is read the same way, and a stale claim that records no process is read gone when no running session of this host holds it. Anything that cannot be proved keeps the wait. The takeover reports the claimed worktree's uncommitted edits and never discards them.
 _Avoid_: steal, forced release
 
+**Handover**:
+Giving a live claim to a fresh run of the same issue without a manual release, because the run that holds it stopped for the owner's decision and marked its claim `stopped=<stop>` (`forge-claim park`). The taker must be on the holder's host and in the claim's sprint; no session or process is read, and a claim that is not marked, or is another host's or sprint's, stays held. The handover ends the claim (`end` reason `handover`, `successor`, `sprint`) and the taker's claim records `took`. The stopped run's own renew on a continue removes the mark, so a run continued first keeps its claim.
+_Avoid_: release, steal
+
 **Land lock**:
 The single claim-like lease a delivery must hold to merge into the integration branch, so that two deliveries do not land at once. It is acquired with a wait and released after the merge; waiters register and a free lock goes to the one that has waited longest. A delivery holds it as a lease from the moment its pull request is green and, when needed, approved until its merge; the lease beats, and a holder whose beats stop for 3 minutes or that holds past 40 minutes loses it to the first waiter and waits again at the back. A release holds it too, from its fixed head until it has merged into the default branch, so that no delivery lands meanwhile; a release or a batch train holds it without a lease.
 _Avoid_: merge lock

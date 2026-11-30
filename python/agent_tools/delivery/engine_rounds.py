@@ -52,7 +52,7 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 
 LEDGER_INPUTS = ("answers", "rounds")
-ANSWERABLE_STOPS = ("direct-review", "direct-fix")
+ANSWERABLE_STOPS = ("direct-review", "direct-fix", "plan-refused")
 
 
 def _now() -> str:
@@ -116,14 +116,14 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
 
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None, directory: Path | None = None) -> None:
     """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
-    it, its last event (a `procedure_migrated` aside) is a `stop_reached` of `ANSWERABLE_STOPS`, and the procedure
+    it, its last event (a `procedure_migrated` or `procedure_reentered` aside) is a `stop_reached` of `ANSWERABLE_STOPS`, and the procedure
     that stop re-enters declares `answers` (in `directory` when given: a staged copy, else the run's own)."""
     if not open_runs:
         raise engine_runs.Refused("--answer has no open run of the issue to continue")
     run_dir = open_runs[0]
     if replaced is not None:
         raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: this call replaces it")
-    ledger = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] != "procedure_migrated"]
+    ledger = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] not in ("procedure_migrated", "procedure_reentered")]
     if not ledger or ledger[-1]["event"] != "stop_reached" or ledger[-1]["stop"] not in ANSWERABLE_STOPS:
         raise engine_runs.Refused(f"--answer needs a run stopped at {' or '.join(ANSWERABLE_STOPS)}, and "
                                   f"{run_dir.name} is not")

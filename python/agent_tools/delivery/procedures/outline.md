@@ -5,6 +5,8 @@ Outline this issue. The issue, with its comments:
 Setup facts (what still applies, where, and what already exists, from the setup's check): {{start.details}}
 Merged pull requests that reference the issue, as the setup read them, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names (the router at stage planning over the issue worktree: the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{plan-preflight.routed}} {{plan-preflight.route_detail}}
+The adopted branch (what plan-preflight found already on the issue branch: the branch, its merge base with origin/{{plan-preflight.integration_branch}} and the commits beyond it, each with its sha and subject; null when the branch holds none): {{plan-preflight.adopted}}
+When the adopted branch holds commits, some of the issue's change may already exist: keep every slice whose change already exists (with its proving test and the criteria it satisfies), name the commit that holds it in that slice's change, and plan only the remaining work, or state that none remains. Never drop a slice because its change is already on the branch: its criteria would be left unmapped and the outline refused.
 Start from these facts and the routed set: open the code to check a fact the outline relies on or where they are silent, not to map the codebase from nothing. Read the code the issue touches.
 
 Return the reply's members only, no code map, no test body and no line range:
