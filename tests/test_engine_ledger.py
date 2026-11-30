@@ -91,6 +91,7 @@ EXAMPLES = {
     "run_reloaded": {"event": "run_reloaded", "at": AT, "from": {"host-declaration.json": "a" * 64,
                                                                  "platform-revision.json": None},
                      "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
+    "claim_handover": {"event": "claim_handover", "at": AT, "claim": 7, "holder": "host/run-1"},
     "procedure_migrated": {"event": "procedure_migrated", "at": AT, "from": "a" * 64, "to": "b" * 64,
                            "changed": ["land-attempt/find-pull"]},
     "procedure_reentered": {"event": "procedure_reentered", "at": AT, "from": "a" * 64, "to": "b" * 64,

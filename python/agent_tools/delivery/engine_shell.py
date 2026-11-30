@@ -149,6 +149,10 @@ changed records no result) is continued by `engine deliver`, which execs the act
 reloaded engine that continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the
 continue (`from` the `engine_reloading` event's fingerprint, `to` this process's), which clears the folded stop.
 
+A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
+fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
+step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
+
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
 when its pid is alive with the recorded start time (`same_process`), before any visit is graded and before anything is
@@ -258,6 +262,9 @@ def platform_revision(environ: Mapping[str, str]) -> str:
 
 def _guard(directory: str | None = None) -> engine_guard.Hook | engine_guard.Unavailable:
     return engine_guard.locate(engine_guard.settings_path(os.environ), directory)
+
+
+OWNER_DECISION = "owner-decision"
 
 
 def _host() -> str:
@@ -541,7 +548,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if moved is not None:
-            return _stop_moved(run_dir, moved, holder, clock)
+            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock))
         if continued:
             origin = _reload_origin(run_dir)
             _continue(run_dir, table, inputs, answer)
@@ -550,11 +557,21 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                                                      "from": origin, "to": dict(installed)})
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
-        return _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock)
+        return _parked(table, guard, run_dir, supplied["repo"], issue,
+                       _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
         _release(held)
+
+
+def _parked(table: CommandTable, guard: engine_guard.Hook, run_dir: Path, repo: str | None, issue: int,
+            ended: tuple[int, dict]) -> tuple[int, dict]:
+    """`ended` (a root run's end), after its claim is parked when the run stopped for the owner's decision."""
+    code, line = ended
+    if code == EXIT_STOP and line.get("need") == OWNER_DECISION:
+        engine_runs.park_claim(table, guard, run_dir, repo, issue, line["end"])
+    return ended
 
 
 def _reload_origin(run_dir: Path) -> dict | None:
@@ -1091,6 +1108,11 @@ def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
     if ran.outcome == procedure_terms.OUT_OF_BOUNDS:  # only the engine grades a fired bound
         raise Fault(f"step {name} has no mapping for the outcome {ran.outcome}")
     _graded(run_dir, step, visit, ran.outcome, member=member)
+    taken = ran.result.get("takeover") if isinstance(ran.result, dict) else None
+    if (step.get("command"), step.get("subcommand")) == ("forge-claim", "acquire") and isinstance(taken, dict) \
+            and taken.get("reason") == "handover" and isinstance(taken.get("claim"), int):
+        engine_ledger.append_event(run_dir, {"event": "claim_handover", "at": _now(), "claim": taken["claim"],
+                                             "holder": taken.get("holder")})
 
 
 def _member(run_dir: Path, table: CommandTable, step: dict,

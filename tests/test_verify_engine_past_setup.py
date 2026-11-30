@@ -411,6 +411,7 @@ class LedgerContractTest(unittest.TestCase):
                                  "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
             "run_reloaded": {"from": {"host-declaration.json": "a" * 64, "platform-revision.json": None},
                              "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
+            "claim_handover": {"claim": 7, "holder": "host/run-1"},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
             "run_done": {},

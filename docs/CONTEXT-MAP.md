@@ -61,6 +61,7 @@
 | Goal | Console |
 | Grader | Delivery |
 | Guest | Console |
+| Handover | Claims |
 | Held issue | Verification |
 | Held work | Console |
 | Inbox item | Console |

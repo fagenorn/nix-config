@@ -1498,6 +1498,7 @@ class DeclarationTest(unittest.TestCase):
         commands = load_commands()
         self.assertEqual(commands["forge-claim"], CommandDeclaration(None, {
             "acquire": ("acquired", "already_held", "held_by", "lost_to", "error"),
+            "park": ("parked", "not_held", "error"),
             "release": ("released", "not_held", "error"),
             "renew": ("renewed", "not_held", "error"),
             "status": ("free", "held_by", "stale", "takeover-eligible", "error")}))

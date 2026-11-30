@@ -47,6 +47,7 @@ EVENT_MEMBERS = {
     "procedure_reentered": ("from", "to", "step", "stood"),
     "engine_reloading": ("from", "to"),
     "run_reloaded": ("from", "to"),
+    "claim_handover": ("claim", "holder"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
     "run_done": (),
@@ -113,7 +114,8 @@ def _amount(value: object) -> bool:
 # The check of each member the ledger validates by name; any other member is a non-empty string.
 MEMBER_CHECKS = {
     "at": _instant, "started": _instant, "until": lambda v: v is None or _instant(v),
-    "step": _text(NAME_RE), "stood": _text(NAME_RE), "visit": lambda v: _int(v, 1), "attempt": lambda v: _int(v, 1),
+    "claim": lambda v: _int(v, 1), "step": _text(NAME_RE), "stood": _text(NAME_RE),
+    "visit": lambda v: _int(v, 1), "attempt": lambda v: _int(v, 1),
     "pid": lambda v: _int(v, 1), "child": _text(RUN_ID_RE), "index": lambda v: _int(v, 0),
     "items": lambda v: _int(v, 1), "turns": lambda v: _int(v, 0), "wall_seconds": _amount,
     "spend_usd": _amount, "startup_seconds": _amount,

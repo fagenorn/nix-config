@@ -54,6 +54,11 @@
         "lost_to",
         "error"
       ],
+      "park": [
+        "parked",
+        "not_held",
+        "error"
+      ],
       "release": [
         "released",
         "not_held",

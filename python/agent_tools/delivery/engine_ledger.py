@@ -47,7 +47,10 @@ the latest one (`engine_core`). `engine_reloading` records the `from` and `to` f
 (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the
 same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from`
 is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears
-the run's `stop` on it as on `run_continued`. `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex
+the run's `stop` on it as on `run_continued`. `claim_handover` records, for the run whose setup `forge-claim acquire`
+answered with a handover (`takeover.reason` `handover`), the `claim` id taken and its `holder`; the run's own
+`forge-claim` was handed a claim its stopped run had parked (`engine_runs.park_claim`), and nothing folds from it.
+`issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex
 characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call that created a root run read them;
 it is that run's first event, appended to the staged directory before the run is published, and a root run created while the
 issue was unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for
@@ -125,6 +128,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "procedure_reentered": frozenset(("from", "to", "step", "stood")),
     "engine_reloading": frozenset(("from", "to")),
     "run_reloaded": frozenset(("from", "to")),
+    "claim_handover": frozenset(("claim", "holder")),
     "review_round": frozenset(("stop", "findings")),
     "issue_read": frozenset(("state", "digest")),
     "run_done": frozenset(),
@@ -426,6 +430,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key in ("step", "stood"):
         if not isinstance(value, str) or not NAME_RE.fullmatch(value):
             raise LedgerError(f"{key} is not a step id")
+    elif key == "claim":
+        if not _is_int(value) or value < 1:  # type: ignore[operator]
+            raise LedgerError("claim must be an integer of at least 1")
     elif key in ("visit", "attempt", "pid"):
         if not _is_int(value) or value < 1:  # type: ignore[operator]
             raise LedgerError(f"{key} must be an integer of at least 1")
