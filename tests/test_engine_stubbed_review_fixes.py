@@ -77,7 +77,7 @@ class ReviewRouteTest(Scenario):
         landed = run.world.git(run.fixture.root, "--git-dir", run.bare, "show", "main:fixture/second.py")
         self.assertEqual(landed, "SECOND = 2\n")
 
-    def test_a_usage_limited_independent_review_runs_on_claude_and_goes_on_to_its_checks(self):
+    def test_a_usage_limited_independent_review_runs_on_claude_goes_on_and_is_named_in_the_pull_request_body(self):
         run = self.stubbed(review_code=[LIMITED], replies={"independent-fallback": CLEAN_REVIEW})
 
         self.finish(run, "done")
@@ -93,6 +93,10 @@ class ReviewRouteTest(Scenario):
         stored = self.stored(child, independent)
         self.assertEqual(stored["verdict"], "pass")
         self.assertIn("hit your usage limit", stored["fallback"]["reason"])
+        body = run.pulls()[0]["body"]
+        self.assertTrue(body.startswith("Closes #41. Delivered by the engine. Independent review: ran on "
+                                        "Claude because Codex was unavailable: "), body)
+        self.assertIn("hit your usage limit", body)
 
     def test_a_run_stopped_codex_unavailable_continues_through_the_fallback_on_a_plain_continue(self):
         run = self.stubbed(review_code=[LIMITED])

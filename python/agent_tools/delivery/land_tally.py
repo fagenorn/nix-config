@@ -40,6 +40,8 @@ Rules, each with the program line it ports:
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
+- `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
+  runs when it names a reason, else None; a later result without one clears an earlier fallback.
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
   was entered in a look run or a land attempt.
 """
@@ -67,6 +69,7 @@ RERUN_FROM = "ci-fixed"
 LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
 VERIFY = "verify"
+INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `unreviewed`: the `(procedure, step, outcome)` of a transition that can leave a local commit no review has passed,
 # and of one a review pass settles. A look run and a land attempt share step names. A fix step that stops `untested`,
 # `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
@@ -317,6 +320,20 @@ def latest_result(run_dir: Path, steps: Sequence[str],
         result = stored(run_dir, step, visit)
         if keep is None or keep(result):
             return result
+    return None
+
+
+def review_fallback(holder: str, root: Path | None = None) -> dict | None:
+    """The `fallback` of the delivery's newest independent review result, or None.
+
+    The newest result among `INDEPENDENT_STEPS`, from the last run back, decides: its `fallback` when that is a dict
+    whose `reason` is a non-empty string, else None. Raises `TallyError` as `delivery_runs` does."""
+    for run in reversed(delivery_runs(holder, root)):
+        result = latest_result(run, INDEPENDENT_STEPS)
+        if result is not None:
+            found = result.get("fallback")
+            reason = found.get("reason") if isinstance(found, dict) else None
+            return found if isinstance(reason, str) and reason else None
     return None
 
 
