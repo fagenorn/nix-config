@@ -67,7 +67,8 @@ without the variable.
 this happens (no `sources`, no tools, no `dotnet` key). The .NET rule reads the changed paths
 with `git diff --no-renames --name-only -z <base>...HEAD`, so a non-ASCII path arrives
 unquoted, and each name is decoded with `os.fsdecode`, so it compares with the filesystem's
-names byte for byte, while the Python selection keeps git's quoted lines. Only a changed `.cs`,
+names byte for byte, while the Python selection keeps git's quoted lines, and adds a suite member
+changed under its exact name that those lines do not match. Only a changed `.cs`,
 `.csproj` or `SHARED_BUILD_FILES` name under the solution root (`SOLUTION_ROOT`) counts, and with
 none the projects are never listed. Otherwise they are every `.csproj` that
 `agent_tools.delivery.dotnet_format_lint.sources` lists there (an `OSError` prints
@@ -660,7 +661,7 @@ def main(argv: Sequence[str] | None = None, *,
     root = Path(args.root) if args.root else Path.cwd()
     try:
         changed = changed_paths(root, args.base)
-        exact = exact_changed_paths(root, args.base) if args.dotnet_tests else []
+        exact = exact_changed_paths(root, args.base)
     except GitError as error:
         _say(sys.stderr, str(error))
         return 2
@@ -674,6 +675,10 @@ def main(argv: Sequence[str] | None = None, *,
     members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, build_globs=args.build_when)
+    exact_members = (set(exact) & set(members)) - set(chosen["selected"])
+    if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
+        chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
+            t for t in chosen["selected"] if t not in members]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:

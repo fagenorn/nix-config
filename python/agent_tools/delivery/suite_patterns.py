@@ -3,7 +3,9 @@
 A library with no command. A member entry of the suite's runner line is a path, a
 pattern or an exception:
 
-- a path names that file and no other;
+- a path names that file and no other; an entry that is itself the path of a file in the tree
+  names that file and no other, whatever characters it has, so a selected `tests/test_a[1].py`
+  is not read as a pattern;
 - a pattern has a `*`, `?` or `[` in its last segment only (`tests/test_*.py`) and names
   every file directly in that directory whose name matches (`fnmatch`, case-sensitive),
   sorted by path, so a new test file is a member with no edit to the entry;
@@ -42,11 +44,11 @@ def is_pattern(path: str) -> bool:
 
 
 def directory_listing(root: Path) -> Listing:
-    """The files directly in a directory of the working tree at `root`; a missing one has none."""
+    """The files directly in a directory of the working tree at `root`; a missing one has none, an unreadable one raises."""
     def listing(directory: str) -> list[str]:
         try:
             names = sorted(os.listdir(root / directory))
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return []
         return [f"{directory}/{name}" if directory else name
                 for name in names if (root / directory / name).is_file()]
@@ -67,9 +69,9 @@ def path_listing(paths: Iterable[str]) -> Listing:
 
 def named(entry: str, listing: Listing) -> list[str]:
     """The files one entry's path or pattern names, sorted."""
-    if not is_pattern(entry):
-        return [entry]
     directory, _, pattern = entry.rpartition("/")
+    if not is_pattern(entry) or entry in listing(directory):
+        return [entry]
     if is_pattern(directory):
         raise ValueError(f"{entry}: a wildcard is allowed in the last segment only")
     return sorted(path for path in listing(directory)

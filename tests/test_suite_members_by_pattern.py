@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery.suite_patterns import directory_listing
 from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.delivery.touched_tests import SELECTION_ENV, main
 
@@ -24,12 +25,17 @@ TIER = "integration"  # builds git repositories and runs the suite runner
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEST_DIRECTORIES = ("tests", "home/common/agent-skills/tests")
 SHELL_MEMBER = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
-INSTALLED_ONLY = "tests/test_claude_code_installed.py"
+EXCEPTIONS = (
+    "tests/test_agent_tools_launchers.py", "tests/test_claude_code_installed.py",
+    "tests/test_claude_permission_guard.py", "tests/test_claude_permission_guard_own_files.py",
+    "tests/test_impeccable_installed.py", "tests/test_promotion_installed.py",
+    "tests/test_omlx_configure.py", "tests/test_engine_cut_sweep_daily.py")
 COVER = "python/agent_tools/delivery/engine*.py=tests/test_engine_*.py"
 # The selector picks any member whose text holds a changed path, so these names are never spelled out whole.
 TAIL = "zz_added_without_a_list"
 NEW_MEMBER = f"tests/test_{TAIL}.py"
 NEW_SKILL_MEMBER = f"home/common/agent-skills/tests/test_{TAIL}.py"
+NON_ASCII_MEMBER = f"tests/test_caf\u00e9_{TAIL}.py"
 NEW_COVERED = f"tests/test_engine_{TAIL}.py"
 ENGINE_SOURCE = "python/agent_tools/delivery/engine.py"
 
@@ -108,7 +114,9 @@ class MembersByPatternTest(unittest.TestCase):
 
     def test_the_stated_exceptions_stay_out_and_the_shell_member_stays_in(self):
         members = members_of(self.root)
-        self.assertNotIn(INSTALLED_ONLY, members)
+        for excepted in EXCEPTIONS:
+            self.assertTrue((self.root / excepted).is_file(), excepted)
+            self.assertNotIn(excepted, members)
         self.assertIn(SHELL_MEMBER, members)
 
     def test_a_touched_run_selects_a_new_test_file_that_changed(self):
@@ -121,6 +129,17 @@ class MembersByPatternTest(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "work")
         self.assertEqual(touched_selection(self.root, self.scratch), [NEW_MEMBER])
+
+    def test_a_touched_run_selects_a_new_test_file_with_a_non_ascii_name(self):
+        write(self.root, "README", "x")
+        git(self.root, "init", "-q", "-b", "base")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "base")
+        git(self.root, "checkout", "-q", "-b", "work")
+        write(self.root, NON_ASCII_MEMBER)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "work")
+        self.assertEqual(touched_selection(self.root, self.scratch), [NON_ASCII_MEMBER])
 
     def test_a_cover_rule_selects_a_new_test_file_with_no_edit_to_any_list(self):
         write(self.root, ENGINE_SOURCE, "x = 1\n")
@@ -135,21 +154,43 @@ class MembersByPatternTest(unittest.TestCase):
         selected = touched_selection(self.root, self.scratch)
         self.assertIn(NEW_COVERED, selected)
 
-    def test_the_runner_runs_a_new_test_file_given_only_the_patterns(self):
-        write(self.root, "tests/test_zz_runs.py",
-              "import unittest\n\nclass T(unittest.TestCase):\n    def test_runs(self):\n"
-              "        pass\n")
-        write(self.root, "tests/test_zz_excluded.py",
-              "import unittest\n\nclass T(unittest.TestCase):\n    def test_fails(self):\n"
-              "        self.fail('excluded')\n")
+    def run_runner(self, *entries: str) -> subprocess.CompletedProcess:
         env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")}
-        run = subprocess.run(
-            [sys.executable, "-m", "agent_tools.delivery.suite_runner", "--jobs", "1",
-             "tests/test_zz_*.py", "!tests/test_zz_excluded.py"],
+        return subprocess.run(
+            [sys.executable, "-m", "agent_tools.delivery.suite_runner", "--jobs", "1", *entries],
             cwd=self.root, env=env, capture_output=True, text=True)
+
+    def write_sentinel_test(self, name: str, sentinel: str) -> None:
+        write(self.root, name, "import unittest\nfrom pathlib import Path\n\n"
+                               "class T(unittest.TestCase):\n    def test_runs(self):\n"
+                               f"        Path({sentinel!r}).write_text('ran')\n")
+
+    def test_the_runner_runs_a_new_test_file_given_only_the_patterns(self):
+        self.write_sentinel_test("tests/test_zz_runs.py", "runs.txt")
+        self.write_sentinel_test("tests/test_zz_excluded.py", "excluded.txt")
+        run = self.run_runner("tests/test_zz_*.py", "!tests/test_zz_excluded.py")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("tests/test_zz_runs.py", run.stdout + run.stderr)
-        self.assertNotIn("test_zz_excluded", run.stdout + run.stderr)
+        self.assertEqual((self.root / "runs.txt").read_text("utf-8"), "ran")
+        self.assertFalse((self.root / "excluded.txt").exists())
+
+    def test_the_runner_runs_a_path_with_a_wildcard_character_and_no_other_file(self):
+        self.write_sentinel_test("tests/test_zz_a[1].py", "literal.txt")
+        self.write_sentinel_test("tests/test_zz_a1.py", "other.txt")
+        run = self.run_runner("tests/test_zz_a[1].py")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((self.root / "literal.txt").read_text("utf-8"), "ran")
+        self.assertFalse((self.root / "other.txt").exists())
+
+    def test_a_listing_reads_a_missing_directory_as_empty_and_raises_on_an_unreadable_one(self):
+        listing = directory_listing(self.root)
+        self.assertEqual(listing("no/such/directory"), [])
+        unreadable = self.root / "tests"
+        unreadable.chmod(0)
+        self.addCleanup(unreadable.chmod, 0o755)
+        if os.access(unreadable, os.R_OK):
+            self.skipTest("the directory is readable despite mode 0 (running as root)")
+        with self.assertRaises(PermissionError):
+            listing("tests")
 
 
 if __name__ == "__main__":

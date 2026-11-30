@@ -1285,11 +1285,8 @@ class RecipeWiringTest(unittest.TestCase):
     def test_the_recipe_hands_its_member_entries_to_the_runner(self):
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         start = lines.index("agent-workflow-tests *args:")
-        body = []
-        for line in lines[start + 1:]:
-            if not line.startswith("  "):
-                break
-            body.append(line)
+        end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith("  ")), len(lines))
+        body = lines[start + 1:end]
         self.assertEqual(
             body[0],
             '  tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
@@ -1303,7 +1300,6 @@ class RecipeWiringTest(unittest.TestCase):
         self.assertIn(EVAL_TREE_SCRIPT, entries)
         members = suite_runner.suite_members("\n".join(lines), REPO_ROOT)
         self.assertIn("tests/test_suite_runner.py", members)
-        self.assertIn(EVAL_TREE_SCRIPT, members)
         suite_runner.validate_members(members, REPO_ROOT)
 
     def recipe_command(self) -> str:
