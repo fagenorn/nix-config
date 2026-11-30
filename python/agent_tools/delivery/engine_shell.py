@@ -177,7 +177,8 @@ pending step, then removes the file, and the call exits `EXIT_STOP` with the run
 result, grade or transition. The API-error retry pause is polled too: a request in it ends the visit at once, with no
 resume. A request is published (`request_stop`) under one lock with the engine's recording of every end of the run
 (`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a
-request that was accepted is honored and none outlives the run.
+request that was accepted is honored and none outlives the run. A run left at `engine-updated` accepts one while a
+process holds its lock (a reloaded engine walking a call's kept child runs on), and honors it the same way.
 
 Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdout."""
 
@@ -946,13 +947,17 @@ def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
     None when no process holds the lock or the run already ended (`stop_reached` or `run_done`
-    recorded), so a request is never left behind by an engine that has finished."""
+    recorded), so a request is never left behind by an engine that has finished. The `engine-updated` stop is no end
+    while a process holds the lock: the walk released it before the exec, so the holder is the reloaded engine, which
+    walks a call's kept child runs on and appends nothing to the root meanwhile."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
-        if events and events[-1]["event"] in ("stop_reached", "run_done"):
+        last = events[-1] if events else {}
+        if last.get("event") == "run_done" or (
+                last.get("event") == "stop_reached" and last["stop"] != procedure_terms.ENGINE_UPDATED):
             return None
         engine_stop.write_request(run_dir, holder)
         return holder

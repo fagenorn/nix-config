@@ -10,9 +10,12 @@ import hashlib
 import json
 import shutil
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +29,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_older import older_engine
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_stubbed_world import DEFAULT_BODY, IMPLEMENTED
+from tests.engine_stubbed_world import CLEAN_LITE, DEFAULT_BODY, IMPLEMENTED
 from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_resume import orphan_sleeper, rfc
@@ -244,6 +247,35 @@ class EngineUpdateContinueTest(Scenario):
         self.assertEqual([e["event"] for e in root if e["event"] == "call" and e["step"] == called], ["call"])
         self.assertEqual(self.implementer_launches(run), 1)  # the finished implementer is not run again
 
+    def test_engine_stop_ends_a_reloaded_engine_that_walks_a_kept_child_run_on(self):
+        run = self.stubbed()
+        installed = run.world.home / ".agents/share/host-declaration.json"
+        now = json.dumps({**json.loads(installed.read_text(encoding="utf-8")), "schema_version": 1, "routes": {
+            **json.loads(installed.read_text(encoding="utf-8"))["routes"],
+            "engine": {"support": "supported", "agent_slots": 9}}}, indent=2) + "\n"
+        run.answer("implement#1", {**IMPLEMENTED, "install": {"path": ".agents/share/host-declaration.json", "text": now}})
+        self.stopped(run, run.deliver(), "engine-updated", "retry")
+        run.answer("lite-review", {"reply": CLEAN_LITE, "sleep": 120})  # the kept child's next session, still open
+        self.addCleanup(run.end_started)
+        walking = subprocess.Popen(run._engine_argv(None), cwd=run.fixture.root, env=run._engine_env(None),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(lambda: walking.poll() is None and os.killpg(walking.pid, signal.SIGKILL))
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and walking.poll() is None and not run.asleep("lite-review"):
+            time.sleep(0.05)
+        self.assertTrue(run.asleep("lite-review"), "the reloaded engine never reached the kept child's session")
+        self.assertEqual(run.events(run.runs()[0])[-1]["stop"], "engine-updated")  # the root shows no sign of the walk
+
+        asked = subprocess.run([sys.executable, "-m", "agent_tools.delivery.engine", "stop", str(run.issue)],
+                               cwd=run.fixture.root, env=run.env, capture_output=True, text=True, timeout=60)
+
+        self.assertEqual(asked.returncode, 0, asked.stdout + asked.stderr)
+        self.assertTrue(json.loads(asked.stdout)["requested"])
+        stdout, stderr = walking.communicate(timeout=120)
+        self.assertEqual(run.line(subprocess.CompletedProcess([], walking.returncode, stdout, stderr))["end"],
+                         "stopped-by-request")
+        self.assertEqual(run.events(run.runs()[0])[-1]["stop"], "stopped-by-request")
+
     def test_a_running_engine_whose_host_declaration_gains_a_member_it_does_not_know_reloads_and_its_checks_run(self):
         run = self.stubbed()
         record = run.tmp / "memory-floor.json"
@@ -406,6 +438,45 @@ class RunFamilyTest(unittest.TestCase):
 
         self.assertEqual(stopped.exception.name, "procedure-moved")
         gone(self, leftover)
+
+
+class StopRequestAfterAnEngineUpdateTest(unittest.TestCase):
+    """A root whose last event is the `engine-updated` stop while an engine holds its lock is a call walked on."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="engine-update-stop-"))
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        self.root = engine_ledger.create_run(
+            project="project", issue=7, procedure="deliver", procedures_dir=PROCEDURES,
+            platform_revision="revision", host="host", inputs=INPUTS, token="aaaa", root=self.base / "runs",
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc))
+        self.holder = {"pid": os.getpid(), "started": NOW}
+
+    def ended_by(self, *events: dict) -> dict | None:
+        for event in ({"event": "step_entered", "at": NOW, "step": "landing", "visit": 1, "stage": "landing"}, *events):
+            engine_ledger.append_event(self.root, event)
+        with mock.patch.object(engine_shell, "lock_holder", return_value=self.holder):
+            return engine_shell.request_stop(self.root)
+
+    def stop(self, name: str) -> dict:
+        return {"event": "stop_reached", "at": NOW, "step": "landing", "stop": name, "need": "retry"}
+
+    def test_a_request_is_accepted_while_an_engine_holds_the_lock_of_a_run_left_at_engine_updated(self):
+        self.assertEqual(self.ended_by(self.stop("engine-updated")), self.holder)
+        self.assertTrue(engine_stop.requested(self.root, self.holder))
+
+    def test_a_request_is_still_refused_for_a_run_left_at_any_other_stop_or_done(self):
+        for other in ("quota-wait", "tool-denied", "stopped-by-request", "owner-decision"):
+            with self.subTest(stop=other):
+                self.setUp()
+                self.assertIsNone(self.ended_by(self.stop(other)))
+                self.assertFalse((self.root / "stop-request").exists())
+        self.setUp()
+        self.assertIsNone(self.ended_by({"event": "run_done", "at": NOW}))
+
+    def test_no_request_is_published_when_no_process_holds_the_lock(self):
+        engine_ledger.append_event(self.root, self.stop("engine-updated"))
+        self.assertIsNone(engine_shell.request_stop(self.root))
 
 
 class EngineChangedDuringStepTest(unittest.TestCase):
