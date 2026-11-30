@@ -2,7 +2,10 @@
 escalated, a full or a lite review.
 
 The escalated review's fix is reference row 6 of the test pass (issue 2061): the one whole stubbed `engine deliver` on the
-fixture project (`tests/engine_stubbed_world.py`) this module keeps, from the escalation to the landed fix. The full
+fixture project (`tests/engine_stubbed_world.py`) this module keeps, from the escalation to the landed fix. It keeps two
+more whole stubbed deliveries of the independent review's fallback (issue 2112): a usage-limited Codex review that runs
+on a Claude reviewer and goes on to its checks, and a run stopped `codex-unavailable` that continues through the
+fallback on a plain continue. The full
 review's fix, a re-review restating a fixed finding and an ineligible reply are replayed in this process:
 `engine_core.replay` walks the shipped `direct` procedure over prepared `entered` and `outcome` events
 (`tests/engine_route_walk.py`), the core grades each decide step with the real `GRADERS` itself, and the action it takes
@@ -12,6 +15,7 @@ steps it judges (`JUDGED`) from the kept delivery's runs and those replays toget
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -24,12 +28,15 @@ from tests.engine_route_walk import (FINDING, FULL_CLEAN, LITE_CLEAN, PREFLIGHT,
                                      edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario, committing, full_findings
-from tests.engine_stubbed_world import CLEAN_LITE
+from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # the kept delivery builds a repository and runs the engine as a child process
 
 FIXTURES = AdoptedFixtures()
+LIMITED = {"stdout": json.dumps({"status": 1, "error": "You've hit your usage limit. Try again at 12:27."}),
+           "exit": 1}
+CLEAN_REVIEW = {"review": "## Critical\nNone.\n## Important\nNone.\n## Minor\nNone.\n"}
 
 
 def setUpModule() -> None:
@@ -69,6 +76,36 @@ class ReviewRouteTest(Scenario):
         self.assertLess(keys.index("escalated-fix"), keys.index("escalated-rereview"))
         landed = run.world.git(run.fixture.root, "--git-dir", run.bare, "show", "main:fixture/second.py")
         self.assertEqual(landed, "SECOND = 2\n")
+
+    def test_a_usage_limited_independent_review_runs_on_claude_and_goes_on_to_its_checks(self):
+        run = self.stubbed(review_code=[LIMITED], replies={"independent-fallback": CLEAN_REVIEW})
+
+        self.finish(run, "done")
+
+        self.assertIn("independent-fallback", self.keys(run))
+        child = self.child(run, "direct")
+        transitions = run.transitions(child)
+        independent = next(step for step in ("lite-independent", "full-independent") if step in run.visited())
+        self.assertTrue(any(step in ("lite-tally", "full-tally") and outcome == "clean"
+                            for step, outcome in transitions), transitions)
+        self.assertTrue(self.child(run, "verify").is_dir())  # the verify procedure ran after the review
+        self.assertNotIn("codex-unavailable", {outcome for _, outcome in transitions})
+        stored = self.stored(child, independent)
+        self.assertEqual(stored["verdict"], "pass")
+        self.assertIn("hit your usage limit", stored["fallback"]["reason"])
+
+    def test_a_run_stopped_codex_unavailable_continues_through_the_fallback_on_a_plain_continue(self):
+        run = self.stubbed(review_code=[LIMITED])
+
+        self.finish(run, "codex-unavailable", "retry")
+        # the new direct child runs its steps again: the first child's commit cannot be made twice
+        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})
+        run.answer("independent-fallback", CLEAN_REVIEW)
+        self.finish(run, "done")
+
+        child = self.child(run, "direct", last=True)
+        independent = next(step for step in ("lite-independent", "full-independent") if step in run.visited())
+        self.assertIn("fallback", self.stored(child, independent))
 
 
 class ReviewFixesTest(DirectWalk):

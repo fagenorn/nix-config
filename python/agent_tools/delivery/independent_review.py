@@ -56,6 +56,26 @@ slices' findings kept), else `findings` when a critical or important finding exi
 `raw_summary` is `scope: full`, `scope: unmeasured` or `scope: <K> slices over <M> product files`;
 `base <base> head <head>`; for a sliced review one `slice <i>: scoped to <N> of <M> product files;
 <assessment>` line per slice; and `failed slices: <i>[, <j>]` when any failed.
+
+The Claude fallback: when a review is `unavailable` and its first failed slice's message names a
+usage or quota limit (`usage-limit`), a missing sign-in (`signed-out`) or a missing install
+(`not-installed`) of Codex (`fallback_cause`), one session of the `reviewer` role, with no agent
+slot (a command step takes none), reviews the whole range from the whole-range packet, never a
+slice's, bounded by its role's wall time and by what is left of the command's own wall bound
+(`fallback_seconds`; none left is a failed fallback), and its review replaces Codex's: the findings are the session's alone, the verdict is
+`findings` when one is critical or important, else `pass`, and the reply carries one more key,
+`fallback`: `{reason: <the failure>, reviewer: claude, role: reviewer}`. Its `raw_summary` is
+`scope: full`, `base <base> head <head>` and last `fallback: Claude reviewer; Codex unavailable:
+<reason>`. A fallback that fails (role unreadable, launcher failed or timed out, no reply, a reply
+off its schema, a review missing a heading) returns Codex's `unavailable` reply unchanged, with no
+`fallback` key and one line `fallback failed: <why>` inserted as the third line of its
+`raw_summary`. Any other failure, and every refusal, stays `unavailable` with no session. A review
+that completes on Codex is unchanged.
+
+The session runs in a process group of its own, out of reach of the engine's SIGKILL of the command's
+group, so a guardian (`independent-review guard <pgid>`, a process in a session of its own) holds the
+read end of a pipe whose write end only the command holds: when the command ends without having
+released it, the stream ends and the guardian kills the session's group.
 """
 
 from __future__ import annotations
@@ -64,20 +84,42 @@ import argparse
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import time
+import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from agent_tools.delivery import engine_reply, engine_session
+from agent_tools.delivery.engine_commands import PLATFORM_WALL_SECONDS
 from agent_tools.delivery.codex_review_effort import EFFORT
 from agent_tools.delivery.issue_setup import REPOSITORY_ENV
 from agent_tools.project_contract import resolve_project
 from agent_tools.project_contract.agent_platform import PLATFORM_COMMANDS
 from agent_tools.system.siblings import sibling_argv
 
+FALLBACK_ROLE = "reviewer"
+FALLBACK_STEP = "independent-fallback"   # the <step> of the session's <step>.1.system.md file
+FALLBACK_LINE = "fallback: Claude reviewer; Codex unavailable: "
+FALLBACK_SCHEMA = {"type": "object", "properties": {"review": {"type": "string"}}, "required": ["review"],
+                   "additionalProperties": False}
+USAGE_LIMIT = re.compile(r"hit your usage limit|exceeded your (?:current )?quota|(?<!disk )quota exceeded|"
+                         r"usage limit reached", re.I)
+SIGNED_OUT = re.compile(r"not (?:logged|signed) in|(?:log|sign) in to codex|codex login|login required|"
+                        r"unauthori[sz]ed", re.I)
+NOT_INSTALLED = re.compile(r"codex(?:-companion)?(?: CLI)? is not installed|"
+                           r"codex(?:-companion)?: (?:command )?not found|No such file or directory: '[^']*codex",
+                           re.I)
+COMMAND_SECONDS = PLATFORM_WALL_SECONDS["independent-review"]   # the engine SIGKILLs the command's group past it
+FALLBACK_RESERVE = engine_session.GRACE_SECONDS + engine_session.DRAIN_SECONDS + 30   # a session's end, the reply
+GUARD_DONE = b"done"
 OPERATION = "diff-review"
-MODEL = "gpt-6.2-astra"
+MODEL ="gpt-6.2-astra"
 FILE_BUDGET = 20
 ATTEMPT_SECONDS = 1700
 GIT_TIMEOUT = 120
@@ -332,6 +374,7 @@ def review_slice(entry: Mapping, text: str, worktree: str, out: list, index: int
 
 
 def run_review(args: argparse.Namespace) -> dict:
+    started = time.monotonic()
     snapshot = resolve_project.resolve(args.repo_root)
     state = snapshot["capabilities"]["review.code"]
     if state["state"] == "unsupported":
@@ -360,7 +403,128 @@ def run_review(args: argparse.Namespace) -> dict:
         thread.start()
     for thread in threads:
         thread.join()
-    return disposition(base, head, files, slices, out)
+    answer = disposition(base, head, files, slices, out)
+    failure = next((result for result in out if isinstance(result, Failure)), None)
+    if failure is not None and fallback_cause(failure.message) is not None:
+        return fall_back(args, snapshot, base, head, answer, str(failure), started)
+    return answer
+
+
+def fallback_cause(message: str) -> str | None:
+    """`usage-limit`, `signed-out` or `not-installed` when a Codex failure message names one, else None."""
+    for cause, pattern in (("usage-limit", USAGE_LIMIT), ("signed-out", SIGNED_OUT),
+                           ("not-installed", NOT_INSTALLED)):
+        if pattern.search(message):
+            return cause
+    return None
+
+
+def _fallback_failed(codex: dict, why: str) -> dict:
+    """Codex's `unavailable` reply with the line `fallback failed: <why>` as the third line of its summary."""
+    lines = codex["raw_summary"].splitlines()
+    lines.insert(2, "fallback failed: " + " ".join(why.split()))
+    return {**codex, "raw_summary": "\n".join(lines)}
+
+
+def fallback_seconds(elapsed: float) -> float:
+    """The wall time the fallback session may take: its role's bound, within what the command's own wall bound
+    leaves after `elapsed` seconds and the reserve for ending the session and printing the reply."""
+    return min(engine_session.bounds(FALLBACK_ROLE).wall_seconds, COMMAND_SECONDS - elapsed - FALLBACK_RESERVE)
+
+
+def guard(pgid: int) -> int:
+    """The guardian of a session's process group: kill it when stdin ends without `GUARD_DONE`.
+
+    The session lives in its own process group (`engine_session.launch`), out of the reach of the engine's SIGKILL of
+    the command's group. The command holds the write end of this guardian's stdin, so the end of the command by any
+    signal ends the stream, and the guardian, itself in a session of its own, kills the session's group."""
+    seen = b""
+    while chunk := os.read(0, 64):
+        seen += chunk
+    if GUARD_DONE not in seen:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return 0
+
+
+def _guardian(pgid: int) -> subprocess.Popen:
+    return subprocess.Popen([*sibling_argv("delivery.independent_review"), "guard", str(pgid)],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def _release(guardian: subprocess.Popen) -> None:
+    """Tell the guardian the session ended by itself, then reap it."""
+    try:
+        guardian.stdin.write(GUARD_DONE)
+        guardian.stdin.close()
+    except OSError:
+        pass
+    try:
+        guardian.wait(timeout=engine_session.DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        guardian.kill()
+        guardian.wait()
+
+
+def _fallback_review(args: argparse.Namespace, text: str, seconds: float) -> str:
+    """The review text of one Claude `reviewer` session on `text`, ended after `seconds` at the latest;
+    `RoleError` or `OSError` when it gives none."""
+    if seconds <= 0:
+        raise OSError("no time is left in the command's wall bound")
+    role = engine_session.read_role(engine_session.roles_dir(os.environ), FALLBACK_ROLE)
+    session = str(uuid.uuid4())
+    scratch = tempfile.mkdtemp(prefix="independent-fallback-")
+    guardians: list[subprocess.Popen] = []
+    try:
+        system = Path(scratch) / f"{FALLBACK_STEP}.1.system.md"
+        system.write_text(role.body, encoding="utf-8")
+        argv = engine_session.launch_argv(role, FALLBACK_SCHEMA, session, system)
+        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_ENV}
+        launched = engine_session.launch(
+            argv, args.worktree_path, text, on_start=lambda pid: guardians.append(_guardian(pid)),
+            timeout=seconds, env=engine_session.session_environment(env))
+    finally:
+        for guardian in guardians:
+            _release(guardian)
+        shutil.rmtree(scratch, ignore_errors=True)
+    if launched.timed_out:
+        raise OSError("the session timed out")
+    if launched.exit_code != 0:
+        tail = _last_line(launched.stderr.decode("utf-8", "replace"))
+        raise OSError(f"the launcher exited {launched.exit_code}" + (f": {tail}" if tail else ""))
+    reading = engine_session.read_result(launched.stdout)
+    if reading.reply is None:
+        raise OSError("the session gave no structured reply")
+    problem = engine_reply.reply_problem(FALLBACK_SCHEMA, reading.reply)
+    if problem is not None:
+        raise OSError(f"the reply does not fit the schema: {problem}")
+    review = reading.reply["review"]
+    missing = [name for name in HEADINGS if not any(_is_heading(line.strip(), name) for line in review.splitlines())]
+    if missing:
+        raise OSError(f"the review misses the heading {', '.join(missing)}")
+    return review
+
+
+def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str, codex: dict,
+              reason: str, started: float) -> dict:
+    """The review of one Claude `reviewer` session on the whole-range packet, or `codex` with its failure.
+
+    `started` is the `time.monotonic()` of the command's start: the session is bounded by what is left of the
+    command's wall bound."""
+    try:
+        review = _fallback_review(args, packet(args, snapshot, base, head, None, 0),
+                                  fallback_seconds(time.monotonic() - started))
+    except (engine_session.RoleError, OSError) as error:
+        return _fallback_failed(codex, str(error))
+    findings = parse_findings(review)
+    blocking = any(finding["severity"] != "minor" for finding in findings)
+    lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
+    return {**reply("findings" if blocking else "pass",
+                    f"{len(findings)} findings" if findings else "no findings", findings, "\n".join(lines)),
+            "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 
 def disposition(base: str, head: str, files: list[dict] | None, slices: list, out: list) -> dict:
@@ -403,11 +567,15 @@ def _parser() -> argparse.ArgumentParser:
         code.add_argument(flag, required=True)
     code.add_argument("--issue", type=int, required=True)
     code.add_argument("--acceptance", type=_acceptance, required=True, help="the criteria, a JSON list")
+    watch = commands.add_parser("guard", help=argparse.SUPPRESS)   # the fallback session's guardian
+    watch.add_argument("pgid", type=int)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "guard":
+        return guard(args.pgid)
     try:
         document = run_review(args)
     except resolve_project.ContractError as error:
