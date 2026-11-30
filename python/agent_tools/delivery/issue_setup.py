@@ -88,6 +88,11 @@ under the approved outline's digest (a build made under an earlier approved outl
 route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in
 the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
 
+`open-findings --holder <h> --issue <n>` prints `{verdict: "read", findings, text?}` for the revise step of a plan or outline
+route: `findings` those of the run's latest review (a first review or a re-review), `[]` when it has none, and, on an
+outline route, `text` the latest outline rendered; an outline refused at its mapping before any review has one finding
+naming the refusal. A plan-refused stop re-enters this step.
+
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
 commit, `notes` each slice's notes followed by `Holds: <the commit its build reported in `holds`>` and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
@@ -581,6 +586,34 @@ def _outline_record(args: argparse.Namespace, *, post: bool) -> dict:
     return {**posted, "digest": digest, "text": text, "outline": reply, "reads": reads, **facts}
 
 
+REVIEW_REPLY = "plan-review.reply.json"
+REFUSED_OUTLINE = {
+    "severity": "important", "file": "outline", "kind": "other",
+    "failing_input": "the outline was refused before any review: a criterion of the issue is mapped to no slice of it, "
+                     "or a slice names no proving test and assertion",
+    "summary": "revise the outline so that every criterion of the issue is mapped to a slice and every slice names its "
+               "proving test and what it asserts"}
+
+
+def open_findings(args: argparse.Namespace) -> dict:
+    """The findings a revise step answers, from the root run's store: `{verdict: "read", findings, text?}`.
+
+    `findings` are those of the run's latest review (a first review or a re-review: the last stored result of a step whose
+    reply is `plan-review.reply.json`), `[]` when it holds none. On an outline route `text` is the run's latest outline,
+    rendered; an outline refused at its mapping before any review has one finding that names the refusal."""
+    run = outline_record.root_run(args.holder, args.issue)
+    review = outline_record.latest(run, lambda step: step.get("reply") == REVIEW_REPLY,
+                                   lambda result: isinstance(result.get("findings"), list))
+    out: dict = {"verdict": "read", "findings": [f for f in review["findings"] if isinstance(f, dict)] if review else []}
+    try:
+        out["text"] = outline_record.render(args.issue, outline_record.outline(run))
+    except outline_record.RecordError:
+        return out  # a route that plans no outline
+    if review is None:
+        out["findings"] = [REFUSED_OUTLINE]
+    return out
+
+
 def outline_preflight(args: argparse.Namespace) -> dict:
     record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
     return {"verdict": "clear", "worktree_path": record["worktree_path"], "branch": record["branch"],
@@ -856,7 +889,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--digest", required=True)
     sub.add_argument("--task-numbers", required=True, type=task_numbers)
     for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-slice",
-                 "outline-built"):
+                 "outline-built", "open-findings"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
@@ -880,7 +913,7 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree"
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
-            "outline-preflight": outline_preflight,
+            "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-slice": outline_slice, "outline-built": outline_built}
 
 

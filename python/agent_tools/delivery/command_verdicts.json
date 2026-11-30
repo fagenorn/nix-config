@@ -97,6 +97,10 @@
         "posted",
         "error"
       ],
+      "open-findings": [
+        "read",
+        "error"
+      ],
       "outline-built": [
         "built",
         "error"

@@ -21,7 +21,7 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("default.outline-fix", "default.fix-mapped", "default.fix-proven", "default.outline-revise",
+JUDGED = ("default.open-findings", "default.outline-fix", "default.fix-mapped", "default.fix-proven", "default.outline-revise",
           "default.revise-mapped", "default.revise-proven", "default.outline-reread", "default.design-rereview",
           "default.design-regraded", "default.outline-revised-note")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)

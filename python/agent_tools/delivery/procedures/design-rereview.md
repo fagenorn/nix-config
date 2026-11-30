@@ -5,9 +5,9 @@ Issue {{run.issue}} of {{run.repo}}. The issue, with its comments:
 Worktree: {{plan-preflight.worktree_path}} (branch {{plan-preflight.branch}}, integration branch {{plan-preflight.integration_branch}}). Your current directory is the project root, not that worktree: read the files of the issue branch by their absolute path under {{plan-preflight.worktree_path}}, where a test or convention the branch already holds may be. Use your shell only to read, never a command that changes the tree, the index, HEAD or a branch.
 
 The outline your earlier review read:
-{{outline-read.text}}
+{{open-findings.text}}
 
-The earlier findings: {{design-review.findings}}
+The earlier findings: {{open-findings.findings}}
 
 The revised outline:
 {{outline-reread.text}}

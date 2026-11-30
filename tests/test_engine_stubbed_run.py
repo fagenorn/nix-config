@@ -118,8 +118,8 @@ class LaneTest(Scenario):
         self.assertEqual(len(run.claims()), 1)
         self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
 
-    def test_a_continued_plan_stop_reads_the_issue_again(self):
-        # The behaviour, not the stop's `reenter` value: a continue re-plans from the issue as it stands now.
+    def test_a_continued_plan_refused_stop_revises_from_the_open_findings_and_plans_no_more(self):
+        # The behaviour, not the stop's `reenter` value: a continue goes to the revise step with the last review's findings.
         run = self.stubbed(body=self.OVER_THE_RULE, replies=REFUSED_REPLIES)
         self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
 
@@ -128,7 +128,8 @@ class LaneTest(Scenario):
         self.assertEqual(len(run.runs()), 1)
         events = run.events(run.runs()[0])
         self.assertEqual([e["event"] for e in events].count("run_continued"), 1)
-        self.assertEqual(len([e for e in events if e["event"] == "step_entered" and e.get("step") == "plan-preflight"]), 2)
+        entered = [e["step"] for e in events if e["event"] == "step_entered"]
+        self.assertEqual((entered.count("plan-preflight"), entered.count("plan"), entered.count("open-findings")), (1, 1, 2))
 
 
 class RefusalTest(Scenario):

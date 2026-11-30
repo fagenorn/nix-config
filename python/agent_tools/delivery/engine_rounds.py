@@ -52,7 +52,7 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 
 LEDGER_INPUTS = ("answers", "rounds")
-ANSWERABLE_STOPS = ("direct-review", "direct-fix")
+ANSWERABLE_STOPS = ("direct-review", "direct-fix", "plan-refused")
 
 
 def _now() -> str:
