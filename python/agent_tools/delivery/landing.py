@@ -133,6 +133,15 @@ S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` 
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
 
+`fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` result of the run's ledger instead of the
+flags (which stay accepted, for a procedure copy saved before issue 2062, and are then all required but
+`--worktree-path`), and prints `start_head`, `commit` and `notes` beside the verdict. With a reply every rule above
+stands, `untested` included. A session cut by its bound stored no reply (its result holds only the fired `bound`):
+the verdict is `committed` only when W's `HEAD` is exactly one commit on H and the tree is clean (untracked files
+included), with `commit` that HEAD and `notes` saying the session was cut by its wall bound after committing; any
+other tree is `not-done`. The cut session recorded no test: the pull request's required checks, which run after the
+push, are its test. Nothing is stored: the reply, or its absence, is re-read from the ledger on each call.
+
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
 prints `pushed` (the pull request's `headRefOid` is `<sha>`) or `head-moved`, with `remote`; a missing one is
@@ -168,6 +177,7 @@ from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
+CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
 CHECK_FIELDS = "headRefOid,statusCheckRollup"
@@ -794,22 +804,65 @@ def _one_commit(worktree: str, commit: str, head: str) -> bool:
     return tip == commit and parents == [commit, head]
 
 
+def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
+                 worktree: str | None) -> str:
+    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents."""
+    tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
+    if commit and commit != head and not tested:
+        return "untested"
+    if status != "done" or start_head != head or not commit:
+        return "not-done"
+    if worktree and commit != head and not _one_commit(worktree, commit, head):
+        return "not-done"
+    if commit == head:
+        return "unchanged" if notes.strip() else "silent"
+    return "committed"
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _cut_fix(worktree: str, head: str) -> dict:
+    """The verdict and members of a `ci-fix` session that stored no reply: `committed` when the worktree's HEAD is
+    exactly one commit on `head` and the tree is clean, else `not-done`."""
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+        clean = not _git(worktree, "status", "--porcelain", "--untracked-files=all").strip()
+    except Failure:
+        tip, clean = "", False
+    committed = clean and tip != head and _one_commit(worktree, tip, head)
+    return {"verdict": "committed" if committed else "not-done", "start_head": head,
+            "commit": tip if committed else "", "notes": CUT_FIX_NOTES}
+
+
+def _holder_fixed(args: argparse.Namespace) -> dict:
+    """`fixed --holder`: the latest `ci-fix` reply of the run's ledger, or its absence when the session was cut."""
+    if not args.worktree_path or not args.head:
+        raise Failure("usage", "--holder needs --worktree-path and --head")
+    attempt = _tally(land_tally.current, args.holder)
+    reply = _tally(land_tally.latest_result, attempt, (land_tally.CI_FIX,))
+    if not reply or "bound" in reply:
+        return _cut_fix(args.worktree_path, args.head)
+    start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
+    verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
+                           args.worktree_path)
+    return {"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}
+
+
 def fixed(args: argparse.Namespace) -> dict:
+    if args.holder:
+        return _holder_fixed(args)
+    missing = [name for name in ("status", "start_head", "commit", "tests", "notes", "head")
+               if getattr(args, name) is None]
+    if missing:
+        raise Failure("usage", f"fixed needs --holder or the flags {', '.join(missing)}")
     try:
         tests = json.loads(args.tests)
     except ValueError:
         tests = None
-    tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
-    if args.commit and args.commit != args.head and not tested:
-        return {"verdict": "untested"}
-    if args.status != "done" or args.start_head != args.head or not args.commit:
-        return {"verdict": "not-done"}
-    if args.worktree_path and args.commit != args.head and not _one_commit(args.worktree_path, args.commit,
-                                                                          args.head):
-        return {"verdict": "not-done"}
-    if args.commit == args.head:
-        return {"verdict": "unchanged" if args.notes.strip() else "silent"}
-    return {"verdict": "committed"}
+    return {"verdict": _fix_verdict(args.status, args.start_head, args.commit, tests, args.notes, args.head,
+                                    args.worktree_path)}
 
 
 def merge_state(args: argparse.Namespace) -> dict:
@@ -901,8 +954,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
-        sub.add_argument(f"--{name}", required=True)
+        sub.add_argument(f"--{name}")
     sub.add_argument("--worktree-path")
+    sub.add_argument("--holder")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)

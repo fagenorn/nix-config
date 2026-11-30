@@ -12,8 +12,8 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import Landing, Scenario
-from tests.engine_stubbed_world import StubbedRun
+from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
+from tests.engine_stubbed_world import GREEN, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -125,6 +125,37 @@ class SettledTest(Landing):
         landed = run.pulls()[1]
         self.assertEqual((landed["state"], landed["headRefOid"]), ("MERGED", self.prepared_head(run)))
         self.assertNotEqual(self.prepared_head(run), side)
+
+
+class CutCiFixTest(Landing):
+    PASS = {"verdict": "pass", "findings": []}
+
+    def test_a_ci_fix_that_commits_and_is_cut_goes_on_to_review_and_the_pull_request_checks(self):
+        cut = {**committing("fixture/fix.py", "FIXED = 1\n", tests=[]), "result": "max-turns"}
+        run = self.stubbed(rollups=[RED, GREEN], replies={"ci-fix": cut, "ci-review": self.PASS})
+
+        self.finish(run, "done")
+
+        walk = self.land_transitions(run)
+        at = walk.index(("ci-fix", "out-of-bounds"))
+        self.assertEqual(walk[at + 1], ("ci-fixed", "committed"))
+        self.assertIn(("ci-review", "pass"), walk[at:])
+        self.assertEqual(walk.count(("gate", "red")), 1)
+        self.assertEqual(walk[walk.index(("ci-review", "pass")):].count(("gate", "green")), 1)
+        fixed = self.stored(self.attempt(run), "ci-fixed")
+        self.assertEqual(fixed["start_head"], self.prepared_head(run))
+        self.assertIn("cut by its wall bound", fixed["notes"])
+        self.assertEqual(run.pulls()[0]["headRefOid"], fixed["commit"])
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+
+    def test_a_ci_fix_that_replies_done_with_a_commit_and_no_tests_still_stops_checks_fix(self):
+        run = self.stubbed(rollups=[RED, GREEN], replies={
+            "ci-fix": committing("fixture/fix.py", "FIXED = 1\n", tests=[]), "ci-review": self.PASS})
+
+        self.finish(run, "checks-fix", "owner-decision")
+
+        self.assertIn(("ci-fixed", "untested"), self.land_transitions(run))
+        self.assertNotIn("ci-review", self.entered(run))
 
 
 if __name__ == "__main__":
