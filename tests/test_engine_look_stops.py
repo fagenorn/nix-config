@@ -10,8 +10,10 @@ from __future__ import annotations
 import sys
 import unittest
 
+from agent_tools.delivery import look_marker
+from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_look_support import FIXED, FIXING, PASSING, LookRecovery
+from tests.engine_look_support import FIRST_READ, FIXED, HEAD, PASSING, REREAD, LookRecovery, edges_of, replayed
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import FINDING, LOOK_BODY, SYNCED, Scenario
@@ -49,20 +51,22 @@ class LookStopsTest(LookRecovery):
 
         self.assertEqual(self.count(run, "presync"), 2)
 
-    def test_three_pending_waits_stop_checks_pending_and_no_fourth_starts(self):
-        run = self.stubbed(body=LOOK_BODY, rollup=[])
-        procedures = marked_on_the_direct_lane(run.tmp)
+    def test_three_pending_reads_spend_the_bound_and_stop_checks_pending_before_any_answer(self):
+        """No delivery: `pending`'s `spent` is the verdict of the `landing pending` command that
+        `test_a_forge_required_check_that_never_reported_keeps_the_look_pending` runs for its third read, and the three
+        waits of a pending rollup are counted by `test_engine_look_sync`'s test of a pending read on a behind branch;
+        the route from the verdict is the look procedure's."""
+        read = [("gate", "pending"), ("stalled", "clean")]
 
-        self.stopped(run, run.deliver(procedures), "checks-pending", "retry")
+        result = replayed(*FIRST_READ, *read, ("pending", "wait"), *read, ("pending", "wait"), *read,
+                          ("pending", "spent"))
 
-        look = self.child(run, "look")
-        transitions = run.transitions(look)
-        self.assertEqual(transitions.count(("gate", "pending")), 3)
-        self.assertEqual(transitions.count(("stalled", "clean")), 3)
-        self.assertEqual(transitions.count(("pending", "spent")), 1)
-        waits = [e for e in run.events(look) if e["event"] == "wait_started"]
-        self.assertEqual(len(waits), 3)
-        self.assertNotIn("answer", self.entered(run, look))
+        self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
+        edges = edges_of(result)
+        self.assertEqual(edges.count(("gate", "pending")), 3)
+        self.assertEqual(edges.count(("stalled", "clean")), 3)
+        self.assertEqual(edges.count(("pending", "spent")), 1)
+        self.assertNotIn("answer", {step for step, _ in edges})
 
     def test_a_forge_required_check_that_never_reported_keeps_the_look_pending(self):
         run = self.stubbed(body=LOOK_BODY, forge_required=[{"context": "Nix Eval"}])
@@ -74,6 +78,8 @@ class LookStopsTest(LookRecovery):
         transitions = run.transitions(look)
         self.assertEqual(transitions.count(("gate", "green")), 3)
         self.assertEqual(transitions.count(("required", "pending")), 3)
+        self.assertEqual(transitions.count(("stalled", "clean")), 3)
+        self.assertEqual(transitions.count(("pending", "spent")), 1)
         self.assertNotIn("answer", self.entered(run, look))
 
     def test_a_head_moved_on_the_pull_request_stops_head_moved(self):
@@ -85,14 +91,19 @@ class LookStopsTest(LookRecovery):
         self.assertIn(("gate", "moved"), run.transitions(self.child(run, "look")))
 
     def test_a_changes_answer_with_no_words_stops_at_look_and_starts_no_fix(self):
-        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
-        procedures, pr, h1 = self.asked(run)
-        self.changes(run, pr, h1, words=None)
+        """No delivery: the comment is the one `changes` posts with no words, read by `look_marker` as `look_approval`
+        reads it, and the route from that answer is the look procedure's through the `look-answer` grader."""
+        comment = {"id": 1, "author_association": "OWNER", "updated_at": "2026-01-01T00:00:00Z",
+                   "body": look_marker.approval_body(1, 7, HEAD, "changes", "m2", words=None)}
+        marker = look_marker.look_answer([comment], 1, 7, HEAD)
+        reread = {"verdict": "needed", "answer": marker.fields["answer"], "words": look_marker.answer_words(marker)}
 
-        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
+        result = replayed(*REREAD, ("reread", "needed", reread))
 
-        self.assertIn(("reasked", "wordless"), run.transitions(self.newest(run)))
-        self.assertNotIn("owner-fix", self.keys(run))
+        self.assertEqual((reread["answer"], reread["words"]), ("changes", None))
+        self.assertEqual(result.action, Stop("look", "owner-decision", "renew"))
+        self.assertEqual(edges_of(result)[-2:], [("reread", "needed"), ("reasked", "wordless")])
+        self.assertNotIn("owner-fix", {step for step, _ in edges_of(result)})
 
     def test_a_fix_with_no_commit_stops_at_look_fix(self):
         nothing = {"reply": {"status": "done", "notes": "nothing to change", "tests": [], "declines": []},
