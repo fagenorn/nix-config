@@ -66,6 +66,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.attempt_history",  # attempt_budget
         "agent_tools.project_contract.derived_values",  # verify_slot
         "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell
+        "agent_tools.project_contract.size_findings",  # landing
         "agent_tools.verification.verified_tree",  # landing
         "agent_tools.verification.verify_block",  # holding
         "agent_tools.verification.verify_checks",  # landing
@@ -109,6 +110,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.delivery.instruction_surface_lint",  # conformance_checks
         "agent_tools.delivery.engine_commands",  # conformance_checks
         "agent_tools.delivery.procedure_check",  # conformance_checks
+        "agent_tools.delivery.size_caps",  # size_findings
         "agent_tools.release.railway_deploy_adapter",  # host_readiness
         "agent_tools.release.codesigned_artifact_adapter",  # host_readiness
     }),
