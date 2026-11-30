@@ -6,20 +6,39 @@ mapped, proven and settled steps are executed, and the transitions it took name 
 coverage judges the revision steps (`JUDGED`) from those transitions; the whole stubbed delivery of
 `tests/test_engine_outline.py` keeps the one walk of the route.
 
-The module's later slices add the command steps, the prompts and the `outline-build` review half."""
+The command steps (`outline-read`, `outline-reread`, `outline-note`, `outline-revised-note`) run in this process through
+`issue_setup.main`, with the arguments the shipped step's own `in` list names, the forge answered by
+`ForgeWorld.answer_in_process` and the run a `LedgerMaker` outline run under a temporary `HOME`; the claim renewal before
+a note is the shell's generic `keep_alive`, so the shape test names the procedure's `keep_alive`, its claim-lost stop and
+its two mutating note steps.
+
+The module's later slices add the prompts and the `outline-build` review half."""
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_core
+from agent_tools.delivery import engine_core, issue_setup, outline_record
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import RunCall, Stop
+from agent_tools.system import forge_api
+from agent_tools.system.siblings import sibling_argv
 from tests.engine_outline_fixtures import (CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNPROVEN,
                                            UNSTATED)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.forge_world import ForgeWorld
+from tests.land_ledger_support import LedgerMaker
 from tests.test_engine_check import load
+from tests.test_landing import SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
@@ -126,6 +145,98 @@ class OutlineRouteTest(Replayed):
 
     def entries(self, edges: list[tuple[str, str]], step: str) -> int:
         return sum(1 for name, _ in edges if name == step)
+
+
+class OutlineCommandStepTest(LedgerMaker, unittest.TestCase):
+    """The four command steps of the shipped `outline` procedure over an outline run of a `LedgerMaker`. The ledger, with
+    the procedure copies the run reads, lives under the test's temporary `HOME` and is removed with it at cleanup."""
+
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": tmp}))
+        self.use_home(Path(tmp), outline=True)
+        self.run_dir = self.run_of("outline")
+        self.holder = f"host-a/{self.run_dir.name}"
+        self.forge = ForgeWorld(self)
+        self.forge.answer_in_process(forge_api)
+        self.forge.comment_store(SLUG, 7, labels=[])
+        self.visit(self.run_dir, "start", 1, "done", {k: START[k] for k in ("details", "merged_refs")})
+        self.visit(self.run_dir, "plan-preflight", 1, "clear",
+                   {k: PREFLIGHT[k] for k in ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
+                                              "route_detail")})
+        self.visit(self.run_dir, "outline", 1, "planned", OUTLINE)
+
+    def revise(self) -> None:
+        self.visit(self.run_dir, "outline-revise", 1, "planned", dict(OUTLINE, approach="REVISED APPROACH"))
+
+    def spec(self, step: str) -> dict:
+        return {s["id"]: s for s in json.loads((PROCEDURES / "outline.json").read_text("utf-8"))["steps"]}[step]
+
+    def run_step(self, step: str, **values) -> tuple[int, dict]:
+        """The step's command through `issue_setup.main`, its arguments built from the shipped step's `in` list."""
+        spec = self.spec(step)
+        known = {"run.repo": SLUG, "run.issue": 7, "run.holder": self.holder, **values}
+        table = CommandTable(PLATFORM_MODULES, {}, "unused")
+        invocation = table.invocation(spec["command"], spec["subcommand"], [(path, known[path]) for path in spec["in"]])
+        argv = list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = issue_setup.main(argv)
+        return status, json.loads(out.getvalue())
+
+    def marked(self, digest: str, text: str) -> str:
+        return f"<!-- engine-plan:{digest} run:{self.holder} -->\n\n{text}"
+
+    def test_the_read_and_the_reread_render_and_digest_the_latest_outline(self):
+        first = self.run_step("outline-read")
+        self.revise()
+        reread = self.run_step("outline-reread")
+        stale = self.run_step("outline-read")
+
+        revised = outline_record.render(7, dict(OUTLINE, approach="REVISED APPROACH"))
+        self.assertEqual(first, (0, {"verdict": "read", "text": outline_record.render(7, OUTLINE),
+                                     "digest": issue_setup.plan_digest(outline_record.render(7, OUTLINE))}))
+        self.assertEqual(reread, (0, {"verdict": "read", "text": revised, "digest": issue_setup.plan_digest(revised)}))
+        self.assertEqual(stale, reread)
+        self.assertNotEqual(first[1]["digest"], reread[1]["digest"])
+
+    def test_the_note_posts_the_read_outline_and_answers_posted(self):
+        read = self.run_step("outline-read")[1]
+
+        status, answer = self.run_step("outline-note", **{"outline-read.digest": read["digest"]})
+
+        self.assertEqual((status, answer["verdict"], answer["text"]), (0, "posted", read["text"]), answer)
+        self.assertEqual([c["body"] for c in self.forge.stored()], [self.marked(read["digest"], read["text"])])
+
+    def test_the_revised_note_posts_the_reread_outline_and_answers_posted(self):
+        self.revise()
+        reread = self.run_step("outline-reread")[1]
+
+        status, answer = self.run_step("outline-revised-note", **{"outline-reread.digest": reread["digest"]})
+
+        self.assertEqual((status, answer["verdict"], answer["text"]), (0, "posted", reread["text"]), answer)
+        self.assertIn("REVISED APPROACH", reread["text"])
+        self.assertEqual([c["body"] for c in self.forge.stored()], [self.marked(reread["digest"], reread["text"])])
+
+    def test_the_revised_note_given_the_first_read_digest_of_a_revised_outline_posts_nothing(self):
+        first = self.run_step("outline-read")[1]
+        self.revise()
+
+        status, answer = self.run_step("outline-revised-note", **{"outline-reread.digest": first["digest"]})
+
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "plan_changed"), answer)
+        self.assertEqual(self.forge.stored(), [])
+
+
+class OutlineShapeTest(unittest.TestCase):
+    def test_the_outline_renews_the_claim_and_stops_when_it_is_lost_and_its_notes_mutate(self):
+        document = json.loads((PROCEDURES / "outline.json").read_text("utf-8"))
+        steps = {step["id"]: step for step in document["steps"]}
+
+        self.assertEqual(document["keep_alive"]["subcommand"], "renew")
+        self.assertIn("claim-lost", document["stops"])
+        for note in ("outline-note", "outline-revised-note"):
+            self.assertIs(steps[note]["mutates"], True, note)
 
 
 if __name__ == "__main__":

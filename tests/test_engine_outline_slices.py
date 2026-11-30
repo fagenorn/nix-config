@@ -117,15 +117,6 @@ class OutlineRevisionTest(OutlineScenario):
         self.assertIn("FIRST APPROACH", review["prompt"])
         self.assertNotIn("REVISED APPROACH", review["prompt"])
 
-    def test_the_claim_is_renewed_before_the_outline_note_is_published(self):
-        run = self.outlined()
-
-        self.finish(run, "done")
-
-        events = [(e["event"], e["step"]) for e in run.events(run.runs()[0])
-                  if e["event"] in ("keep_alive_ran", "step_entered") and e["step"] == "outline-note"]
-        self.assertEqual(events, [("keep_alive_ran", "outline-note"), ("step_entered", "outline-note")])
-
 
 if __name__ == "__main__":
     unittest.main()
