@@ -122,6 +122,22 @@ class VerifiedTreeTest(ProjectCase):
         self.assertEqual(done.stdout, "")
         self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
 
+    def failed_result(self, output):
+        """The result `_run_command` stores for a declared id whose command fails with `output`."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+        with mock.patch.object(verified_tree, "_slotted", return_value=(1, output)), \
+                mock.patch("sys.stderr", StringIO()):
+            return verified_tree._run_command("test", command, [], self.repo)
+
+    def test_a_failed_result_lists_the_members_its_suite_runner_lines_record_as_failed(self):
+        output = ("suite-runner: begin tests/test_b.py\n"
+                  "suite-runner: end tests/test_c.py passed exit=0 1.0s\n"
+                  "suite-runner: failed tests/test_a.py\n"
+                  "suite-runner: end tests/test_b.py failed exit=1 1.0s\n"
+                  "suite-runner:     1.0s wall     1.0s cpu failed tests/test_b.py\n")
+        self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py", "tests/test_b.py"])
+        self.assertEqual(self.failed_result("lint: broken\n")["failed"], [])
+
     # Issue 437 AC1: a change outside every listed path.
 
     def test_a_change_outside_every_listed_path_skips_the_conditional_id(self):

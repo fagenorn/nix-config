@@ -98,7 +98,10 @@ that outlives the command and keeps its stdout open delays nothing);
 any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
 `SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
 
-A `fail` that is not `no_slot` also carries `"named"`, the sorted branch changed paths (the
+A `fail` that is not `no_slot` also carries `"failed"`, the sorted members the command's suite-runner
+failure lines record as failed (the same three lines as below), `[]` when its output records none, so a
+failure is keyed by its id and each failed member; the last verification file stores it on each such row.
+It also carries `"named"`, the sorted branch changed paths (the
 `changed_paths` above against `origin/<integration_branch>`, read once per run) that the
 command's whole output names, and `"outside_diff"`, true only when those paths were read and
 `named` is empty; when they cannot be read (the origin ref is missing) `named` is `[]`, `outside_diff`
@@ -246,7 +249,8 @@ LAST_NAME = "verified-tree-last.json"
 WRAPPER_PREFIX = "test-touched: "
 SUITE_PREFIX = "suite-runner: "
 # The suite runner's lines that record a failed member: its `end` line, its timing row and its `failed` line.
-SUITE_FAILURE = re.compile(re.escape(SUITE_PREFIX) + r"(?:end \S+ failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed |failed )")
+SUITE_FAILURE = re.compile(
+    re.escape(SUITE_PREFIX) + r"(?:end (?P<end>\S+) failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed (?P<row>\S+)|failed (?P<line>\S+))")
 # Copied from deliver-standard.js: the file types whose meaning a whitespace-only change keeps.
 WS_INSENSITIVE = re.compile(
     r"\.(c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|less|dart|go|java|js|jsx|mjs|cjs|ts|tsx|mts|cts|json|kt|kts"
@@ -707,6 +711,12 @@ def _named(output: str, changed: Sequence[str], root: Path, cwd: str) -> list[st
     return sorted(named)
 
 
+def _failed_members(output: str) -> list[str]:
+    """The sorted suite members the suite runner's failure lines in `output` record as failed."""
+    found = (SUITE_FAILURE.match(line) for line in output.splitlines())
+    return sorted({match["end"] or match["row"] or match["line"] for match in found if match})
+
+
 def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] | None,
                  root: Path) -> dict:
     """The result of one declared id, retried while no verify slot comes free.
@@ -741,6 +751,7 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
     if result["status"] == "fail" and not result.get("no_slot"):
         named = [] if changed is None else _named(output, changed, root, command["cwd"])
         result["named"], result["outside_diff"] = named, changed is not None and not named
+        result["failed"] = _failed_members(output)
     result["waited_seconds"], result["held_seconds"] = waited, held
     if selection is not None:
         result["selection"] = selection
