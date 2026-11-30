@@ -1640,7 +1640,7 @@ const WITH_STALE = s => ({ ...s, properties: { ...s.properties, stale: { type: '
 const staleOf = ck => (Array.isArray(ck.stale) ? ck.stale.filter(Number.isInteger) : [])
 const CX_USE = 'Use the codex-collaboration skill (invoke it with the Skill tool) to run that Codex'
 const CX_WAIT = 'this step may dispatch the Codex reviewer that skill uses, and must wait for its result in this turn.'
-const CX_NONE = 'If Codex cannot be run, return available false with the reason in raw_summary; never substitute your own review.'
+const CX_NONE = 'If Codex cannot be run because of a usage limit, a missing sign-in or a missing install, follow that skill\'s Fallback reviewer section: the review is run by a fresh Claude reviewer that built and reviewed nothing in the change, on the same packet, and returned with available true and raw_summary opening with the line fallback: Claude reviewer; Codex unavailable: <Codex\'s reason>. If Codex cannot be run for any other reason, return available false with the reason in raw_summary; never substitute your own review.'
 const CX_PROBE = `Pass this rule to Codex as the caller's input, for any probe it runs: ${PROBE_RULE}`
 // A codex-unavailable stop says why (a usage limit and its reset time), so no diagnosis run is needed.
 const codexWhy = r => (!r ? 'the Codex review step returned nothing' : typeof r.raw_summary === 'string' && r.raw_summary.trim() ? r.raw_summary : 'the Codex review step gave no reason')

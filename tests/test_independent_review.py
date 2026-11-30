@@ -414,6 +414,13 @@ class ContractTest(unittest.TestCase):
 
         self.assertEqual(found.groups(), (independent_review.MODEL, independent_review.EFFORT))
 
+    def test_the_fallback_line_matches_the_codex_collaboration_skill(self):
+        line = independent_review.FALLBACK_LINE.strip()
+        controller = REPO_ROOT / "home/common/claude-code/skills/deliver-standard/deliver-standard.js"
+
+        self.assertIn(line, SKILL.read_text(encoding="utf-8"))
+        self.assertIn(line, controller.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
