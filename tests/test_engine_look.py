@@ -43,7 +43,7 @@ def part_finished() -> None:
 
 
 class LookTest(LookRun):
-    def test_a_marked_issue_stops_at_awaiting_look_with_an_open_pull_request_and_nothing_merged(self):
+    def test_a_marked_issue_stops_at_awaiting_look_asks_again_on_a_continue_and_merges_on_an_approval(self):
         run = self.stubbed(body=LOOK_BODY)
         procedures = marked_on_the_direct_lane(run.tmp)
 
@@ -65,10 +65,6 @@ class LookTest(LookRun):
                          {"renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
                           "gate", "required", "probe", "answer"})
         self.assertEqual(run.lock_refs(), {})
-
-    def test_a_continue_with_no_approval_starts_no_session_and_one_after_an_approval_merges(self):
-        run = self.stubbed(body=LOOK_BODY)
-        procedures, pr, h1 = self.asked(run)
         launched = len(run.launches())
 
         self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
@@ -78,7 +74,8 @@ class LookTest(LookRun):
         self.assertEqual(len(run.runs()), 1)
         self.assertEqual(self.entered(run, run.runs()[0]).count("verification"), 1)
         self.assertEqual(run.pulls()[0]["state"], "OPEN")
-        run.post_comment(look_marker.approval_body(run.issue, pr, h1, "approved", "m1"))
+        h1 = seen["head"]
+        run.post_comment(look_marker.approval_body(run.issue, pull["number"], h1, "approved", "m1"))
 
         done = run.deliver(procedures)
 
@@ -103,16 +100,18 @@ class LookTest(LookRun):
         self.assertEqual(run.transitions(self.newest(run)), ASKED)
         self.assertEqual(run.origin_tip(run.branch), h1)
 
-    def test_a_changes_answer_makes_one_fix_one_review_and_a_second_awaiting_look_at_the_new_head(self):
+    def test_a_fix_answer_makes_one_fix_one_review_and_a_second_awaiting_look_at_the_new_head(self):
+        """The one delivery of the owner-fix scenario: the helper's verdict decides the moved head. The answer
+        `changes` takes the same route in `test_engine_look_land` and `test_engine_look_sync`."""
         run = self.stubbed(body=LOOK_BODY, replies=FIXING)
         procedures, pr, h1 = self.asked(run)
-        self.changes(run, pr, h1)
+        self.changes(run, pr, h1, answer="fix", words="make it bold")
 
         self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
 
         self.assertEqual(self.keys(run).count("owner-fix"), 1)
         self.assertEqual(self.keys(run).count("owner-review"), 1)
-        self.assertIn("greet in French too", self.launch(run, "owner-fix")["prompt"])
+        self.assertIn("make it bold", self.launch(run, "owner-fix")["prompt"])
         h2 = run.origin_tip(run.branch)
         self.assertNotEqual(h2, h1)
         look = self.newest(run)
@@ -126,8 +125,9 @@ class LookTest(LookRun):
         self.assertEqual(len(run.pulls()), 1)
         pull = run.pulls()[0]
         self.assertEqual((pull["number"], pull["state"]), (pr, "OPEN"))
+        self.assertFalse(self.merged(run, h2))
         transitions = run.transitions(look)
-        walk = [("reread", "needed"), ("reasked", "changes"), ("owner-fixed", "committed"), ("owner-review", "pass"),
+        walk = [("reread", "needed"), ("reasked", "fix"), ("owner-fixed", "committed"), ("owner-review", "pass"),
                 ("owner-graded", "clear"), ("prepare", "unverified"), ("reverify", "done"), ("push", "ok"),
                 ("answer", "needed")]
         cursor = 0
@@ -135,21 +135,6 @@ class LookTest(LookRun):
             if cursor < len(walk) and edge == walk[cursor]:
                 cursor += 1
         self.assertEqual(cursor, len(walk), transitions)
-
-    def test_a_fix_answer_runs_one_fix_and_the_helpers_verdict_decides_the_moved_head(self):
-        run = self.stubbed(body=LOOK_BODY, replies=FIXING)
-        procedures, pr, h1 = self.asked(run)
-        self.changes(run, pr, h1, answer="fix", words="make it bold")
-
-        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
-
-        self.assertEqual(self.keys(run).count("owner-fix"), 1)
-        self.assertEqual(self.keys(run).count("owner-review"), 1)
-        h2 = run.origin_tip(run.branch)
-        self.assertNotEqual(h2, h1)
-        self.assertEqual(self.stored(self.newest(run), "answer")["head"], h2)
-        self.assertEqual(run.pulls()[0]["state"], "OPEN")
-        self.assertFalse(self.merged(run, h2))
 
 
 if __name__ == "__main__":
