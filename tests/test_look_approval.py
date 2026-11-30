@@ -948,7 +948,8 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual(self.posted(), [])
 
     def test_a_manager_pictured_carry_names_each_helper_that_feeds_the_pictures_a_merge_changed(self):
-        for helper in ("tests/console_screenshot_clock.py", "tests/console_screenshot_actions.py"):
+        for helper in ("tests/console_screenshot_clock.py", "tests/console_screenshot_actions.py",
+                       "tests/console_screenshot_coming_up.py"):
             with self.subTest(helper=helper):
                 code, out = self.manager_run(("docs/x.md", helper))
                 self.assertEqual((code, out["verdict"], out["reason"]),

@@ -119,6 +119,9 @@ once, and each held sprint card (`held_sprint`). A manager's waiting state alone
 counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
+A tracker item that is not ready (`inbox.is_not_ready`) counts nowhere and is listed in `inbox.coming_up`, a waiting check
+(`is_waiting`) that is also not ready included: its `not_ready` then carries `wait`, the wait entry's text, and its wait line
+stays as it was.
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`
@@ -1361,13 +1364,8 @@ def sprint_open_issues(state: SprintState) -> frozenset[int]:
                      if stage not in (LANDED, HELD, DROPPED, CLOSED_OUT))
 
 
-def _named_issues(state: SprintState) -> set:
-    report = state.report
-    return set() if report is None else {issue for issue, _ in report.issues} | set(report.inbox)
-
-
 def _sprint_named(state: SprintState, records: Iterable[InboxRecord]) -> list[InboxRecord]:
-    named = _named_issues(state)
+    named = sprint_issue_numbers(state)
     return [r for r in records if r.item.get("issue") in named]
 
 
@@ -1427,9 +1425,7 @@ def sprint_sessions_of(project_id: str, sprints: Iterable[SprintState],
             continue
         mine = set()
         for sprint in running:
-            report = sprint.report
-            issues = (set() if report is None
-                      else {issue for issue, _ in report.issues} | set(report.inbox))
+            issues = sprint_issue_numbers(sprint)
             if (session.name == session_name(project_id, sprint.sprint_id)
                     or session.session_id == sprint.manager_session
                     or delivering.get(session.session_id, set()) & issues):
@@ -2355,9 +2351,10 @@ def derive_view(
     registered = {s.project_id for s in states}
     health = health or {}
     shown = [r for r in (records or {}).values() if r.item.get("project_id") in registered]
-    open_items = sorted((r for r in shown if not r.item["answered"] and not is_waiting(r.item)),
-                        key=lambda r: (-r.item["held_work"], r.waiting_since, r.item["key"],
-                                       r.item["project_id"]))
+    ready_items, coming = inbox.split_not_ready(sorted(
+        (r for r in shown if not r.item["answered"]),
+        key=lambda r: (-r.item["held_work"], r.waiting_since, r.item["key"], r.item["project_id"])))
+    open_items = [r for r in ready_items if not is_waiting(r.item)]
     waiting_items = [r for r in shown if is_waiting(r.item)]
     answered = sorted((r for r in shown if r.item["answered"]),
                       key=lambda r: (r.waiting_since, r.item["key"], r.item["project_id"]))
@@ -2446,7 +2443,7 @@ def derive_view(
     project_waits: dict[str, list[dict]] = {}
     for record in sorted(waiting_items, key=lambda r: r.item["key"]):
         owner = next((s for s in drafted.get(record.item["project_id"], ())
-                      if ended_at(s) is None and record.item.get("issue") in _named_issues(s)), None)
+                      if ended_at(s) is None and record.item.get("issue") in sprint_issue_numbers(s)), None)
         into = (project_waits.setdefault(record.item["project_id"], []) if owner is None
                 else sprint_waits.setdefault(owner.sprint_id, []))
         into.append(_wait_entry(record))
@@ -2574,7 +2571,10 @@ def derive_view(
                           + confirms
                           + failures
                           + [_inbox_entry(r, health) for r in open_items],
-                  "answered": [_inbox_entry(r, health) for r in answered]},
+                  "answered": [_inbox_entry(r, health) for r in answered],
+                  "coming_up": [{**_inbox_entry(r, health), "not_ready": {
+                      **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
+                      **({"wait": _wait_entry(r)["text"]} if is_waiting(r.item) else {})}} for r in coming]},
         "signin_runs": signin_runs,
         "accounts_added": sorted(set(accounts_added)),
         "registration": shown_registration,

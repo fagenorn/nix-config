@@ -954,7 +954,7 @@ MOVED += (
 GUEST_PAGE = "tests/test_console_guest_page.py"
 _GUEST_HIDE = (f"{GUEST_PAGE}::GuestPageTest::"
                "test_the_guest_bytes_hide_the_owner_header_before_the_script")
-MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"),)
+MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"), *(moved(*a) for a in shots.COMING_UP_MOVED))
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -1066,8 +1066,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_four_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 64)
+    def test_the_set_is_sixty_five_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 65)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))

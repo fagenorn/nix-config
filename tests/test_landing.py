@@ -526,6 +526,17 @@ class PrepareTest(unittest.TestCase):
         self.assertIs(answer["closes"], True)
         self.assertEqual(answer["body"], "Refs #41. Delivered by the engine.")
 
+    def test_prepare_with_a_holder_naming_no_run_keeps_the_body(self):
+        land = LandingWorld(self)
+        worktree = land.worktree()
+        with mock.patch.dict(os.environ, land.env):
+            verified_tree.run(worktree)
+        _, plain = land.prepare()
+        code, held = land.call("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                               "--repo", SLUG, "--holder", "host-a/9-20261124T090000Z-zzzz")
+        self.assertEqual((code, held["verdict"]), (0, "ready"), held)
+        self.assertEqual(held["body"], plain["body"])
+
     def test_prepare_is_unverified_for_a_dirty_worktree_of_the_recorded_tree(self):
         land = LandingWorld(self)
         worktree = land.worktree()

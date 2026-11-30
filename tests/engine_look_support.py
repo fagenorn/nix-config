@@ -134,6 +134,15 @@ class Replayed(unittest.TestCase):
         return sessions_along(lambda *prefix: self.walk(procedure, *prefix), *steps)
 
 
+def in_order(walk: list, *edges: tuple[str, str]) -> None:
+    """Every edge of `edges` is in `walk`, each after the one before it."""
+    at = 0
+    for edge in edges:
+        if edge not in walk[at:]:
+            raise AssertionError(f"{edge} not after position {at} of {walk}")
+        at = walk.index(edge, at) + 1
+
+
 class LookRun(Scenario):
     def asked(self, run: StubbedRun) -> tuple[Path, int, str]:
         """Run the delivery to its first `awaiting-look` stop; the copy it ran on, the pull request and its head."""

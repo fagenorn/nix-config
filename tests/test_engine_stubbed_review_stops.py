@@ -1,96 +1,98 @@
-"""Scenario tests for the stops of the review route of the shipped `deliver` procedure: the review that is ineligible,
-unavailable or unusable and the fix that reports no commit, each run as a whole stubbed `engine deliver` on the fixture
-project (`tests/engine_stubbed_world.py`). The module checks the coverage of the `direct` steps it judges (`JUDGED`)."""
+"""Branch tests of the stops of the review route of the shipped `deliver` procedure: the review that is ineligible,
+unavailable or unusable and the fix that reports no commit. Each is replayed in this process.
+
+`engine_core.replay` walks the shipped `direct` procedure over prepared `entered` and `outcome` events (`tests/
+engine_route_walk.py`): the core grades each decide step with the real `GRADERS` itself, and the action it takes next,
+with the transitions it took, is what each test reads. The module's coverage judges the `direct` steps it names
+(`JUDGED`) from those transitions and the outcomes the events carry; a step it names is walked here and run at step level
+elsewhere (the independent review's own answers, a usage limit twice and an unsupported review, in
+`tests/test_independent_review.py`; the tallies in `tests/test_engine_graders.py`). The independent review's replies
+are the ones `independent_review.reply` builds. No repository is built and no child runs, so the module is `fast`."""
 
 from __future__ import annotations
 
-import json
-import shutil
 import sys
 import unittest
-from pathlib import Path
 
-from tests.engine_fixture import AdoptedFixtures
+from agent_tools.delivery import engine_core, independent_review
+from agent_tools.delivery.engine_core import Stop
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import LITE_CLEAN, SHA, DirectWalk, edges_of, fixed, reported
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import SHA, Scenario, lite_findings
-from tests.engine_stubbed_world import CLEAN_LITE
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.engine_stubbed_scenario import FINDING
 
-TIER = "integration"  # every case builds a repository and runs the engine as a child process
-
-FIXTURES = AdoptedFixtures()
-
-
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
+TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], unittest.TestCase)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], unittest.TestCase)
 
 
 JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", "lite-independent", "lite-tally",
           "lite-fix", "lite-fixed")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
-UNNAMED_LITE = dict(CLEAN_LITE, verdict="findings",
-                    findings=[{"severity": "important", "file": "", "failing_input": "", "summary": "s", "kind": "other"}])
+UNNAMED_LITE = dict(LITE_CLEAN, verdict="findings",
+                    findings=[{"severity": "important", "file": "", "failing_input": "", "summary": "s",
+                               "kind": "other"}])
+LIMIT = independent_review.reply("unavailable", "runtime: You've hit your usage limit.")
+UNSUPPORTED = independent_review.reply("none", "review.code is unsupported; no review was started")
 
-CODEX_LIMIT = {"stdout": json.dumps({"status": 1, "error": "You've hit your usage limit."}), "exit": 1}
 
-
-class ReviewRouteTest(Scenario):
+class ReviewStopsTest(DirectWalk):
     def test_a_configured_independent_review_that_is_unavailable_stops_codex_unavailable(self):
-        run = self.stubbed(review_code=[CODEX_LIMIT])
+        replay = self.direct(self.built(), self.lite_group(LITE_CLEAN, LIMIT))
 
-        self.finish(run, "codex-unavailable", "retry")
-
-        self.assertEqual(len(run.companion_launches()), 2)
-        self.assertIn("lite-review", self.keys(run))
+        self.assertEqual(replay.action, Stop("codex-unavailable", "retry", "implemented"))
+        self.assertIn(("lite-tally", "codex-unavailable"), edges_of(replay))
+        delivered = self.deliver_through_direct_lane(replay)
+        self.assertEqual(delivered.action, Stop("codex-unavailable", "retry", "direct-lane"))
+        self.assertIn(("direct-lane", "codex-unavailable"), edges_of(delivered))
 
     def test_a_project_that_configures_no_independent_review_runs_the_review_alone(self):
-        run = self.stubbed()
+        at_the_group = self.direct(self.built())
+        replay = self.direct(self.built(), self.lite_group(LITE_CLEAN, UNSUPPORTED))
 
-        self.finish(run, "done")
-
-        independent = self.stored(self.child(run, "direct"), "lite-independent")
-        self.assertEqual((independent["verdict"], independent["findings"]), ("none", []))
-        standin = shutil.which("codex-companion", path=run.env["PATH"])
-        self.assertFalse(standin and Path(standin).is_relative_to(run.world.tmp), standin)
-        self.assertEqual(run.companion_launches(), [])
-        self.assertEqual(self.keys(run).count("lite-review"), 1)
+        self.assertEqual(self.sessions(at_the_group), ["lite-review"])
+        self.assertEqual(UNSUPPORTED["verdict"], "none")
+        self.assertEqual(replay.action, engine_core.Done())
+        self.assertIn(("lite-tally", "clean"), edges_of(replay))
 
     def test_an_unusable_review_is_asked_once_more_and_its_second_reply_is_used(self):
-        run = self.stubbed(replies={"lite-review": UNNAMED_LITE, "lite-review.2": CLEAN_LITE})
+        once = self.direct(self.built(), self.lite_group(UNNAMED_LITE))
 
-        self.finish(run, "done")
+        self.assertEqual((type(once.action), once.action.step, once.action.visit),
+                         (engine_core.RunGroup, "lite-group", 2))
+        self.assertEqual(self.sessions(once), ["lite-review"])
+        replay = self.direct(self.built(), self.lite_group(UNNAMED_LITE), self.lite_group(LITE_CLEAN, None))
 
-        self.assertEqual(self.keys(run), ["applies", "implement", "lite-review", "lite-review"])
-        tallies = [edge for edge in run.transitions(self.child(run, "direct")) if edge[0] == "lite-tally"]
+        tallies = [edge for edge in edges_of(replay) if edge[0] == "lite-tally"]
         self.assertEqual(tallies, [("lite-tally", "unusable"), ("lite-tally", "clean")])
+        self.assertEqual(replay.action, engine_core.Done())
 
     def test_a_second_unusable_review_stops_direct_review(self):
-        run = self.stubbed(replies={"lite-review": UNNAMED_LITE})
+        replay = self.direct(self.built(), self.lite_group(UNNAMED_LITE), self.lite_group(UNNAMED_LITE, None))
 
-        self.finish(run, "direct-review", "owner-decision")
-
-        self.assertEqual(self.keys(run).count("lite-review"), 2)
-        self.assertNotIn("lite-fix", self.keys(run))
+        self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "implemented"))
+        self.assertEqual([edge for edge in edges_of(replay) if edge[0] == "lite-tally"],
+                         [("lite-tally", "unusable"), ("lite-tally", "unusable")])
+        self.assertNotIn("lite-fix", {step for step, _ in edges_of(replay)})
 
     def test_a_fix_that_reports_no_commit_stops_direct_fix(self):
-        unfixed = {"status": "done", "start_head": SHA, "commit": "", "notes": "n", "tests": [], "declines": []}
-        run = self.stubbed(replies={"lite-review": lite_findings(), "lite-fix": unfixed})
+        unfixed = fixed(commit="", start_head=SHA)
+        findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
 
-        self.finish(run, "direct-fix", "owner-decision")
+        replay = self.direct(self.built(), self.lite_group(findings), reported("lite-fix", "done", unfixed))
 
-        self.assertIn(("lite-fixed", "not-done"), run.transitions(self.child(run, "direct")))
-        self.assertNotIn("lite-rereview", self.keys(run))
+        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "implemented"))
+        self.assertIn(("lite-fixed", "not-done"), edges_of(replay))
+        self.assertNotIn("lite-rereview", {step for step, _ in edges_of(replay)})
+        landed = self.direct(self.built(), self.lite_group(findings), reported("lite-fix", "done", fixed()))
+        self.assertIn(("lite-fixed", "done"), edges_of(landed))
 
 
 if __name__ == "__main__":

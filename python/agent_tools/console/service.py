@@ -1252,8 +1252,8 @@ loop goes on.
 Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by `start()`, calls
 `poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`, two minutes). One poll reads the tracker,
 through `tracker(project_id, slug, cancelled=...)`, for each registered project that is active (`inbox.is_active`: a
-log event or a git write within a day, or a waiting line still shown, which only a read can replace by its card) and
-has a GitHub checkout (`slug_of`), one project after another and never inside the ingest lock; a project costs at most
+log event or a git write within a day, or a waiting line or a not-ready card still shown, which only a read can
+replace by its card) and has a GitHub checkout (`slug_of`), one project after another and never inside the ingest lock; a project costs at most
 `inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
 `close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
 and publishes nothing. The read also lists held issues (#1129): the due evaluation's forge reads are outside
@@ -7640,10 +7640,10 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait is a line, never the owner's item (`view.is_waiting`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item)]
+                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item)]
         return sprint_waiting(sprint, records)
 
     def _waiting_logins(self) -> frozenset[str]:
@@ -10458,7 +10458,7 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item)}
+            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return
