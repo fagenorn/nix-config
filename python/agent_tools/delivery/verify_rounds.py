@@ -48,8 +48,14 @@ No count ends the fix rounds; a repeated failure does, as a review's restated fi
 `round` result graded just before that `fix` was entered, read from the stored result of each verify run of the
 delivery, so the keys are re-derived on every call. A current problem whose key an earlier fix addressed is repeated.
 The answer adds `repeated`, the repeated keys, each a list, and `named`, one `{finding: <id[: member]>, restates:
-round <k>}` per repeated failure, `k` being the 1-based number of the earliest fix that addressed it over the verify
-runs; both are `[]` when nothing repeated, and both are stored in the `round` step result.
+round <k>}` per repeated failure, `k` being the 1-based number of the earliest fix that addressed it over the
+window's verify runs; both are `[]` when nothing repeated, and both are stored in the `round` step result.
+
+The window of verify runs whose fixes count for that rule starts after the delivery's latest run of the `look`
+procedure that entered `owner-fix` (a `changes` or `fix` answer), in `delivery_runs` order, so a look fix is
+verified afresh and a failure fixed before the look is not a repeat; with no such look run the window is every
+verify run of the delivery. Nothing is stored: the window is read from `delivery_runs` and the look run's ledger on
+each call. The fix numbers `k` count within the window.
 
 `untested_start(runs)` (the program never marks a verify fix; `deliver-standard.js:922-934` marks the others): at
 each `ws-check` result of a verify run, with the latest `fix` result graded before it, no start pending, no
@@ -85,6 +91,8 @@ from agent_tools.delivery.land_tally import TallyError
 from agent_tools.verification import verified_tree
 
 VERIFY = "verify"
+LOOK = "look"
+OWNER_FIX = "owner-fix"
 VERIFICATION_STEPS = ("checks", "rerun")
 ROUND = "round"
 ROUND_REVIEWED = "round-reviewed"
@@ -105,6 +113,14 @@ def _events(run_dir: Path) -> list[dict]:
         return engine_ledger.replay(Path(run_dir) / "events.jsonl")
     except engine_ledger.LedgerError as error:
         raise TallyError("ledger_unreadable", str(error)) from None
+
+
+def _window(holder: str, root: Path | None) -> list[Path]:
+    """The verify runs after the delivery's latest look run that entered `owner-fix`, in `delivery_runs` order."""
+    runs = land_tally.delivery_runs(holder, root)
+    started = [at for at, run in enumerate(runs) if land_tally._procedure(run) == LOOK
+               and any(e["event"] == "step_entered" and e["step"] == OWNER_FIX for e in _events(run))]
+    return [run for run in runs[started[-1] + 1 if started else 0:] if land_tally._procedure(run) == VERIFY]
 
 
 def verify_runs(holder: str, root: Path | None = None) -> list[Path]:
@@ -269,6 +285,7 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     """The round's `{verdict, head, clean, results, problems, start_head, guards, repeated, named}`; `reviewed` (the
     `round-reviewed` subcommand) also reads a fix review's outstanding findings."""
     runs = verify_runs(holder, root)
+    window = _window(holder, root)
     read = land_tally.latest_result(runs[-1], VERIFICATION_STEPS)
     if read is None:
         raise TallyError("no_verification", "the current verify run has no verification result")
@@ -281,7 +298,7 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     repeated: list[list[str]] = []
     named: list[dict] = []
     if findings is not None:
-        repeated, named = _repeats(runs, _keys(results, findings))
+        repeated, named = _repeats(window, _keys(results, findings))
         verdict = "review-spent" if repeated else "fix"
         problems += findings
     elif _unreviewed(runs[-1]):
@@ -293,7 +310,7 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
             isinstance(r, dict) and r.get("status") == "fail" and r.get("no_slot") for r in results):
         verdict = "verify"
     else:
-        repeated, named = _repeats(runs, _keys(results, problems))
+        repeated, named = _repeats(window, _keys(results, problems))
         verdict = "spent" if repeated else "fix"
     return {"verdict": verdict, "head": read.get("head", ""), "clean": read.get("clean"), "results": results,
             "digest": verified_tree.results_digest(results), "problems": problems, "start_head": start,
