@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -25,6 +26,7 @@ setUpModule = install_platform_manifest_in_environ
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STUB = REPO_ROOT / "tests/fixtures/engine-stubbed-run/codex_companion_stub.py"
+CLAUDE_STUB = REPO_ROOT / "tests/fixtures/engine-stubbed-run/claude_stub.py"
 SKILL = REPO_ROOT / "home/common/claude-code/skills/codex-collaboration/SKILL.md"
 SLUG = "example/review"
 ACCEPTANCE = '[{"id": "AC1", "text": "t", "kind": "code"}]'
@@ -45,10 +47,19 @@ LIMIT = {"stdout": json.dumps({"status": 1, "error": "You've hit your usage limi
 
 
 class ReviewCase(unittest.TestCase):
-    def arrange(self, answers, *, supported=True, argv=None, files=("src/a.py",)):
+    def arrange(self, answers, *, supported=True, argv=None, files=("src/a.py",), claude=None):
         self.world = GuardPolicyWorld(self)
         shims = self.world.tmp / "shims"
         shims.mkdir()
+        self.launch_log = shims / "launches.log"
+        (shims / "scenario.json").write_text(json.dumps(claude or {}), encoding="utf-8")
+        launcher = shims / "claude-account"
+        launcher.write_text(f'#!/bin/sh\nexec {sys.executable} {CLAUDE_STUB} {shims}/scenario.json '
+                            f'{self.launch_log} "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        roles = self.world.home / ".claude/agents"
+        roles.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO_ROOT / "home/common/claude-code/agents/reviewer.md", roles / "reviewer.md")
         self.answers_path = shims / "answers.json"
         self.log = shims / "log.jsonl"
         self.answers_path.write_text(json.dumps(answers), encoding="utf-8")
@@ -88,6 +99,113 @@ class ReviewCase(unittest.TestCase):
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def launches(self):
+        if not self.launch_log.exists():
+            return []
+        return [json.loads(line) for line in self.launch_log.read_text(encoding="utf-8").splitlines()]
+
+
+class FallbackTest(ReviewCase):
+    def test_a_usage_limit_twice_falls_back_to_one_claude_reviewer_on_the_same_packet(self):
+        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {
+            "review": f"## Critical\nNone.\n## Important\n- {FINDING}\n## Minor\nNone.\n"}})
+
+        code, reply = self.run_review()
+
+        reason = "runtime: You've hit your usage limit. Try again at 12:27."
+        self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
+        self.assertEqual(reply["findings"], [{"failing_input": "", "file": "src/a.py:3",
+                                              "severity": "important", "summary": FINDING}])
+        self.assertEqual(reply["fallback"], {"reason": reason, "reviewer": "claude", "role": "reviewer"})
+        self.assertEqual(reply["raw_summary"].splitlines()[-1],
+                         f"fallback: Claude reviewer; Codex unavailable: {reason}")
+        (launch,) = self.launches()
+        self.assertEqual(launch["prompt"], self.calls()[0]["stdin"])
+        argv = launch["argv"]
+        self.assertEqual(Path(argv[argv.index("--append-system-prompt-file") + 1]).name,
+                         "independent-fallback.1.system.md")
+
+    def test_a_missing_sign_in_falls_back_to_the_claude_reviewer(self):
+        signed_out = {"stdout": json.dumps({"status": 1, "error": "Not logged in. Run codex login first."}),
+                      "exit": 1}
+        self.arrange([signed_out, signed_out], claude={"independent-fallback": {"review": CLEAN}})
+
+        code, reply = self.run_review()
+
+        self.assertEqual((code, reply["verdict"]), (0, "pass"), reply)
+        self.assertEqual(reply["fallback"]["reason"], "runtime: Not logged in. Run codex login first.")
+
+    def test_a_missing_install_falls_back_to_the_claude_reviewer(self):
+        missing = {"stdout": json.dumps({"status": 1, "error": "Codex CLI is not installed."}), "exit": 1}
+        self.arrange([missing, missing], claude={"independent-fallback": {"review": CLEAN}})
+
+        code, reply = self.run_review()
+
+        self.assertEqual((code, reply["verdict"]), (0, "pass"), reply)
+        self.assertIn("fallback", reply)
+
+    def test_a_failure_of_another_kind_starts_no_claude_session(self):
+        self.arrange([{"stdout": "not json", "exit": 0}] * 2,
+                     claude={"independent-fallback": {"review": CLEAN}})
+
+        code, reply = self.run_review()
+
+        self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
+        self.assertNotIn("fallback", reply)
+        self.assertEqual(self.launches(), [])
+
+    def test_a_fallback_that_gives_no_review_keeps_the_codex_answer(self):
+        self.arrange([LIMIT, LIMIT], claude={})
+
+        code, reply = self.run_review()
+
+        self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
+        self.assertEqual(reply["detail"], "runtime: You've hit your usage limit. Try again at 12:27.")
+        self.assertNotIn("fallback", reply)
+        lines = reply["raw_summary"].splitlines()
+        self.assertEqual(lines[:2], ["scope: full", f"base {self.base} head {self.head}"])
+        self.assertTrue(lines[2].startswith("fallback failed: "), lines)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_a_fallback_review_missing_a_heading_keeps_the_codex_answer(self):
+        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"review": "## Critical\nNone.\n"}})
+
+        code, reply = self.run_review()
+
+        self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
+        self.assertNotIn("fallback", reply)
+
+    def test_a_sliced_range_falls_back_to_one_whole_range_session(self):
+        first = {**VALID, "when": "scoped to 20 of 21"}
+        self.arrange([first, LIMIT], files=[f"src/f{n:02d}.py" for n in range(1, 22)],
+                     claude={"independent-fallback": {"review": CLEAN}})
+
+        code, reply = self.run_review()
+
+        self.assertEqual((code, reply["verdict"]), (0, "pass"), reply)
+        (launch,) = self.launches()
+        self.assertIn("Review the diff", launch["prompt"])
+        self.assertNotIn("Scoped files", launch["prompt"])
+        self.assertEqual(reply["findings"], [])
+        self.assertEqual(reply["raw_summary"].splitlines()[0], "scope: full")
+
+    def test_an_available_codex_review_starts_no_claude_session(self):
+        self.arrange([VALID])
+
+        code, reply = self.run_review()
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("fallback", reply)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(sorted(reply), ["detail", "findings", "raw_summary", "verdict"])
+
+    def test_a_cause_is_named_by_the_message(self):
+        for message, cause in (("You've hit your usage limit.", "usage-limit"),
+                               ("Not logged in. Run codex login", "signed-out"),
+                               ("Codex CLI is not installed.", "not-installed"),
+                               ("disk quota exceeded", None), ("stdout is not exactly one JSON object", None)):
+            self.assertEqual(independent_review.fallback_cause(message), cause, message)
 
 
 class ReviewTest(ReviewCase):

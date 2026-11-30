@@ -56,6 +56,20 @@ slices' findings kept), else `findings` when a critical or important finding exi
 `raw_summary` is `scope: full`, `scope: unmeasured` or `scope: <K> slices over <M> product files`;
 `base <base> head <head>`; for a sliced review one `slice <i>: scoped to <N> of <M> product files;
 <assessment>` line per slice; and `failed slices: <i>[, <j>]` when any failed.
+
+The Claude fallback: when a review is `unavailable` and its first failed slice's message names a
+usage or quota limit (`usage-limit`), a missing sign-in (`signed-out`) or a missing install
+(`not-installed`) of Codex (`fallback_cause`), one session of the `reviewer` role, with no agent
+slot (a command step takes none), reviews the whole range from the whole-range packet, never a
+slice's, and its review replaces Codex's: the findings are the session's alone, the verdict is
+`findings` when one is critical or important, else `pass`, and the reply carries one more key,
+`fallback`: `{reason: <the failure>, reviewer: claude, role: reviewer}`. Its `raw_summary` is
+`scope: full`, `base <base> head <head>` and last `fallback: Claude reviewer; Codex unavailable:
+<reason>`. A fallback that fails (role unreadable, launcher failed or timed out, no reply, a reply
+off its schema, a review missing a heading) returns Codex's `unavailable` reply unchanged, with no
+`fallback` key and one line `fallback failed: <why>` inserted as the third line of its
+`raw_summary`. Any other failure, and every refusal, stays `unavailable` with no session. A review
+that completes on Codex is unchanged.
 """
 
 from __future__ import annotations
@@ -64,18 +78,34 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from agent_tools.delivery import engine_reply, engine_session
 from agent_tools.delivery.codex_review_effort import EFFORT
 from agent_tools.delivery.issue_setup import REPOSITORY_ENV
 from agent_tools.project_contract import resolve_project
 from agent_tools.project_contract.agent_platform import PLATFORM_COMMANDS
 from agent_tools.system.siblings import sibling_argv
 
+FALLBACK_ROLE = "reviewer"
+FALLBACK_STEP = "independent-fallback"   # the <step> of the session's <step>.1.system.md file
+FALLBACK_LINE = "fallback: Claude reviewer; Codex unavailable: "
+FALLBACK_SCHEMA = {"type": "object", "properties": {"review": {"type": "string"}}, "required": ["review"],
+                   "additionalProperties": False}
+USAGE_LIMIT = re.compile(r"hit your usage limit|exceeded your (?:current )?quota|(?<!disk )quota exceeded|"
+                         r"usage limit reached", re.I)
+SIGNED_OUT = re.compile(r"not (?:logged|signed) in|(?:log|sign) in to codex|codex login|login required|"
+                        r"unauthori[sz]ed", re.I)
+NOT_INSTALLED = re.compile(r"codex(?:-companion)?(?: CLI)? is not installed|"
+                           r"codex(?:-companion)?: (?:command )?not found|No such file or directory: '[^']*codex",
+                           re.I)
 OPERATION = "diff-review"
 MODEL = "gpt-6.2-astra"
 FILE_BUDGET = 20
@@ -360,7 +390,76 @@ def run_review(args: argparse.Namespace) -> dict:
         thread.start()
     for thread in threads:
         thread.join()
-    return disposition(base, head, files, slices, out)
+    answer = disposition(base, head, files, slices, out)
+    failure = next((result for result in out if isinstance(result, Failure)), None)
+    if failure is not None and fallback_cause(failure.message) is not None:
+        return fall_back(args, snapshot, base, head, answer, str(failure))
+    return answer
+
+
+def fallback_cause(message: str) -> str | None:
+    """`usage-limit`, `signed-out` or `not-installed` when a Codex failure message names one, else None."""
+    for cause, pattern in (("usage-limit", USAGE_LIMIT), ("signed-out", SIGNED_OUT),
+                           ("not-installed", NOT_INSTALLED)):
+        if pattern.search(message):
+            return cause
+    return None
+
+
+def _fallback_failed(codex: dict, why: str) -> dict:
+    """Codex's `unavailable` reply with the line `fallback failed: <why>` as the third line of its summary."""
+    lines = codex["raw_summary"].splitlines()
+    lines.insert(2, "fallback failed: " + " ".join(why.split()))
+    return {**codex, "raw_summary": "\n".join(lines)}
+
+
+def _fallback_review(args: argparse.Namespace, text: str) -> str:
+    """The review text of one Claude `reviewer` session on `text`; `RoleError` or `OSError` when it gives none."""
+    role = engine_session.read_role(engine_session.roles_dir(os.environ), FALLBACK_ROLE)
+    session = str(uuid.uuid4())
+    scratch = tempfile.mkdtemp(prefix="independent-fallback-")
+    try:
+        system = Path(scratch) / f"{FALLBACK_STEP}.1.system.md"
+        system.write_text(role.body, encoding="utf-8")
+        argv = engine_session.launch_argv(role, FALLBACK_SCHEMA, session, system)
+        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_ENV}
+        launched = engine_session.launch(
+            argv, args.worktree_path, text, on_start=lambda pid: None,
+            timeout=engine_session.bounds(FALLBACK_ROLE).wall_seconds,
+            env=engine_session.session_environment(env))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if launched.timed_out:
+        raise OSError("the session timed out")
+    if launched.exit_code != 0:
+        tail = _last_line(launched.stderr.decode("utf-8", "replace"))
+        raise OSError(f"the launcher exited {launched.exit_code}" + (f": {tail}" if tail else ""))
+    reading = engine_session.read_result(launched.stdout)
+    if reading.reply is None:
+        raise OSError("the session gave no structured reply")
+    problem = engine_reply.reply_problem(FALLBACK_SCHEMA, reading.reply)
+    if problem is not None:
+        raise OSError(f"the reply does not fit the schema: {problem}")
+    review = reading.reply["review"]
+    missing = [name for name in HEADINGS if not any(_is_heading(line.strip(), name) for line in review.splitlines())]
+    if missing:
+        raise OSError(f"the review misses the heading {', '.join(missing)}")
+    return review
+
+
+def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str, codex: dict,
+              reason: str) -> dict:
+    """The review of one Claude `reviewer` session on the whole-range packet, or `codex` with its failure."""
+    try:
+        review = _fallback_review(args, packet(args, snapshot, base, head, None, 0))
+    except (engine_session.RoleError, OSError) as error:
+        return _fallback_failed(codex, str(error))
+    findings = parse_findings(review)
+    blocking = any(finding["severity"] != "minor" for finding in findings)
+    lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
+    return {**reply("findings" if blocking else "pass",
+                    f"{len(findings)} findings" if findings else "no findings", findings, "\n".join(lines)),
+            "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 
 def disposition(base: str, head: str, files: list[dict] | None, slices: list, out: list) -> dict:
