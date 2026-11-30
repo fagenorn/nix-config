@@ -24,6 +24,7 @@ from agent_tools.claims import forge_markers
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import Replayed
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_stubbed_scenario import Scenario, direct_stubbed_runs, model_of
 from tests.engine_stubbed_world import StubbedRun
@@ -308,14 +309,14 @@ class StepCoverageTest(Scenario):
     def test_each_test_the_runner_selects_is_selected_on_the_module_coverage(self):
         self.assertIn(self.id(), STEPS.selected_ids())
 
-    def test_every_test_class_of_the_module_is_a_scenario(self):
+    def test_every_test_class_of_the_module_is_a_scenario_or_a_replayed_case(self):
         for module in stubbed_modules():
             with self.subTest(module=module.__name__):
                 loaded = list(flattened(unittest.TestLoader().loadTestsFromModule(module)))
 
                 self.assertTrue(loaded)
                 for test in loaded:
-                    self.assertIsInstance(test, Scenario, test.id())
+                    self.assertIsInstance(test, (Scenario, Replayed), test.id())
 
     def test_every_run_of_the_module_is_built_through_the_shared_helper(self):
         root = Path(__file__).resolve().parents[1]
