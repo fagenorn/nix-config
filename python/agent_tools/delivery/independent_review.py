@@ -106,6 +106,11 @@ from agent_tools.system.siblings import sibling_argv
 FALLBACK_ROLE = "reviewer"
 FALLBACK_STEP = "independent-fallback"   # the <step> of the session's <step>.1.system.md file
 FALLBACK_LINE = "fallback: Claude reviewer; Codex unavailable: "
+# The reviewer role has a reply shape of its own; this pass is read by the parser of the three sections.
+FALLBACK_FORMAT = (
+    "\n\nReply format, which replaces any other reply shape you were given: the `review` string is plain text "
+    "with exactly these three lines as section headings, each alone on its line and in this order: `Critical`, "
+    "`Important`, `Minor`. Under each, one `- ` bullet per finding, or the single line `None.` when it has none.")
 FALLBACK_SCHEMA = {"type": "object", "properties": {"review": {"type": "string"}}, "required": ["review"],
                    "additionalProperties": False}
 USAGE_LIMIT = re.compile(r"hit your usage limit|exceeded your (?:current )?quota|(?<!disk )quota exceeded|"
@@ -119,7 +124,7 @@ COMMAND_SECONDS = PLATFORM_WALL_SECONDS["independent-review"]   # the engine SIG
 FALLBACK_RESERVE = engine_session.GRACE_SECONDS + engine_session.DRAIN_SECONDS + 30   # a session's end, the reply
 GUARD_DONE = b"done"
 OPERATION = "diff-review"
-MODEL ="gpt-6.2-astra"
+MODEL = "gpt-6.2-astra"
 FILE_BUDGET = 20
 ATTEMPT_SECONDS = 1700
 GIT_TIMEOUT = 120
@@ -292,8 +297,22 @@ def _object(text: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+HEADING_TAIL = re.compile(r"(?: (?:findings|issues))?(?: ?\((?:[^()]*)\))?", re.I)
+
+
 def _is_heading(line: str, name: str) -> bool:
-    return line.lstrip("# ").rstrip().removesuffix(":") == name
+    """Whether `line` is the section heading `name`.
+
+    Codex writes the bare word. A Claude reviewer decorates it (`## Critical`, `**Critical**`, `Critical:`,
+    `Critical findings`, `Critical (must-fix-before-merge)`), so the Markdown marks, a trailing colon, the words
+    `findings` or `issues` and one parenthesis are not part of the name. A bullet is never a heading."""
+    text = line.strip()
+    if text.startswith(("- ", "* ")):
+        return False
+    text = text.lstrip("#> ").strip().strip("*_`").strip().removesuffix(":").strip().strip("*_`").strip()
+    if not text.lower().startswith(name.lower()):
+        return False
+    return HEADING_TAIL.fullmatch(text[len(name):]) is not None
 
 
 def parse_findings(raw: str) -> list[dict]:
@@ -504,7 +523,8 @@ def _fallback_review(args: argparse.Namespace, text: str, seconds: float) -> str
     review = reading.reply["review"]
     missing = [name for name in HEADINGS if not any(_is_heading(line.strip(), name) for line in review.splitlines())]
     if missing:
-        raise OSError(f"the review misses the heading {', '.join(missing)}")
+        start = " ".join(review.split())[:160]
+        raise OSError(f"the review misses the heading {', '.join(missing)}; it begins: {start}")
     return review
 
 
@@ -515,7 +535,7 @@ def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str,
     `started` is the `time.monotonic()` of the command's start: the session is bounded by what is left of the
     command's wall bound."""
     try:
-        review = _fallback_review(args, packet(args, snapshot, base, head, None, 0),
+        review = _fallback_review(args, packet(args, snapshot, base, head, None, 0) + FALLBACK_FORMAT,
                                   fallback_seconds(time.monotonic() - started))
     except (engine_session.RoleError, OSError) as error:
         return _fallback_failed(codex, str(error))
