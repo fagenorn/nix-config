@@ -1653,5 +1653,27 @@ class SuiteWordingTest(unittest.TestCase):
         self.assertEqual(left, [], "\n".join(left))
 
 
+class SizeRulesReportDecisionTextTest(unittest.TestCase):
+    """Issue 2077: the three records that said a rise of a size, length or count rule fails the
+    check say it reports a finding instead."""
+
+    SENTENCE = ("A size, length or count rule reports a finding with the file, the count and "
+                "its trend; it does not fail a change")
+    DECISIONS = (
+        ("docs/areas/project-contract/adr/017-the-never-rise-check-compares-each-rule-with-the-merge-base.md", "D3"),
+        ("docs/areas/delivery/adr/019-the-comment-lint-reads-each-stacks-comments-and-counts-three-rules.md", "D9"),
+        ("docs/areas/delivery/adr/017-cleanup-issues-are-filed-one-at-a-time-from-the-integration-branch.md", "D1"),
+    )
+
+    def decision(self, record, label):
+        lines = (REPO_ROOT / record).read_text(encoding="utf-8").splitlines()
+        return next(line for line in lines if line.startswith(f"**{label}."))
+
+    def test_size_rules_report_decision_text(self):
+        for record, label in self.DECISIONS:
+            with self.subTest(record=record, decision=label):
+                self.assertIn(self.SENTENCE, self.decision(record, label))
+
+
 if __name__ == "__main__":
     unittest.main()

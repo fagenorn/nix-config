@@ -13,7 +13,7 @@ A rule such as the 1,500-line limit on source and test files could not be enforc
 
 **D2. Commits only.** Both sides are read from commits; the working tree is never judged, so a run is deterministic and read-only.
 
-**D3. Per-rule count, per-file comparison.** Each enforcer runs on both revisions. A rule fails when its violation count rises; a per-file rule fails for each file whose own violations rose, so a file already over the budget may not end longer.
+**D3. Per-rule count, per-file comparison.** Each enforcer runs on both revisions. A size, length or count rule reports a finding with the file, the count and its trend; it does not fail a change. Any other rule fails when its violation count rises, and a per-file one for each file whose own violations rose.
 
 **D4. Renames.** A moved file is matched to its base path by git's rename detection (`git diff-tree -M`, git's default similarity) and only for per-file rules. A move git does not pair is a new file.
 
