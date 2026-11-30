@@ -275,10 +275,17 @@ SCENARIO_SUPPORT: tuple[str, ...] = ("tests/engine_stubbed_scenario.py", "tests/
                                      "tests/engine_close_out_support.py")
 
 
+NOT_SCENARIO_MODULES: frozenset[str] = frozenset({
+    "test_engine_stubbed_world",  # the world's own tests build runs directly
+    "test_engine_stubbed_landing_stops",  # replays the landing stops in process: no stubbed run, no Scenario
+})
+
+
 def stubbed_modules() -> tuple[types.ModuleType, ...]:
-    """Every scenario module beside this one; the world's own tests build runs directly, so they are left out."""
+    """Every scenario module beside this one; the modules of `NOT_SCENARIO_MODULES` build no stubbed run, so they are
+    left out."""
     stems = sorted(path.stem for path in Path(__file__).parent.glob("test_engine_stubbed_*.py")
-                   if path.stem != "test_engine_stubbed_world")
+                   if path.stem not in NOT_SCENARIO_MODULES)
     return tuple(importlib.import_module(f"tests.{stem}") for stem in stems)
 
 
