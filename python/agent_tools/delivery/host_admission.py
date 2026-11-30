@@ -16,8 +16,10 @@ own bound instead); `agent_tools.delivery.verify_slot` reads it through `short_c
 admission reasons over declared `agent_slots` only, never CPU, memory or load. Verify admission may also wait for memory
 when the host declares `verify_memory`: `{floor_record, default_run_gib, repository_run_gib}`, the absolute path of the
 memory floor's record, the GiB one long-lane run needs beyond the floor and, per repository, the same bound where it
-differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. The `engine` route has no role sets: it
-counts one slot per live engine session, so a supported engine route is valid with one slot or more."""
+differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
+number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
+`agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
+session, so a supported engine route is valid with one slot or more."""
 from __future__ import annotations
 
 import copy
@@ -75,7 +77,7 @@ SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
     {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane",
-     "verify_memory"})
+     "verify_memory", "suite_jobs"})
 VERIFY_MEMORY_MEMBERS = frozenset({"floor_record", "default_run_gib", "repository_run_gib"})
 _SUPPORTED_MEMBERS = frozenset({"support", "agent_slots"})
 _UNSUPPORTED_MEMBERS = frozenset({"support"})
@@ -185,9 +187,9 @@ def _verify_memory_valid(value: object) -> bool:
 def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
-    Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots` and
-    `verify_budget_seconds`, each a plain int >= 1, `verify_repository_slots`, an object whose keys are lowercase
-    `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
+    Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
+    `verify_budget_seconds` and `suite_jobs`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
+    are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
     `{slots, bound_seconds, commands}` with two such ints and `commands` mapping `owner/repo` to non-empty lists of
@@ -208,6 +210,10 @@ def validate_declaration(value: object) -> dict:
         budget = value["verify_budget_seconds"]
         if type(budget) is not int or budget < 1:
             raise _invalid("verify_budget_seconds")
+    if "suite_jobs" in value:
+        jobs = value["suite_jobs"]
+        if type(jobs) is not int or jobs < 1:
+            raise _invalid("suite_jobs")
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
@@ -279,6 +285,28 @@ def load_declaration() -> dict:
         # Each is unparseable input, never a crash.
         raise _invalid(f"not JSON: {error}") from None
     return copy.deepcopy(validate_declaration(value))
+
+
+def load_optional_declaration() -> dict | None:
+    """`load_declaration()`, or `None` when no declaration is installed.
+
+    Any other `DeclarationError` (an invalid declaration) propagates, so every
+    caller treats a missing declaration as optional and an invalid one as an error.
+    """
+    try:
+        return load_declaration()
+    except DeclarationError as error:
+        if error.reason_code == "declaration_missing":
+            return None
+        raise
+
+
+def suite_jobs(declaration: dict) -> int | None:
+    """The declared `suite_jobs`, or `None` when the declaration has none.
+
+    `declaration` is one `validate_declaration` already accepted.
+    """
+    return declaration.get("suite_jobs")
 
 
 def verify_slots(declaration: dict) -> int:
