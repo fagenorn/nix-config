@@ -160,7 +160,9 @@ class ManagerPermissionTest(Case):
                          "auto: no production rules declared")
 
 
-class ManagerServiceTest(Case):
+class ManagerServiceCase(Case):
+    """The manager service's fixtures, shared by the suites below; it holds no test, so none runs twice."""
+
     def start(self, **kwargs):
         support.write_registry(self.registry, support.entries(2))
         kwargs.setdefault("session_poll_seconds", 3600)
@@ -221,6 +223,8 @@ class ManagerServiceTest(Case):
             "7d": {"status": "allowed", "utilization": week, "reset": FAR},
             "5h": {"status": "rejected", "utilization": 1.0, "reset": reset}}}
 
+
+class ManagerServiceTest(ManagerServiceCase):
     def test_a_stated_goal_launches_one_manager_with_its_identity(self):
         launches = support.Launches()
         support.sign_in(self.store, "work")
@@ -662,7 +666,7 @@ class ManagerServiceTest(Case):
         self.assertFalse(launch.settings.exists())
 
 
-class ProfileChoiceServiceTest(ManagerServiceTest):
+class ProfileChoiceServiceTest(ManagerServiceCase):
     """The console answers the profile a new session should use and keeps it in a file (#1011)."""
 
     PROFILE = "/api/profile"
@@ -1557,7 +1561,7 @@ class ColleagueAccountLaunchTest(GuestCase):
         for name in ("work", "colleague-1"):
             (base / name).mkdir(parents=True, exist_ok=True)
             dirs.append(base / name)
-        rows = [(capacity.READING, None, {"profile": name, **ManagerServiceTest.weekly(used)})
+        rows = [(capacity.READING, None, {"profile": name, **ManagerServiceCase.weekly(used)})
                 for name, used in (("work", work_used), ("colleague-1", colleague_used))]
         rows += [signin.entry(name, signin.Status("signed_in", None))
                  for name in ("work", "colleague-1")]
@@ -1619,7 +1623,7 @@ class ColleagueAccountLaunchTest(GuestCase):
     def test_a_launch_prepared_on_his_account_is_chosen_again_when_it_runs_out_meanwhile(self):
         def run_out(svc):
             svc._apply(svc.log.append([(capacity.READING, None, {
-                "profile": "colleague-1", **ManagerServiceTest.exhausted(FAR)})]))
+                "profile": "colleague-1", **ManagerServiceCase.exhausted(FAR)})]))
         self.assertEqual(self.launch_after(run_out), ["work"])
 
     def test_a_launch_prepared_on_his_account_is_chosen_again_when_a_sprint_of_his_waits_meanwhile(self):

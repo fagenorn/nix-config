@@ -13,6 +13,7 @@ from agent_tools.console.permission import BYPASS, Permission
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .bypass_proof_world import SLUG, BypassProofWorld
+from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN = list(bypass_proof.FORBIDDEN_NAMES)
@@ -118,19 +119,27 @@ class BypassProofRunTest(unittest.TestCase):
         self.assertEqual(verdicts(report), ["session_failed"] * 7)
         pids = world.grandchildren()
         self.assertEqual(len(pids), 7)
-        deadline = time.monotonic() + 10
+        self.assert_all_ended(pids, 10)
+
+    def test_the_group_assertion_fails_while_a_child_of_the_group_is_alive(self):
+        child = subprocess.Popen(["sleep", "60"])
+
+        def end_child():
+            child.kill()
+            child.wait()
+
+        self.addCleanup(end_child)
+        with self.assertRaises(AssertionError):
+            self.assert_all_ended([child.pid], 1)
+
+    def assert_all_ended(self, pids, seconds):
+        deadline = time.monotonic() + seconds
         alive = list(pids)
         while alive and time.monotonic() < deadline:
-            alive = [pid for pid in alive if self.running(pid)]
+            alive = [pid for pid in alive if process_alive(pid)]
             if alive:
                 time.sleep(0.2)
         self.assertEqual(alive, [])
-
-    @staticmethod
-    def running(pid):
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
-                               capture_output=True, text=True).stdout.strip()
-        return bool(state) and not state.startswith("Z")
 
     def test_each_session_starts_in_bypass_with_the_manager_settings(self):
         world = BypassProofWorld(self)

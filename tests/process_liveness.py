@@ -8,13 +8,19 @@ import subprocess
 
 
 def process_alive(pid: int) -> bool:
-    """True when `pid` exists and is not a zombie (state `Z`)."""
+    """True when `pid` exists and is not a zombie (state `Z`); raises when `ps` cannot answer."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         pass
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
-                           check=False).stdout.strip()
-    return bool(state) and not state.startswith("Z")
+    answer = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                            check=False)
+    state = answer.stdout.strip()
+    if answer.returncode == 1 and not state and not answer.stderr.strip():
+        return False  # `ps` selected no process: the pid is gone
+    if answer.returncode != 0:
+        raise RuntimeError(f"ps could not inspect pid {pid}: exit {answer.returncode}: "
+                           f"{answer.stderr.strip()}")
+    return not state.startswith("Z")
