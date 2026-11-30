@@ -12,10 +12,10 @@ patches and licence files, named by `NON_SOURCE_SUFFIXES` (the lower-cased
 extension) and `NON_SOURCE_NAMES` (the exact file name). A file with no
 extension, an executable script or a sourced shell fragment, is therefore judged.
 
-`ENFORCER` is a per-file rule for the never-rise check: a file over the budget
-may not grow and a file under it may grow up to it, compared with the same file
-on the merge base through git renames. That check, not this command's exit, is
-the gate.
+`ENFORCER` is a per-file reporting rule for the never-rise check: a file over the
+budget that grows, or a file that crosses it, is a finding whose trend runs from the
+file's line count on the merge base (`size`) to its line count at the head. It fails
+nothing; the finding is the review record.
 
 The command `size-lint --repo-root <absolute directory> [--revision <rev>]`
 prints every over-budget file at the revision (default `HEAD`) that no reasoned
@@ -53,7 +53,11 @@ def find(snapshot: Snapshot) -> list[Violation]:
             if is_source(path) and count > BUDGET]
 
 
-ENFORCER = Enforcer(RULE_ID, find, per_file=True)
+def size(snapshot: Snapshot, path: str) -> int:
+    return snapshot.line_counts.get(path, 0)
+
+
+ENFORCER = Enforcer(RULE_ID, find, per_file=True, reports=True, size=size)
 
 
 def main(argv: list[str] | None = None) -> int:

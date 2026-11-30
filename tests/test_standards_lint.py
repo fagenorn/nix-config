@@ -8,7 +8,7 @@ from types import MappingProxyType
 from unittest import mock
 
 from agent_tools.delivery import hint_phases, never_rise, procedure_check, routing, rule_ids, standards_lint
-from agent_tools.delivery.never_rise import Rise, Snapshot, Violation
+from agent_tools.delivery.never_rise import Finding, Snapshot, Violation
 from agent_tools.project_contract import conformance_checks
 from tests import never_rise_world as world
 
@@ -366,14 +366,15 @@ class RoutedSetBudgetTest(unittest.TestCase):
         return Snapshot("a" * 40, {}, contents=MappingProxyType(contents),
                         paths=frozenset(contents) | frozenset(paths))
 
-    def test_a_branch_putting_one_path_over_24_kb_rises_naming_it(self):
+    def test_a_branch_putting_one_path_over_24_kb_reports_a_finding_naming_it(self):
         base = self.snapshot({"a.md": (8000, "big/**")})
         branch = self.snapshot({"a.md": (8000, "big/**"), "b.md": (9000, "big/**")})
 
-        risen = never_rise.compare(base, branch, {}, [standards_lint.ROUTED_SET_ENFORCER])
+        risen, found = never_rise.compare_all(
+            base, branch, {}, [standards_lint.ROUTED_SET_ENFORCER])
 
-        self.assertEqual(risen, (Rise("B26", 0, 1, (Violation("B26", "big/x.py", 25192, 1),)),))
-        self.assertEqual(risen[0].new[0].text(), "B26 big/x.py:25192")
+        self.assertEqual(risen, ())
+        self.assertEqual(found, (Finding("B26", "big/x.py", 25192, 0, 1),))
 
     def test_a_path_at_24_kb_is_no_violation_and_one_byte_more_is(self):
         at = self.snapshot({"a.md": (16384, "big/**")})
@@ -389,7 +390,7 @@ class RoutedSetBudgetTest(unittest.TestCase):
 
         self.assertEqual(never_rise.compare(base, branch, {}, [standards_lint.ROUTED_SET_ENFORCER]), ())
 
-    def test_a_renamed_over_budget_path_does_not_rise(self):
+    def test_a_renamed_over_budget_path_is_no_finding(self):
         shards = {"a.md": (8000, "big/**"), "b.md": (9000, "big/**"),
                   "c.md": (8000, "moved/**"), "d.md": (9000, "moved/**")}
         base = self.snapshot(shards, ("big/x.py",))
@@ -397,8 +398,9 @@ class RoutedSetBudgetTest(unittest.TestCase):
         enforcers = [standards_lint.ROUTED_SET_ENFORCER]
 
         self.assertEqual(never_rise.compare(base, branch, {"moved/x.py": "big/x.py"}, enforcers), ())
-        risen = never_rise.compare(base, branch, {}, enforcers)
-        self.assertEqual([v.path for rise in risen for v in rise.new], ["moved/x.py"])
+        self.assertEqual(never_rise.compare_all(base, branch, {"moved/x.py": "big/x.py"}, enforcers)[1], ())
+        found = never_rise.compare_all(base, branch, {}, enforcers)[1]
+        self.assertEqual([f.path for f in found], ["moved/x.py"])
 
     def test_a_platform_with_no_bar_fails_the_enforcer(self):
         (self.root / "standards" / "the-bar.md").unlink()

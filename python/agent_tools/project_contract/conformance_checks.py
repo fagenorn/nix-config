@@ -802,7 +802,11 @@ def check_never_rise(context: "Context") -> "Outcome":
     branch adds, for the reviewer to judge against the gate: at most
     `MAX_FACT_LIST` paths, with the true count beside them, and
     `context.added_records` holds every one whole, for the engine's stderr
-    listing (`conformance.ADDED_RECORD_PREFIX`). The membership is
+    listing (`conformance.ADDED_RECORD_PREFIX`). A reporting enforcer's rise
+    (`never_rise.Finding`) never fails the check: the facts list each finding as
+    `<rule> <path>:<line> <base>-><branch>`, at most `MAX_FACT_LIST`, with the true
+    `finding_count` beside them, and `context.findings` holds every one for the
+    engine's stderr listing (`never_rise.Finding.log_line`), while every other rule still gates. The membership is
     `record_lint.added_records`'s: each path `git diff-tree -r -M
     --diff-filter=AR --name-status <merge_base> HEAD` names as added or as a
     rename target that `record_lint.is_record_path` accepts, less each
@@ -828,6 +832,11 @@ def check_never_rise(context: "Context") -> "Outcome":
     context.added_records = added
     listed = ({"added_records": bound_facts(added), "added_record_count": len(added)}
               if added else {})
+    context.findings = verdict.findings
+    if verdict.findings:
+        listed = {**listed,
+                  "findings": bound_facts([f.text() for f in verdict.findings]),
+                  "finding_count": len(verdict.findings)}
     suppressed = verdict.suppressions
     extra = ({"suppressions": bound_facts([s.text(MAX_FACT_STRING) for s in suppressed]),
               "suppression_count": len(suppressed)} if suppressed else {})

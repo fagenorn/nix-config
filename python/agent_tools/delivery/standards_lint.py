@@ -326,7 +326,8 @@ def routed_set_violations(snapshot: Snapshot) -> list[Violation]:
 
 
 ROUTED_SET_ENFORCER = Enforcer(
-    ROUTED_SET_RULE, routed_set_violations, per_file=True, reads=routing.is_manifest)
+    ROUTED_SET_RULE, routed_set_violations, per_file=True, reports=True,
+    reads=routing.is_manifest)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -583,9 +583,10 @@ class NeverRiseCommentTest(unittest.TestCase):
         verdict = self.judge({"a.py": "x = 1\n"}, {"a.py": "x = 1\n# TODO: finish\n"})
         self.assertEqual(verdict.rises, (Rise("B20", 0, 1, (Violation("B20", "a.py", 2),)),))
 
-    def test_a_branch_adding_an_issue_reference_rises_on_b18(self):
+    def test_a_branch_adding_an_issue_reference_is_a_b18_finding(self):
         verdict = self.judge({"a.py": "x = 1\n"}, {"a.py": "x = 1\n# fixes #12\n"})
-        self.assertEqual(verdict.rises, (Rise("B18", 0, 1, (Violation("B18", "a.py", 2),)),))
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (never_rise.Finding("B18", "a.py", 2, 0, 1),))
 
     def test_existing_comments_are_carried_by_the_merge_base(self):
         base = {"a.py": "x = 1\n# fixes #12\n# TODO: x\n"}

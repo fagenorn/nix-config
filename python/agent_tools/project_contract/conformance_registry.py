@@ -38,7 +38,7 @@ REPAIR_MEMBERS = ("repair_id", "module", "safety_class", "operation")
 OPERATION_MEMBERS = ("subcommand", "args")
 REPAIR_MODULES = ("conformance", "resolve-project", "promotion")
 FORBIDDEN_MEMBER_NAMES = ("created_at", "generated_at", "time", "timestamp")
-MAX_FACT_KEYS = 8
+MAX_FACT_KEYS = 12
 MAX_FACT_STRING = 200
 MAX_FACT_LIST = 8
 
@@ -188,7 +188,8 @@ class Context:
     directory and is replaced by the discovered root (D28). `stopwatch` times the
     never-rise lints when `--lint-times` is given. `added_records` is every record
     the never-rise check found the branch adds, whole and unbounded, for the
-    stderr listing the report's fact bounds cannot carry.
+    stderr listing the report's fact bounds cannot carry; `findings` is every finding of a
+    reporting never-rise rule, whole, for the `size finding` stderr lines.
     """
 
     root: Path
@@ -203,6 +204,7 @@ class Context:
     capabilities: dict | None = None
     stopwatch: object | None = None
     added_records: list = dataclasses.field(default_factory=list)
+    findings: tuple = ()
 
 
 REPAIRS = {
