@@ -28,6 +28,7 @@ EXCLUDED_DIRS = ("evals", "scripts")
 REFLOW_WIDTH = 100
 BODY_MAX_LINES = 500
 REFERENCE_MAX_LINES = 100
+DESCRIPTION_MAX_CHARS = 1024
 TRIGGERS = ("Use when", "Use for", "Use to", "Use before", "Use after", "Invoke before")
 XML = re.compile(r"<[A-Za-z/]")
 
@@ -282,8 +283,8 @@ def _frontmatter_violations(directory: SkillDir, path: str, fields: dict[str, st
     elif not description:
         add("L1", "description is empty")
     else:
-        if len(description) > 1024:
-            add("L1", "description is longer than 1024 characters")
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            add("L1", f"description is longer than {DESCRIPTION_MAX_CHARS} characters")
         if XML.search(description):
             add("L1", "description contains XML")
         if description.startswith(("I ", "You ")):

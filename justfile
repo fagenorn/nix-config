@@ -404,6 +404,7 @@ agent-workflow-tests *args:
     tests/test_router.py \
     tests/test_citation_lint.py \
     tests/test_never_rise.py \
+    tests/test_size_rules.py \
     tests/test_comment_lint.py \
     tests/test_cleanup_issue.py \
     tests/test_lint_time.py \

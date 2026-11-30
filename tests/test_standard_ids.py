@@ -312,7 +312,7 @@ class LiveStandardsTest(unittest.TestCase):
         wanted = {
             "B13": ("check what fraction of it is signal rather than plumbing",),
             "B14": ("watch which assertion turns red", "cut or rewritten"),
-            "B21": ("stops growing without a hand-set exception",),
+            "B21": ("reports a finding against the merge base",),
             "B22": ("which carries the records written before the rule",),
             "B23": ("skips, disables, focuses away or excludes",),
         }
