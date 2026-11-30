@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable
 from unittest import mock
 
-from agent_tools.delivery import engine, engine_graders, procedure_check, size_caps
+from agent_tools.delivery import engine, engine_graders, engine_shell, procedure_check, size_caps
 from agent_tools.delivery.size_caps import Breach
 from agent_tools.delivery.engine_graders import GRADERS, Grader
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -125,12 +125,32 @@ def base_package(core: int = 10, engine: int = 10) -> Path:
     return package({"engine.py": pad(engine), "engine_core.py": pad(core)})
 
 
+def _shipped_breaches(graders) -> tuple[Breach, ...]:
+    """The breaches of the shipped procedures (and `graders`) over a tiny package, read once at import, before any
+    test patches the measure."""
+    with tempfile.TemporaryDirectory(prefix="engine-caps-base-") as directory:
+        for name in ("engine.py", "engine_core.py"):
+            (Path(directory) / name).write_text(pad(10), encoding="utf-8")
+        return size_caps.breaches(Path(directory), PROCEDURES, graders)
+
+
+SHIPPED_PROCEDURE_BREACHES = _shipped_breaches({})
+SHIPPED_BREACHES = _shipped_breaches(GRADERS)
+
+
 def measure(pkg: Path, procedures: Path | None = None, graders=GRADERS) -> tuple[Breach, ...]:
-    return size_caps.breaches(pkg, procedures or procedures_copy(), graders)
+    """The breaches a fixture adds: a breach the shipped procedures (and shipped graders) already carry is left out,
+    so a valid growth of the shipped tree past a cap does not fail a boundary test."""
+    inherited = SHIPPED_BREACHES if graders is GRADERS else SHIPPED_PROCEDURE_BREACHES
+    return tuple(b for b in size_caps.breaches(pkg, procedures or procedures_copy(), graders) if b not in inherited)
+
+
+def things(document: dict) -> list[str]:
+    return [breach["thing"] for breach in document["breaches"]]
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_a_core_of_600_lines_passes_and_601_is_refused(self):
+    def test_a_core_of_600_lines_is_no_breach_and_601_is_listed(self):
         self.assertEqual(measure(base_package(core=600)), ())
         self.assertEqual(
             measure(base_package(core=601)), (Breach("core", 601, 600, "lines"),)
@@ -155,7 +175,7 @@ class BoundaryTest(unittest.TestCase):
                     (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(11991)) + separator)
                     self.assertEqual(measure(pkg), (Breach("engine package", 12001, 12000, "lines"),))
 
-    def test_a_package_of_12000_lines_passes_and_12001_is_refused(self):
+    def test_a_package_of_12000_lines_is_no_breach_and_12001_is_listed(self):
         self.assertEqual(measure(base_package(core=600, engine=11400)), ())
         self.assertEqual(
             measure(base_package(core=600, engine=11401)),
@@ -183,7 +203,7 @@ class BoundaryTest(unittest.TestCase):
         (pkg / "helper.py").write_text("import agent_tools.delivery.deep\n" + pad(11999), encoding="utf-8")
         self.assertEqual(measure(pkg), (Breach("engine package", 12060, 12000, "lines"),))
 
-    def test_a_procedure_of_60_steps_passes_and_61_is_refused(self):
+    def test_a_procedure_of_60_steps_is_no_breach_and_61_is_listed(self):
         copy = procedures_copy()
         write_json(copy, "chain", chain(60))
         self.assertEqual(measure(base_package(), copy), ())
@@ -202,7 +222,7 @@ class BoundaryTest(unittest.TestCase):
             measure(base_package(), fresh), (Breach("procedure toy", 61, 60, "steps"),)
         )
 
-    def test_25_graders_pass_and_a_26th_is_refused(self):
+    def test_25_graders_are_no_breach_and_a_26th_is_listed(self):
         many = lambda n: {f"g-{i:02d}": Grader(("ok",), _short) for i in range(n)}
         self.assertEqual(measure(base_package(), graders=many(25)), ())
         self.assertEqual(
@@ -210,7 +230,7 @@ class BoundaryTest(unittest.TestCase):
             (Breach("graders", 26, 25, "graders"),),
         )
 
-    def test_a_grader_of_40_lines_passes_and_41_is_refused(self):
+    def test_a_grader_of_40_lines_passes_and_41_is_listed(self):
         self.assertEqual(
             measure(base_package(), graders={"long": Grader(("ok",), long_grader(40))}), ()
         )
@@ -219,7 +239,7 @@ class BoundaryTest(unittest.TestCase):
             (Breach("grader long", 41, 40, "lines"),),
         )
 
-    def test_a_prompt_of_8192_bytes_passes_and_8193_is_refused(self):
+    def test_a_prompt_of_8192_bytes_passes_and_8193_is_listed(self):
         for size, expected in ((8192, ()), (8193, (Breach("prompt toy-review.md", 8193, 8192, "bytes"),))):
             with self.subTest(size=size):
                 copy = procedures_copy()
@@ -288,7 +308,7 @@ class BoundaryTest(unittest.TestCase):
             code = engine.main(["check", "--procedures", str(copy)])
         self.assertEqual((code, err.getvalue()), (1, ""))
         document = json.loads(out.getvalue())
-        self.assertEqual(document["breaches"], [])
+        self.assertNotIn("procedure deep", things(document))
         self.assertIn(("deep", "unreadable_procedure"), [(r["procedure"], r["defect"]) for r in document["refusals"]])
 
     def test_a_prompt_removed_after_enumeration_is_a_value_error(self):
@@ -379,8 +399,7 @@ class StaticImmunityTest(unittest.TestCase):
 
 
 class ShippedTreeTest(unittest.TestCase):
-    def test_the_shipped_tree_passes_every_cap(self):
-        self.assertEqual(size_caps.breaches(DELIVERY, PROCEDURES, engine_graders.GRADERS), ())
+    def test_the_shipped_tree_passes_and_runs_the_check(self):
         names = {p.name for p in size_caps.engine_modules(DELIVERY)}
         self.assertLessEqual(
             {"engine.py", "engine_check.py", "engine_core.py", "engine_graders.py", "engine_ledger.py", "procedure_terms.py"},
@@ -393,14 +412,16 @@ class ShippedTreeTest(unittest.TestCase):
             timeout=60,
         )
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, '{"procedures":["close-out","default","deliver","direct","land","land-attempt","look","outline","outline-build","outline-slice","setup","toy","toy-child","verify"],"verdict":"ok"}\n')
+        document = json.loads(result.stdout)
+        self.assertEqual(document["verdict"], "ok")
+        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"])
+        self.assertIsInstance(document["breaches"], list)
 
     def test_the_package_measure_leaves_out_the_check_process(self):
         names = {p.name for p in size_caps.engine_modules(DELIVERY)}
         self.assertEqual(names & {"procedure_check.py", "size_caps.py"}, set())
         self.assertLessEqual({"engine.py", "engine_check.py", "engine_core.py", "engine_graders.py",
                               "engine_ledger.py", "procedure_terms.py"}, names)
-        self.assertEqual(size_caps.breaches(DELIVERY, PROCEDURES, engine_graders.GRADERS), ())
         self.assertEqual((size_caps.PACKAGE_LINES, size_caps.CORE_LINES), (12000, 600))
 
     def test_no_engine_module_imports_the_validator_or_the_cap_checker(self):
@@ -472,17 +493,17 @@ def check_in_process(graders) -> tuple[int, str, str]:
 CORE_BREACH = {"cap": 600, "size": 601, "thing": "core", "unit": "lines"}
 
 
-class CheckRefusesTest(unittest.TestCase):
-    def test_check_refuses_a_core_over_600_lines(self):
+class CheckListsTest(unittest.TestCase):
+    def test_check_lists_a_core_over_600_lines(self):
         root = package_copy(lambda d: grow(d / "engine_core.py", 601))
         code, out, _ = run_copy(root)
         document = json.loads(out)
-        self.assertEqual(code, 1)
-        self.assertEqual(document["verdict"], "refused")
+        self.assertEqual(code, 0)
+        self.assertEqual(document["verdict"], "ok")
         self.assertIn(CORE_BREACH, document["breaches"])
-        self.assertEqual(document["refusals"], [])
+        self.assertNotIn("refusals", document)
 
-    def test_check_refuses_an_engine_package_over_12000_lines(self):
+    def test_check_lists_an_engine_package_over_12000_lines(self):
         def edit(d: Path) -> None:
             total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
             ledger = d / "engine_ledger.py"
@@ -490,60 +511,49 @@ class CheckRefusesTest(unittest.TestCase):
 
         code, out, _ = run_copy(package_copy(edit))
         document = json.loads(out)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertIn({"cap": 12000, "size": 12001, "thing": "engine package", "unit": "lines"}, document["breaches"])
         self.assertNotIn("core", [b["thing"] for b in document["breaches"]])
 
-    def test_check_refuses_a_61st_step_naming_the_procedure(self):
+    def test_check_lists_a_61st_step_naming_the_procedure(self):
         copy = procedures_copy()
         write_json(copy, "chain", chain(61))
         code, out, _ = run_check("--procedures", str(copy))
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            out,
-            compact(
-                {
-                    "breaches": [{"cap": 60, "size": 61, "thing": "procedure chain", "unit": "steps"}],
-                    "refusals": [],
-                    "verdict": "refused",
-                }
-            ),
-        )
+        self.assertEqual(code, 0)
+        document = json.loads(out)
+        self.assertEqual((document["verdict"], "chain" in document["procedures"]), ("ok", True))
+        self.assertIn({"cap": 60, "size": 61, "thing": "procedure chain", "unit": "steps"}, document["breaches"])
         ok = procedures_copy()
         write_json(ok, "chain", chain(60))
         code, out, _ = run_check("--procedures", str(ok))
         self.assertEqual(code, 0)
-        self.assertEqual(out, compact({"procedures": ["chain", "close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"}))
+        self.assertNotIn("procedure chain", things(json.loads(out)))
         fresh = procedures_copy()
         toy_with(54, fresh)
         code, out, _ = run_check("--procedures", str(fresh))
         document = json.loads(out)
         self.assertEqual(code, 1)
-        self.assertEqual(
-            document["breaches"], [{"cap": 60, "size": 61, "thing": "procedure toy", "unit": "steps"}]
-        )
+        self.assertIn({"cap": 60, "size": 61, "thing": "procedure toy", "unit": "steps"}, document["breaches"])
         self.assertTrue(document["refusals"])
 
-    def test_check_refuses_a_26th_grader(self):
+    def test_check_lists_a_26th_grader(self):
         many = lambda n: {f"g-{i:02d}": Grader(("ok",), _short) for i in range(n)}
         code, out, _ = check_in_process(many(26))
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            json.loads(out)["breaches"],
-            [{"cap": 25, "size": 26, "thing": "graders", "unit": "graders"}],
-        )
-        self.assertEqual(check_in_process(many(25))[0], 0)
+        self.assertEqual(code, 0)
+        self.assertIn({"cap": 25, "size": 26, "thing": "graders", "unit": "graders"}, json.loads(out)["breaches"])
+        code, out, _ = check_in_process(many(25))
+        self.assertEqual(code, 0)
+        self.assertNotIn("graders", things(json.loads(out)))
 
-    def test_check_refuses_a_41_line_grader(self):
+    def test_check_lists_a_41_line_grader(self):
         code, out, _ = check_in_process({"long": Grader(("ok",), long_grader(41))})
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            json.loads(out)["breaches"],
-            [{"cap": 40, "size": 41, "thing": "grader long", "unit": "lines"}],
-        )
-        self.assertEqual(check_in_process({"long": Grader(("ok",), long_grader(40))})[0], 0)
+        self.assertEqual(code, 0)
+        self.assertIn({"cap": 40, "size": 41, "thing": "grader long", "unit": "lines"}, json.loads(out)["breaches"])
+        code, out, _ = check_in_process({"long": Grader(("ok",), long_grader(40))})
+        self.assertEqual(code, 0)
+        self.assertNotIn("grader long", things(json.loads(out)))
 
-    def test_check_refuses_a_prompt_over_8_kb(self):
+    def test_check_lists_a_prompt_over_8_kb(self):
         for size in (8193, 8192):
             with self.subTest(size=size):
                 copy = procedures_copy()
@@ -551,23 +561,64 @@ class CheckRefusesTest(unittest.TestCase):
                 current = path.read_bytes()
                 path.write_bytes(current + b"a" * (size - len(current)))
                 code, out, _ = run_check("--procedures", str(copy))
-                if size == 8193:
-                    self.assertEqual(code, 1)
-                    self.assertEqual(
-                        out,
-                        compact(
-                            {
-                                "breaches": [
-                                    {"cap": 8192, "size": 8193, "thing": "prompt toy-review.md", "unit": "bytes"}
-                                ],
-                                "refusals": [],
-                                "verdict": "refused",
-                            }
-                        ),
-                    )
-                else:
-                    self.assertEqual(code, 0)
-                    self.assertEqual(out, compact({"procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"}))
+                self.assertEqual(code, 0)
+                document = json.loads(out)
+                self.assertEqual(document["verdict"], "ok")
+                listed = {"cap": 8192, "size": 8193, "thing": "prompt toy-review.md", "unit": "bytes"} in document["breaches"]
+                self.assertEqual(listed, size == 8193)
+
+    def test_check_passes_over_every_cap_and_lists_each_breach(self):
+        # one more than the cap whatever the shipped count is: the pads and the long grader are added to it
+        extras = max(0, size_caps.GRADER_COUNT - len(GRADERS))
+        graders_size = len(GRADERS) + extras + 1
+        grader_code = (
+            "\n\n\ndef _short_grade(results):\n    return 'ok'\n"
+            "\n\ndef _long_grade(results):\n" + "    # pad\n" * 39 + "    return 'ok'\n"
+            "\n\nGRADERS = {\n    **GRADERS,\n"
+            f"    **{{f'pad-{{i}}': Grader(('ok',), _short_grade) for i in range({extras})}},\n"
+            "    'long': Grader(('ok',), _long_grade),\n}\n"
+        )
+
+        def edit(d: Path) -> None:
+            with (d / "engine_graders.py").open("a", encoding="utf-8") as handle:
+                handle.write(grader_code)
+            grow(d / "engine_core.py", 601)
+            total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
+            ledger = d / "engine_ledger.py"
+            grow(ledger, size_caps.physical_lines(ledger) + 12001 - total)
+            write_json(d / "procedures", "chain", chain(61))
+            review = d / "procedures" / "toy-review.md"
+            current = review.read_bytes()
+            review.write_bytes(current + b"a" * (8193 - len(current)))
+
+        root = package_copy(edit)
+        code, out, err = run_copy(root)
+        self.assertEqual((code, err), (0, ""))
+        document = json.loads(out)
+        self.assertEqual(document["verdict"], "ok")
+        self.assertIn("chain", document["procedures"])
+        self.assertLessEqual(
+            {("core", 600, "lines"), ("engine package", 12000, "lines"),
+             ("graders", 25, "graders"), ("grader long", 40, "lines"),
+             ("procedure chain", 60, "steps"), ("prompt toy-review.md", 8192, "bytes")},
+            {(b["thing"], b["cap"], b["unit"]) for b in document["breaches"]},
+        )
+        sizes = {b["thing"]: b["size"] for b in document["breaches"]}
+        self.assertEqual((sizes["core"], sizes["graders"], sizes["grader long"], sizes["procedure chain"],
+                          sizes["prompt toy-review.md"]), (601, graders_size, 41, 61, 8193))
+        self.assertGreater(sizes["engine package"], 12000)
+
+        class Table:
+            def project_ids(self):
+                return ()
+
+        # The role files are the host's, not the copy's: the runnability read is left out here.
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(root)}), \
+                mock.patch.object(engine_shell.engine_runnable, "refuse_unrunnable"):
+            procedure = engine_shell._validate(
+                root / "agent_tools/delivery/procedures", Table(), caps=True)
+        self.assertEqual(procedure["steps"][0]["id"], json.loads(
+            (PROCEDURES / "default.json").read_text(encoding="utf-8"))["steps"][0]["id"])
 
     def test_a_filesystem_error_while_measuring_is_usage(self):
         error = FileNotFoundError(2, "No such file or directory", "toy-review.md")
@@ -604,13 +655,13 @@ class ImmunityTest(unittest.TestCase):
         options = [a for a in check._actions if not isinstance(a, argparse._HelpAction)]
         self.assertEqual({a.dest for a in options}, set(OPTION_VALUES), "a new option needs a row here")
         code, out, _ = run_copy(self.root)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertIn(CORE_BREACH, json.loads(out)["breaches"])
         for action in options:
             for option in action.option_strings:
                 with self.subTest(option=option):
                     code, out, _ = run_copy(self.root, option, OPTION_VALUES[action.dest](self.root))
-                    self.assertEqual(code, 1)
+                    self.assertEqual(code, 0)
                     self.assertIn(CORE_BREACH, json.loads(out)["breaches"])
         for action in check._actions:
             if isinstance(action, argparse._HelpAction):
@@ -628,7 +679,7 @@ class ImmunityTest(unittest.TestCase):
                 extra_env[variable] = "1000000"
         extra_env.update(ENGINE_CAPS="off", ENGINE_NO_CAPS="1", ENGINE_CHECK_CAPS="0")
         code, out, _ = run_copy(self.root, extra_env=extra_env)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertIn(CORE_BREACH, json.loads(out)["breaches"])
         for module in ("engine.py", "engine_check.py", "procedure_check.py", "size_caps.py"):
             tree = ast.parse((DELIVERY / module).read_text(encoding="utf-8"))

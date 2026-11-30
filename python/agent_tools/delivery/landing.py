@@ -16,7 +16,19 @@ title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed a
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
 the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true and no criterion's
 measure asks for a posted result (`acceptance_criteria.posted_measures`: the merge would close the issue before
-close-out checks that result, which closes it itself once it is posted), else `Refs #<n>. Delivered by the engine.`.
+close-out checks that result, which closes it itself once it is posted), else `Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and the size findings of the worktree
+against the merge base with `refs/remotes/origin/<integration>` (`size_findings.worktree_size_findings`: the
+reporting rules' findings, then the cap breaches of the worktree's own engine the merge base does not carry)
+joined by `; `, each encoded by `guard_safe` (a character the guard refuses in a quoted word, or `%`, becomes
+`%` and its two hex digits, so a path reads back exactly). The section holds at most `FINDINGS_BYTES` bytes:
+the findings that fit, then `and <n> more; the conformance ci job log lists every one`. When none is found
+nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. Findings inform
+and never gate: the verdict is that of the worktree and the tree alone.
+
+`body --repo <o/n> --pr <n> --body <text>` refreshes the findings of a pull request already open for a pushed
+head: when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
+`Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
+body someone else wrote, or one already equal, is `unchanged`.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -173,7 +185,7 @@ from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
-from agent_tools.project_contract import resolve_project
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
 
@@ -244,6 +256,16 @@ def criteria_close(body: str) -> bool:
     return bool(kinds) and all(kind in ("code", "note") for kind in kinds)
 
 
+GUARD_REFUSED = re.compile("[%\"'$`\\\\!\r\n\t]")
+FINDINGS_BYTES = 6000
+ENGINE_LEAD = "Delivered by the engine."
+
+
+def guard_safe(text: str) -> str:
+    """The text with every character the guard refuses in a quoted word, and `%`, as `%` and two hex digits."""
+    return GUARD_REFUSED.sub(lambda match: f"%{ord(match.group()):02X}", text)
+
+
 def safe_title(title: str) -> str:
     """The title with every character the guard refuses in a quoted word removed."""
     return re.sub(" +", " ", REMOVED_FROM_TITLE.sub("", title)).strip()
@@ -302,6 +324,27 @@ def _forge(argv: list[str]):
         raise Failure(error.code, error.detail, error.transient) from None
 
 
+def findings_text(repo_root: str, worktree: str) -> str:
+    """`Size findings: ...` for the pull request's body, `Size findings unavailable: ...` when unread, else ``."""
+    try:
+        with _own_repository():
+            found = size_findings.worktree_size_findings(
+                Path(worktree), _resolve(repo_root), GIT_TIMEOUT)
+    except Exception as error:
+        reason = error.detail if isinstance(error, Failure) else str(error)
+        return guard_safe(f"Size findings unavailable: {' '.join((reason or type(error).__name__).split())}")
+    if not found:
+        return ""
+    shown: list[str] = []
+    for number, finding in enumerate(found):
+        text = guard_safe(finding.text)
+        if len(("Size findings: " + "; ".join([*shown, text])).encode("utf-8")) > FINDINGS_BYTES and shown:
+            shown.append(f"and {len(found) - number} more; the conformance ci job log lists every one")
+            break
+        shown.append(text)
+    return "Size findings: " + "; ".join(shown)
+
+
 def prepare(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     issue = _forge(["api", f"repos/{args.repo}/issues/{args.issue}"])
@@ -329,7 +372,9 @@ def prepare(args: argparse.Namespace) -> dict:
     return {"verdict": "ready" if ready else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
-            "body": f"{keyword} #{args.issue}. Delivered by the engine.",
+            "body": " ".join(filter(None, (
+                f"{keyword} #{args.issue}. Delivered by the engine.",
+                findings_text(args.repo_root, path)))),
             "detail": detail}
 
 
@@ -878,6 +923,18 @@ def merge_state(args: argparse.Namespace) -> dict:
     return {"verdict": {"BEHIND": "behind", "BLOCKED": "blocked"}.get(state, "other"), "state": state}
 
 
+def body(args: argparse.Namespace) -> dict:
+    lead = args.body.split(ENGINE_LEAD, 1)[0] + ENGINE_LEAD if ENGINE_LEAD in args.body else None
+    view = _forge(["api", f"repos/{args.repo}/pulls/{args.pr}"])
+    current = view.get("body") if isinstance(view, dict) else None
+    if not isinstance(current, str):
+        raise Failure("payload_invalid", "the pull request has no body")
+    if lead is None or not current.startswith(lead) or current == args.body:
+        return {"verdict": "unchanged"}
+    _forge(["api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-f", f"body={args.body}"])
+    return {"verdict": "refreshed"}
+
+
 def pr_head(args: argparse.Namespace) -> dict:
     view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "headRefOid"])
     remote = view.get("headRefOid") if isinstance(view, dict) else None
@@ -969,6 +1026,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("body")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--body", required=True)
     sub = commands.add_parser("checks")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -986,7 +1047,7 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head}
+            "pr-head": pr_head, "body": body}
 
 
 def _apply_bound() -> None:

@@ -5,9 +5,9 @@ interpreter, with no stdin and the engine's own environment and working director
 as the engine resolved it. Every option is passed in the `--name=value` form, so a value that begins with a dash is read
 as a value and never as an option. `caps` false adds `--without-caps`: the check then leaves the size caps unmeasured.
 
-The check's wire format is the contract. Exit 0 prints one JSON object whose `verdict` is `ok` and whose `procedures`
-lists the names; exit 1 prints one whose `verdict` is `refused`, with `breaches` and `refusals` lists holding at least
-one entry between them; exit 2 prints one stderr line, `procedure-check: <reason>`. `verdict` returns `(exit, document)`
+The check's wire format is the contract. Exit 0 prints one JSON object whose `verdict` is `ok`, whose `procedures`
+lists the names and whose `breaches` lists the size caps the set is over (a breach is reported, never refused); exit 1
+prints one whose `verdict` is `refused`, with a non-empty `refusals` list and the `breaches` beside it; exit 2 prints one stderr line, `procedure-check: <reason>`. `verdict` returns `(exit, document)`
 for exit 0 and 1. Anything else, a usage exit, a timeout, a child that does not start, an unknown exit code, a document
 that breaks these shapes or is not strict UTF-8 JSON, or a `caps` false reply that carries breaches, raises `CheckError`
 carrying the reason."""
@@ -58,13 +58,14 @@ def _breach_ok(item: object) -> bool:
 def _shaped(code: int, document: object) -> bool:
     if not isinstance(document, dict):
         return False
+    breaches = document.get("breaches")
+    if not isinstance(breaches, list) or not all(map(_breach_ok, breaches)):
+        return False
     if code == 0:
         return document.get("verdict") == "ok" and _is_strings(document.get("procedures"))
-    breaches, refusals = document.get("breaches"), document.get("refusals")
-    return (document.get("verdict") == "refused"
-            and isinstance(breaches, list) and isinstance(refusals, list)
-            and bool(breaches or refusals)
-            and all(map(_breach_ok, breaches)) and all(map(_refusal_ok, refusals)))
+    refusals = document.get("refusals")
+    return (document.get("verdict") == "refused" and isinstance(refusals, list) and bool(refusals)
+            and all(map(_refusal_ok, refusals)))
 
 
 def verdict(directory: Path, project_commands: Sequence[str], *, caps: bool) -> tuple[int, dict]:

@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, size_caps, verify_rounds
-from tests.test_land_tally import LedgerMaker
+from tests.land_ledger_support import LedgerMaker
 from tests.test_verified_tree import HERMETIC_GIT, ProjectCase
 
 TIER = "fast"

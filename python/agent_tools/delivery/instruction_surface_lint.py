@@ -143,6 +143,24 @@ def _skill_size_violations(snapshot: Snapshot) -> list[Violation]:
     return [Violation(RULE_ID, path, 1, lines, kind) for path, kind, lines in measures]
 
 
+def size(snapshot: Snapshot, path: str, kind: str) -> int:
+    """The reflowed lines of the SKILL.md body (kind `body`) or reference file (kind `reference`)
+    at `path`, over its line or not; 0 for a surface, an absent or unreadable file."""
+    if kind not in ("body", "reference") or path not in snapshot.blobs:
+        return 0
+    try:
+        text = snapshot.blobs[path].decode("utf-8")
+    except UnicodeDecodeError:
+        return 0
+    if kind == "reference":
+        return skill_lint.reflowed_lines(text)
+    try:
+        text = skill_lint.parse_frontmatter(text)[1]
+    except ValueError:
+        pass
+    return skill_lint.reflowed_lines(text)
+
+
 def find(snapshot: Snapshot) -> list[Violation]:
     measured, unmeasurable = surfaces(snapshot)
     found = [Violation(RULE_ID, s.path, s.measured) for s in measured if s.measured > BUDGETS[s.kind]]
@@ -152,7 +170,7 @@ def find(snapshot: Snapshot) -> list[Violation]:
 
 
 ENFORCER = Enforcer(RULE_ID, find, per_file=True, follows_renames=False, reads=reads,
-                    reports_kinds=frozenset({"body", "reference"}))
+                    reports_kinds=frozenset({"body", "reference"}), size=size)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -122,7 +122,7 @@ class SizeRulesTest(unittest.TestCase):
         bad = {
             "a contract with no reason": SizeRule(
                 "B25", "instruction_surface_lint.BUDGETS", "bytes", "never-rise", "B25", "contract", " "),
-            "a transitional rule outside the engine check": SizeRule(
+            "a transitional rule": SizeRule(
                 "B17", "size_lint.BUDGET", "lines", "never-rise", "B17", "transitional", "why"),
             "an unknown treatment": SizeRule("B17", "size_lint.BUDGET", "lines", "x", "B17", "fail", "why"),
             "a constant listed twice": good,
@@ -133,7 +133,7 @@ class SizeRulesTest(unittest.TestCase):
                 entries = (good, rule) if rule is good else (rule,)
                 self.assertNotEqual(size_rules.problems(entries), [])
         engine = SizeRule(None, "size_caps.CORE_LINES", "lines", "engine check", "size_caps", "transitional", "why")
-        self.assertEqual(size_rules.problems((engine,)), [])
+        self.assertNotEqual(size_rules.problems((engine,)), [])
 
     def test_the_contracts_name_their_reason(self):
         contracts = [rule for rule in size_rules.RULES if rule.treatment == "contract"]
@@ -142,10 +142,11 @@ class SizeRulesTest(unittest.TestCase):
         for rule in contracts:
             self.assertTrue(re.search(r"\w", rule.reason), rule.constant)
 
-    def test_only_the_engine_check_is_transitional(self):
-        for rule in size_rules.RULES:
-            if rule.treatment == "transitional":
-                self.assertIn(rule.constant.split(".")[0], ENGINE_MODULES)
+    def test_the_engine_check_caps_report(self):
+        engine = [rule for rule in size_rules.RULES if (rule.constant or "").split(".")[0] in ENGINE_MODULES]
+        self.assertEqual(len(engine), 6)
+        for rule in engine:
+            self.assertEqual(rule.treatment, "report", rule.constant)
 
 
 if __name__ == "__main__":

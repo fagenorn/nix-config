@@ -58,9 +58,18 @@ A reporting enforcer (`reports=True`) never fails the comparison: a rise of its 
 `Finding` (rule, path, line, base measure, branch measure; `Finding.text()` is `<rule>
 <path>:<line> <base>-><branch>`) on `Verdict.findings`, and not a `Rise`. A per-file rule's
 base measure is the matched base violation's measure; when the base holds none it is the
-enforcer's optional `size(snapshot, path)` of the matched base path, else 0, so a file that
-crosses its line reads 1490->1530 and not 0->1530. A count rule's are the base and branch
+enforcer's optional `size(snapshot, path, kind)` of the matched base path and the violation's
+kind, else 0, so a file that crosses its line reads 1490->1530 and not 0->1530. A count rule's are the base and branch
 counts. `compare_all` returns `(rises, findings)`; `compare` returns the rises alone.
+A reporting rule's base side is counted from all its violations before reasoned suppressions
+and its branch side from those left after them, so removing a reasoned marker over an existing
+measure is no growth, while adding one still hides the finding; a bare marker keeps gating. A
+count rule's reporting count rises when the branch holds more violations, suppressed or not,
+than the base, so a suppressed violation the branch carries never hides one it adds. When
+that count rises, its findings are the branch violations no base violation
+reaches through the renames and the `line_changes` hunks (`compare_all`'s `changes`, empty for a
+pure caller), by the matching `added_suppressions` uses, so a violation that only moved because
+lines above it were added or removed is never reported.
 A violation may carry a `kind`, a second measure of one file: a per-file rule compares a
 violation with the base violation of the same path and kind, so two measures of one file
 never collide. An enforcer with `reports_kinds` reports the violations of those kinds
@@ -133,7 +142,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -246,7 +255,7 @@ class Enforcer:
     fix: Callable[[Snapshot, Sequence[str]], Fix] | None = None
     follows_renames: bool = True
     reports: bool = False
-    size: Callable[[Snapshot, str], int] | None = None
+    size: Callable[[Snapshot, str, str], int] | None = None
     reports_kinds: frozenset[str] = frozenset()
 
     def reporting(self, violation: "Violation") -> bool:
@@ -577,8 +586,9 @@ def _base_measure(enforcer: Enforcer, base: Snapshot, branch: Snapshot,
     return 0 if source is None else base_measure.get((source, violation.kind), 0)
 
 
-def counted(enforcer: Enforcer, snapshot: Snapshot) -> tuple[list[Violation], list[Violation]]:
-    """The findings left after reasoned suppressions, and the violations of bare markers."""
+def _judged(enforcer: Enforcer, snapshot: Snapshot
+            ) -> tuple[list[Violation], list[Violation], list[Violation]]:
+    """Every violation, the findings left after reasoned suppressions, and the bare markers'."""
     found = violations(enforcer, snapshot)
     suppressed = {(s.path, s.line) for s in snapshot.suppressions
                   if s.reasoned and s.rule == enforcer.rule}
@@ -587,7 +597,12 @@ def counted(enforcer: Enforcer, snapshot: Snapshot) -> tuple[list[Violation], li
     marked = [Violation(enforcer.rule, s.path, s.line) for s in snapshot.suppressions
               if not s.reasoned and (s.rule == enforcer.rule
                                      or (s.rule is None and (s.path, s.line) in on_finding))]
-    return kept, marked
+    return found, kept, marked
+
+
+def counted(enforcer: Enforcer, snapshot: Snapshot) -> tuple[list[Violation], list[Violation]]:
+    """The findings left after reasoned suppressions, and the violations of bare markers."""
+    return _judged(enforcer, snapshot)[1:]
 
 
 def _added(after: Sequence[Violation], before: Sequence[Violation]) -> list[Violation]:
@@ -612,37 +627,43 @@ def _bare(snapshot: Snapshot, rule: str) -> list[Violation]:
 def _per_file_base(enforcer: Enforcer, base: Snapshot, renamed: Mapping[str, str],
                    kept_before: Sequence[Violation], violation: Violation) -> int:
     """The base measure a finding starts from: the matched base violation's of the same
-    kind, else (a violation of no kind only) the enforcer's `size` of the matched base
-    path, else 0."""
+    kind, else the enforcer's `size` of the matched base path and that kind, else 0."""
     matched = renamed.get(violation.path, violation.path)
     for earlier in kept_before:
         if earlier.path == matched and earlier.kind == violation.kind:
             return earlier.magnitude()
-    if enforcer.size is not None and not violation.kind:
-        return enforcer.size(base, matched)
+    if enforcer.size is not None:
+        return enforcer.size(base, matched, violation.kind)
     return 0
 
 
 def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
-                enforcers: Sequence[Enforcer]) -> tuple[tuple[Rise, ...], tuple[Finding, ...]]:
+                enforcers: Sequence[Enforcer],
+                changes: Mapping[str, Sequence[Hunk]] = MappingProxyType({})
+                ) -> tuple[tuple[Rise, ...], tuple[Finding, ...]]:
     """The rules whose branch violations rose over the base, and the findings of the
     reporting enforcers' rises, which are not rises; pure.
 
     A finding carries the rule, the file, the line, the base measure and the branch
     measure. A per-file rule's base measure is the matched base violation's measure, or
     the enforcer's `size` of the matched base path when the base holds no violation for
-    it; a count rule's are the base and branch counts.
+    it; a count rule's are the base and branch counts. A reporting rule's base is counted
+    from all its violations, reasoned suppressions not applied, and its branch from those
+    left after them; a bare marker still gates. A count rule's findings are the branch
+    violations no base violation reaches through `renamed` and the `changes` hunks.
     """
     rises = []
     found = []
     for enforcer in enforcers:
-        kept_before, marked_before = counted(enforcer, base)
-        kept_after, marked_after = counted(enforcer, branch)
+        every_before, kept_before, marked_before = _judged(enforcer, base)
+        every_after, kept_after, marked_after = _judged(enforcer, branch)
         gating: list[Violation] = []
         reported: list[Violation] = []
         trend: dict[Violation, tuple[int, int]] = {}
+        before_view = [v for v in every_before if enforcer.reporting(v)] + [
+            v for v in kept_before if not enforcer.reporting(v)]
         if enforcer.per_file:
-            base_measure = {(v.path, v.kind): v.magnitude() for v in kept_before}
+            base_measure = {(v.path, v.kind): v.magnitude() for v in before_view}
             moved = renamed if enforcer.follows_renames else MappingProxyType({})
             new = [v for v in kept_after
                    if not (enforcer.exempts_carried
@@ -650,16 +671,18 @@ def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
                    and _base_measure(enforcer, base, branch, moved, base_measure, v)
                    < v.magnitude()]
             reported = [v for v in new if enforcer.reporting(v)]
-            trend = {v: (_per_file_base(enforcer, base, moved, kept_before, v), v.magnitude())
+            trend = {v: (_per_file_base(enforcer, base, moved, before_view, v), v.magnitude())
                      for v in reported}
             gating = [v for v in new if not enforcer.reporting(v)]
             if len(marked_after) > len(marked_before):
                 gating += _added(marked_after, marked_before)
         else:
-            sized_before = [v for v in kept_before if enforcer.reporting(v)]
+            sized_before = [v for v in every_before if enforcer.reporting(v)]
             sized_after = [v for v in kept_after if enforcer.reporting(v)]
-            if len(sized_after) > len(sized_before):
-                reported = _added(sized_after, sized_before)
+            if sum(1 for v in every_after if enforcer.reporting(v)) > len(sized_before):
+                reported = [sized_after[number] for number in _unmatched(
+                    [(v.path, v.line, v.kind) for v in sized_before],
+                    [(v.path, v.line, v.kind) for v in sized_after], renamed, changes)]
                 trend = {v: (len(sized_before), len(sized_after)) for v in reported}
             held_before = [v for v in kept_before if not enforcer.reporting(v)] + marked_before
             held_after = [v for v in kept_after if not enforcer.reporting(v)] + marked_after
@@ -690,6 +713,47 @@ def compare(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
     return compare_all(base, branch, renamed, enforcers)[0]
 
 
+def _unmatched(before: Sequence[tuple[str, int, Hashable]],
+               after: Sequence[tuple[str, int, Hashable]], renamed: Mapping[str, str],
+               changes: Mapping[str, Sequence[Hunk]]) -> list[int]:
+    """The indexes of the `after` items no `before` item reaches, in `after` order; pure.
+
+    An item is `(path, line, tag)`. A `before` item is carried to its path through `renamed`
+    and its line through the `changes` hunks of that path. An `after` item equal to one carried
+    over (path, line, tag) is the base's; of the rest, one inside a hunk that replaced a
+    `before` item of the same tag is the base's too, as many as the hunk replaced. Every other
+    item is unmatched. Suppressions and count violations are matched by this one rule.
+    """
+    moved = {old: new for new, old in renamed.items()}
+    at_line: dict[tuple, list[int]] = {}
+    in_hunk: dict[tuple, list[int]] = {}
+    for number, (old_path, old_line, tag) in enumerate(before):
+        path = moved.get(old_path, old_path)
+        line, hunk = carried(old_line, changes.get(path, ()))
+        if line is not None:
+            at_line.setdefault((tag, path, line), []).append(number)
+        if hunk is not None:
+            in_hunk.setdefault((tag, path, hunk), []).append(number)
+    spent: set[int] = set()
+
+    def take(index: Mapping[tuple, Sequence[int]], key: tuple) -> bool:
+        for number in index.get(key, ()):
+            if number not in spent:
+                spent.add(number)
+                return True
+        return False
+
+    rest = [number for number, (path, line, tag) in enumerate(after)
+            if not take(at_line, (tag, path, line))]
+    unmatched = []
+    for number in rest:
+        path, line, tag = after[number]
+        hunk = holding(line, changes.get(path, ()))
+        if hunk is None or not take(in_hunk, (tag, path, hunk)):
+            unmatched.append(number)
+    return unmatched
+
+
 def added_suppressions(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
                        changes: Mapping[str, Sequence[Hunk]]) -> tuple[Suppression, ...]:
     """The reasoned suppressions the branch adds, those the base does not carry over; pure.
@@ -700,36 +764,13 @@ def added_suppressions(base: Snapshot, branch: Snapshot, renamed: Mapping[str, s
     suppression of the same rule and reason is the base's too, as many as the hunk replaced.
     Every other is added.
     """
-    moved = {old: new for new, old in renamed.items()}
-    at_line: dict[tuple, list[int]] = {}
-    in_hunk: dict[tuple, list[int]] = {}
-    for number, suppression in enumerate(base.suppressions):
-        if not suppression.reasoned:
-            continue
-        path = moved.get(suppression.path, suppression.path)
-        line, hunk = carried(suppression.line, changes.get(path, ()))
-        if line is not None:
-            at_line.setdefault((suppression.rule, path, line, suppression.reason), []).append(number)
-        if hunk is not None:
-            in_hunk.setdefault((suppression.rule, path, hunk, suppression.reason), []).append(number)
-    spent: set[int] = set()
-
-    def take(index: Mapping[tuple, Sequence[int]], key: tuple) -> bool:
-        for number in index.get(key, ()):
-            if number not in spent:
-                spent.add(number)
-                return True
-        return False
-
-    rest = [s for s in sorted(branch.suppressions, key=lambda s: (s.path, s.line))
-            if s.reasoned and not take(at_line, (s.rule, s.path, s.line, s.reason))]
-    added = []
-    for suppression in rest:
-        hunk = holding(suppression.line, changes.get(suppression.path, ()))
-        if hunk is None or not take(
-                in_hunk, (suppression.rule, suppression.path, hunk, suppression.reason)):
-            added.append(suppression)
-    return tuple(added)
+    held = [s for s in base.suppressions if s.reasoned]
+    ordered = [s for s in sorted(branch.suppressions, key=lambda s: (s.path, s.line))
+               if s.reasoned]
+    unmatched = _unmatched([(s.path, s.line, (s.rule, s.reason)) for s in held],
+                           [(s.path, s.line, (s.rule, s.reason)) for s in ordered],
+                           renamed, changes)
+    return tuple(ordered[number] for number in unmatched)
 
 
 def judge(root: Path, integration_branch: str, enforcers: Sequence[Enforcer],
@@ -752,7 +793,8 @@ def judge(root: Path, integration_branch: str, enforcers: Sequence[Enforcer],
     rename_blobs = {new: (base_snapshot.blobs.get(old, b""), branch_snapshot.blobs.get(new, b""))
                     for new, old in renamed.items()}
     try:
-        rises, findings = compare_all(base_snapshot, branch_snapshot, renamed, enforcers)
+        rises, findings = compare_all(
+            base_snapshot, branch_snapshot, renamed, enforcers, changes)
     except HistoryUnavailable:
         return None
     return Verdict(

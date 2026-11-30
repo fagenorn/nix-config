@@ -21,7 +21,7 @@ from agent_tools.delivery.engine_shell import Refused
 from agent_tools.delivery.size_caps import Breach
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_check import (
-    PROCEDURES, REPEAT_SCOPE_REFUSED, REPO_ROOT, SHIPPED_OK, _repeat_scope, broken_copy, compact, editing, load, run_check, save,
+    PROCEDURES, REPEAT_SCOPE_DOCUMENT, REPEAT_SCOPE_REFUSED, REPO_ROOT, SHIPPED_DOCUMENT, SHIPPED_OK, _repeat_scope, broken_copy, compact, editing, load, run_check, save,
     step)
 
 setUpModule = install_platform_manifest_in_environ
@@ -119,13 +119,13 @@ class CheckProcessTest(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertEqual(len(err.splitlines()), 1)
 
-    def test_without_caps_no_breach_is_reported(self):
+    def test_with_caps_a_breach_is_listed_and_passes_and_without_caps_none_is(self):
         breach = Breach("engine package", 8001, 8000, "lines")
         with mock.patch.object(size_caps, "_breaches", return_value=(breach,)):
             self.assertEqual(in_process(f"--procedures={PROCEDURES}", "--without-caps"), (0, SHIPPED_OK, ""))
             code, out, _ = in_process(f"--procedures={PROCEDURES}")
-        self.assertEqual(code, 1)
-        self.assertEqual(json.loads(out)["breaches"], [breach.as_json()])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {**json.loads(SHIPPED_OK), "breaches": [breach.as_json()]})
 
     def test_the_check_process_has_only_its_options(self):
         actions = [a for a in procedure_check.build_parser()._actions if a.option_strings != ["-h", "--help"]]
@@ -137,7 +137,10 @@ ECHO_ARGV = ("import json, sys; print(json.dumps({'breaches': [], 'refusals': [{
 
 BROKEN_CHILDREN = (
     "print('x')",
-    "import sys; print('{\"procedures\":[],\"verdict\":\"ok\"}'); sys.exit(1)",
+    "import sys; print('{\"breaches\":[],\"procedures\":[],\"verdict\":\"ok\"}'); sys.exit(1)",
+    "print('{\"procedures\":[],\"verdict\":\"ok\"}')",
+    "import sys; print('{\"breaches\":[{\"cap\":8000,\"size\":8001,\"thing\":\"t\",\"unit\":\"lines\"}],"
+    "\"refusals\":[],\"verdict\":\"refused\"}'); sys.exit(1)",
     "import sys; sys.exit(3)",
     "import sys; print('{\"verdict\":\"refused\",\"refusals\":[]}'); sys.exit(1)",
     "import sys; print('{\"breaches\":[],\"refusals\":[],\"verdict\":\"refused\"}'); sys.exit(1)",
@@ -148,7 +151,7 @@ BROKEN_CHILDREN = (
     "\"procedure\":\"p\"}],\"verdict\":\"refused\"}'); sys.exit(1)",
     "import sys; print('{\"breaches\":[{\"cap\":8000,\"size\":\"big\",\"thing\":\"t\","
     "\"unit\":\"lines\"}],\"refusals\":[],\"verdict\":\"refused\"}'); sys.exit(1)",
-    "print('{\"procedures\":[1],\"verdict\":\"ok\"}')",
+    "print('{\"breaches\":[],\"procedures\":[1],\"verdict\":\"ok\"}')",
 )
 
 
@@ -158,10 +161,10 @@ def fake_child(script: str):
 
 class VerdictTest(unittest.TestCase):
     def test_verdict_reads_the_check_process_verdict(self):
-        self.assertEqual(engine_check.verdict(PROCEDURES, (), caps=True), (0, json.loads(SHIPPED_OK)))
+        self.assertEqual(engine_check.verdict(PROCEDURES, (), caps=True), (0, SHIPPED_DOCUMENT))
         broken = broken_copy(editing("toy", _repeat_scope))
         self.assertEqual(engine_check.verdict(broken, (), caps=True),
-                         (1, json.loads(REPEAT_SCOPE_REFUSED)))
+                         (1, REPEAT_SCOPE_DOCUMENT))
 
     def test_the_arguments_reach_the_child_unambiguously(self):
         with fake_child(ECHO_ARGV):
@@ -201,7 +204,7 @@ class VerdictTest(unittest.TestCase):
                     engine_check.verdict(PROCEDURES, (), caps=True)
 
     def test_a_valid_reply_with_a_byte_that_is_not_text_inside_a_name_is_a_check_error(self):
-        script = ("import sys; sys.stdout.buffer.write(b'{\"procedures\":[\"a\\xff\"],\"verdict\":\"ok\"}'); "
+        script = ("import sys; sys.stdout.buffer.write(b'{\"breaches\":[],\"procedures\":[\"a\\xff\"],\"verdict\":\"ok\"}'); "
                   "sys.exit(0)")
         with fake_child(script), self.assertRaises(engine_check.CheckError):
             engine_check.verdict(PROCEDURES, (), caps=True)
@@ -211,12 +214,12 @@ class VerdictTest(unittest.TestCase):
             engine_check.verdict(PROCEDURES, (), caps=True)
 
     BREACH_ONLY = ("import json; print(json.dumps({'breaches': [{'cap': 8000, 'size': 8001, 'thing': 't', "
-                   "'unit': 'lines'}], 'refusals': [], 'verdict': 'refused'})); raise SystemExit(1)")
+                   "'unit': 'lines'}], 'procedures': ['p'], 'verdict': 'ok'}))")
 
     def test_breaches_are_a_check_error_when_the_caps_were_left_unmeasured(self):
         with fake_child(self.BREACH_ONLY):
             code, document = engine_check.verdict(PROCEDURES, (), caps=True)
-            self.assertEqual((code, len(document["breaches"])), (1, 1))
+            self.assertEqual((code, len(document["breaches"])), (0, 1))
             with self.assertRaises(engine_check.CheckError):
                 engine_check.verdict(PROCEDURES, (), caps=False)
 
@@ -241,6 +244,14 @@ class PreRunTest(unittest.TestCase):
                 self.assertRaises(Refused):
             engine_shell._validate(PROCEDURES, self.table)
         load_entry.assert_not_called()
+
+    def test_a_breach_reply_to_a_run_that_measured_the_caps_is_listed_and_the_run_goes_on(self):
+        with fake_child(VerdictTest.BREACH_ONLY), \
+                mock.patch.object(engine_shell, "_load", return_value={"steps": []}) as load_entry, \
+                mock.patch.object(engine_shell.engine_runnable, "refuse_unrunnable"):
+            procedure = engine_shell._validate(PROCEDURES, self.table, caps=True)
+        self.assertEqual(procedure, {"steps": []})
+        load_entry.assert_called_once()
 
     def test_a_check_error_refuses_the_run(self):
         with fake_child("import sys; sys.exit(3)"), self.assertRaises(Refused) as raised:
