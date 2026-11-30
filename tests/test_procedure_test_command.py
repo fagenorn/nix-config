@@ -50,5 +50,35 @@ class ProcedureTestCommand(unittest.TestCase):
         self.assertTrue(re.search(r"^test-files \+files:$", justfile, re.M), "the justfile has no test-files recipe")
 
 
+OWN_TEST_BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated")
+FAILED_MEMBER_BRIEFS = {"verify-fix": "the problems", "land-ci-fix": "the failed jobs' logs"}
+
+
+class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
+    """Issue 2120: a builder runs the test files it wrote or changed, once; the touched set is the checks step's."""
+
+    def test_builder_briefs_name_own_test_files_once_and_leave_the_touched_set_to_the_checks_step(self):
+        for name in OWN_TEST_BRIEFS:
+            text = read(name)
+            with self.subTest(procedure=name):
+                self.assertRegex(text, r"(?i)run only the test files you wrote or changed in this session, once, after your last edit, through `test-files`",
+                                 "does not name the session's own test files as the only ones to run, once")
+                self.assertRegex(text, r"(?i)the wider touched set is the checks step's job.{0,60}never run it",
+                                 "does not leave the touched set to the checks step")
+
+    def test_failed_member_briefs_name_the_failed_members_of_their_input_as_the_only_ones_to_run(self):
+        for name, source in FAILED_MEMBER_BRIEFS.items():
+            with self.subTest(procedure=name):
+                self.assertRegex(read(name), r"(?i)run only the failed members " + re.escape(source) + r" names?, once each",
+                                 "does not name the failed members of its input as the only ones to run, once")
+
+    def test_no_procedure_prompt_tells_a_session_to_run_the_tests_covering_its_changed_files(self):
+        for path in sorted(PROCEDURES.glob("*.md")):
+            for sentence in re.split(r"(?<=[.:])\s+", path.read_text(encoding="utf-8")):
+                if re.search(r"(?i)tests? covering the files (you|it) changed", sentence):
+                    with self.subTest(procedure=path.stem, sentence=sentence[:80]):
+                        self.assertRegex(sentence, r"(?i)\b(never|do not)\b", "tells the session to run the tests covering the files it changed")
+
+
 if __name__ == "__main__":
     unittest.main()
