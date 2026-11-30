@@ -1,39 +1,50 @@
-"""Scenario tests for the review route of the shipped `deliver` procedure: the rule a finding cites, the declined
-finding and the escalation to the full reviewer, each run as a whole stubbed `engine deliver` on the fixture project
-(`tests/engine_stubbed_world.py`). The module checks the coverage of the `direct` steps it judges (`JUDGED`)."""
+"""Branch tests of the review route of the shipped `deliver` procedure: the rule a finding cites, the declined finding and
+the escalation to the full reviewer. Each is replayed or run in this process.
+
+`engine_core.replay` walks the shipped `direct` procedure over prepared `entered` and `outcome` events (`tests/
+engine_route_walk.py`): the core grades each decide step with the real `GRADERS` itself, and the action it takes next,
+with the transitions it took, is what each test reads. The module's coverage judges the `direct` steps it names
+(`JUDGED`) from those transitions and the outcomes the events carry; a step it names is walked here and decided at step
+level in `tests/test_engine_graders.py` and `tests/test_engine_direct_procedures.py`.
+
+The rule a finding cites is blanked by the shell when it stores a session's reply, so those two tests run the shell's
+own `engine_shell.deliver` in this process over a one-step procedure built on the shipped lite review schema, with the
+launcher stand-in answering the one session. No repository is built for the replayed tests; the whole stubbed
+deliveries of `tests/test_engine_stubbed_run.py` and `tests/test_engine_stubbed_review_fixes.py` keep the route the
+engine's shell takes between the steps."""
 
 from __future__ import annotations
 
 import json
 import shutil
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
-from agent_tools.delivery import engine_session
+from agent_tools.delivery import engine_core, engine_session, engine_shell
 from agent_tools.delivery.review_findings import Round, dispositions
-from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES, unstructured_procedures
+from tests.engine_route_walk import (FINDING, FIXED_SHA, FULL_CLEAN, LITE_CLEAN, REREVIEW_CLEAN, SHA, DirectWalk,
+                                     edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import CLEAN_FULL, CLEAN_REREVIEW, FINDING, Scenario, committing, model_of
-from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED, ROLES, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_deliver import EngineProject
+from tests.test_engine_session import agent_step, canned_result, copy_roles, install_stub, write_procedures
 
-TIER = "integration"  # every case builds a repository and runs the engine as a child process
-
-FIXTURES = AdoptedFixtures()
+TIER = "integration"  # two cases run the engine's shell over a one-step procedure on a built project
 
 
 def setUpModule() -> None:
     install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], unittest.TestCase)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], unittest.TestCase)
 
 
 JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", "lite-independent", "full-group",
@@ -41,115 +52,123 @@ JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", 
           "lite-fixed", "lite-rereview", "lite-settled")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
+MINOR = {"severity": "minor", "file": "fixture/farewell.py:2", "failing_input": "farewell('')", "summary": "s",
+         "kind": "other"}
+BAR = "# The bar\n\n### B1. Defense in depth\n\nBody.\n"
 
-class ReviewRouteTest(Scenario):
-    def reviewer_model(self, run: StubbedRun, name: str = "reviewer") -> str:
-        return engine_session.read_role(ROLES, name).model
 
-    def seed_bar(self, run: StubbedRun) -> None:
-        bar = run.world.home / ".agents/standards/the-bar.md"
+class RuleBlankingTest(DirectWalk):
+    """The shell stores a lite review's reply with each rule no standards layer defines blanked."""
+
+    def reviewed(self, reply: dict, schema: dict | None = None) -> dict:
+        """The result the shell stored for a one-step `lite-review` the launcher stand-in answered with `reply`."""
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(project, "reviewer-lite")
+        bar = project.world.home / ".agents/standards/the-bar.md"
         bar.parent.mkdir(parents=True, exist_ok=True)
-        bar.write_text("# The bar\n\n### B1. Defense in depth\n\nBody.\n", encoding="utf-8")
+        bar.write_text(BAR, encoding="utf-8")
+        schema = schema or json.loads((PROCEDURES / "direct-review-lite.reply.json").read_text("utf-8"))
+        install_stub(project, canned_result(structured_output=reply))
+        step = agent_step("lite-review", "reviewer-lite", {"pass": "done", "findings": "done"},
+                          outcome_from="verdict")
+        procedures = write_procedures(project, [step], files={"draft.md": "Review issue {{run.issue}}.\n",
+                                                              "draft.reply.json": json.dumps(schema)})
+        with project.inside():
+            code, line = engine_shell.deliver(1514, procedures)
+        self.assertEqual((code, line["end"]), (0, "done"), line)
+        (run,) = project.runs()
+        self.graded = [e["outcome"] for e in project.events(run) if e["event"] == "outcome_graded"]
+        return json.loads((run / "results/lite-review.1.json").read_text("utf-8"))
 
     def test_a_finding_citing_a_made_up_rule_is_stored_blanked_and_graded_the_same(self):
-        minor = {"severity": "minor", "file": "fixture/farewell.py:2", "failing_input": "farewell('')",
-                 "summary": "s", "kind": "other"}
-        run = self.stubbed(replies={"lite-review": dict(
-            CLEAN_LITE, findings=[dict(minor, rule="ZZ999"), dict(minor, rule="B1"), minor])})
-        self.seed_bar(run)
+        stored = self.reviewed(dict(LITE_CLEAN, findings=[dict(MINOR, rule="ZZ999"), dict(MINOR, rule="B1"), MINOR]))
 
-        self.finish(run, "done")
-
-        direct = self.child(run, "direct")
-        self.assertEqual([f.get("rule") for f in self.stored(direct, "lite-review")["findings"]], ["", "B1", None])
-        self.assertIn(("lite-review", "pass"), [(e["step"], e["outcome"]) for e in StubbedRun.events(direct)
-                                                 if e["event"] == "outcome_graded"])
-        self.assertIn(("lite-tally", "clean"), run.transitions(direct))
+        self.assertEqual([f.get("rule") for f in stored["findings"]], ["", "B1", None])
+        self.assertEqual(self.graded, ["pass"])
+        replay = self.direct(self.built(), self.lite_group(stored))
+        self.assertIn(("lite-tally", "clean"), edges_of(replay))
+        self.assertEqual(replay.action, engine_core.Done())
 
     def test_a_schema_that_admits_only_one_rule_value_keeps_the_reply_unblanked(self):
-        minor = {"severity": "minor", "file": "fixture/farewell.py:2", "failing_input": "farewell('')",
-                 "summary": "s", "kind": "other", "rule": "local"}
-        run = self.stubbed(replies={"lite-review": dict(CLEAN_LITE, findings=[minor])})
-        copy = run.tmp / "local-rule-procedures"
-        shutil.copytree(PROCEDURES, copy)
-        path = copy / "direct-review-lite.reply.json"
-        schema = json.loads(path.read_text("utf-8"))
+        schema = json.loads((PROCEDURES / "direct-review-lite.reply.json").read_text("utf-8"))
         schema["properties"]["findings"]["items"]["properties"]["rule"] = {"enum": ["local"]}
-        path.write_text(json.dumps(schema) + "\n", encoding="utf-8")
 
-        done = run.deliver(copy)
+        stored = self.reviewed(dict(LITE_CLEAN, findings=[dict(MINOR, rule="local")]), schema)
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        stored = self.stored(self.child(run, "direct"), "lite-review")["findings"]
-        self.assertEqual([f.get("rule") for f in stored], ["local"])
+        self.assertEqual([f.get("rule") for f in stored["findings"]], ["local"])
 
+
+class ReviewRouteTest(DirectWalk):
     def test_a_declined_finding_takes_the_same_rounds_and_end_as_an_unstructured_one(self):
         reason = "farewell(None) is refused by the type checker at fixture/farewell.py:1"
-        plain_finding = {k: v for k, v in FINDING.items() if k != "kind"}
-        plain_second = dict(plain_finding, file="fixture/farewell.py:1", failing_input="farewell(None)")
-        plain = self.stubbed(replies={
-            "lite-review": dict(CLEAN_LITE, verdict="findings", findings=[plain_finding, plain_second]),
-            "lite-fix": {"reply": {"status": "done", "notes": "the second finding is wrong: None never reaches it",
-                                   "tests": []},
-                         "commit": {"path": "fixture/second.py", "text": "SECOND = 2\n"}},
-            "lite-rereview": CLEAN_REREVIEW})
-        structured = self.stubbed(replies={
-            "lite-review": dict(CLEAN_LITE, verdict="findings", findings=[
-                dict(FINDING, kind="missing-test", rule="B1"),
-                dict(FINDING, file="fixture/farewell.py:1", failing_input="farewell(None)", kind="weak-test")]),
-            "lite-fix": committing("fixture/second.py", "SECOND = 2\n",
-                                   declines=[{"finding": "lite-review:2", "reason": reason}]),
-            "lite-rereview": CLEAN_REREVIEW})
-        self.seed_bar(structured)
+        plain_first = {k: v for k, v in FINDING.items() if k != "kind"}
+        plain_second = dict(plain_first, file="fixture/farewell.py:1", failing_input="farewell(None)")
+        plain_review = dict(LITE_CLEAN, verdict="findings", findings=[plain_first, plain_second])
+        plain_fix = fixed(notes="the second finding is wrong: None never reaches it")
+        del plain_fix["declines"]
+        structured_review = dict(LITE_CLEAN, verdict="findings", findings=[
+            dict(FINDING, kind="missing-test", rule="B1"),
+            dict(FINDING, file="fixture/farewell.py:1", failing_input="farewell(None)", kind="weak-test")])
+        structured_fix = fixed(declines=[{"finding": "lite-review:2", "reason": reason}])
+        untouched = unstructured_procedures(Path(self.enterContext(tempfile.TemporaryDirectory())))
 
-        done = plain.deliver(unstructured_procedures(plain.tmp))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(plain.line(done)["end"], "done")
-        self.finish(structured, "done")
+        def route(review: dict, fix: dict, procedures: Path) -> tuple:
+            to_the_fix = [self.built(), self.lite_group(review), reported("lite-fix", "done", fix)]
+            at_the_rereview = self.direct(*to_the_fix, procedures=procedures)
+            landed = self.direct(*to_the_fix, reported("lite-rereview", "pass", REREVIEW_CLEAN),
+                                 procedures=procedures)
+            return at_the_rereview.action, landed
 
-        stored = self.stored(self.child(structured, "direct"), "lite-review")["findings"]
-        self.assertEqual([f.get("rule") for f in stored], ["B1", None])
-        self.assertEqual(self.keys(plain), self.keys(structured))
-        self.assertEqual(plain.transitions(self.child(plain, "direct")),
-                         structured.transitions(self.child(structured, "direct")))
-        rendered = self.launch(structured, "lite-rereview")["prompt"]
-        control = self.launch(plain, "lite-rereview")["prompt"]
+        plain_action, plain = route(plain_review, plain_fix, untouched)
+        structured_action, structured = route(structured_review, structured_fix, PROCEDURES)
+
+        self.assertEqual((plain.action, structured.action), (engine_core.Done(), engine_core.Done()))
+        self.assertEqual(edges_of(plain), edges_of(structured))
+        self.assertEqual(edges_of(structured)[-2:], [("lite-rereview", "pass"), ("lite-settled", "clean")])
+        for action, procedures in ((plain_action, untouched), (structured_action, PROCEDURES)):
+            self.assertEqual((type(action), action.step), (engine_core.StartSession, "lite-rereview"))
+        rendered, control = (engine_session.render_prompt((procedures / action.prompt).read_text("utf-8"),
+                                                          action.args)
+                             for action, procedures in ((structured_action, PROCEDURES), (plain_action, untouched)))
         self.assertIn(reason, rendered)
         self.assertNotIn(reason, control)
         self.assertEqual(rendered.count("lite-review:2"), control.count("lite-review:2") + 1)
-        direct = self.child(structured, "direct")
-        round_ = Round(reviews=(("lite-review", self.stored(direct, "lite-review")),
-                                ("lite-independent", self.stored(direct, "lite-independent"))),
-                       fix=self.stored(direct, "lite-fix"),
-                       rereview=("lite-rereview", self.stored(direct, "lite-rereview")))
+        round_ = Round(reviews=(("lite-review", structured_review),
+                                ("lite-independent", {"verdict": "pass", "findings": []})),
+                       fix=structured_fix, rereview=("lite-rereview", REREVIEW_CLEAN))
         self.assertEqual([(d.name, d.disposition) for d in dispositions([round_])],
                          [("lite-review:1", "fixed"), ("lite-review:2", "declined")])
+        self.assertEqual([f.get("rule") for f in structured_review["findings"]], ["B1", None])
 
     def test_a_change_marked_sensitive_is_reviewed_under_the_full_reviewer(self):
-        implemented = dict(IMPLEMENTED, reply=dict(IMPLEMENTED["reply"], sensitive=True))
-        run = self.stubbed(replies={"implement": implemented, "full-review": CLEAN_FULL})
+        built = self.built(sensitive=True)
 
-        self.finish(run, "done")
+        at_the_group = self.direct(built)
+        replay = self.direct(built, self.full_group(FULL_CLEAN))
 
-        transitions = run.transitions(self.child(run, "direct"))
+        self.assertEqual(self.sessions(at_the_group), ["full-review"])
+        (member,) = [m for m in at_the_group.action.members if isinstance(m, engine_core.StartSession)]
+        self.assertEqual(member.role, "reviewer")
+        edges = edges_of(replay)
         for edge in (("implemented", "full"), ("full-group", "pass"), ("full-tally", "clean")):
-            self.assertIn(edge, transitions)
-        self.assertIn("full-review", self.keys(run))
-        self.assertNotIn("lite-review", self.keys(run))
-        self.assertEqual(model_of(self.launch(run, "full-review")), self.reviewer_model(run))
+            self.assertIn(edge, edges)
+        self.assertEqual(replay.action, engine_core.Done())
+        self.assertNotIn("lite-group", {step for step, _ in edges})
 
     def test_an_escalate_reply_is_followed_by_the_full_reviewer(self):
-        run = self.stubbed(replies={"lite-review": dict(CLEAN_LITE, escalate=True),
-                                     "escalated": CLEAN_FULL})
+        escalating = dict(LITE_CLEAN, escalate=True)
 
-        self.finish(run, "done")
+        replay = self.direct(self.built(), self.lite_group(escalating))
+        landed = self.direct(self.built(), self.lite_group(escalating), reported("escalated", "pass", FULL_CLEAN))
 
-        transitions = run.transitions(self.child(run, "direct"))
+        self.assertEqual((type(replay.action), replay.action.step, replay.action.role),
+                         (engine_core.StartSession, "escalated", "reviewer"))
+        edges = edges_of(landed)
         for edge in (("lite-tally", "escalate"), ("escalated", "pass"), ("escalated-tally", "clean")):
-            self.assertIn(edge, transitions)
-        keys = self.keys(run)
-        self.assertLess(keys.index("lite-review"), keys.index("escalated"))
-        self.assertEqual(model_of(self.launch(run, "escalated")), self.reviewer_model(run))
+            self.assertIn(edge, edges)
+        self.assertLess(edges.index(("lite-tally", "escalate")), edges.index(("escalated-tally", "clean")))
+        self.assertEqual(landed.action, engine_core.Done())
 
 
 if __name__ == "__main__":
