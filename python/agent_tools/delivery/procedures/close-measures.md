@@ -1,4 +1,3 @@
-lane: direct.
 Issue {{run.issue}} was merged by pull request {{read.pr}} of {{run.repo}}. Some of its acceptance criteria are measured by a posted result: the criterion's measure asks that a result be posted on the issue or the pull request. Find, for each, the comment that holds it. Change nothing.
 The criteria, each with its id and the measure it asks: {{measures.asked}}
 

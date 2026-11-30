@@ -16,8 +16,8 @@ spaces or tabs. `ac_id` is the id a verify block's `ac` uses for a criterion: `A
 
 `measure_clause(text)` is what follows the first `measured:` or `measure:` (any case) in a criterion's text, or None;
 `posted_measures(criteria)` is the criteria whose measure clause asks to post a result: it holds the word `post`,
-`posted` or `posting`, so `measured: post the before and after numbers` is one and `measured: a stubbed engine run`
-is not.
+`posted` or `posting` (not as part of a hyphenated word, as in `post-deploy`), so
+`measured: post the before and after numbers` is one and `measured: a stubbed engine run` is not.
 
 The module imports nothing but `re` and `dataclasses`: the engine core's purity test pins that."""
 
@@ -34,7 +34,7 @@ _AC_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+Acceptance criteria\s*:?\s*#*\s*$", 
 _CRITERION = re.compile(r"^\s*[-*+][ \t]+\[( |x|X)\][ \t]+(.*)$")
 _KIND = re.compile(r"\[(code|evidence|human|note)\]\s*(.*)$")
 _MEASURE = re.compile(r"\bmeasured?\s*:\s*(.*)$", re.IGNORECASE)
-_POST = re.compile(r"\bpost(?:ed|ing)?\b", re.IGNORECASE)
+_POST = re.compile(r"(?<![\w-])post(?:ed|ing)?(?![\w-])", re.IGNORECASE)
 
 
 def _list_prefixes(line: str) -> tuple[list[int], str]:

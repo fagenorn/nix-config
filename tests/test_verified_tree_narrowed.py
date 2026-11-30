@@ -37,6 +37,15 @@ class NarrowedRunTest(verified.RunTest):
                 "broken=os.path.exists('broken.txt') and open('broken.txt').read().strip()=='x';"
                 f"print('suite-runner: failed {MEMBER}' if broken else '');sys.exit(1 if broken else 0)")
 
+    def unattributed_code(self, selection="{'base':'origin/main','selected':['t.py']}", exit_code="1"):
+        """A touched-tests command that fails while `broken.txt` holds `x` and names no failed member."""
+        return ("import json;"
+                f"open(os.environ['VERIFIED_TREE_SELECTION'],'w').write(json.dumps({selection}));"
+                f"open({str(self.log)!r},'a').write('base='+os.environ.get('VERIFIED_TREE_BASE','-')"
+                "+' members='+os.environ.get('VERIFIED_TREE_MEMBERS','-')+chr(10));"
+                "broken=os.path.exists('broken.txt') and open('broken.txt').read().strip()=='x';"
+                f"print('build failed' if broken else '');sys.exit({exit_code} if broken else 0)")
+
     def first_failed(self, extra_files=None):
         """A first run whose `test` fails naming data.json; returns its answer."""
         self.declare({"lint": "", "test": self.JSON_CHECK})
@@ -125,6 +134,27 @@ class NarrowedRunTest(verified.RunTest):
         self.assertEqual(answer["results"][1]["failed"], [MEMBER])
         self.assertEqual(answer["results"][1]["narrowed"], True)
         self.assertEqual(answer["results"][0]["carried_from"], first["head"])
+
+    def reruns_the_whole_original_selection(self, code):
+        self.declare({"lint": "", "touched": code})
+        self.branch_change({"broken.txt": "x\n"})
+        first = self.answer(self.run_verified())
+        self.assertEqual(first["results"][1]["status"], "fail")
+        self.branch_change({"other.txt": "outside\n"})
+        answer = self.answer(self.narrowed(first))
+        self.assertEqual(self.logged()[-1], "base=- members=-")
+        self.assertEqual(answer["verdict"], "failed")
+        self.assertNotIn("narrowed", answer["results"][1])
+        self.branch_change({"broken.txt": "ok\n"})
+        self.assertEqual(self.answer(self.narrowed(answer))["verdict"], "passed")
+
+    def test_a_failed_touched_tests_id_that_names_no_member_reruns_its_whole_original_selection(self):
+        self.reruns_the_whole_original_selection(self.unattributed_code())
+
+    def test_a_failed_touched_tests_id_whose_selection_holds_a_dotnet_project_reruns_it_whole(self):
+        code = self.unattributed_code(
+            "{'base':'origin/main','selected':['t.py'],'dotnet':['A.Tests/A.Tests.csproj']}")
+        self.reruns_the_whole_original_selection(code.replace("print('build failed'", f"print('suite-runner: failed {MEMBER}'"))
 
     def test_a_carried_pass_keeps_its_first_carried_from(self):
         first = self.first_failed()

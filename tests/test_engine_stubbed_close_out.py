@@ -110,6 +110,7 @@ class CloseOutTest(CloseOut):
         line = self.finish(run, "close-out", "owner-decision")
 
         self.posted_nothing(run)
+        self.assertTrue(run.pulls()[0]["body"].startswith("Refs #41."), run.pulls()[0]["body"])
         child = self.child(run, "close-out")
         walk = run.transitions(child)
         self.assertEqual(walk[-3:], [("measures", "some"), ("measure-read", "cited"), ("measured", "missing")])

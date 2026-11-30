@@ -333,6 +333,16 @@ class TouchedTestsTest(unittest.TestCase):
                           ["tests/test_beta.py", "tests/test_gamma.py"]))
         self.assertEqual(document["changed"], ["tests/test_beta.py"])
 
+    def test_a_members_override_adds_a_pair_target_outside_the_suite_but_not_an_unknown_name(self):
+        self.later_suite()
+        guard = "tests/guard_outside_suite.py"
+        flags = ("--base", "HEAD~1", "--source-root", "python", "--suite-file", "suite.just",
+                 "--pair", f"python/pkg/other.py={guard}")
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps([guard, "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", guard]])
+
     def test_an_empty_base_override_leaves_the_flag_in_force_and_names_it_when_nothing_is_touched(self):
         with mock.patch.dict(os.environ, {BASE_ENV: ""}):
             self.run_main("--base", "HEAD~1", "--source-root", "python")

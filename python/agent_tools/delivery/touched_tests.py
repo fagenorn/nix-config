@@ -67,7 +67,7 @@ Overrides: the environment variable `VERIFIED_TREE_BASE` (`BASE_ENV`), when set 
 `--base` for the changed paths, the .NET diff, the selection's `base` and the `no suite member is touched`
 line, so a run measures what changed since a later commit. `VERIFIED_TREE_MEMBERS` (`MEMBERS_ENV`), when set
 and non-empty, is a JSON list of suite members that run in addition to the selection, in suite order; a
-name that is not a member of the suite is skipped, a value that is not a JSON list of strings prints
+name that is neither a member of the suite nor a `--pair` target is skipped, a value that is not a JSON list of strings prints
 `test-touched: VERIFIED_TREE_MEMBERS is not a JSON list of strings` on stderr and returns 2, and the
 selection file then gains `members`, the list as given. Neither is stored: the build, the `--env-from`
 commands and the suite runner start without either variable, as they do without the selection variable.
@@ -702,9 +702,10 @@ def main(argv: Sequence[str] | None = None, *,
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
     if added is not None:
-        wanted = {m for m in added if m in members} | set(chosen["selected"])
+        targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
+        wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
-            t for t in chosen["selected"] if t not in members]
+            t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:

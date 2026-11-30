@@ -14,8 +14,9 @@ task, and the verified tree leaves it out) and its current tree equals the tree 
 a dirty worktree; else `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
-the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true, else
-`Refs #<n>. Delivered by the engine.`.
+the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true and no criterion's
+measure asks for a posted result (`acceptance_criteria.posted_measures`: the merge would close the issue before
+close-out checks that result, which closes it itself once it is posted), else `Refs #<n>. Delivered by the engine.`.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -171,7 +172,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
+from agent_tools.delivery import acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
@@ -307,7 +308,11 @@ def prepare(args: argparse.Namespace) -> dict:
     if not isinstance(issue, dict) or not isinstance(issue.get("title"), str):
         raise Failure("payload_invalid", "the issue title is not a string")
     body = issue.get("body")
-    closes = criteria_close(body if isinstance(body, str) else "")
+    text = body if isinstance(body, str) else ""
+    closes = criteria_close(text)
+    # a merge that closes the issue would settle it before close-out finds a missing posted result
+    keyword = "Closes" if closes and not acceptance_criteria.posted_measures(
+        acceptance_criteria.acceptance_criteria(text)) else "Refs"
     path = place["worktree_path"]
     head = _git(path, "rev-parse", "HEAD").strip()
     clean = not _git(path, "status", "--porcelain", "--untracked-files=no").strip()
@@ -324,7 +329,7 @@ def prepare(args: argparse.Namespace) -> dict:
     return {"verdict": "ready" if ready else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
-            "body": f"{'Closes' if closes else 'Refs'} #{args.issue}. Delivered by the engine.",
+            "body": f"{keyword} #{args.issue}. Delivered by the engine.",
             "detail": detail}
 
 

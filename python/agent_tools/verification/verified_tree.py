@@ -99,7 +99,7 @@ any other exit is the command's own (0 `pass`, else `fail` whose summary is the 
 `SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
 
 A `fail` that is not `no_slot` also carries `"failed"`, the sorted members the command's suite-runner
-failure lines record as failed (the same three lines as below), `[]` when its output records none, so a
+failure lines record as failed (the same three lines as below; a `failed part <label>` line records none), `[]` when its output records none, so a
 failure is keyed by its id and each failed member; the last verification file stores it on each such row.
 It also carries `"named"`, the sorted branch changed paths (the
 `changed_paths` above against `origin/<integration_branch>`, read once per run) that the
@@ -152,6 +152,9 @@ the diff:
   touched-tests command), which runs with `VERIFIED_TREE_BASE` set to `--head` (the pre-fix head) and
   `VERIFIED_TREE_MEMBERS` set to the JSON list of its stored `failed`, so it selects the tests the fix
   changed and the members that failed;
+  a failed one whose stored `failed` is empty (a build, an `--env-from` command or a .NET project failed, which names
+  no member), that timed out (no `exit`) or whose `selection` holds .NET projects runs plainly instead, its whole
+  original selection, and is not marked narrowed;
 - each stored `pass` that carries a `selection` runs with `VERIFIED_TREE_BASE` set to `--head`;
 - each id whose contract entry sets `pre_commit` runs with its declared argv, whatever it stored;
 - a planned id with no stored `pass` or `fail` (a check the fix activated) runs with its declared argv;
@@ -264,7 +267,8 @@ WRAPPER_PREFIX = "test-touched: "
 SUITE_PREFIX = "suite-runner: "
 # The suite runner's lines that record a failed member: its `end` line, its timing row and its `failed` line.
 SUITE_FAILURE = re.compile(
-    re.escape(SUITE_PREFIX) + r"(?:end (?P<end>\S+) failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed (?P<row>\S+)|failed (?P<line>\S+))")
+    re.escape(SUITE_PREFIX) + r"(?:end (?P<end>\S+) failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed (?P<row>\S+)"
+    r"|failed (?:part (?P<part>\S+)|(?P<line>\S+)))")
 # Copied from deliver-standard.js: the file types whose meaning a whitespace-only change keeps.
 WS_INSENSITIVE = re.compile(
     r"\.(c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|less|dart|go|java|js|jsx|mjs|cjs|ts|tsx|mts|cts|json|kt|kts"
@@ -739,7 +743,7 @@ def _named(output: str, changed: Sequence[str], root: Path, cwd: str) -> list[st
 def _failed_members(output: str) -> list[str]:
     """The sorted suite members the suite runner's failure lines in `output` record as failed."""
     found = (SUITE_FAILURE.match(line) for line in output.splitlines())
-    return sorted({match["end"] or match["row"] or match["line"] for match in found if match})
+    return sorted({match["end"] or match["row"] or match["line"] for match in found if match and not match["part"]})
 
 
 def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] | None,
@@ -879,13 +883,27 @@ def _bound(root: Path, head: str, commit: str, digest: str) -> list[dict] | None
     return results
 
 
+def _failed_names(entry: Mapping) -> list[str] | None:
+    """The members a stored failed touched-tests result names as failed, or None when they cannot stand for it.
+
+    A failure with no attributed member (a build, an `--env-from` command or a .NET project failing), a timeout
+    (no `exit`) and a selection that holds .NET projects are not attributable to the members, so none narrows."""
+    found = entry.get("failed")
+    selection = entry.get("selection")
+    names = [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
+    if not names or "exit" not in entry or (isinstance(selection, dict) and selection.get("dotnet")):
+        return None
+    return names
+
+
 def _narrowed(root: Path, stored: Sequence[Mapping], head: str, planned: Sequence[str], guards: Sequence[str],
               commands: Mapping, changed: Sequence[str] | None) -> dict[str, dict]:
     """The result of each id in `planned` after a narrowed run: the failed ids, the touched-tests commands and
     the `guards` run, every other stored pass is carried as itself plus `carried_from`.
 
     A failed touched-tests id (one that stored a `selection`) runs with `VERIFIED_TREE_BASE` set to `head` and
-    `VERIFIED_TREE_MEMBERS` to its stored `failed`; a passing one runs with the base alone."""
+    `VERIFIED_TREE_MEMBERS` to its stored `failed`; a passing one runs with the base alone. A failed one whose
+    `failed` cannot stand for the failure (`_failed_names`) runs plainly, its whole original selection, unmarked."""
     by_id = {entry["id"]: entry for entry in stored}
     done: dict[str, dict] = {}
     for item in planned:
@@ -897,8 +915,10 @@ def _narrowed(root: Path, stored: Sequence[Mapping], head: str, planned: Sequenc
             continue
         members = None
         if touched and status == "fail":
-            found = entry.get("failed")
-            members = [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
+            members = _failed_names(entry)
+            if members is None:  # the failure names no member to rerun: run the id's whole original selection
+                done[item] = _run_command(item, commands[item], changed, root)
+                continue
         ran = _run_command(item, commands[item], changed, root, base=head if touched else None, members=members)
         done[item] = {**ran, "narrowed": True, "base": head} if status in ("pass", "fail") else ran
     return done

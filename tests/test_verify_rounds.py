@@ -490,12 +490,12 @@ class CommandLineTest(RoundCase):
                          {"verdict": "read", "start_head": start, "commit": self.git("rev-parse", "HEAD"),
                           "whitespace_only": True, "changed_paths": ["a.json"]})
 
-    def test_a_fix_range_with_an_unknown_start_is_unread_and_disables_narrowing(self):
+    def test_a_fix_range_with_an_unknown_start_is_unread_but_names_the_live_head_the_rerun_binds_to(self):
         done = self.run_tool("fix-range", "--worktree-path", str(self.repo), "--head", "f" * 40)
         self.assertEqual(done.returncode, 0, done.stderr)
         answer = json.loads(done.stdout)
         self.assertEqual((answer["verdict"], answer["whitespace_only"], answer["changed_paths"],
-                          answer["commit"], answer["start_head"]), ("unread", False, [], "", "f" * 40))
+                          answer["commit"], answer["start_head"]), ("unread", False, [], self.git("rev-parse", "HEAD"), "f" * 40))
         self.assertTrue(answer["detail"])
 
 
@@ -625,6 +625,12 @@ class CutSessionTest(RoundCase):
         self.assertEqual((answer["verdict"], answer["commit"], answer["notes"], answer["outside_diff"]),
                          ("read", commit, "the notes", ["a.txt"]))
 
+    def test_a_fix_reply_outside_diff_entry_with_its_file_and_why_reaches_the_reviewer_whole(self):
+        entry = {"file": "checks/data.json", "why": "the delivery's environment wrote it"}
+        self.fixed(status="done", notes="n", outside_diff=[entry, {"file": 3, "why": "x"}, "b.txt"], tests=["t"])
+        self.commit_on_top()
+        self.assertEqual(self.range()["outside_diff"], [entry, "b.txt"])
+
     def test_a_cut_fix_that_committed_on_the_verified_head_is_read_with_notes_saying_so(self):
         self.fixed()
         commit = self.commit_on_top()
@@ -689,6 +695,35 @@ class CutSessionTest(RoundCase):
         self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
         self.visit(run, "checks", 2, "passed", document("passed", head=C))
         self.assertEqual(self.round()["verdict"], "passed")
+
+    def test_a_synced_pass_that_skipped_every_check_after_a_cut_retest_leaves_the_start_pending(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
+        skipped = {"id": "lint", "status": "skipped", "summary": "passed earlier", "reason": "passed earlier"}
+        self.visit(run, "checks", 2, "passed", {**document("passed", head=C, results=[skipped]), "synced_since": C})
+        self.assertEqual(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)), S)
+
+    def test_a_pass_at_a_new_head_after_a_committed_retest_clears_the_pending_start(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.assertEqual(self.round()["verdict"], "retest")
+        self.visit(run, "retested", 1, "committed", {"verdict": "committed"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=H))
+        self.assertIsNone(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)))
+
+    def test_a_pass_at_the_same_head_after_a_committed_retest_leaves_the_start_pending(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.visit(run, "retested", 1, "committed", {"verdict": "committed"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=C))
+        self.assertEqual(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)), S)
 
     def test_a_pass_at_another_head_after_a_cut_retest_leaves_the_start_pending(self):
         run = self.verified(FAILED)

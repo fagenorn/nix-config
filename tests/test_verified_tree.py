@@ -138,6 +138,12 @@ class VerifiedTreeTest(ProjectCase):
         self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py", "tests/test_b.py"])
         self.assertEqual(self.failed_result("lint: broken\n")["failed"], [])
 
+    def test_a_failed_part_line_records_no_member_of_its_own(self):
+        output = ("suite-runner: failed tests/test_a.py\n"
+                  "suite-runner: failed part tests/test_a.py::AlphaTest\n")
+        self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py"])
+        self.assertEqual(self.failed_result("suite-runner: failed part tests/test_b.py::BetaTest\n")["failed"], [])
+
     # Issue 437 AC1: a change outside every listed path.
 
     def test_a_change_outside_every_listed_path_skips_the_conditional_id(self):

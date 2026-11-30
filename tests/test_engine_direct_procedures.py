@@ -443,7 +443,7 @@ class VerifyProcedureTest(unittest.TestCase):
                       "problems": [{"id": "test", "status": "fail", "summary": "s", "reran": False}]}
         fix = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": ["t"],
                "outside_diff": [], "unrelated": {"test": "", "evidence": ""}}
-        unread = {"start_head": SHA, "commit": "", "whitespace_only": False, "changed_paths": [], "notes": "n",
+        unread = {"start_head": SHA, "commit": "b" * 40, "whitespace_only": False, "changed_paths": [], "notes": "n",
                   "outside_diff": []}
         events = (reported("preflight", "clear", PREFLIGHT) + reported("checks", "failed", round_read)
                   + reported("round", "fix", round_read) + reported("fix", "done", fix)
@@ -458,6 +458,7 @@ class VerifyProcedureTest(unittest.TestCase):
         self.assertIn(("narrowing", "rerun-failed-only"), [(t.step, t.outcome) for t in narrowed.transitions])
         self.assertEqual((type(narrowed.action), narrowed.action.step, narrowed.action.command),
                          (engine_core.RunCommand, "rerun", "verified-tree"))
+        self.assertIn("b" * 40, [value for _, value in narrowed.action.args])
 
 
 REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the implementer gave; do not run test "

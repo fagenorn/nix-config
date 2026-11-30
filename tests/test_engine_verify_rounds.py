@@ -67,6 +67,10 @@ _GUARDS_LANDING = (
     "argv and working directory; the project's own instructions say where its commands are declared, and when they "
     "declare none or you cannot tell whether a command runs tests, run none of it and say so in notes, because the "
     "pull request's checks run every guard after the push.")
+_GUARDS_CI = _GUARDS_LANDING.replace(
+    "Then run each cheap guard the project declares,",
+    "Then run each cheap guard the project declares, except a guard whose failed member you already ran alone above "
+    "(its whole command runs every member, so running it again undoes that narrowing),")
 _NEVER_LANDING = (
     "Never run the whole touched set, a whole suite, every test covering the files you changed or a declared command "
     "that runs a set of tests: the pull request's checks rerun everything after the push.")
@@ -100,7 +104,7 @@ FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
         "When a failed job's log names no failed member, identify the member from that log's failure output; when you "
         "cannot, run nothing of that job and say so in notes with the log lines you read, because the pull "
         "request's checks rerun every job after the push.",
-        _GUARDS_LANDING,
+        _GUARDS_CI,
         "Also run the regression test you added and each test file the fix itself created or edited, and return "
         "tests: each command you ran.",
         _NO_REPORT,

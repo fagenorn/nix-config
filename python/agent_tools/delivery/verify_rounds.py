@@ -64,11 +64,14 @@ becomes the `ws-check` `start_head`: the verified head before the fix, never a s
 entered whose `ws-check` recorded no result (the run stopped first, or the fix agent never replied) counts as
 recording no test, and its start is the latest verification head before it (a `ws-check` result with no
 `start_head` falls back to the same head). A `retested` transition with outcome `done` clears it, and so does a `checks` result that passed at the head a
-`retested` transition with outcome `cut` was graded at.
+`retested` transition with outcome `cut` was graded at, and a verification that passed at another head than the one a `retested`
+transition with outcome `committed` was graded at; a pass clears it only when a check ran (a `synced_since` read, or one with no
+`pass` result, runs none).
 
 `fix-range` (`deliver-standard.js:2738-2744`): `commit` is the worktree's HEAD and the range is read by
-`verified_tree.fix_range`; a range or head git cannot read answers `unread`, which disables narrowing. With
-`--holder` it also answers `notes` and `outside_diff`, read from the latest `fix` reply of the current verify run
+`verified_tree.fix_range`; a range git cannot read answers `unread` with the `commit` still the HEAD it read (empty only when
+HEAD itself is unreadable), so the narrowed rerun, which reads the stored results and not the range, is bound to it. With
+`--holder` it also answers `notes` and `outside_diff` (the reply's `{file, why}` objects, kept whole), read from the latest `fix` reply of the current verify run
 since its latest `round` result (a reply names them; a bound that fired stores `{bound}`, no reply). With no such reply,
 a worktree whose HEAD descends from `--head`, differs from it and is clean answers `read` with `notes` saying the
 session was cut by its wall bound after committing and `outside_diff` empty, so a committed fix cut by its bound
@@ -149,6 +152,13 @@ def _tested(reply: Mapping) -> bool:
     return isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
 
 
+def _ran(read: Mapping) -> bool:
+    """Whether a verification read passed by running a check: not a synced skip, and at least one `pass` result."""
+    results = read.get("results")
+    return (read.get("verdict") == "passed" and not read.get("synced_since") and isinstance(results, list)
+            and any(isinstance(r, dict) and r.get("status") == "pass" for r in results))
+
+
 def untested_start(runs: Sequence[Path]) -> str | None:
     """The verified head before the earliest fix no `retested` done has covered and that recorded no test.
 
@@ -157,6 +167,7 @@ def untested_start(runs: Sequence[Path]) -> str | None:
     pending: str | None = None
     head: str | None = None
     cut_head: str | None = None
+    committed_from: str | None = None
     for run in runs:
         fix: dict | None = None
         anchor: str | None = None
@@ -168,13 +179,16 @@ def untested_start(runs: Sequence[Path]) -> str | None:
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "done":
                 pending = None
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "cut":
-                cut_head = head
+                cut_head, committed_from = head, None
+            elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "committed":
+                cut_head, committed_from = None, head
             elif event["event"] == "outcome_graded" and step in VERIFICATION_STEPS:
                 read = land_tally.stored(run, step, event["visit"])
                 seen = read.get("head")
                 head = seen if isinstance(seen, str) and seen else head
-                if step == "checks" and cut_head is not None and read.get("verdict") == "passed" and head == cut_head:
-                    pending, cut_head = None, None
+                if _ran(read) and ((step == "checks" and cut_head is not None and head == cut_head)
+                                   or (committed_from is not None and head != committed_from)):
+                    pending, cut_head, committed_from = None, None, None
             elif event["event"] == "outcome_graded" and step == FIX:
                 fix = land_tally.stored(run, FIX, event["visit"])
             elif event["event"] == "outcome_graded" and step == WS_CHECK and fix is not None:
@@ -354,6 +368,13 @@ def _fix_reply(run: Path) -> dict | None:
     return reply
 
 
+def _justified(entry: object) -> bool:
+    """Whether an `outside_diff` entry of a fix reply is a path or a `{file, why}` object, as the reply schema has it."""
+    if isinstance(entry, str):
+        return True
+    return isinstance(entry, dict) and isinstance(entry.get("file"), str) and isinstance(entry.get("why"), str)
+
+
 def _committed_since(root: Path, start_head: str) -> bool:
     """Whether the worktree's HEAD descends from `start_head`, differs from it and the tree is clean."""
     try:
@@ -378,17 +399,18 @@ def fix_range(worktree: str, start_head: str, holder: str | None = None, root: P
         if reply is not None:
             outside = reply.get("outside_diff")
             members = {"notes": reply.get("notes") if isinstance(reply.get("notes"), str) else "",
-                       "outside_diff": [p for p in outside if isinstance(p, str)] if isinstance(outside, list) else []}
+                       "outside_diff": [p for p in outside if _justified(p)] if isinstance(outside, list) else []}
         elif _committed_since(tree, start_head):
             members = {"notes": CUT_NOTES, "outside_diff": []}
         else:
             return {"verdict": "uncommitted", "start_head": start_head, "commit": "", "whitespace_only": False,
                     "changed_paths": [], "notes": "", "outside_diff": [], "detail": UNCOMMITTED}
+    commit = ""
     try:
         commit = verified_tree._git(["rev-parse", "HEAD"], tree)
         read = verified_tree.fix_range(tree, start_head, commit)
     except verified_tree.VerifiedTreeError as error:
-        return {"verdict": "unread", "start_head": start_head, "commit": "", "whitespace_only": False,
+        return {"verdict": "unread", "start_head": start_head, "commit": commit, "whitespace_only": False,
                 "changed_paths": [], "detail": str(error), **members}
     return {"verdict": "read", "start_head": start_head, "commit": commit,
             "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"], **members}

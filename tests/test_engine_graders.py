@@ -302,6 +302,18 @@ class GraderTest(unittest.TestCase):
                 self.assertEqual([c.text for c in acceptance_criteria.acceptance_criteria(body)], ["One"])
         self.assertEqual(acceptance_criteria.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
 
+    def test_a_measure_that_asks_for_a_post_deploy_figure_is_not_a_posted_measure_but_a_posted_result_is(self):
+        cases = {"[code] latency, measured: post-deploy latency is below 50 ms": False,
+                 "[code] latency, measured: a stubbed engine run": False,
+                 "[code] latency, measured: post the before and after numbers": True,
+                 "[code] latency, measured: the numbers posted on the issue": True,
+                 "[code] latency, measured: post-deploy latency, posted on the pull request": True}
+        for text, asked in cases.items():
+            with self.subTest(text=text):
+                body = f"## Acceptance criteria\n\n- [ ] {text}\n"
+                found = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(body))
+                self.assertEqual(len(found), 1 if asked else 0)
+
     def test_the_lite_tally_counts_an_ungraded_code_criterion_as_a_finding(self):
         results = {"lite-review.verdict": "pass", "lite-review.findings": [],
                    "lite-review.acceptance": [{"id": "AC1", "met": True, "evidence": " "}],
