@@ -23,4 +23,6 @@ def process_alive(pid: int) -> bool:
     if answer.returncode != 0:
         raise RuntimeError(f"ps could not inspect pid {pid}: exit {answer.returncode}: "
                            f"{answer.stderr.strip()}")
+    if not state:
+        raise RuntimeError(f"ps reported no state for pid {pid} but exited 0")
     return not state.startswith("Z")

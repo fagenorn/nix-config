@@ -10,6 +10,8 @@ from unittest import mock
 
 from .process_liveness import process_alive
 
+TIER = "integration"  # it spawns real child processes and runs ps
+
 
 class ProcessAliveTest(unittest.TestCase):
     def test_a_running_child_is_alive_and_a_reaped_one_is_not(self):
@@ -35,6 +37,21 @@ class ProcessAliveTest(unittest.TestCase):
         with mock.patch("tests.process_liveness.subprocess.run", return_value=failed):
             with self.assertRaisesRegex(RuntimeError, "boom"):
                 process_alive(child.pid)
+
+    def test_an_empty_successful_answer_is_an_error_not_a_live_process(self):
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        empty = subprocess.CompletedProcess(["ps"], 0, stdout="  \n", stderr="")
+        with mock.patch("tests.process_liveness.subprocess.run", return_value=empty):
+            with self.assertRaisesRegex(RuntimeError, "no state"):
+                process_alive(child.pid)
+
+    def test_a_silent_exit_1_after_the_pid_vanishes_is_a_dead_process(self):
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        gone = subprocess.CompletedProcess(["ps"], 1, stdout="", stderr="")
+        with mock.patch("tests.process_liveness.subprocess.run", return_value=gone):
+            self.assertFalse(process_alive(child.pid))
 
 
 if __name__ == "__main__":
