@@ -1282,14 +1282,11 @@ class BytecodeCacheTest(RunnerCase):
 
 
 class RecipeWiringTest(unittest.TestCase):
-    def test_the_recipe_hands_its_curated_members_to_the_runner(self):
+    def test_the_recipe_hands_its_member_entries_to_the_runner(self):
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         start = lines.index("agent-workflow-tests *args:")
-        body = []
-        for line in lines[start + 1:]:
-            if not line.startswith("  "):
-                break
-            body.append(line)
+        end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith("  ")), len(lines))
+        body = lines[start + 1:end]
         self.assertEqual(
             body[0],
             '  tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
@@ -1297,9 +1294,11 @@ class RecipeWiringTest(unittest.TestCase):
             ' PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \\')
         self.assertTrue(all(line.endswith(" \\") for line in body[:-1]), body)
         self.assertFalse(body[-1].endswith("\\"), body[-1])
-        members = [line.strip().removesuffix(" \\") for line in body[1:]]
+        entries = [line.strip().removesuffix(" \\") for line in body[1:]]
         self.assertTrue(all(line.startswith("    ") for line in body[1:]), body)
-        self.assertEqual(members[-1], EVAL_TREE_SCRIPT)
+        self.assertEqual(entries[:2], ["'tests/test_*.py'", "'home/common/agent-skills/tests/test_*.py'"])
+        self.assertIn(EVAL_TREE_SCRIPT, entries)
+        members = suite_runner.suite_members("\n".join(lines), REPO_ROOT)
         self.assertIn("tests/test_suite_runner.py", members)
         suite_runner.validate_members(members, REPO_ROOT)
 
