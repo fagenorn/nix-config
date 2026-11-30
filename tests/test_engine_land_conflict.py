@@ -90,14 +90,14 @@ class ConflictTest(Replayed):
 
     def test_a_second_review_finding_stops_sync_review_after_the_one_fix(self):
         fix = fix_reply(H2, H3)
-        committed = ("merge-fixed", "committed", {"verdict": "committed", "start_head": H2, "commit": H3,
-                                                  "notes": "n"})
+        ran = self.conflicted(("merge-review", "findings", FINDINGS))
+        answer = self.merge_fixed([*ran, ("merge-fix", "done", fix)])
+        committed = ("merge-fixed", answer["verdict"], answer)
         steps = self.conflicted(*FIXING, ("merge-fix", "done", fix), committed,
                                 ("merge-rereview", "findings", FINDINGS))
-        ran = self.conflicted(("merge-review", "findings", FINDINGS))
 
         self.assertEqual(self.command("land-attempt", "merge-fixes", self.ledger(ran))["verdict"], "fix")
-        self.assertEqual(self.merge_fixed([*ran, ("merge-fix", "done", fix)])["verdict"], "committed")
+        self.assertEqual(answer, {"verdict": "committed"})
         self.assertEqual(self.command("land-attempt", "merge-fixes", self.ledger([*ran, ("merge-fix", "done", fix)])
                                       )["verdict"], "spent")
         result = self.attempt(*steps)
@@ -108,11 +108,11 @@ class ConflictTest(Replayed):
 
     def test_a_sync_fix_that_records_no_test_stops_sync_fix_and_keeps_its_commit_unpushed(self):
         untested = fix_reply(H2, H3, tests=[])
-        steps = self.conflicted(*FIXING, ("merge-fix", "done", untested),
-                                ("merge-fixed", "untested", {"verdict": "untested", "commit": H3}))
         ran = self.conflicted(*FIXING[:1], ("merge-fix", "done", untested))
+        answer = self.merge_fixed(ran, tests=[])
+        steps = self.conflicted(*FIXING, ("merge-fix", "done", untested), ("merge-fixed", answer["verdict"], answer))
 
-        self.assertEqual(self.merge_fixed(ran, tests=[])["verdict"], "untested")
+        self.assertEqual(answer, {"verdict": "untested"})
         result = self.attempt(*steps)
 
         self.assertEqual(result.action, Stop("sync-fix", "owner-decision", "renew"))

@@ -66,25 +66,28 @@ def behind_again() -> list[tuple]:
 
 
 def scenarios() -> tuple:
-    """Each stop and its need: the steps that reach it, the heads the lock steps held, and where the lock was."""
-    cycle = [lock_held(H1), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
+    """Each stop and its need: the steps that reach it, and where the lock was. The lock steps carry the head the
+    attempt held the lock at: the head it had published when it took the lock."""
+    def cycle(head: str) -> list[tuple]:
+        return [lock_held(head), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
+
     quiet = [("fresh", "clean"), ("head", "pushed"), ("recheck", "held")]
     retaken = [("recheck", "retaken"), ("retake", "green", GREEN), ("fresh", "clean"), ("head", "pushed")]
     conflicted = [lock_held(H1), ("fresh", "conflicted"), ("lock-sync", "conflicted"), ("resolve-unlock", "released"),
                   ("resolve", "done"), REVIEW, *FIXING_UNTESTED]
-    third_sync = [*published(), *read(), *cycle, *cycle, lock_held(H1), ("fresh", "forced")]
+    third_sync = [*published(), *read(), *cycle(H1), *cycle(H2), lock_held(H2), ("fresh", "forced")]
     third_behind = [*HELD, *quiet, *behind_again(), *behind_again(), *refused("behind")]
     second_policy = [*HELD, *quiet, *refused("blocked"), ("policy", "green", GREEN), ("head", "pushed"),
                      ("recheck", "held"), *refused("blocked")]
     second_retake = [*HELD, *quiet[:2], *retaken, ("recheck", "retaken")]
     lost_lock = [*HELD, *quiet[:2], ("recheck", "contended"), ("relock", "contended"), ("lock-wait", "spent")]
     return (
-        ("sync-contention", "retry", third_sync, (H1, H2), H2),
-        ("merge", "owner-decision", third_behind, (H1, H2), H2),
-        ("merge", "owner-decision", second_policy, (H1,), H1),
-        ("land-contended", "retry", second_retake, (H1,), H1),
-        ("land-contended", "retry", lost_lock, (H1,), STOLEN),
-        ("sync-fix", "owner-decision", [*published(), *read(), *conflicted], (H1,), None))
+        ("sync-contention", "retry", third_sync, H2),
+        ("merge", "owner-decision", third_behind, H2),
+        ("merge", "owner-decision", second_policy, H1),
+        ("land-contended", "retry", second_retake, H1),
+        ("land-contended", "retry", lost_lock, STOLEN),
+        ("sync-fix", "owner-decision", [*published(), *read(), *conflicted], None))
 
 
 FIXING_UNTESTED = [("merge-review", "findings", FINDINGS), ("merge-fixes", "fix"),
@@ -94,20 +97,21 @@ FIXING_UNTESTED = [("merge-review", "findings", FINDINGS), ("merge-fixes", "fix"
 
 class ReleaseSweepTest(Replayed):
     def test_every_stop_after_the_lock_was_taken_leaves_no_land_lock_of_this_delivery(self):
-        for stop, need, steps, held, ref in scenarios():
+        for stop, need, steps, ref in scenarios():
             with self.subTest(stop=stop, steps=len(steps)):
                 result = self.attempt(*steps)
 
                 self.assertEqual(result.action, Stop(stop, need, "renew"))
                 landed = self.landed(("attempt", stop, {"items": [{"end": stop}]}), ("release", stop))
                 self.assertEqual(edges_of(landed)[-1], ("release", stop))
-                ran = [lock_held(sha) for sha in held]
-                holder = self.ledger(ran)
+                held = {step[2]["lock"]["lock_sha"] for step in steps if step[0] == "lock" and step[1] == "held"}
+                holder = self.ledger(steps)
                 forge = self.forge(ref)
                 answer = self.released(holder, stop)
                 self.assertEqual(answer["verdict"], stop)
                 self.assertTrue(land_tally.held_shas(holder))
                 self.assertFalse(land_tally.held_shas(holder) & set(forge.refs().values()), forge.refs())
+                self.assertEqual(held, land_tally.held_shas(holder))
                 self.assertEqual(forge.refs().get(LOCK_REF), None if ref in held else ref)
 
 

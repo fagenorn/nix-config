@@ -20,7 +20,7 @@ from unittest import mock
 from agent_tools.delivery import landing
 from agent_tools.delivery.engine_core import RunCommand, Stop
 from tests.engine_land_replay import (CONFLICTED, FIXING, H1, H2, PASS, RESOLVED, LandReplay, fix_reply, merged,
-                                      published, read, republished)
+                                      published, pushed, read, republished)
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -57,15 +57,14 @@ class Replayed(LandReplay):
 class ConflictReviewTest(Replayed):
     def test_a_sync_fix_that_declines_every_finding_and_commits_nothing_is_re_reviewed(self):
         declined = fix_reply(H2, H2, tests=[], notes="declined the one finding", declines=DECLINES)
-        unchanged = ("merge-fixed", "unchanged", {"verdict": "unchanged", "commit": H2})
-        steps = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", declined), unchanged,
-                 ("merge-rereview", "pass", PASS), *republished(H2), *read(H2), *merged()]
+        fixing = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", declined)]
         values = {f"merge-fix.{name}": value for name, value in declined.items()}
-        holder = self.ledger([*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", declined)])
 
-        answer = self.command("land-attempt", "merge-fixed", holder, **{**values, "merge-of.head": H2})
+        answer = self.command("land-attempt", "merge-fixed", self.ledger(fixing), **{**values, "merge-of.head": H2})
+        steps = [*fixing, ("merge-fixed", answer["verdict"], answer), ("merge-rereview", "pass", PASS),
+                 *republished(H2), *read(H2), *merged()]
 
-        self.assertEqual(answer["verdict"], "unchanged")
+        self.assertEqual(answer, {"verdict": "unchanged"})
         result = self.attempt(*steps)
 
         edges = edges_of(result)
@@ -107,13 +106,14 @@ class PendingTest(Replayed):
     def test_a_pull_request_closed_between_two_attempts_stops_at_land_and_opens_no_other(self):
         first = [*published(), ("probe", "clean"), PENDING, ("pending", "wait"), PENDING, ("pending", "wait"), PENDING,
                  ("pending", "spent")]
-        second = [("renew", "renewed"), ("prepare", "ready", published()[1][2]), ("settled", "unmerged"),
-                  ("expect", "clean", {"head": H1}), ("push", "ok"), ("pushed", "pushed"), ("find-pull", "closed")]
+        again = [("renew", "renewed"), ("prepare", "ready", published()[1][2]), ("settled", "unmerged"),
+                 *pushed(H1)]
         forge = self.forge(None)
         forge.respond_json("gh", PULL_LIST, [])
-        holder = self.ledger([*published(), ("probe", "clean"), PENDING])
+        holder = self.ledger(again, earlier=first)  # the second attempt has opened nothing: only the first did
 
         answer = self.command("land-attempt", "find-pull", holder, **{"prepare.branch": BRANCH})
+        second = [*again, ("find-pull", answer["verdict"], answer)]
 
         self.assertEqual(self.attempt(*first).action, Stop("checks-pending", "retry", "renew"))
         self.assertEqual(answer, {"verdict": "closed", "pr": 7})

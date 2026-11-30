@@ -18,9 +18,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_core, landing
-from agent_tools.delivery.engine_core import StartSession
 from agent_tools.system import forge_api
-from tests.engine_look_support import HOLDER, WORKTREE, edges_of, events_of, step_argv
+from tests.engine_look_support import HOLDER, WORKTREE, edges_of, events_of, sessions_along, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -111,11 +110,8 @@ class LandReplay(LedgerMaker, unittest.TestCase):
 
     def sessions(self, *steps: tuple) -> list[tuple[str, int]]:
         """The `StartSession` actions the attempt takes along `steps`: the action after each prefix of them."""
-        actions = [self.attempt_action(steps[:length]) for length in range(1, len(steps) + 1)]
-        return [(action.step, action.visit) for action in actions if isinstance(action, StartSession)]
-
-    def attempt_action(self, steps: tuple) -> engine_core.Action:
-        return engine_core.replay(document("land-attempt"), HOLDER, events_of(steps)).action
+        return sessions_along(lambda *prefix: engine_core.replay(document("land-attempt"), HOLDER, events_of(prefix)),
+                              *steps)
 
     def count(self, steps: tuple, name: str) -> int:
         return sum(1 for step in self.sessions(*steps) if step[0] == name)
