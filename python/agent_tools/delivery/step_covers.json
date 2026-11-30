@@ -31,8 +31,7 @@
         "tests/engine_verify_*"
       ],
       "members": [
-        "tests/test_engine_verify_*.py",
-        "tests/test_engine_stubbed_verify*.py"
+        "tests/test_engine_verify_*.py"
       ]
     },
     "review": {
