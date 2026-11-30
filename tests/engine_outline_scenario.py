@@ -9,7 +9,7 @@ import unittest
 from collections.abc import Iterator
 from pathlib import Path
 
-from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, TWO_SLICES, with_reads
+from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, TWO_SLICES, holding, with_reads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_stubbed_scenario import SHA, Scenario
 from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
@@ -18,7 +18,7 @@ STANDARD = ("Add a greet() function to the fixture module, next to `secrets/x.ya
             "## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n")
 
 BLOCKED_BUILD = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],
-                 "sensitive": False, "ineligible": False, "tests": []}
+                 "sensitive": False, "ineligible": False, "tests": [], "holds": SHA}
 
 ROOT_ORDER = ["start", "plan-preflight", "outline", "outline-read", "design-review", "outline-note", "build",
               "verification", "landing", "closing"]
@@ -26,7 +26,7 @@ ROOT_ORDER = ["start", "plan-preflight", "outline", "outline-read", "design-revi
 
 def building(path: str, text: str) -> dict:
     """An implementer entry that commits `text` to `path` and reports the default acceptance."""
-    return {"reply": dict(IMPLEMENTED["reply"]), "commit": {"path": path, "text": text}}
+    return holding({"reply": dict(IMPLEMENTED["reply"]), "commit": {"path": path, "text": text}})
 
 
 def procedure_of(run_dir: Path) -> str:
@@ -45,7 +45,7 @@ def procedure_document(name: str) -> dict:
 class OutlineScenario(Scenario):
     def outlined(self, replies: dict | None = None, body: str = STANDARD, reads: bool = False, **members) -> StubbedRun:
         """A run on a standard-lane body: the outline passes its design review and the implementer commits."""
-        given = {"outline": OUTLINE, "design-review": DESIGN_PASS, "build": IMPLEMENTED, **(replies or {})}
+        given = {"outline": OUTLINE, "design-review": DESIGN_PASS, "build": holding(IMPLEMENTED), **(replies or {})}
         run = self.stubbed(body=body, replies=given, **members)
         if reads:
             run.answer("outline", with_reads(given["outline"], run.worktree_path))

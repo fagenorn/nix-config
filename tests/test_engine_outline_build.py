@@ -10,7 +10,7 @@ import sys
 import unittest
 
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import READS, SLICE_ONE, SLICE_TWO, TWO_SLICES
+from tests.engine_outline_fixtures import READS, SLICE_ONE, SLICE_TWO, TWO_SLICES, holding
 from tests.engine_outline_scenario import BLOCKED_BUILD, OutlineScenario, building, procedure_of, session_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -137,7 +137,7 @@ class OutlineBuildTest(OutlineScenario):
         self.assertEqual(resumed[resumed.index("--resume") + 1], second[second.index("--session-id") + 1])
 
     def test_a_slice_reply_with_no_commit_is_not_kept_as_built_and_is_built_again_when_continued(self):
-        blank = {"reply": dict(IMPLEMENTED["reply"], start_head=SHA, commit="")}
+        blank = holding({"reply": dict(IMPLEMENTED["reply"], start_head=SHA, commit="")})
         run = self.outlined({"build#1": blank, "build#2": building("fixture/one.txt", "ONE\n")})
         self.finish(run, "task", "owner-decision")
 

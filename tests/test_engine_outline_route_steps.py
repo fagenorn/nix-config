@@ -66,7 +66,7 @@ INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r"}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "details": "", "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",
-             "routed": None, "route_detail": None}
+             "routed": None, "route_detail": None, "adopted": None}
 FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
@@ -270,7 +270,7 @@ class OutlinePromptTest(Replayed):
         """The implementer's prompt for `slice_` of `outline`, the slice command's reply being the approved record's."""
         read = {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
                 "slice": slice_, "outline": outline_record.render(41, outline), "details": details, "merged_refs": [],
-                "routed": None, "route_detail": None, "reads": [], "diff": ""}
+                "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": []}
         action = engine_core.replay(SLICE_PROCEDURE, SLICE_INPUTS, reported("slice", "read", read)).action
         self.assertEqual(getattr(action, "step", None), "build")
         return self.rendered(action)
@@ -333,7 +333,7 @@ class OutlineRunTest(LedgerMaker, unittest.TestCase):
         self.visit(self.run_dir, "start", 1, "done", {k: START[k] for k in ("details", "merged_refs")})
         self.visit(self.run_dir, "plan-preflight", 1, "clear",
                    {k: PREFLIGHT[k] for k in ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
-                                              "route_detail")})
+                                              "route_detail", "adopted")})
         self.visit(self.run_dir, "outline", 1, "planned", OUTLINE)
 
     def revise(self) -> None:

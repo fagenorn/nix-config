@@ -18,7 +18,9 @@ its closing references list the issue.
 `plan-preflight --repo-root <path> --issue <n> --branch <b> --worktree-path <p>` takes no holder: it runs
 `preflight` (same verdicts, exit codes and forge reads) for the branch and worktree the setup adopted, which
 it is handed and never derives again (a title edited since may select another branch), and prints its members
-but `merged_refs`, plus `routed` and `route_detail`.
+but `merged_refs`, plus `routed`, `route_detail` and `adopted`.
+`adopted` is `{branch, merge_base, commits}` (`commits` the `{sha, subject}` of the branch's commits beyond its
+merge base with `origin/<integration>`, oldest first), or null when the worktree is absent or the branch holds none.
 `routed` is `router`'s document at `planning` for the paths the issue text names (the lane rule's path
 grammar after a `:<line>` reference is dropped; a file the issue proposes to create counts), read in the
 issue worktree, never `--repo-root`; it is null, with `route_detail` saying why, when the text names no
@@ -83,8 +85,8 @@ slices}`, `slices` the approved slices' numbers in order. The location is the ap
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
 `{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
-route_detail, reads, diff}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in the
-worktree); a `k` the approved outline lacks is `error` `slice_unknown`.
+route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in
+the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
@@ -282,11 +284,36 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
             "merged_refs": merged_refs(pulls, args.issue)}
 
 
+def _branch_commits(path: str, integration: str) -> tuple[str, list[dict]]:
+    """(merge base, commits) of HEAD in `path` beyond its merge base with origin/`integration`; ("", []) when unknown."""
+    if not Path(path).is_dir():
+        return "", []
+    try:
+        base = _git(path, "merge-base", f"origin/{integration}", "HEAD", check=False)
+        if base.returncode != 0 or not base.stdout.strip():
+            return "", []
+        merge_base = base.stdout.strip()
+        log = _git(path, "log", "--reverse", "--format=%H%x00%s", f"{merge_base}..HEAD", check=False)
+    except Failure:
+        return "", []
+    if log.returncode != 0:
+        return "", []
+    commits = [{"sha": sha, "subject": subject} for sha, _, subject in (line.partition("\0") for line in log.stdout.splitlines())]
+    return merge_base, commits
+
+
+def adopted_work(path: str, branch: str, integration: str) -> dict | None:
+    """The work an adopted branch already holds, or None when it holds none (see `plan-preflight`)."""
+    merge_base, commits = _branch_commits(path, integration)
+    return {"branch": branch, "merge_base": merge_base, "commits": commits} if commits else None
+
+
 def plan_preflight(args: argparse.Namespace) -> dict:
     adopted = {"branch": args.branch, "worktree_path": args.worktree_path}
     out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
     del out["merged_refs"]
     out["routed"] = None
+    out["adopted"] = adopted_work(out["worktree_path"], args.branch, out["integration_branch"])
     worktree = Path(out["worktree_path"])
     paths = planning_paths(out["issue_text"])
     if not paths:
@@ -587,10 +614,12 @@ def outline_slice(args: argparse.Namespace) -> dict:
     chosen = _approved_slice(record, args.item)
     path, integration = record["worktree_path"], record["integration_branch"]
     diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
+    commits = _branch_commits(path, integration)[1]
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": record["branch"],
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
             "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
-            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff}
+            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
+            "commits": commits}
 
 
 def outline_built(args: argparse.Namespace) -> dict:

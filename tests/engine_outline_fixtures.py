@@ -37,6 +37,15 @@ TWO_CRITERIA_BODY = ("Add a greet() function to the fixture module, next to `sec
                      "## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
                      "- [ ] [code] farewell() returns the farewell\n")
 
+HOLDS = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+
+def holding(entry: dict, holds: str = HOLDS) -> dict:
+    """`entry` (a reply, or a stub `{"reply": ...}` entry) with the `holds` a slice build's reply requires."""
+    shaped = copy.deepcopy(entry) if "reply" in entry else {"reply": copy.deepcopy(entry)}
+    shaped["reply"]["holds"] = holds
+    return shaped
+
 
 def with_reads(entry: dict, worktree) -> dict:
     """`entry` (a reply, or a stub `{"reply": ...}` entry) with the planner reads of `READS` in `worktree`."""
