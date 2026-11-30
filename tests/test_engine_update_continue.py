@@ -276,6 +276,41 @@ class EngineUpdateContinueTest(Scenario):
                          "stopped-by-request")
         self.assertEqual(run.events(run.runs()[0])[-1]["stop"], "stopped-by-request")
 
+    def test_a_stop_request_accepted_before_the_old_engine_released_its_lock_stops_the_reloaded_engine(self):
+        run = self.stubbed()
+        installed = run.world.home / ".agents/share/host-declaration.json"
+        now = json.dumps({**json.loads(installed.read_text(encoding="utf-8")), "schema_version": 1, "routes": {
+            **json.loads(installed.read_text(encoding="utf-8"))["routes"],
+            "engine": {"support": "supported", "agent_slots": 9}}}, indent=2) + "\n"
+        run.answer("implement#1", {**IMPLEMENTED, "install": {"path": ".agents/share/host-declaration.json", "text": now}})
+        run.answer("lite-review", {"reply": CLEAN_LITE, "sleep": 30})  # the kept child's next session, still open
+        self.addCleanup(run.end_started)
+        # The active `engine` is the old engine's own process after its exec: it writes the request the old holder
+        # would have been given in the window (`request_stop` accepted, the lock not yet released), then execs on.
+        (run.engine_bin / "engine").write_text(
+            f"#!{sys.executable}\nimport json\nimport os\nimport sys\nfrom pathlib import Path\n"
+            f"sys.path.insert(0, {str(Path(engine_shell.__file__).parents[2])!r})\n"
+            "os.environ['PYTHONPATH'] = sys.path[0]\n"
+            "from agent_tools.delivery import engine_ledger, engine_stop\n"
+            "for directory in sorted(engine_ledger.runs_root().iterdir()):\n"
+            "    if not (directory / 'run.json').is_file():\n"
+            "        continue\n"
+            "    holder = engine_ledger.read_holder(directory)\n"
+            "    document = json.loads((directory / 'run.json').read_text(encoding='utf-8'))\n"
+            "    if holder is not None and holder['pid'] == os.getpid() and 'parent' not in document:\n"
+            "        engine_stop.write_request(directory, holder)\n"
+            "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
+            encoding="utf-8")
+
+        done = run.deliver(engine=older_engine(run.tmp))
+
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "stopped-by-request")
+        root = run.events(run.runs()[0])
+        self.assertEqual([e["stop"] for e in root if e["event"] == "stop_reached"], ["engine-updated", "stopped-by-request"])
+        self.assertFalse(engine_stop.request_path(run.runs()[0]).exists())
+        self.assertEqual(self.implementer_launches(run), 1)
+
     def test_a_running_engine_whose_host_declaration_gains_a_member_it_does_not_know_reloads_and_its_checks_run(self):
         run = self.stubbed()
         record = run.tmp / "memory-floor.json"
@@ -477,6 +512,39 @@ class StopRequestAfterAnEngineUpdateTest(unittest.TestCase):
     def test_no_request_is_published_when_no_process_holds_the_lock(self):
         engine_ledger.append_event(self.root, self.stop("engine-updated"))
         self.assertIsNone(engine_shell.request_stop(self.root))
+
+
+class AdoptStartedTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="engine-adopt-"))
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+
+    def adopted(self, pid: int, started: str) -> str:
+        (self.base / engine_ledger.HOLDER_FILE).write_text(
+            json.dumps({"pid": pid, "started": started}), encoding="utf-8")
+        holder = {"pid": os.getpid(), "started": "2000-01-01T00:00:00Z"}
+        engine_shell._adopt_started(self.base, holder)
+        return holder["started"]
+
+    def test_the_started_of_the_last_holder_is_kept_when_that_holder_is_this_process(self):
+        began = engine_stop.process_started_at(os.getpid()).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        self.assertEqual(self.adopted(os.getpid(), began), began)
+
+    def test_the_started_of_a_holder_that_began_long_before_this_process_is_not_kept(self):
+        self.assertEqual(self.adopted(os.getpid(), "2001-01-01T00:00:00Z"), "2000-01-01T00:00:00Z")  # a reused pid
+
+    def test_the_started_of_another_process_is_not_kept(self):
+        began = engine_stop.process_started_at(os.getpid()).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        self.assertEqual(self.adopted(os.getpid() + 1, began), "2000-01-01T00:00:00Z")
+
+    def test_a_run_with_no_holder_file_keeps_the_started_of_this_call(self):
+        holder = {"pid": os.getpid(), "started": "2000-01-01T00:00:00Z"}
+
+        engine_shell._adopt_started(self.base, holder)
+
+        self.assertEqual(holder["started"], "2000-01-01T00:00:00Z")
 
 
 class EngineChangedDuringStepTest(unittest.TestCase):

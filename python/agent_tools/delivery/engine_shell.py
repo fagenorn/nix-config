@@ -178,7 +178,9 @@ result, grade or transition. The API-error retry pause is polled too: a request 
 resume. A request is published (`request_stop`) under one lock with the engine's recording of every end of the run
 (`run_done` and each stop) and removal of the file, and the engine checks for a pending request under that lock, so a
 request that was accepted is honored and none outlives the run. A run left at `engine-updated` accepts one while a
-process holds its lock (a reloaded engine walking a call's kept child runs on), and honors it the same way.
+process holds its lock (a reloaded engine walking a call's kept child runs on, or the old engine between that stop and
+its lock release), and honors it the same way: the exec keeps the pid and the reloaded engine takes the lock under the
+`started` of the last holder when that is its own process (`_adopt_started`), so a request in that window still names it.
 
 Exit codes: `engine.py` lists them; `Fault` and `Refused` print nothing on stdout."""
 
@@ -203,8 +205,8 @@ from typing import Callable, Mapping
 
 from agent_tools.delivery import (
     engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
-    engine_reply, engine_resume, engine_rounds, engine_runs, engine_session, engine_slots, engine_stop,
-    engine_migrate, host_admission, procedure_terms, rule_reader,
+    engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
+    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -225,7 +227,6 @@ LOCK_NAME = "lock"
 ENTRY = "deliver"
 STARTER_ENV = "CLAUDE_CODE_SESSION_ID"
 SUPPLIED_INPUTS = ("holder", "issue", "repo", "repo_root")
-RUNNABLE_KINDS = ("command", "agent", "decide", "group", "call")
 QUOTA_NEED = "retry"
 ABSENT = "absent"
 REPOSITORY_ENV = engine_session.REPOSITORY_ENV
@@ -260,57 +261,6 @@ def _host() -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _refuse_unrunnable(procedure: dict, directory: Path, supplied: tuple[str, ...] | frozenset[str],
-                       name: str, calling: tuple[str, ...] = (),
-                       validated: set[tuple[str, frozenset[str]]] | None = None) -> None:
-    """Refuse what the engine cannot run in `procedure` and in every child it calls.
-
-    A child already validated with the same supplied inputs is not validated again, so a procedure
-    reached by many call paths is read once; the cycle check runs before that skip."""
-    validated = set() if validated is None else validated
-    for item in procedure["steps"]:
-        if item["kind"] not in RUNNABLE_KINDS:
-            raise Refused(f"step {item['id']} is a {item['kind']} step, "
-                          "which the engine does not run yet")
-    for item in procedure["steps"]:
-        if item.get("mutates") is True and item["kind"] not in ("command", "agent"):
-            raise Refused(f"step {item['id']} is a {item['kind']} step marked mutates, and the "
-                          "engine renews the claim only before a command or agent step")
-    for item in procedure["steps"]:
-        if item["kind"] == "agent":
-            try:
-                engine_session.read_role(engine_session.roles_dir(os.environ), item["role"])
-            except engine_session.RoleError as error:
-                raise Refused(str(error)) from error
-    for input_name in procedure["inputs"]:
-        if input_name not in supplied:
-            raise Refused(f"input {input_name} is not supplied by the engine")
-    kinds = {item["id"]: item["kind"] for item in procedure["steps"]}
-    for item in procedure["steps"]:
-        if item["kind"] == "group":
-            for member in item["members"]:
-                if kinds.get(member["step"]) == "call":
-                    raise Refused(f"group {item['id']} has the call step {member['step']} as a "
-                                  "member, which the engine does not run")
-    for item in procedure["steps"]:
-        if item["kind"] != "call":
-            continue
-        child = item["procedure"]
-        if child in (*calling, name):
-            raise Refused(f"procedure {child} calls itself through step {item['id']}, "
-                          "which the engine does not run")
-        given = (frozenset((*procedure["inputs"], *engine_rounds.LEDGER_INPUTS))
-                 | ({"item"} if "each" in item else frozenset()))
-        if (child, given) in validated:
-            continue
-        try:
-            document = _load(directory / f"{child}.json")
-        except (ValueError, OSError) as error:
-            raise Refused(str(error)) from error
-        _refuse_unrunnable(document, directory, given, child, (*calling, name), validated)
-        validated.add((child, given))
 
 
 def core_events(run_dir: Path, ledger: list[dict],
@@ -415,7 +365,7 @@ def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: s
         procedure = _load(directory / f"{entry}.json")
     except (ValueError, OSError) as error:
         raise Refused(str(error)) from error
-    _refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS + engine_rounds.LEDGER_INPUTS + supplied, entry)
+    engine_runnable.refuse_unrunnable(procedure, directory, SUPPLIED_INPUTS + engine_rounds.LEDGER_INPUTS + supplied, entry)
     return procedure
 
 
@@ -540,6 +490,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
+                _adopt_started(run_dir, holder)
                 held.append(_take_run_lock(run_dir, holder["started"]))
                 if answer is not None:  # after the swap is finished: the answer reads the copy the stop re-enters
                     engine_rounds.refuse_answer(open_runs, replaced)
@@ -591,6 +542,19 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise Fault(str(error)) from error
     finally:
         _release(held)
+
+
+def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
+    """Keep the `started` of the run's last lock holder when it is this very process (the exec of `engine._reload`).
+
+    The exec keeps the pid, so a request accepted for the old engine between its `engine-updated` stop and its lock
+    release names a holder the reloaded engine must still answer to; it takes the lock under that `started`. A holder
+    that is not this process, or whose `started` is not within `engine_stop.same_process`'s slack of this process's
+    start (a dead engine whose pid was reused), is not adopted."""
+    previous = engine_ledger.read_holder(run_dir)
+    if (previous is not None and previous["pid"] == holder["pid"]
+            and engine_stop.same_process(previous["pid"], previous["started"])):
+        holder["started"] = previous["started"]
 
 
 def _stop_moved(run_dir: Path, moved: engine_migrate.Moved, holder: Mapping[str, object],
@@ -949,7 +913,8 @@ def request_stop(run_dir: Path) -> dict | None:
     None when no process holds the lock or the run already ended (`stop_reached` or `run_done`
     recorded), so a request is never left behind by an engine that has finished. The `engine-updated` stop is no end
     while a process holds the lock: the walk released it before the exec, so the holder is the reloaded engine, which
-    walks a call's kept child runs on and appends nothing to the root meanwhile."""
+    walks a call's kept child runs on and appends nothing to the root meanwhile, and before the exec the holder is the
+    old engine, which the reloaded one answers for (`_adopt_started`)."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
