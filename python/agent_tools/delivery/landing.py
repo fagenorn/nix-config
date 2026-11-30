@@ -13,8 +13,9 @@ task, and the verified tree leaves it out) and its current tree equals the tree 
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
 a dirty worktree; else `unverified`. With `--holder`, a clean worktree whose tree is not the recorded verified tree
 (a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
-delivery's latest `merge-of` result graded `clean` (`land_tally.synced_head`): a head the landing's own sync made, with no
-commit of its own. The engine's landing sends it on to the push and the gate, whose required checks on that head are its
+delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
+`merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
+one whose fix commits a review passed. The engine's landing sends it on to the push and the gate, whose required checks on that head are its
 verification; a new commit or a dirty worktree makes `HEAD` another head, which stays `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
