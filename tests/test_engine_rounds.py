@@ -6,8 +6,10 @@ Every set is a toy procedure over the stand-in project commands of tests/test_en
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -97,7 +99,7 @@ class RoundTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = arrange(project, fix=[OK, {**OK, "sleep": 120}, OK])
         self.assertEqual(check(project, procedures).returncode, 0)
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, start_new_session=True, **options)
         try:
@@ -217,7 +219,7 @@ class AnswerTest(unittest.TestCase):
         return path
 
     def answered(self, project: EngineProject, procedures: Path, path: Path) -> subprocess.CompletedProcess:
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         "--answer", str(path))
         return subprocess.run(argv, capture_output=True, timeout=120, **options)
 
@@ -322,6 +324,41 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": "A", "named": []}]])
 
+    def test_an_answer_to_a_stop_a_migration_followed_is_recorded_and_given_to_the_next_step(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        digest = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        engine_ledger.append_event(run, {"event": "procedure_migrated", "at": "2026-11-29T00:00:00Z",
+                                         "from": "0" * 64, "to": digest, "changed": []})
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+    def test_an_answer_to_a_stop_a_migration_cut_between_its_renames_followed_is_recorded(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        archived = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        extended = project.tmp / "extended"
+        shutil.copytree(procedures, extended)
+        (extended / "note.md").write_text("a note\n", encoding="utf-8")
+        engine_ledger.copy_procedures(extended, run / ".procedure-next")
+        engine_ledger.append_event(run, {
+            "event": "procedure_migrated", "at": "2026-11-29T00:00:00Z", "from": archived,
+            "to": hashlib.sha256((run / ".procedure-next/SHA256SUMS").read_bytes()).hexdigest(), "changed": []})
+        (run / "procedure").rename(run / f"procedure-{archived}")  # the kill came here: no `procedure/` at all
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+        self.assertTrue((run / "procedure/note.md").is_file())
+
     def test_two_answers_reach_the_next_step_in_order(self):
         project = EngineProject(self)
         procedures = self.arrange(project, reviews=[FAILED, FAILED, OK])
@@ -355,6 +392,38 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.fix_answers(project),
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+
+class DecideRouteAnswerTest(unittest.TestCase):
+    """`refuse_answer`'s reading of a stop that re-enters a `decide` step: every branch must receive the answers."""
+
+    def consumes(self, branches: dict, children: dict, own_inputs=("issue", "answers")) -> bool:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "procedure").mkdir()
+            steps = [{"id": "pick", "kind": "decide", "on": {name: target for name, target in branches.items()}},
+                     {"id": "one", "kind": "call", "procedure": "one"},
+                     {"id": "two", "kind": "call", "procedure": "two"},
+                     {"id": "cmd", "kind": "command", "in": ["run.issue"]}]
+            own = {"inputs": list(own_inputs), "stops": {"held": {"need": "owner-decision", "reenter": "pick"}},
+                   "steps": steps}
+            documents = {"own": own, **{name: {"inputs": list(inputs), "stops": {}, "steps": []}
+                                        for name, inputs in children.items()}}
+            for name, document in documents.items():
+                (run / "procedure" / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
+            with mock.patch.object(engine_ledger, "read_run", return_value={"procedure": "own"}):
+                return engine_rounds._consumes_answers(run, "held")
+
+    def test_every_branch_a_call_that_declares_the_input_consumes_it(self):
+        self.assertTrue(self.consumes({"a": "one", "b": "two"}, {"one": ["answers"], "two": ["answers"]}))
+
+    def test_a_branch_that_does_not_receive_the_answers_refuses_it(self):
+        for name, branches, children in (
+                ("a command branch beside a consuming call", {"a": "one", "b": "cmd"}, {"one": ["answers"]}),
+                ("a call without the input", {"a": "one", "b": "two"}, {"one": ["answers"], "two": ["issue"]}),
+                ("a branch to no step", {"a": "one", "b": "done"}, {"one": ["answers"]})):
+            with self.subTest(name):
+                self.assertFalse(self.consumes(branches, children))
 
 
 AT = "2026-11-28T00:00:00Z"

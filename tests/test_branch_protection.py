@@ -146,7 +146,7 @@ CONFORMANCE_CHECKOUT_REF = "          ref: ${{ github.event.pull_request.head.sh
 REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution")
 EXPECTED_PROTECTION_PAYLOAD = {
     "required_status_checks": {
-        "strict": True,
+        "strict": False,
         "checks": [{"context": context, "app_id": 15368} for context in REQUIRED_CONTEXTS],
     },
     "enforce_admins": True,
@@ -652,16 +652,19 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(
             len(SHARD_MATRIX_RE.match(listed[0]).group(1).split(", ")),
             suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
+        matrix_line = "        shard: [1, 2, 3, 4, 5, 6, 7, 8]"
+        self.assertIn(matrix_line, lines)
+        self.assertEqual(8, suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
         fail_fast = "      fail-fast: false"
         suite_run = f"        run: {SUITE_INVOCATION}"
         shard_line = "          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}"
         mutations = {
             "fail-fast dropped": (fail_fast, []),
             "shards serialised": (fail_fast, [fail_fast, "      max-parallel: 1"]),
-            "a shard missing": ("        shard: [1, 2, 3, 4]", ["        shard: [1, 2, 4]"]),
-            "one shard": ("        shard: [1, 2, 3, 4]", ["        shard: [1]"]),
+            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 4, 5, 6, 8]"]),
+            "one shard": (matrix_line, ["        shard: [1]"]),
             "shard line dropped": (shard_line, []),
-            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "4")]),
+            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "8")]),
             "artifact without attempt": (
                 f"          name: {SHARD_ARTIFACT}", ["          name: suite-timing-shard-${{ matrix.shard }}"]),
             "suite failure ignored": (suite_run, [suite_run, "        continue-on-error: true"]),
@@ -1130,8 +1133,9 @@ class ProtectionPayload(unittest.TestCase):
         data = payload()
         self.assertEqual(REQUIRED_PAYLOAD_KEYS, set(data))
         self.assertIs(True, data["enforce_admins"])
-        # strict: two PRs that each pass on their own base cannot merge into a breach (program D5).
-        self.assertIs(True, data["required_status_checks"]["strict"])
+        # Not strict: GitHub does not make a green pull request sync when main moved in files it does not
+        # touch; the landing compares the two sides itself (`landing fresh`) and syncs on an overlap.
+        self.assertIs(False, data["required_status_checks"]["strict"])
         # D10: present and explicitly null. A non-null value here would block every
         # solo and unattended merge, which is the opposite of the issue's ask.
         self.assertIsNone(data["required_pull_request_reviews"])
@@ -1139,11 +1143,11 @@ class ProtectionPayload(unittest.TestCase):
 
 
 class CommittedProtectionTest(unittest.TestCase):
-    """The lease a landing holds from green rests on strict protection: a head behind its base cannot merge."""
+    """The required contexts gate every merge; whether a head behind its base must sync is the landing's reading."""
 
-    def test_the_committed_protection_is_strict_with_the_required_contexts(self):
+    def test_the_committed_protection_is_not_strict_and_has_the_required_contexts(self):
         checks = json.loads(PROTECTION.read_text(encoding="utf-8"))["required_status_checks"]
-        self.assertIs(True, checks["strict"])
+        self.assertIs(False, checks["strict"])
         self.assertEqual(set(REQUIRED_CONTEXTS),
                          {check["context"] for check in checks["checks"]})
         self.assertEqual(len(REQUIRED_CONTEXTS), len(checks["checks"]))

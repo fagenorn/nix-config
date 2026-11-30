@@ -58,19 +58,6 @@ class LookClosedTest(LookRun):
         self.assertIn(("owner-graded", "findings"), transitions)
         self.assertEqual(run.origin_tip(run.branch), h1)
 
-    def test_a_marker_removed_while_waiting_stops_at_look_and_merges_nothing(self):
-        self.assertIs(look_marker.read_look(UNMARKED).marked, False)
-        run = self.stubbed(body=LOOK_BODY)
-        procedures, _, h1 = self.asked(run)
-        run.set_body(UNMARKED)
-
-        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
-
-        self.assertIn(("reread", "unmarked"), run.transitions(self.newest(run)))
-        self.assertEqual(run.pulls()[0]["state"], "OPEN")
-        self.assertFalse(self.merged(run, h1))
-        self.assertNotIn(("deliver", "landing"), run.visited_steps())
-
     def test_an_owner_fix_of_two_commits_stops_at_look_fix_and_publishes_nothing(self):
         twice = {**FIXED, "commit_again": {"path": "fixture/greet_de.py", "text": "GREETING = 'Hallo'\n"}}
         run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": twice, "owner-review": PASSING})
@@ -96,9 +83,19 @@ class LookClosedTest(LookRun):
         self.assertNotIn("answer", self.entered(run, look))
         self.assertEqual(len(run.pulls()), 1)
 
-    def test_a_pull_request_closed_while_waiting_stops_at_look_approve_and_opens_no_other(self):
+    def test_a_marker_removed_while_waiting_stops_at_look_then_a_closed_pull_request_stops_at_look_approve(self):
+        self.assertIs(look_marker.read_look(UNMARKED).marked, False)
         run = self.stubbed(body=LOOK_BODY)
-        procedures, pr, _ = self.asked(run)
+        procedures, pr, h1 = self.asked(run)
+        run.set_body(UNMARKED)
+
+        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
+
+        self.assertIn(("reread", "unmarked"), run.transitions(self.newest(run)))
+        self.assertEqual(run.pulls()[0]["state"], "OPEN")
+        self.assertFalse(self.merged(run, h1))
+        self.assertNotIn(("deliver", "landing"), run.visited_steps())
+        run.set_body(LOOK_BODY)
         run.close_pull(pr)
 
         self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")

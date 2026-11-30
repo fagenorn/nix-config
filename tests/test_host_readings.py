@@ -22,6 +22,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.verification import verified_tree
 
 from . import accounts_sandbox
@@ -787,14 +788,7 @@ class RunReadsEachHostOnce(unittest.TestCase):
 
     @staticmethod
     def members():
-        lines = (ROOT / "justfile").read_text(encoding="utf-8").splitlines()
-        start = lines.index("agent-workflow-tests *args:")
-        body = []
-        for line in lines[start + 1:]:
-            if not line.startswith("  "):
-                break
-            body.append(line)
-        return [line.strip().removesuffix(" \\") for line in body[1:]]
+        return suite_members((ROOT / "justfile").read_text(encoding="utf-8"), ROOT)
 
     @staticmethod
     def cases(suite):

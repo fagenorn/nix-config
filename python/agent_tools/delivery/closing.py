@@ -25,6 +25,15 @@ not on `<i>`, or a tracked file has changes; untracked files do not count).
 closed, now as `completed` and read back, or already) or `open-criteria` (`--closes false`: the
 issue's criteria do not let the pull request close it, and nothing changed).
 
+`measures --repo <owner/name> --issue <n>` reads the issue body and prints `none` or `some` with `asked`, one `{id,
+measure}` for each criterion whose `measured`/`measure` clause asks to post a result
+(`acceptance_criteria.posted_measures`; `id` is `AC<i>`, `measure` the clause).
+`measured --repo <owner/name> --issue <n> --pr <n> --asked <json> --citations <json>` prints `posted` when each asked
+criterion has a citation of its id (any case) whose url is a comment of the issue or the pull request
+(`https://github.com/<owner/name>/issues|pull/<n>#issuecomment-<id>` with `<n>` that issue or pull request and the
+comment listed there now), else `missing` with `missing` (the ids) and `named`, one `{finding: <id>, restates: no
+posted result: <measure>}` each. Nothing is stored: a continue reads the comments again.
+
 The four `hold-*` subcommands read what the close-out hold decides from and post, edit,
 label, file and close nothing. Every flag is the member name of the procedure input that feeds it; a
 JSON-valued flag is strict JSON (no repeated key, no NaN), and one that does not parse is a usage error.
@@ -91,17 +100,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import holding, landing, look_marker
+from agent_tools.delivery import acceptance_criteria, holding, landing, look_marker
 from agent_tools.delivery.landing import Failure, emit
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
 
 GIT_TIMEOUT = 120
 MERGED_FIELDS = "number,mergeCommit,headRefOid"
+COMMENT_URL = re.compile(r"https://github\.com/(?P<slug>[^/\s]+/[^/\s]+)/(?:issues|pull)/(?P<number>\d+)#issuecomment-(?P<id>\d+)")
 DIRTY = "contains modified or untracked files"
 
 
@@ -213,6 +224,41 @@ def issue(args: argparse.Namespace) -> dict:
 def _body(slug: str, number: int) -> str:
     body = _issue(slug, number).get("body")
     return body if isinstance(body, str) else ""
+
+
+def measures(args: argparse.Namespace) -> dict:
+    wanted = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(_body(args.repo, args.issue)))
+    asked = [{"id": acceptance_criteria.ac_id(c), "measure": acceptance_criteria.measure_clause(c.text)}
+             for c in wanted]
+    return {"verdict": "some" if asked else "none", "asked": asked}
+
+
+def _comment_ids(slug: str, number: int) -> set[int]:
+    try:
+        pages = forge_api.api_pages(f"repos/{slug}/issues/{number}/comments?per_page=100")
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    return {c["id"] for page in pages if isinstance(page, list) for c in page
+            if isinstance(c, dict) and isinstance(c.get("id"), int)}
+
+
+def measured(args: argparse.Namespace) -> dict:
+    cited = {entry["id"].upper(): entry["url"] for entry in args.citations}
+    listed: dict[int, set[int]] = {}
+    named: list[dict] = []
+    for ask in args.asked:
+        found = COMMENT_URL.fullmatch(cited.get(ask["id"].upper(), "").strip())
+        number = int(found["number"]) if found else 0
+        held = bool(found) and found["slug"].lower() == args.repo.lower() and number in (args.issue, args.pr)
+        if held:
+            if number not in listed:
+                listed[number] = _comment_ids(args.repo, number)
+            held = int(found["id"]) in listed[number]
+        if not held:
+            named.append({"finding": ask["id"], "restates": f"no posted result: {ask['measure']}"})
+    if not named:
+        return {"verdict": "posted"}
+    return {"verdict": "missing", "missing": [entry["finding"] for entry in named], "named": named}
 
 
 def hold_facts(args: argparse.Namespace) -> dict:
@@ -338,6 +384,14 @@ def _is_criterion(value) -> bool:
             and (value.get("kind") is None or _text(value.get("kind"))))
 
 
+def _is_ask(value) -> bool:
+    return isinstance(value, dict) and _text(value.get("id")) and _text(value.get("measure"))
+
+
+def _is_citation(value) -> bool:
+    return isinstance(value, dict) and _text(value.get("id")) and _text(value.get("url"))
+
+
 def _is_posted(value) -> bool:
     return (isinstance(value, dict) and _int(value.get("issue")) and isinstance(value.get("checks"), list)
             and isinstance(value.get("results"), bool) and (value.get("merge") is None or _text(value.get("merge"))))
@@ -397,6 +451,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--closes", required=True, type=flag)
+    sub = commands.add_parser("measures")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("measured")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--asked", required=True, type=_shaped("list of asked measures", _each(_is_ask)))
+    sub.add_argument("--citations", required=True, type=_shaped("list of citations", _each(_is_citation)))
     texts = _shaped("list of strings", _each(_text))
     numbers = _shaped("list of integers", _each(_int))
     hold = commands.add_parser("hold-facts")
@@ -470,7 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"read": read, "worktree": worktree, "forward": forward, "branch": branch, "issue": issue,
+COMMANDS = {"read": read, "measures": measures, "measured": measured, "worktree": worktree, "forward": forward, "branch": branch, "issue": issue,
             "hold-facts": hold_facts, "hold-graded": hold_graded, "hold-look": hold_look, "hold-gate": hold_gate, "hold-lint": hold_lint,
             "hold-split": hold_split, "hold-split-check": hold_split_check, "hold-post": hold_post,
             "hold-posted": hold_posted, "hold-label": hold_label, "hold-labelled": hold_labelled,

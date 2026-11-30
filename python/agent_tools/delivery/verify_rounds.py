@@ -3,7 +3,7 @@ contract and its worktree; nothing here writes.
 
     verify-rounds round --holder H --worktree-path P
     verify-rounds round-reviewed --holder H --worktree-path P
-    verify-rounds fix-range --worktree-path P --head S
+    verify-rounds fix-range --worktree-path P --head S [--holder H]
     verify-rounds retested --holder H --worktree-path P
 
 No engine module imports this module, so it is outside the engine package's line cap. A procedure cannot hold
@@ -28,18 +28,34 @@ run is the last. Each command prints one compact JSON line; a failure prints `{"
   never reaches a fix (`deliver-standard.js:2912`).
 - (`round-reviewed` only; `round` keeps the verdicts a run saved before this subcommand maps, so a continued
   older run still validates) a run whose latest narrowing graded `findings` (a fix review with a blocking finding)
-  and that no later fix review has graded, whatever transitions a continue added since, is
-  `fix` while fewer than `FIX_ROUNDS` `fix` entries are over the verify runs, with each blocking finding of the
-  latest fix review added to `problems` as `{id: review, status: finding, summary, file, failing_input, kind,
-  reran: false}`, else `review-spent`; this is answered before the unreviewed-head rule, because the fix moved
-  the head the verification read; the project lead's order is at most two fix rounds.
-- `FIX_ROUNDS` or more `fix` entries over the verify runs is `spent` (`deliver-standard.js:2912`, `vRounds < 2`).
-- otherwise `fix`; `problems` is one entry per `fail` result (`reran` its `reran is True`), then the `?`
-  problem when the tree is not `clean` (`DIRTY`) or the verdict is `dirty` on a clean tree (`MOVED`)
-  (`deliver-standard.js:2709-2719`).
+  and that no later fix review has graded, whatever transitions a continue added since, is `fix`, with each
+  blocking finding of the latest fix review added to `problems` as `{id: review, status: finding, summary, file,
+  failing_input, kind, reran: false}`, unless a finding repeats one an earlier fix addressed (below), which is
+  `review-spent`; this is answered before the unreviewed-head rule, because the fix moved the head the
+  verification read, and only the findings are compared: the read's check failures are the ones the fix
+  addressed and no rerun has graded.
+- otherwise `fix`, unless a problem repeats a failure an earlier fix addressed (below), which is `spent`;
+  `problems` is one entry per `fail` result (`reran` its `reran is True`), then the `?` problem when the tree is not
+  `clean` (`DIRTY`) or the verdict is `dirty` on a clean tree (`MOVED`) (`deliver-standard.js:2709-2719`).
+
 - `guards` are the declared ids whose `verification_conditions` entry sets `pre_commit: true`, else the ids
   `verified-tree run` runs, each `{id, argv, cwd}` of the contract resolved in the worktree, `cwd` absolute
   (`deliver-standard.js:1578-1587`, `PRE_COMMIT` and `PUSH_TESTS`).
+
+No count ends the fix rounds; a repeated failure does, as a review's restated finding does. A failure is keyed
+`(id, member)` for each member of its `fail` result's `failed` list, else `(id,)`; a review finding
+`(review, file, failing_input)`; a dirty or moved tree `(?, summary)`. The keys a `fix` addressed are those of the
+`round` result graded just before that `fix` was entered, read from the stored result of each verify run of the
+delivery, so the keys are re-derived on every call. A current problem whose key an earlier fix addressed is repeated.
+The answer adds `repeated`, the repeated keys, each a list, and `named`, one `{finding: <id[: member]>, restates:
+round <k>}` per repeated failure, `k` being the 1-based number of the earliest fix that addressed it over the
+window's verify runs; both are `[]` when nothing repeated, and both are stored in the `round` step result.
+
+The window of verify runs whose fixes count for that rule starts after the delivery's latest run of the `look`
+procedure that entered `owner-fix` (a `changes` or `fix` answer), in `delivery_runs` order, so a look fix is
+verified afresh and a failure fixed before the look is not a repeat; with no such look run the window is every
+verify run of the delivery. Nothing is stored: the window is read from `delivery_runs` and the look run's ledger on
+each call. The fix numbers `k` count within the window.
 
 `untested_start(runs)` (the program never marks a verify fix; `deliver-standard.js:922-934` marks the others): at
 each `ws-check` result of a verify run, with the latest `fix` result graded before it, no start pending, no
@@ -47,16 +63,29 @@ non-blank `tests` in that fix and the `ws-check` commit blank or other than its 
 becomes the `ws-check` `start_head`: the verified head before the fix, never a sha the fix reply names. A fix
 entered whose `ws-check` recorded no result (the run stopped first, or the fix agent never replied) counts as
 recording no test, and its start is the latest verification head before it (a `ws-check` result with no
-`start_head` falls back to the same head). A `retested` transition with outcome `done` clears it.
+`start_head` falls back to the same head). A `retested` transition with outcome `done` clears it, and so does a `checks` result that passed at the head a
+`retested` transition with outcome `cut` was graded at, and a verification that passed at another head than the one a `retested`
+transition with outcome `committed` was graded at; a pass clears it only when a check ran (a `synced_since` read, or one with no
+`pass` result, runs none).
 
 `fix-range` (`deliver-standard.js:2738-2744`): `commit` is the worktree's HEAD and the range is read by
-`verified_tree.fix_range`; a range or head git cannot read answers `unread`, which disables narrowing.
+`verified_tree.fix_range`; a range git cannot read answers `unread` with the `commit` still the HEAD it read (empty only when
+HEAD itself is unreadable), so the narrowed rerun, which reads the stored results and not the range, is bound to it. With
+`--holder` it also answers `notes` and `outside_diff` (the reply's `{file, why}` objects, kept whole), read from the latest `fix` reply of the current verify run
+since its latest `round` result (a reply names them; a bound that fired stores `{bound}`, no reply). With no such reply,
+a worktree whose HEAD descends from `--head`, differs from it and is clean answers `read` with `notes` saying the
+session was cut by its wall bound after committing and `outside_diff` empty, so a committed fix cut by its bound
+goes on to the fix review and the checks; any other worktree with no reply answers `uncommitted`, which stops
+`verify-fix`. Nothing is stored: the reply, or its absence, is read from the ledger and the worktree each call.
 
 `retested` (`deliver-standard.js:2942-2944`): `untested` unless the latest `retest` reply is `done`, names the
 latest `round` result's head as its start and commit, the worktree's HEAD is that head and its `tests` hold a
 non-blank string; then `dirty` unless the reply says `clean` and `git status --porcelain --untracked-files=all`
 prints nothing (untracked files included whatever `status.showUntrackedFiles` says, so the reply's word is not
-taken); else `done`.
+taken); else `done`. A retest session cut by its wall bound stored no reply: with the worktree clean and its HEAD
+the round's head that is `cut` (the checks are rerun at that head), and with a clean HEAD that descends from the
+round's head and differs from it `committed` (the commit takes the fix review); any other such worktree is
+`untested`.
 
 `round` also answers `digest`, `verified_tree.results_digest` of the read's results: the narrowed `rerun` passes it
 back, so only the results this round graded can be carried.
@@ -75,6 +104,8 @@ from agent_tools.delivery.land_tally import TallyError
 from agent_tools.verification import verified_tree
 
 VERIFY = "verify"
+LOOK = "look"
+OWNER_FIX = "owner-fix"
 VERIFICATION_STEPS = ("checks", "rerun")
 ROUND = "round"
 ROUND_REVIEWED = "round-reviewed"
@@ -84,10 +115,12 @@ RETEST = "retest"
 RETESTED = "retested"
 REVIEWS = ("fix-review", "fix-review-again")
 NARROWINGS = ("narrowing", "narrowing-again")
-FIX_ROUNDS = 2
 DIRTY = "the worktree has uncommitted changes, so the verified tree is not the pushed head"
 MOVED = "the head moved while the verification ran, so no result speaks for one commit"
 UNTESTED = "the fix report records no test command, so its commit is not pushed"
+CUT_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
+UNCOMMITTED = "the fix session was cut by its bound and left no commit on the verified head"
+CUT_RETEST = "the retest session was cut by its wall bound and returned no reply"
 RETEST_DIRTY = "the retest left the worktree changed, so the tested contents are not the commit and it is not pushed"
 
 
@@ -96,6 +129,14 @@ def _events(run_dir: Path) -> list[dict]:
         return engine_ledger.replay(Path(run_dir) / "events.jsonl")
     except engine_ledger.LedgerError as error:
         raise TallyError("ledger_unreadable", str(error)) from None
+
+
+def _window(holder: str, root: Path | None) -> list[Path]:
+    """The verify runs after the delivery's latest look run that entered `owner-fix`, in `delivery_runs` order."""
+    runs = land_tally.delivery_runs(holder, root)
+    started = [at for at, run in enumerate(runs) if land_tally._procedure(run) == LOOK
+               and any(e["event"] == "step_entered" and e["step"] == OWNER_FIX for e in _events(run))]
+    return [run for run in runs[started[-1] + 1 if started else 0:] if land_tally._procedure(run) == VERIFY]
 
 
 def verify_runs(holder: str, root: Path | None = None) -> list[Path]:
@@ -111,6 +152,13 @@ def _tested(reply: Mapping) -> bool:
     return isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
 
 
+def _ran(read: Mapping) -> bool:
+    """Whether a verification read passed by running a check: not a synced skip, and at least one `pass` result."""
+    results = read.get("results")
+    return (read.get("verdict") == "passed" and not read.get("synced_since") and isinstance(results, list)
+            and any(isinstance(r, dict) and r.get("status") == "pass" for r in results))
+
+
 def untested_start(runs: Sequence[Path]) -> str | None:
     """The verified head before the earliest fix no `retested` done has covered and that recorded no test.
 
@@ -118,6 +166,8 @@ def untested_start(runs: Sequence[Path]) -> str | None:
     read from the latest verification head before it, and a reply-less fix counts as recording no test."""
     pending: str | None = None
     head: str | None = None
+    cut_head: str | None = None
+    committed_from: str | None = None
     for run in runs:
         fix: dict | None = None
         anchor: str | None = None
@@ -128,9 +178,17 @@ def untested_start(runs: Sequence[Path]) -> str | None:
                 fix, anchor, unchecked = {}, head, True
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "done":
                 pending = None
+            elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "cut":
+                cut_head, committed_from = head, None
+            elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "committed":
+                cut_head, committed_from = None, head
             elif event["event"] == "outcome_graded" and step in VERIFICATION_STEPS:
-                seen = land_tally.stored(run, step, event["visit"]).get("head")
+                read = land_tally.stored(run, step, event["visit"])
+                seen = read.get("head")
                 head = seen if isinstance(seen, str) and seen else head
+                if _ran(read) and ((step == "checks" and cut_head is not None and head == cut_head)
+                                   or (committed_from is not None and head != committed_from)):
+                    pending, cut_head, committed_from = None, None, None
             elif event["event"] == "outcome_graded" and step == FIX:
                 fix = land_tally.stored(run, FIX, event["visit"])
             elif event["event"] == "outcome_graded" and step == WS_CHECK and fix is not None:
@@ -192,6 +250,55 @@ def _findings(run: Path) -> list[dict] | None:
             for f in found if isinstance(f, dict) and f.get("severity") != "minor"] if isinstance(found, list) else []
 
 
+def _keys(results: Sequence, problems: Sequence) -> list[tuple[str, ...]]:
+    """The failure keys of `problems`; the members of a failed id are read from its entry of `results`."""
+    members = {r.get("id"): r.get("failed") for r in results if isinstance(r, dict) and r.get("status") == "fail"}
+    keys: list[tuple[str, ...]] = []
+    for problem in problems:
+        if problem.get("status") == "fail":
+            found = members.get(problem.get("id"))
+            named = [m for m in found if isinstance(m, str) and m] if isinstance(found, list) else []
+            keys += [(problem["id"], member) for member in named] or [(problem["id"],)]
+        elif problem.get("status") == "finding":
+            keys.append(("review", problem.get("file", ""), problem.get("failing_input", "")))
+        elif problem.get("status") == "dirty":
+            keys.append(("?", problem.get("summary", "")))
+    return keys
+
+
+def _addressed(runs: Sequence[Path]) -> list[list[tuple[str, ...]]]:
+    """For each `fix` entered over the runs, in order, the keys of the `round` result graded just before it."""
+    latest: list[tuple[str, ...]] = []
+    addressed: list[list[tuple[str, ...]]] = []
+    for run in runs:
+        for event in _events(run):
+            if event["event"] == "outcome_graded" and event["step"] == ROUND:
+                read = land_tally.stored(run, ROUND, event["visit"])
+                results, problems = read.get("results"), read.get("problems")
+                latest = _keys(results if isinstance(results, list) else [],
+                               [p for p in problems if isinstance(p, dict)] if isinstance(problems, list) else [])
+            elif event["event"] == "step_entered" and event["step"] == FIX:
+                addressed.append(latest)
+    return addressed
+
+
+def _named(key: Sequence[str]) -> str:
+    return f"{key[0]}: {key[1]}" if len(key) > 1 and key[1] and key[0] != "?" else key[0]
+
+
+def _repeats(runs: Sequence[Path], current: Sequence[tuple[str, ...]]) -> tuple[list[list[str]], list[dict]]:
+    """The keys of `current` an earlier fix addressed, and the `named` entries saying which round's fix did."""
+    addressed = _addressed(runs)
+    repeated: list[list[str]] = []
+    named: list[dict] = []
+    for key in current:
+        earlier = next((number for number, keys in enumerate(addressed, 1) if key in keys), None)
+        if earlier is not None and list(key) not in repeated:
+            repeated.append(list(key))
+            named.append({"finding": _named(key), "restates": f"round {earlier}"})
+    return repeated, named
+
+
 def _guards(worktree: str) -> list[dict]:
     root = Path(worktree)
     try:
@@ -208,9 +315,10 @@ def _guards(worktree: str) -> list[dict]:
 
 
 def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool = False) -> dict:
-    """The round's `{verdict, head, clean, results, problems, start_head, guards}`; `reviewed` (the
+    """The round's `{verdict, head, clean, results, problems, start_head, guards, repeated, named}`; `reviewed` (the
     `round-reviewed` subcommand) also reads a fix review's outstanding findings."""
     runs = verify_runs(holder, root)
+    window = _window(holder, root)
     read = land_tally.latest_result(runs[-1], VERIFICATION_STEPS)
     if read is None:
         raise TallyError("no_verification", "the current verify run has no verification result")
@@ -220,8 +328,11 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     start = ""
     verdict = read.get("verdict")
     findings = _findings(runs[-1]) if reviewed else None
+    repeated: list[list[str]] = []
+    named: list[dict] = []
     if findings is not None:
-        verdict = "review-spent" if land_tally.entered(runs, FIX) >= FIX_ROUNDS else "fix"
+        repeated, named = _repeats(window, _keys(results, findings))
+        verdict = "review-spent" if repeated else "fix"
         problems += findings
     elif _unreviewed(runs[-1]):
         verdict = "verify"
@@ -231,34 +342,116 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     elif verdict not in ("failed", "dirty") or any(
             isinstance(r, dict) and r.get("status") == "fail" and r.get("no_slot") for r in results):
         verdict = "verify"
-    elif land_tally.entered(runs, FIX) >= FIX_ROUNDS:
-        verdict = "spent"
     else:
-        verdict = "fix"
+        repeated, named = _repeats(window, _keys(results, problems))
+        verdict = "spent" if repeated else "fix"
     return {"verdict": verdict, "head": read.get("head", ""), "clean": read.get("clean"), "results": results,
             "digest": verified_tree.results_digest(results), "problems": problems, "start_head": start,
-            "guards": guards}
+            "guards": guards, "repeated": repeated, "named": named}
 
 
-def fix_range(worktree: str, start_head: str) -> dict:
-    """The live head and the fix range `start_head`..HEAD; `unread` when git cannot read them."""
-    root = Path(worktree)
+def _reply(result: Mapping) -> dict | None:
+    """The reply a step's stored result holds; a bound that fired stores `{"bound": ...}` and so no reply."""
+    return dict(result) if result and "bound" not in result else None
+
+
+def _fix_reply(run: Path) -> dict | None:
+    """The latest `fix` reply of the run since its latest `round` result; None when that fix stored none."""
+    reply: dict | None = None
+    for event in _events(run):
+        if event["event"] == "outcome_graded" and event["step"] == ROUND:
+            reply = None
+        elif event["event"] == "step_entered" and event["step"] == FIX:
+            reply = None
+        elif event["event"] == "outcome_graded" and event["step"] == FIX:
+            reply = _reply(land_tally.stored(run, FIX, event["visit"]))
+    return reply
+
+
+def _justified(entry: object) -> bool:
+    """Whether an `outside_diff` entry of a fix reply is a path or a `{file, why}` object, as the reply schema has it."""
+    if isinstance(entry, str):
+        return True
+    return isinstance(entry, dict) and isinstance(entry.get("file"), str) and isinstance(entry.get("why"), str)
+
+
+def _committed_since(root: Path, start_head: str) -> bool:
+    """Whether the worktree's HEAD descends from `start_head`, differs from it and the tree is clean."""
     try:
-        commit = verified_tree._git(["rev-parse", "HEAD"], root)
-        read = verified_tree.fix_range(root, start_head, commit)
+        head = verified_tree._git(["rev-parse", "HEAD"], root)
+        if head == start_head:
+            return False
+        verified_tree._git(["merge-base", "--is-ancestor", start_head, head], root)
+        return not verified_tree._git(["status", "--porcelain", "--untracked-files=all"], root)
+    except verified_tree.VerifiedTreeError:
+        return False
+
+
+def fix_range(worktree: str, start_head: str, holder: str | None = None, root: Path | None = None) -> dict:
+    """The live head and the fix range `start_head`..HEAD; `unread` when git cannot read them.
+
+    With `holder` it adds the fix reply's `notes` and `outside_diff`, and a fix that stored no reply is `read` as
+    cut after committing when its commit is in the worktree, else `uncommitted`."""
+    tree = Path(worktree)
+    members: dict = {}
+    if holder is not None:
+        reply = _fix_reply(verify_runs(holder, root)[-1])
+        if reply is not None:
+            outside = reply.get("outside_diff")
+            members = {"notes": reply.get("notes") if isinstance(reply.get("notes"), str) else "",
+                       "outside_diff": [p for p in outside if _justified(p)] if isinstance(outside, list) else []}
+        elif _committed_since(tree, start_head):
+            members = {"notes": CUT_NOTES, "outside_diff": []}
+        else:
+            return {"verdict": "uncommitted", "start_head": start_head, "commit": "", "whitespace_only": False,
+                    "changed_paths": [], "notes": "", "outside_diff": [], "detail": UNCOMMITTED}
+    commit = ""
+    try:
+        commit = verified_tree._git(["rev-parse", "HEAD"], tree)
+        read = verified_tree.fix_range(tree, start_head, commit)
     except verified_tree.VerifiedTreeError as error:
-        return {"verdict": "unread", "start_head": start_head, "commit": "", "whitespace_only": False,
-                "changed_paths": [], "detail": str(error)}
+        return {"verdict": "unread", "start_head": start_head, "commit": commit, "whitespace_only": False,
+                "changed_paths": [], "detail": str(error), **members}
     return {"verdict": "read", "start_head": start_head, "commit": commit,
-            "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"]}
+            "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"], **members}
+
+
+def _retest_cut(run: Path) -> bool:
+    """Whether the run's latest `retest` visit ended with no reply: its stored result is a fired bound's."""
+    cut = False
+    for event in _events(run):
+        if event["event"] == "step_entered" and event["step"] == RETEST:
+            cut = False
+        elif event["event"] == "outcome_graded" and event["step"] == RETEST:
+            cut = _reply(land_tally.stored(run, RETEST, event["visit"])) is None
+    return cut
+
+
+def _cut(worktree: Path, head: object) -> str | None:
+    """`cut` or `committed` for a retest that stored no reply, by the worktree's HEAD against the round's `head`."""
+    if not (isinstance(head, str) and head):
+        return None
+    try:
+        live = verified_tree._git(["rev-parse", "HEAD"], worktree)
+        clean = not verified_tree._git(["status", "--porcelain", "--untracked-files=all"], worktree)
+    except verified_tree.VerifiedTreeError:
+        return None
+    if not clean:
+        return None
+    if live == head:
+        return "cut"
+    return "committed" if _committed_since(worktree, head) else None
 
 
 def retested(holder: str, worktree: str, root: Path | None = None) -> dict:
-    """`done`, `untested` or `dirty` for the latest retest against the latest round's head."""
+    """`done`, `untested`, `dirty`, `cut` or `committed` for the latest retest against the latest round's head."""
     current = verify_runs(holder, root)[-1]
     reply = land_tally.latest_result(current, (RETEST,))
     latest = land_tally.latest_result(current, (ROUND,))
     head = latest.get("head") if isinstance(latest, dict) else None
+    cut = _cut(Path(worktree), head) if _retest_cut(current) else None
+    if cut is not None:
+        return {"verdict": cut, "detail": CUT_RETEST}
     try:
         live = verified_tree._git(["rev-parse", "HEAD"], Path(worktree))
     except verified_tree.VerifiedTreeError:
@@ -300,6 +493,8 @@ def _parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name)
         for flag in flags:
             command.add_argument(f"--{flag}", required=True)
+        if name == "fix-range":
+            command.add_argument("--holder")
     return parser
 
 
@@ -307,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
         if args.command == "fix-range":
-            emit(fix_range(args.worktree_path, args.head))
+            emit(fix_range(args.worktree_path, args.head, args.holder))
         elif args.command in ("round", ROUND_REVIEWED):
             emit(answer(args.holder, args.worktree_path, reviewed=args.command == ROUND_REVIEWED))
         else:

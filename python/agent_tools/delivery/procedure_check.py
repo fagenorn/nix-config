@@ -8,14 +8,14 @@ Header. A procedure is an object with these members: `format` (the integer 1, th
 names matching `^[a-z][a-z0-9_]*$`), `stops` (stop name -> object with `need`, one of `NEEDS`, and `reenter`, a step
 id, optional `pinned`, a bool: a continue re-enters a pinned stop's `reenter` step without rewinding to an earlier
 stale result, and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
-a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`, optional (a procedure with none runs no keep-alive): an
-object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the one
-keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop
-is never named `done`, `exhausted`, `out-of-bounds`, `quota-wait`, `tool-denied`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved:
-no stop, declared verdict or reply enum value carries either. `quota-wait` is the engine's own stop, taken when every account
-is out of usage (`engine_shell`); `tool-denied` is the engine's own stop, taken when a session was denied
-a tool call (`engine_shell`); `superseded` is the engine's own stop for a continued run whose procedure
-copy is in a format the engine does not read (`engine_shell`).
+a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`,
+optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
+one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop is never named `done`, `exhausted`,
+`out-of-bounds`, `quota-wait`, `tool-denied`, `procedure-moved`, `engine-updated`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved: no stop, declared verdict or
+reply enum value carries either. `quota-wait` is the engine's own stop, taken when every account is out of usage (`engine_shell`); `tool-denied` is the engine's own stop,
+taken when a session was denied a tool call (`engine_shell`); `procedure-moved` is the engine's own stop, taken when a continued run's copy is refused and the active
+procedures do not continue its ledger (`engine_migrate`); `engine-updated` is the engine's own stop, taken when an installed file the process depends on changed under it (`engine_shell`); `superseded` is the engine's own stop for a continued run whose procedure copy is in a format the engine does
+not read (`engine_shell`).
 
 Step. Common members: `id` (never `run` or `done`), `stage` (one of `STAGES`),
 `kind` (one of `KINDS`), `holds` (one of `HOLDS`, required: how long the step's
@@ -115,9 +115,10 @@ declaration of the same id (`declarations`); `--without-caps` measures nothing, 
 each value as `--option=<value>`, so a value that starts with `-` is never read as an option. Nothing else is an option.
 The line is the one `engine check` prints:
 
-- exit 0: `{"procedures": [<names>], "verdict": "ok"}`;
-- exit 1: `{"breaches": [...], "refusals": [...], "verdict": "refused"}`, both lists always present, at least one not empty,
-  the breaches of `size_caps.breaches` and the refusals of `check_directory` in their order;
+- exit 0: `{"breaches": [...], "procedures": [<names>], "verdict": "ok"}`, `breaches` always present, the breaches of
+  `size_caps.breaches` (a breach is reported, never refused: a set over a cap passes);
+- exit 1: `{"breaches": [...], "refusals": [...], "verdict": "refused"}`, both lists always present, `refusals` not
+  empty, the breaches beside them and the refusals of `check_directory` in their order;
 - exit 2, stdout empty and one stderr line `procedure-check: <reason>`: a usage error, `--procedures` not a directory, a
   directory with no procedure file, an invalid `command_verdicts.json`, or a file the measure cannot read.
 
@@ -140,8 +141,8 @@ from agent_tools.delivery import engine_graders, size_caps
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.delivery.engine_reply import schema_problem
 from agent_tools.delivery.procedure_terms import (
-    CLAIM_LOST, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, QUOTA_WAIT,
-    REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
+    CLAIM_LOST, ENGINE_UPDATED, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
+    QUOTA_WAIT, REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
     readable_format)
 
 ENGINE_DIR = Path(importlib.resources.files("agent_tools.delivery"))
@@ -172,13 +173,13 @@ PLATFORM_LISTS: Mapping[str, frozenset[str]] = {
     "look-approval": frozenset({"acs", "covers"}),
     "resolve-project": frozenset(),
     "verified-tree": frozenset({"results"}),
-    "verify-rounds": frozenset({"changed_paths", "guards", "problems", "results"}),
+    "verify-rounds": frozenset({"changed_paths", "guards", "outside_diff", "problems", "results"}),
 }
 # A command whose subcommands publish different lists: the member must be one the step's own subcommand lists.
 SUBCOMMAND_LISTS: Mapping[tuple[str, str], frozenset[str]] = {
     ("verify-rounds", "round"): frozenset({"guards", "problems", "results"}),
     ("verify-rounds", "round-reviewed"): frozenset({"guards", "problems", "results"}),
-    ("verify-rounds", "fix-range"): frozenset({"changed_paths"}),
+    ("verify-rounds", "fix-range"): frozenset({"changed_paths", "outside_diff"}),
     ("verify-rounds", "retested"): frozenset(),
     ("issue-setup", "outline-preflight"): frozenset({"slices"}),
 }
@@ -311,10 +312,10 @@ def _stops(doc: dict, ids: set[str], found: _Findings) -> None:
     for name, stop in stops.items():
         if not NAME_RE.fullmatch(name):
             found.add("invalid_field", f"stop name {name!r} must match {NAME_RE.pattern}.")
-        elif name in ("done", EXHAUSTED, OUT_OF_BOUNDS, QUOTA_WAIT, TOOL_DENIED, SUPERSEDED) or name in ids:
+        elif name in ("done", EXHAUSTED, OUT_OF_BOUNDS, QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED, SUPERSEDED) or name in ids:
             found.add("invalid_field",
                       f"stop name {name!r} is `done`, `{EXHAUSTED}`, `{OUT_OF_BOUNDS}`, `{QUOTA_WAIT}`, `{TOOL_DENIED}`, "
-                      f"`{SUPERSEDED}` or a step id.")
+                      f"`{PROCEDURE_MOVED}`, `{ENGINE_UPDATED}`, `{SUPERSEDED}` or a step id.")
         if not isinstance(stop, dict):
             found.add("invalid_field", f"stop {name!r} must be an object.")
             continue
@@ -1239,7 +1240,8 @@ def verdict(directory: Path, project_commands: Sequence[str],
             *, caps: bool = True) -> tuple[CheckResult, tuple[size_caps.Breach, ...]]:
     """The verdict the command prints, the one every judge of a procedure set in this process calls.
 
-    A set is refused when either part is non-empty: a refusal of the check or, with `caps`, a breach of a size cap.
+    A set is refused when the check has a refusal; with `caps`, its breaches of a size cap are returned beside the
+    result and never refuse it.
     """
     result = check_directory(directory, declarations(project_commands))
     breaches = size_caps.breaches(ENGINE_DIR, directory, engine_graders.GRADERS) if caps else ()
@@ -1283,12 +1285,13 @@ def main(argv: list[str] | None = None) -> int:
         result, breaches = verdict(args.procedures, args.project_command or (), caps=not args.without_caps)
     except (DeclarationError, ValueError, OSError) as error:
         return _usage(str(error))
-    if result.refusals or breaches:
-        sys.stdout.write(_line({"breaches": [b.as_json() for b in breaches],
+    listed = [b.as_json() for b in breaches]
+    if result.refusals:
+        sys.stdout.write(_line({"breaches": listed,
                                 "refusals": [r.as_json() for r in result.refusals],
                                 "verdict": "refused"}))
         return 1
-    sys.stdout.write(_line({"procedures": list(result.procedures), "verdict": "ok"}))
+    sys.stdout.write(_line({"breaches": listed, "procedures": list(result.procedures), "verdict": "ok"}))
     return 0
 
 

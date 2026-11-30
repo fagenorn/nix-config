@@ -79,6 +79,17 @@ class LookRedCheckTest(LookRecovery):
         self.in_order(self.walk(run), ("looked", "first"), ("push", "ok"), ("answer", "needed"))
         self.assertEqual(self.stored(self.newest(run), "answer")["head"], repaired)
 
+    def test_a_ci_fix_that_commits_and_is_cut_by_its_wall_bound_goes_on_to_review_and_the_checks(self):
+        cut = {**committing("fixture/fix.py", "FIXED = 1\n", tests=[]), "result": "max-turns"}
+        run, procedures = self.asked_run(rollups=[RED, GREEN], replies={"ci-fix": cut, "ci-review": PASSING})
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        self.in_order(self.walk(run), ("ci-fix", "out-of-bounds"), ("ci-fixed", "committed"), ("ci-review", "pass"),
+                      ("gate", "green"))
+        self.assertNotIn(("ci-fix", "checks-fix"), self.walk(run))
+        self.assertIn("cut by its wall bound", self.stored(self.newest(run), "ci-fixed")["notes"])
+
     def test_a_second_red_read_in_the_look_stops_checks_after_the_one_fix(self):
         run, procedures = self.asked_run(rollups=[RED, RED], replies=CI_FIXING)
 

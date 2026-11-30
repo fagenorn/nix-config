@@ -395,6 +395,22 @@ class JoinCommandTest(unittest.TestCase):
             "suite-timing: failed shards: 1, 2, 3, 4"])
         self.assertFalse(self.out.exists())
 
+    def test_the_real_workflow_join_names_a_failed_and_a_missing_shard_of_eight(self):
+        for index in (1, 2, 3, 4, 5, 6, 8):
+            failed = index == 3
+            write_artifact(self.shards, shard_report(index, 8, {f"m{index}": 10, f"n{index}": 5},
+                                                     failed=(f"m{index}",) if failed else ()),
+                           status="failure" if failed else "success")
+        result = run_module(
+            self.root, "join", "--workflow", str(REPO_ROOT / ".github/workflows/ci.yaml"),
+            "--shard-job", "agent-workflow-tests-shard", "--shards-dir", str(self.shards),
+            "--out", str(self.out), "--needs-result", "failure")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("suite-timing: shard 3 of 8 failed: 1 of 2 members failed: tests/test_m3.py",
+                      self.lines(result))
+        self.assertIn("suite-timing: shard 7 of 8 failed: it wrote no report", self.lines(result))
+        self.assertEqual(self.lines(result)[-1], "suite-timing: failed shards: 3, 7")
+
     def test_a_shard_whose_job_failed_is_named_though_its_report_passed(self):
         workflow(self.root)
         write_artifact(self.shards, shard_report(1, 2, {"a": 30}))

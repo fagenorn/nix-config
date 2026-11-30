@@ -62,6 +62,7 @@ NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the
 # The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
 STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
+             "verify-round": "another round of fixing a failed test", "verify-recheck": "testing the change again",
              "look-not-on-engine": "a check of the pictures it cannot run",
              "standard-not-on-engine": "a task it cannot run"}
 NOT_RUNNING_TEXT = "its steps are not running"

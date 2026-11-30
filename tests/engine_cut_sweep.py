@@ -73,8 +73,9 @@ def deliver(run: StubbedRun, *, cut: CutPoint | None = None, log: Path | None = 
         env["ENGINE_BREAK_CONTINUE"] = "1"
     run.test.addCleanup(run.end_started)
     run.test.addCleanup(end_spawned, run)
-    return subprocess.run([sys.executable, str(CUT_ENGINE), "deliver", str(run.issue)], cwd=run.fixture.root,
-                          env=env, start_new_session=True, capture_output=True, text=True, timeout=600)
+    argv = [sys.executable, str(CUT_ENGINE), "deliver", str(run.issue), "--plan", "blueprint"]
+    return subprocess.run(argv, cwd=run.fixture.root, env=env, start_new_session=True, capture_output=True,
+                          text=True, timeout=600)
 
 
 def _logged(log: Path) -> list[dict]:

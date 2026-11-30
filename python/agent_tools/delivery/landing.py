@@ -14,8 +14,21 @@ task, and the verified tree leaves it out) and its current tree equals the tree 
 a dirty worktree; else `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
-the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true, else
-`Refs #<n>. Delivered by the engine.`.
+the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true and no criterion's
+measure asks for a posted result (`acceptance_criteria.posted_measures`: the merge would close the issue before
+close-out checks that result, which closes it itself once it is posted), else `Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and the size findings of the worktree
+against the merge base with `refs/remotes/origin/<integration>` (`size_findings.worktree_size_findings`: the
+reporting rules' findings, then the cap breaches of the worktree's own engine the merge base does not carry)
+joined by `; `, each encoded by `guard_safe` (a character the guard refuses in a quoted word, or `%`, becomes
+`%` and its two hex digits, so a path reads back exactly). The section holds at most `FINDINGS_BYTES` bytes:
+the findings that fit, then `and <n> more; the conformance ci job log lists every one`. When none is found
+nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. Findings inform
+and never gate: the verdict is that of the worktree and the tree alone.
+
+`body --repo <o/n> --pr <n> --body <text>` refreshes the findings of a pull request already open for a pushed
+head: when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
+`Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
+body someone else wrote, or one already equal, is `unchanged`.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -133,6 +146,15 @@ S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` 
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
 
+`fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` result of the run's ledger instead of the
+flags (which stay accepted, for a procedure copy saved before issue 2062, and are then all required but
+`--worktree-path`), and prints `start_head`, `commit` and `notes` beside the verdict. With a reply every rule above
+stands, `untested` included. A session cut by its bound stored no reply (its result holds only the fired `bound`):
+the verdict is `committed` only when W's `HEAD` is exactly one commit on H and the tree is clean (untracked files
+included), with `commit` that HEAD and `notes` saying the session was cut by its wall bound after committing; any
+other tree is `not-done`. The cut session recorded no test: the pull request's required checks, which run after the
+push, are its test. Nothing is stored: the reply, or its absence, is re-read from the ledger on each call.
+
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
 prints `pushed` (the pull request's `headRefOid` is `<sha>`) or `head-moved`, with `remote`; a missing one is
@@ -162,12 +184,13 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
-from agent_tools.project_contract import resolve_project
+from agent_tools.delivery import acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
+CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
 CHECK_FIELDS = "headRefOid,statusCheckRollup"
@@ -233,6 +256,16 @@ def criteria_close(body: str) -> bool:
     return bool(kinds) and all(kind in ("code", "note") for kind in kinds)
 
 
+GUARD_REFUSED = re.compile("[%\"'$`\\\\!\r\n\t]")
+FINDINGS_BYTES = 6000
+ENGINE_LEAD = "Delivered by the engine."
+
+
+def guard_safe(text: str) -> str:
+    """The text with every character the guard refuses in a quoted word, and `%`, as `%` and two hex digits."""
+    return GUARD_REFUSED.sub(lambda match: f"%{ord(match.group()):02X}", text)
+
+
 def safe_title(title: str) -> str:
     """The title with every character the guard refuses in a quoted word removed."""
     return re.sub(" +", " ", REMOVED_FROM_TITLE.sub("", title)).strip()
@@ -291,13 +324,38 @@ def _forge(argv: list[str]):
         raise Failure(error.code, error.detail, error.transient) from None
 
 
+def findings_text(repo_root: str, worktree: str) -> str:
+    """`Size findings: ...` for the pull request's body, `Size findings unavailable: ...` when unread, else ``."""
+    try:
+        with _own_repository():
+            found = size_findings.worktree_size_findings(
+                Path(worktree), _resolve(repo_root), GIT_TIMEOUT)
+    except Exception as error:
+        reason = error.detail if isinstance(error, Failure) else str(error)
+        return guard_safe(f"Size findings unavailable: {' '.join((reason or type(error).__name__).split())}")
+    if not found:
+        return ""
+    shown: list[str] = []
+    for number, finding in enumerate(found):
+        text = guard_safe(finding.text)
+        if len(("Size findings: " + "; ".join([*shown, text])).encode("utf-8")) > FINDINGS_BYTES and shown:
+            shown.append(f"and {len(found) - number} more; the conformance ci job log lists every one")
+            break
+        shown.append(text)
+    return "Size findings: " + "; ".join(shown)
+
+
 def prepare(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     issue = _forge(["api", f"repos/{args.repo}/issues/{args.issue}"])
     if not isinstance(issue, dict) or not isinstance(issue.get("title"), str):
         raise Failure("payload_invalid", "the issue title is not a string")
     body = issue.get("body")
-    closes = criteria_close(body if isinstance(body, str) else "")
+    text = body if isinstance(body, str) else ""
+    closes = criteria_close(text)
+    # a merge that closes the issue would settle it before close-out finds a missing posted result
+    keyword = "Closes" if closes and not acceptance_criteria.posted_measures(
+        acceptance_criteria.acceptance_criteria(text)) else "Refs"
     path = place["worktree_path"]
     head = _git(path, "rev-parse", "HEAD").strip()
     clean = not _git(path, "status", "--porcelain", "--untracked-files=no").strip()
@@ -314,7 +372,9 @@ def prepare(args: argparse.Namespace) -> dict:
     return {"verdict": "ready" if ready else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
-            "body": f"{'Closes' if closes else 'Refs'} #{args.issue}. Delivered by the engine.",
+            "body": " ".join(filter(None, (
+                f"{keyword} #{args.issue}. Delivered by the engine.",
+                findings_text(args.repo_root, path)))),
             "detail": detail}
 
 
@@ -794,22 +854,65 @@ def _one_commit(worktree: str, commit: str, head: str) -> bool:
     return tip == commit and parents == [commit, head]
 
 
+def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
+                 worktree: str | None) -> str:
+    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents."""
+    tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
+    if commit and commit != head and not tested:
+        return "untested"
+    if status != "done" or start_head != head or not commit:
+        return "not-done"
+    if worktree and commit != head and not _one_commit(worktree, commit, head):
+        return "not-done"
+    if commit == head:
+        return "unchanged" if notes.strip() else "silent"
+    return "committed"
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _cut_fix(worktree: str, head: str) -> dict:
+    """The verdict and members of a `ci-fix` session that stored no reply: `committed` when the worktree's HEAD is
+    exactly one commit on `head` and the tree is clean, else `not-done`."""
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+        clean = not _git(worktree, "status", "--porcelain", "--untracked-files=all").strip()
+    except Failure:
+        tip, clean = "", False
+    committed = clean and tip != head and _one_commit(worktree, tip, head)
+    return {"verdict": "committed" if committed else "not-done", "start_head": head,
+            "commit": tip if committed else "", "notes": CUT_FIX_NOTES}
+
+
+def _holder_fixed(args: argparse.Namespace) -> dict:
+    """`fixed --holder`: the latest `ci-fix` reply of the run's ledger, or its absence when the session was cut."""
+    if not args.worktree_path or not args.head:
+        raise Failure("usage", "--holder needs --worktree-path and --head")
+    attempt = _tally(land_tally.current, args.holder)
+    reply = _tally(land_tally.latest_result, attempt, (land_tally.CI_FIX,))
+    if not reply or "bound" in reply:
+        return _cut_fix(args.worktree_path, args.head)
+    start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
+    verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
+                           args.worktree_path)
+    return {"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}
+
+
 def fixed(args: argparse.Namespace) -> dict:
+    if args.holder:
+        return _holder_fixed(args)
+    missing = [name for name in ("status", "start_head", "commit", "tests", "notes", "head")
+               if getattr(args, name) is None]
+    if missing:
+        raise Failure("usage", f"fixed needs --holder or the flags {', '.join(missing)}")
     try:
         tests = json.loads(args.tests)
     except ValueError:
         tests = None
-    tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
-    if args.commit and args.commit != args.head and not tested:
-        return {"verdict": "untested"}
-    if args.status != "done" or args.start_head != args.head or not args.commit:
-        return {"verdict": "not-done"}
-    if args.worktree_path and args.commit != args.head and not _one_commit(args.worktree_path, args.commit,
-                                                                          args.head):
-        return {"verdict": "not-done"}
-    if args.commit == args.head:
-        return {"verdict": "unchanged" if args.notes.strip() else "silent"}
-    return {"verdict": "committed"}
+    return {"verdict": _fix_verdict(args.status, args.start_head, args.commit, tests, args.notes, args.head,
+                                    args.worktree_path)}
 
 
 def merge_state(args: argparse.Namespace) -> dict:
@@ -818,6 +921,18 @@ def merge_state(args: argparse.Namespace) -> dict:
     if not isinstance(state, str):
         raise Failure("payload_invalid", "the pull request has no merge state")
     return {"verdict": {"BEHIND": "behind", "BLOCKED": "blocked"}.get(state, "other"), "state": state}
+
+
+def body(args: argparse.Namespace) -> dict:
+    lead = args.body.split(ENGINE_LEAD, 1)[0] + ENGINE_LEAD if ENGINE_LEAD in args.body else None
+    view = _forge(["api", f"repos/{args.repo}/pulls/{args.pr}"])
+    current = view.get("body") if isinstance(view, dict) else None
+    if not isinstance(current, str):
+        raise Failure("payload_invalid", "the pull request has no body")
+    if lead is None or not current.startswith(lead) or current == args.body:
+        return {"verdict": "unchanged"}
+    _forge(["api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-f", f"body={args.body}"])
+    return {"verdict": "refreshed"}
 
 
 def pr_head(args: argparse.Namespace) -> dict:
@@ -901,8 +1016,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
-        sub.add_argument(f"--{name}", required=True)
+        sub.add_argument(f"--{name}")
     sub.add_argument("--worktree-path")
+    sub.add_argument("--holder")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -910,6 +1026,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("body")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--body", required=True)
     sub = commands.add_parser("checks")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -927,7 +1047,7 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head}
+            "pr-head": pr_head, "body": body}
 
 
 def _apply_bound() -> None:

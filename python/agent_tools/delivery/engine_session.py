@@ -1,101 +1,81 @@
 """What the engine reads for one agent step: a role, a prompt and a session result (#1514).
 
-A role is the file `~/.claude/agents/<role>.md` (`roles_dir`): its frontmatter
-gives `model`, `effort`, the optional `tools` and `disallowedTools` lists (comma
-separated) and its body is kept as the role's system prompt. The frontmatter
-parser checks no value's fitness for a command line, so `refuse_value` refuses
-any value that would put an option the engine never passes into the launch argv.
+A role is the file `~/.claude/agents/<role>.md` (`roles_dir`): its frontmatter gives `model`, `effort`, the optional `tools`
+and `disallowedTools` lists (comma separated) and its body is kept as the role's system prompt. The frontmatter parser checks
+no value's fitness for a command line, so `refuse_value` refuses any value that would put an option the engine never passes
+into the launch argv.
 
-`render_prompt` fills each `{{path}}` placeholder of a prompt file with the
-argument words of the step's `in` values.
+`render_prompt` fills each `{{path}}` placeholder of a prompt file with the argument words of the step's `in` values.
 
-`read_result` reads the one JSON object a print-mode session writes to stdout:
-its `structured_output` is the only source of the reply, the prose in `result`
-never is, and every measurement that is absent or invalid reads as zero. A result whose
-`is_error` is true with an `api_error` string or an integer `api_error_status` is an API failure
-(`Reading.api_failure`): `usage-limit` for the `api_error` `usage_limit_reached`, else `api-error`, which the shell retries once and then
-reads as the outcome `no-reply`.
+`read_result` reads the one JSON object a print-mode session writes to stdout: its `structured_output` is the only source of
+the reply, the prose in `result` never is, and every measurement that is absent or invalid reads as zero. A result whose
+`is_error` is true with an `api_error` string or an integer `api_error_status` is an API failure (`Reading.api_failure`):
+`usage-limit` for the `api_error` `usage_limit_reached`, else `api-error`, which the shell retries once and then reads as the
+outcome `no-reply`.
 
-`launch_argv` builds the one launch form: the account launcher's print mode
-(`claude-account run -p`) with the role handed over by flags (`--model`,
-`--effort`, `--tools` and `--disallowedTools`, and the
-role body as `--append-system-prompt-file`), the bounds `--max-turns` and
-`--max-budget-usd` from the platform's role table (`ROLE_BOUNDS`, which no
-procedure, project or environment variable changes), the reply schema as
-`--json-schema`, the session id first fixed by the engine, and
-`--dangerously-skip-permissions`: every agent step runs with permissions skipped and the engine
-passes no permission mode, allow rule or shell rule of its own. A role's `tools` (as `--tools`) and
-`disallowedTools` (as `--disallowedTools`) are tool names from its file, a matter of role. The
-lifecycle guard hook, kept loaded by `session_environment` and the host-settings check, is the one
-control over push, pull request creation and merge, branch deletion, release and detached processes.
-`read_role` refuses a scoped rule in either list (only an `Agent` subagent selector is kept), so a role
-file cannot hand the launch a permission rule.
-A session that hit a usage limit is started again with `--resume <session>` in place of
-`--session-id <session>`, every other word unchanged; the transcripts are shared between accounts,
-so the launcher's next account continues the same session. The engine never passes `--agent`, `--bare`
-or `--setting-sources`: `--bare` would skip the hooks that guard the session, and the others would hand
-the session its own settings. The prompt is never in the argv: the tool options
-are variadic and would swallow a positional prompt, so `launch` writes it on
-stdin.
+`launch_argv` builds the one launch form: the account launcher's print mode (`claude-account run -p`) with the role handed
+over by flags (`--model`, `--effort`, `--tools` and `--disallowedTools`, and the role body as `--append-system-prompt-file`),
+the bounds `--max-turns` and `--max-budget-usd` from the platform's role table (`ROLE_BOUNDS`, which no procedure, project or
+environment variable changes), the reply schema as `--json-schema`, the session id first fixed by the engine, and
+`--dangerously-skip-permissions`: every agent step runs with permissions skipped and the engine passes no permission mode,
+allow rule or shell rule of its own. A role's `tools` (as `--tools`) and `disallowedTools` (as `--disallowedTools`) are tool
+names from its file, a matter of role. The lifecycle guard hook, kept loaded by `session_environment` and the host-settings
+check, is the one control over push, pull request creation and merge, branch deletion, release and detached processes.
+`read_role` refuses a scoped rule in either list (only an `Agent` subagent selector is kept), so a role file cannot hand the
+launch a permission rule. A session that hit a usage limit is started again with `--resume <session>` in place of
+`--session-id <session>`, every other word unchanged; the transcripts are shared between accounts, so the launcher's next
+account continues the same session. The engine never passes `--agent`, `--bare` or `--setting-sources`: `--bare` would skip
+the hooks that guard the session, and the others would hand the session its own settings. The prompt is never in the argv:
+the tool options are variadic and would swallow a positional prompt, so `launch` writes it on stdin.
 
-A session that gave no usable structured answer is asked once more on the same session
-(`resume=True`: `--session-id <id>` becomes `--resume <id>`, never `--fork-session`) with the prompt
-`REASK_PROMPT`. A miss is a reading with no reply that conforms to the schema
-(`engine_reply.reply_problem`) whose stdout is a `result` with a `subtype` in `MISS_SUBTYPES`:
-`success` with `is_error` not set, or the client's own `error_max_structured_output_retries`,
-flagged or not (`is_miss`). Any other reading without a usable reply is never resumed. A continued
-run resumes a session its predecessor left interrupted with `CONTINUE_PROMPT`, which asks it to finish
-the task it was given and then give only the structured answer.
+A session that gave no usable structured answer is asked once more on the same session (`resume=True`: `--session-id <id>`
+becomes `--resume <id>`, never `--fork-session`) with the prompt `REASK_PROMPT`. A miss is a reading with no reply that
+conforms to the schema (`engine_reply.reply_problem`) whose stdout is a `result` with a `subtype` in `MISS_SUBTYPES`:
+`success` with `is_error` not set, or the client's own `error_max_structured_output_retries`, flagged or not (`is_miss`). Any
+other reading without a usable reply is never resumed. A continued run resumes a session its predecessor left interrupted
+with `CONTINUE_PROMPT`, which asks it to finish the task it was given and then give only the structured answer.
 
-A session denied a tool call anyway (Claude Code still refuses some calls in this mode) ends the run at
-the engine's own stop `tool-denied` (`engine_shell`), never a graded reply. `denial_prompt` asks a denied
-session once more, unless a bound or an API failure ended it: it names the refused calls and the
-session's tools (`session_tools`) and asks it to respect each refusal.
+A session denied a tool call anyway (Claude Code still refuses some calls in this mode) ends the run at the engine's own stop
+`tool-denied` (`engine_shell`), never a graded reply. `denial_prompt` asks a denied session once more, unless a bound or an
+API failure ended it: it names the refused calls and the session's tools (`session_tools`) and asks it to respect each
+refusal.
 
-A step that names its own `worktree` (only a `WHOLE_SHELL_ROLES` role, see `procedure_check`) runs its
-session there once `own_worktree` confirms it; no session inherits `REPOSITORY_ENV`.
+A step that names its own `worktree` (only a `WHOLE_SHELL_ROLES` role, see `procedure_check`) runs its session there once
+`own_worktree` confirms it; no session inherits `REPOSITORY_ENV`.
 
-The launcher tells the engine its choice through an answer file: the launch environment carries
-`CLAUDE_ACCOUNT_ANSWER`, the path of a file the launcher writes, and `read_answer` reads it. It holds
-exactly `{"account": <name>}` (the account the session ran on) or `{"all_out": true,
-"resumes_at": <RFC3339 UTC time or null>}` (every account is out; the launcher then exits
-`ALL_OUT_EXIT`), and anything else, or no file, is no answer.
+The launcher tells the engine its choice through an answer file: the launch environment carries `CLAUDE_ACCOUNT_ANSWER`, the
+path of a file the launcher writes, and `read_answer` reads it. It holds exactly `{"account": <name>}` (the account the
+session ran on) or `{"all_out": true, "resumes_at": <RFC3339 UTC time or null>}` (every account is out; the launcher then
+exits `ALL_OUT_EXIT`), and anything else, or no file, is no answer.
 
-`launch` starts the argv as its own process group (`start_new_session`) because
-the account launcher waits on its Claude child instead of replacing itself, so
-a session is a process tree and ending it means killing the group, which a
-SIGTERM to the engine (turned into `SystemExit` while the session runs) and any
-other exception, `engine_stop.Stopped` from a polled `stop` included, both do; the
-kill reaps the launcher and closes the pipes without waiting for EOF, so a descendant
-outside the group that holds a pipe cannot hold the engine. A session started off the main thread (a group
-member's, a child walk's) cannot install that handler, so it is registered from its spawn until it is
-reaped, and `reaping` (held by the main thread while it waits for such sessions) turns a
-SIGTERM or any other stop in the main thread into a kill of every registered group and closes
-the registry: after that `launch` starts no session and `ending()` is true. `ending()` is true
-as soon as the interpreter has taken a SIGTERM (`reaping` installs a wakeup descriptor), before the
-main thread has run the handler. The `timeout` of `launch` is the wall bound, counted from the spawn
-(so the time `on_start` takes is inside it, and the deadline is armed, as a `Watchdog` thread, before
-`on_start` runs, so a stalled `on_start` cannot keep the group past it): a session past it gets SIGTERM to
-its whole group, then `GRACE_SECONDS` for the group (not only the launcher) to
-be gone, and SIGKILL to the group if any member is still alive; the call returns
-with `timed_out` set within `timeout + GRACE_SECONDS + DRAIN_SECONDS`. A `stop` that is true before
-the launcher starts, or turns true while it runs or by the time it ended, raises `Stopped` (after the
-group is killed, once it started). A launcher that
-cannot start gives exit 127 and the `OSError` text as its stderr. Its stderr is
-captured so the launcher's own error is never a second line on the engine's
-stderr; `diagnostic` gives the last line of it for the engine's one fault line. A given `env` is
-the launcher's whole environment, without one it inherits the engine's; `session_environment` is applied to either.
+`launch` starts the argv as its own process group (`start_new_session`) because the account launcher waits on its Claude
+child instead of replacing itself, so a session is a process tree and ending it means killing the group, which a SIGTERM to
+the engine (turned into `SystemExit` while the session runs) and any other exception, `engine_stop.Stopped` from a polled
+`stop` included, both do; the kill reaps the launcher and closes the pipes without waiting for EOF, so a descendant outside
+the group that holds a pipe cannot hold the engine. A session started off the main thread (a group member's, a child walk's)
+cannot install that handler, so it is registered from its spawn until it is reaped, and `reaping` (held by the main thread
+while it waits for such sessions) turns a SIGTERM or any other stop in the main thread into a kill of every registered group
+and closes the registry: after that `launch` starts no session and `ending()` is true. `ending()` is true as soon as the
+interpreter has taken a SIGTERM (`reaping` installs a wakeup descriptor), before the main thread has run the handler. The
+`timeout` of `launch` is the wall bound, counted from the spawn (so the time `on_start` takes is inside it, and the deadline
+is armed, as a `Watchdog` thread, before `on_start` runs, so a stalled `on_start` cannot keep the group past it): a session
+past it gets SIGTERM to its whole group, then `GRACE_SECONDS` for the group (not only the launcher) to be gone, and SIGKILL
+to the group if any member is still alive; the call returns with `timed_out` set within `timeout + GRACE_SECONDS +
+DRAIN_SECONDS`. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it ended, raises
+`Stopped` (after the group is killed, once it started). A launcher that cannot start gives exit 127 and the `OSError` text as
+its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
+gives the last line of it for the engine's one fault line. A given `env` is the launcher's whole environment, without one it
+inherits the engine's; `session_environment` is applied to either.
 
-A session ended by a bound has no reply: its result subtype is `error_max_turns` (the bound
-`turns`) or `error_max_budget_usd` (the bound `spend`), named by `CAP_SUBTYPES`; `WALL_TIME`
-names the bound the engine's own clock fires.
+A session ended by a bound has no reply: its result subtype is `error_max_turns` (the bound `turns`) or
+`error_max_budget_usd` (the bound `spend`), named by `CAP_SUBTYPES`; `WALL_TIME` names the bound the engine's own clock
+fires.
 
-`session_environment` drops `CLAUDE_CONFIG_DIR` and sets `CLAUDE_ACCOUNT_HOST_SETTINGS=required`, so the
-launcher starts the client only on `$HOME/.claude/settings.json`, the file `engine deliver` checked. It
-also drops `CLAUDE_CODE_SIMPLE` (`BARE_SWITCH`), the client's bare-mode switch, which would skip the hooks.
+`session_environment` drops `CLAUDE_CONFIG_DIR` and sets `CLAUDE_ACCOUNT_HOST_SETTINGS=required`, so the launcher starts the
+client only on `$HOME/.claude/settings.json`, the file `engine deliver` checked. It also drops `CLAUDE_CODE_SIMPLE`
+(`BARE_SWITCH`), the client's bare-mode switch, which would skip the hooks.
 
-This module imports no `engine_core`.
-"""
+This module imports no `engine_core`."""
 
 from __future__ import annotations
 
@@ -542,8 +522,7 @@ def read_result(stdout: bytes) -> Reading:
 
 def is_miss(reading: Reading) -> bool:
     """True when a reading with no usable reply is one the session is asked again about: a result whose
-    subtype is in `MISS_SUBTYPES`, a `success` flagging `is_error` being a client error and no miss.
-    """
+    subtype is in `MISS_SUBTYPES`, a `success` flagging `is_error` being a client error and no miss."""
     if not reading.is_result or reading.subtype not in MISS_SUBTYPES:
         return False
     return not reading.is_error or reading.subtype == STRUCTURED_OUTPUT_EXHAUSTED
@@ -553,8 +532,7 @@ def launch_argv(role: Role, schema: Mapping, session: str, system_prompt: Path, 
                 resume: bool = False) -> tuple[str, ...]:
     """The launcher argv of one session; no word of it is a prompt.
 
-    With `resume`, `--resume <session>` takes the place of `--session-id <session>`.
-    """
+    With `resume`, `--resume <session>` takes the place of `--session-id <session>`."""
     refuse_value(role.name, "model", role.model)
     refuse_value(role.name, "effort", role.effort)
     for field, names in (("tools", role.tools), ("disallowedTools", role.disallowed)):
@@ -612,8 +590,7 @@ def _sigterm_taken() -> bool:
     """True once the interpreter has taken a SIGTERM that `_terminate` has not yet run for.
 
     The interpreter writes each signal number it takes to the wakeup descriptor `reaping`
-    installs, from any thread; the caller holds `_registry`.
-    """
+    installs, from any thread; the caller holds `_registry`."""
     if _wakeup_read is None:
         return False
     try:
@@ -654,8 +631,7 @@ def reaping():
     """Turn SIGTERM into `SystemExit` while the main thread waits, and reap every live session.
 
     A stop that is not an `Exception` leaving the block in the main thread closes the registry and
-    kills every session's process group before it propagates; the replaced handler is restored.
-    """
+    kills every session's process group before it propagates; the replaced handler is restored."""
     global _wakeup_read
     try:
         previous = signal.signal(signal.SIGTERM, _terminate)
@@ -698,8 +674,7 @@ def own_worktree(path: object, branch: object, root: str) -> str | None:
     """The real path of `path` when it is a linked worktree of the project at `root` on `branch`, else None.
 
     The session's working directory is trusted only when the project's own worktree list names it with
-    that branch: a sibling issue's worktree, a subdirectory, the project root or another repository is not.
-    """
+    that branch: a sibling issue's worktree, a subdirectory, the project root or another repository is not."""
     if not (isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)
             and isinstance(branch, str) and branch):
         return None
@@ -780,11 +755,9 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
            stop: Callable[[], bool] | None = None) -> Launched:
     """Run one session to its end; `on_start(pid)` is called once, before the prompt is written.
 
-    With a `timeout` the session is ended at `started + timeout` (see the module docstring)
-    and the result has `timed_out` set.
-    A `stop` that is true before the launcher starts, or turns true while it runs or by the time
-    it ended, raises `Stopped` (after the group is killed, once it started).
-    """
+    With a `timeout` the session is ended at `started + timeout` (see the module docstring) and the result has
+    `timed_out` set. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it
+    ended, raises `Stopped` (after the group is killed, once it started)."""
     started = time.monotonic()
     deferred: list[int] = []
     try:  # before the spawn: the session's own group exists from the spawn on

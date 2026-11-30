@@ -12,6 +12,7 @@ from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
+from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.verification import verify_answer
 from agent_tools.verification import verify_owner as vo
 from agent_tools.verification import verify_pending
@@ -589,8 +590,8 @@ class VerifyOwnerTest(unittest.TestCase):
 
 class RecipeTest(unittest.TestCase):
     def test_the_suite_runs_this_file(self):
-        lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
-        self.assertIn("    tests/test_verify_pending_owner.py \\", lines)
+        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        self.assertIn("tests/test_verify_pending_owner.py", suite_members(justfile, REPO_ROOT))
 
 
 class StaleTest(OwnerBase):

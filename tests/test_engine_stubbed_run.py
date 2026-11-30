@@ -24,6 +24,7 @@ from agent_tools.claims import forge_markers
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import Replayed
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_stubbed_scenario import Scenario, direct_stubbed_runs, model_of
 from tests.engine_stubbed_world import StubbedRun
@@ -274,10 +275,17 @@ SCENARIO_SUPPORT: tuple[str, ...] = ("tests/engine_stubbed_scenario.py", "tests/
                                      "tests/engine_close_out_support.py")
 
 
+NOT_SCENARIO_MODULES: frozenset[str] = frozenset({
+    "test_engine_stubbed_world",  # the world's own tests build runs directly
+    "test_engine_stubbed_landing_stops",  # replays the landing stops in process: no stubbed run, no Scenario
+})
+
+
 def stubbed_modules() -> tuple[types.ModuleType, ...]:
-    """Every scenario module beside this one; the world's own tests build runs directly, so they are left out."""
+    """Every scenario module beside this one; the modules of `NOT_SCENARIO_MODULES` build no stubbed run, so they are
+    left out."""
     stems = sorted(path.stem for path in Path(__file__).parent.glob("test_engine_stubbed_*.py")
-                   if path.stem != "test_engine_stubbed_world")
+                   if path.stem not in NOT_SCENARIO_MODULES)
     return tuple(importlib.import_module(f"tests.{stem}") for stem in stems)
 
 
@@ -301,14 +309,14 @@ class StepCoverageTest(Scenario):
     def test_each_test_the_runner_selects_is_selected_on_the_module_coverage(self):
         self.assertIn(self.id(), STEPS.selected_ids())
 
-    def test_every_test_class_of_the_module_is_a_scenario(self):
+    def test_every_test_class_of_the_module_is_a_scenario_or_a_replayed_case(self):
         for module in stubbed_modules():
             with self.subTest(module=module.__name__):
                 loaded = list(flattened(unittest.TestLoader().loadTestsFromModule(module)))
 
                 self.assertTrue(loaded)
                 for test in loaded:
-                    self.assertIsInstance(test, Scenario, test.id())
+                    self.assertIsInstance(test, (Scenario, Replayed), test.id())
 
     def test_every_run_of_the_module_is_built_through_the_shared_helper(self):
         root = Path(__file__).resolve().parents[1]

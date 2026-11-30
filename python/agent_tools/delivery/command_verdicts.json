@@ -13,6 +13,8 @@
   "closing": {
     "subcommands": {
       "read": ["merged", "unmerged", "error"],
+      "measures": ["none", "some", "error"],
+      "measured": ["posted", "missing", "error"],
       "worktree": ["removed", "dirty", "error"],
       "forward": ["forwarded", "skipped", "error"],
       "branch": ["gone", "kept", "error"],
@@ -180,9 +182,10 @@
       "fresh": ["clean", "disjoint", "behind", "forced", "conflicted", "error"],
       "forced-wait": ["forced", "none", "error"],
       "merge-of": ["clean", "review", "none", "error"],
-      "fixed": ["committed", "untested", "unchanged", "silent", "not-done"],
+      "fixed": ["committed", "untested", "unchanged", "silent", "not-done", "error"],
       "merge-state": ["behind", "blocked", "other", "error"],
       "pr-head": ["pushed", "head-moved", "error"],
+      "body": ["refreshed", "unchanged", "error"],
       "free": ["released", "unreleased"],
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
@@ -247,8 +250,8 @@
     "subcommands": {
       "round": ["passed", "retest", "fix", "spent", "verify", "error"],
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
-      "fix-range": ["read", "unread", "error"],
-      "retested": ["done", "untested", "dirty", "error"]
+      "fix-range": ["read", "unread", "uncommitted", "error"],
+      "retested": ["done", "untested", "dirty", "cut", "committed", "error"]
     }
   },
   "verify-slot": null

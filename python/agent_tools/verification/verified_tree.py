@@ -98,7 +98,10 @@ that outlives the command and keeps its stdout open delays nothing);
 any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
 `SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
 
-A `fail` that is not `no_slot` also carries `"named"`, the sorted branch changed paths (the
+A `fail` that is not `no_slot` also carries `"failed"`, the sorted members the command's suite-runner
+failure lines record as failed (the same three lines as below; a `failed part <label>` line records none), `[]` when its output records none, so a
+failure is keyed by its id and each failed member; the last verification file stores it on each such row.
+It also carries `"named"`, the sorted branch changed paths (the
 `changed_paths` above against `origin/<integration_branch>`, read once per run) that the
 command's whole output names, and `"outside_diff"`, true only when those paths were read and
 `named` is empty; when they cannot be read (the origin ref is missing) `named` is `[]`, `outside_diff`
@@ -139,14 +142,31 @@ the three flags given together or not at all (else a usage error); `--digest` is
 results the caller graded (the SHA-256 of their canonical JSON), so another run at the same head that
 rewrote the last verification file carries nothing. HEAD must equal `--commit`, else the verdict
 is `error` with detail `the narrowed verification would run at <HEAD>, not at the fix <commit>, so
-no result was carried` and nothing runs. A passed result is carried instead of run, as that result
-plus `"carried_from"` (its own when it has one, else `--head`), only when all of these hold of the
-last verification file, never of the caller: it parses (that schema, a 40-hex `head`, a list
-`results`); its `head` equals `--head` and the `results_digest` of its `results` equals `--digest`; `--head` differs from `--commit`; some stored result is
-`pass`; every stored `fail` has a non-empty `named` list of strings and none is `no_slot`; `fix_range(root, --head,
---commit)` is `whitespace_only`; and every path of its `changed_paths` is among the `named` paths
-of the stored failures. When any fails, every planned id runs as in a plain run. The sync skip
-never applies to a narrowed run, and a passed run records every `pass` id, carried ones included.
+no result was carried` and nothing runs. The run binds only when all of these hold of the last
+verification file, never of the caller: it parses (that schema, a 40-hex `head`, a list `results`); its
+`head` equals `--head` and the `results_digest` of its `results` equals `--digest`; `--head` differs
+from `--commit`; some stored result is `fail`; and no stored result is `no_slot`. When it binds, every
+planned id runs or is carried, with no fallback to the whole touched set and no rerun of a failure outside
+the diff:
+- each stored `fail` runs with its declared argv, except a failed id that carries a `selection` (the
+  touched-tests command), which runs with `VERIFIED_TREE_BASE` set to `--head` (the pre-fix head) and
+  `VERIFIED_TREE_MEMBERS` set to the JSON list of its stored `failed`, so it selects the tests the fix
+  changed and the members that failed;
+  a failed one whose stored `failed` is empty (a build, an `--env-from` command or a .NET project failed, which names
+  no member), that timed out (no `exit`) or whose `selection` holds .NET projects runs plainly instead, its whole
+  original selection, and is not marked narrowed;
+- each stored `pass` that carries a `selection` runs with `VERIFIED_TREE_BASE` set to `--head`;
+- each id whose contract entry sets `pre_commit` runs with its declared argv, whatever it stored;
+- a planned id with no stored `pass` or `fail` (a check the fix activated) runs with its declared argv;
+- every other stored `pass` is carried, as that result plus `"carried_from"` (its own when it has one, else
+  `--head`).
+Each result that ran is marked `"narrowed": true` and `"base"`, `--head`, and is stored so, in the stdout
+document and in the last verification file, as a carried result keeps its `carried_from`; the digest and the
+head binding invalidate them when another run rewrites the file or the head moves. Any `fail` makes the
+verdict `failed`; otherwise it is `passed` and the record lists every `pass` id, carried ones included.
+The sync skip never applies to a narrowed run. When the run does not bind, every planned id runs as in a
+plain run.
+
 `fix_range` answers {"whitespace_only", "changed_paths"}: the paths of `git diff --no-renames
 --name-only <start> <commit>`, and true only when there is a path and each path, stripped, matches `WS_INSENSITIVE` and has the same
 lines at both commits once each line is stripped of its leading and trailing whitespace and the blank
@@ -246,7 +266,9 @@ LAST_NAME = "verified-tree-last.json"
 WRAPPER_PREFIX = "test-touched: "
 SUITE_PREFIX = "suite-runner: "
 # The suite runner's lines that record a failed member: its `end` line, its timing row and its `failed` line.
-SUITE_FAILURE = re.compile(re.escape(SUITE_PREFIX) + r"(?:end \S+ failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed |failed )")
+SUITE_FAILURE = re.compile(
+    re.escape(SUITE_PREFIX) + r"(?:end (?P<end>\S+) failed |\s*[\d.]+s wall\s+[\d.]+s cpu failed (?P<row>\S+)"
+    r"|failed (?:part (?P<part>\S+)|(?P<line>\S+)))")
 # Copied from deliver-standard.js: the file types whose meaning a whitespace-only change keeps.
 WS_INSENSITIVE = re.compile(
     r"\.(c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|less|dart|go|java|js|jsx|mjs|cjs|ts|tsx|mts|cts|json|kt|kts"
@@ -262,6 +284,8 @@ COMMAND_TIMEOUT_SECONDS = 3600
 SUMMARY_LINES = 20
 NO_SLOT_EXIT = 75
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"  # the selector's name for it, which this package may not import
+BASE_ENV = "VERIFIED_TREE_BASE"  # the selector's base override, named here for the same reason
+MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"  # and its list of members to run in addition to the selection
 TERMINATE_GRACE_SECONDS = 30
 
 
@@ -646,19 +670,28 @@ def _slot_seconds(reports: Sequence[Mapping | None]) -> tuple[float | None, floa
     return round(sum(report["waited_seconds"] for report in readable), 1), readable[-1]["held_seconds"]
 
 
-def _slotted(argv: Sequence[str], cwd: str, report: Path, selection: Path) -> tuple[int | None, str]:
+def _slotted(argv: Sequence[str], cwd: str, report: Path, selection: Path,
+             base: str | None = None, members: Sequence[str] | None = None) -> tuple[int | None, str]:
     """One `verify-slot run` of `argv` in `cwd`: (exit code, output), or (None, output) on timeout.
+    The command sees `VERIFIED_TREE_BASE` only when `base` is given and `VERIFIED_TREE_MEMBERS` only when
+    `members` is, whatever the caller's environment holds.
     verify-slot leads its own session so a timeout reaches the command and its descendants, which
     verify-slot's SIGKILL cannot forward. Output goes to a file, never a pipe, so a descendant
     that outlives the command and holds its stdout cannot delay the exit code or hang a read.
     """
     command = [*sibling_argv("delivery.verify_slot"), "run", "--wait-limit",
                str(SLOT_WAIT_SECONDS), "--report", str(report), "--", *argv]
+    env = {key: value for key, value in os.environ.items() if key not in (BASE_ENV, MEMBERS_ENV)}
+    env[SELECTION_ENV] = str(selection)
+    if base is not None:
+        env[BASE_ENV] = base
+    if members is not None:
+        env[MEMBERS_ENV] = json.dumps(list(members))
     with tempfile.TemporaryFile() as captured:
         try:
             child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
                                      stdout=captured, stderr=subprocess.STDOUT,
-                                     env={**os.environ, SELECTION_ENV: str(selection)},
+                                     env=env,
                                      start_new_session=True)
         except OSError as error:
             return NOT_STARTED_EXIT, f"cannot start {argv[0]}: {error}"
@@ -707,18 +740,25 @@ def _named(output: str, changed: Sequence[str], root: Path, cwd: str) -> list[st
     return sorted(named)
 
 
+def _failed_members(output: str) -> list[str]:
+    """The sorted suite members the suite runner's failure lines in `output` record as failed."""
+    found = (SUITE_FAILURE.match(line) for line in output.splitlines())
+    return sorted({match["end"] or match["row"] or match["line"] for match in found if match and not match["part"]})
+
+
 def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] | None,
-                 root: Path) -> dict:
+                 root: Path, base: str | None = None, members: Sequence[str] | None = None) -> dict:
     """The result of one declared id, retried while no verify slot comes free.
 
-    A failure that is not `no_slot` names the `changed` paths its whole output names."""
+    A failure that is not `no_slot` names the `changed` paths its whole output names. `base` and
+    `members`, when given, are the `VERIFIED_TREE_BASE` and `VERIFIED_TREE_MEMBERS` the command runs with."""
     code: int | None = None
     reports: list[dict | None] = []
     selection: dict | None = None
     for _ in range(SLOT_ATTEMPTS):
         with tempfile.TemporaryDirectory() as scratch:
             report_path, selection_path = Path(scratch) / "report.json", Path(scratch) / "selection.json"
-            code, output = _slotted(command["argv"], command["cwd"], report_path, selection_path)
+            code, output = _slotted(command["argv"], command["cwd"], report_path, selection_path, base, members)
             reports.append(_read_report(report_path))
             selection = _read_json_object(selection_path)
         if output:
@@ -741,6 +781,7 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
     if result["status"] == "fail" and not result.get("no_slot"):
         named = [] if changed is None else _named(output, changed, root, command["cwd"])
         result["named"], result["outside_diff"] = named, changed is not None and not named
+        result["failed"] = _failed_members(output)
     result["waited_seconds"], result["held_seconds"] = waited, held
     if selection is not None:
         result["selection"] = selection
@@ -828,30 +869,59 @@ def _read_last(root: Path) -> dict | None:
     return document
 
 
-def _carried(root: Path, head: str, commit: str, digest: str) -> list[dict] | None:
-    """The stored passes a narrowed run carries, or None when the stored evidence does not bind.
+def _bound(root: Path, head: str, commit: str, digest: str) -> list[dict] | None:
+    """The stored results a narrowed run starts from, or None when the stored evidence does not bind.
 
-    They bind only when the last verification file is at `head`, every stored failure named its
-    changed paths, the results are the ones graded (`digest`), and the fix `head`..`commit` is
-    whitespace-only and touches only those paths."""
+    They bind only when the last verification file is at `head`, holds the results graded (`digest`),
+    `head` differs from `commit`, some stored result failed and none is `no_slot`."""
     last = _read_last(root)
     if last is None or last["head"] != head or head == commit or results_digest(last["results"]) != digest:
         return None
     results = last["results"]
-    passes = [entry for entry in results if entry["status"] == "pass"]
-    fails = [entry for entry in results if entry["status"] == "fail"]
-    if not passes or any(entry.get("no_slot") or not isinstance(entry.get("named"), list)
-                         or not entry["named"] or not all(isinstance(name, str) for name in entry["named"])
-                         for entry in fails):
+    if not any(entry["status"] == "fail" for entry in results) or any(entry.get("no_slot") for entry in results):
         return None
-    try:
-        fix = fix_range(root, head, commit)
-    except VerifiedTreeError:
+    return results
+
+
+def _failed_names(entry: Mapping) -> list[str] | None:
+    """The members a stored failed touched-tests result names as failed, or None when they cannot stand for it.
+
+    A failure with no attributed member (a build, an `--env-from` command or a .NET project failing), a timeout
+    (no `exit`) and a selection that holds .NET projects are not attributable to the members, so none narrows."""
+    found = entry.get("failed")
+    selection = entry.get("selection")
+    names = [m for m in found if isinstance(m, str)] if isinstance(found, list) else []
+    if not names or "exit" not in entry or (isinstance(selection, dict) and selection.get("dotnet")):
         return None
-    named = {path for entry in fails for path in entry["named"]}
-    if not fix["whitespace_only"] or not set(fix["changed_paths"]) <= named:
-        return None
-    return [{**entry, "carried_from": entry.get("carried_from", head)} for entry in passes]
+    return names
+
+
+def _narrowed(root: Path, stored: Sequence[Mapping], head: str, planned: Sequence[str], guards: Sequence[str],
+              commands: Mapping, changed: Sequence[str] | None) -> dict[str, dict]:
+    """The result of each id in `planned` after a narrowed run: the failed ids, the touched-tests commands and
+    the `guards` run, every other stored pass is carried as itself plus `carried_from`.
+
+    A failed touched-tests id (one that stored a `selection`) runs with `VERIFIED_TREE_BASE` set to `head` and
+    `VERIFIED_TREE_MEMBERS` to its stored `failed`; a passing one runs with the base alone. A failed one whose
+    `failed` cannot stand for the failure (`_failed_names`) runs plainly, its whole original selection, unmarked."""
+    by_id = {entry["id"]: entry for entry in stored}
+    done: dict[str, dict] = {}
+    for item in planned:
+        entry = by_id.get(item)
+        status = None if entry is None else entry["status"]
+        touched = entry is not None and isinstance(entry.get("selection"), dict)
+        if status == "pass" and not touched and item not in guards:
+            done[item] = {**entry, "carried_from": entry.get("carried_from", head)}
+            continue
+        members = None
+        if touched and status == "fail":
+            members = _failed_names(entry)
+            if members is None:  # the failure names no member to rerun: run the id's whole original selection
+                done[item] = _run_command(item, commands[item], changed, root)
+                continue
+        ran = _run_command(item, commands[item], changed, root, base=head if touched else None, members=members)
+        done[item] = {**ran, "narrowed": True, "base": head} if status in ("pass", "fail") else ran
+    return done
 
 
 def _rerun_outside(root: Path, head: str, commands: Mapping, results: list[dict],
@@ -883,7 +953,8 @@ def _rerun_outside(root: Path, head: str, commands: Mapping, results: list[dict]
 def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
     """Run every declared id in `worktree`: (0, verdict document) or (1, error document).
 
-    A failure outside the branch's files is rerun once; a `narrowing` carries stored passes."""
+    A failure outside the branch's files is rerun once; a `narrowing` that binds runs the failed ids, the
+    touched-tests commands from the pre-fix head and the `pre_commit` guards, and carries the other passes."""
     try:
         root = Path(_git(["rev-parse", "--show-toplevel"], worktree))
         snapshot = _resolved(root)
@@ -918,21 +989,26 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             changed: list[str] | None = changed_paths(root, policy["integration_branch"], tree)
         except VerifiedTreeError:
             changed = None
-        carried = ({} if narrowing is None else
-                   {entry["id"]: entry for entry in
-                    _carried(root, narrowing.head, narrowing.commit, narrowing.digest) or []})
+        stored = (None if narrowing is None
+                  else _bound(root, narrowing.head, narrowing.commit, narrowing.digest))
+        conditions = policy["conditions"]
+        phase = None if stored is None else _narrowed(
+            root, stored, narrowing.head, [item for item in ids if item not in reasons],
+            [item for item in ids if isinstance(conditions.get(item), dict)
+             and conditions[item].get("pre_commit") is True], commands, changed)
         results = []
         for verification_id in ids:
             if verification_id in reasons:
                 reason = reasons[verification_id]
                 results.append({"id": verification_id, "status": "skipped",
                                 "summary": reason, "reason": reason})
-            elif verification_id in carried:
-                results.append(carried[verification_id])
+            elif phase is not None:
+                results.append(phase[verification_id])
             else:
                 results.append(_run_command(verification_id, commands[verification_id],
                                             changed, root))
-        results = _rerun_outside(root, head, commands, results, changed)
+        if phase is None:
+            results = _rerun_outside(root, head, commands, results, changed)
         clean = _clean(root)
         moved = _git(["rev-parse", "HEAD"], root) != head
         verdict = ("failed" if any(entry["status"] == "fail" for entry in results)

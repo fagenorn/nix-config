@@ -4,11 +4,16 @@ delivery to its `awaiting-look` stop on a copy of the shipped procedures and rea
 
 from __future__ import annotations
 
+import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
-from agent_tools.delivery import look_marker
-from tests.engine_procedure_copies import marked_on_the_direct_lane
+from agent_tools.delivery import engine_core, look_marker
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
+from agent_tools.delivery.engine_core import StartSession
+from agent_tools.system.siblings import sibling_argv
+from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT
@@ -19,6 +24,63 @@ PASSING = {"verdict": "pass", "findings": []}
 FIXING = {"owner-fix": FIXED, "owner-review": PASSING}
 CI_FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
 CI_FIXING = {"ci-fix": CI_FIXED, "ci-review": PASSING}
+
+
+LOOK = json.loads((PROCEDURES / "look.json").read_text("utf-8"))
+HEAD = "a" * 40
+WORKTREE = {"worktree_path": "/w", "branch": "b", "integration_branch": "main", "title": "t", "body": "b"}
+PLACED = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}  # what `landing looked` returns first
+OPENED = ("opened", "open", {"pr": 7})
+# a look run's steps up to its first checks read
+FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
+              ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
+              ("pushed", "pushed"), ("find-pull", "open", {"pr": 7}),
+              ("refresh", "unchanged"), OPENED]
+
+
+HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
+
+
+def events_of(steps: tuple) -> list[dict]:
+    """`(step, outcome[, result])` triples as the replay's events, each an entered and an outcome event."""
+    events: list[dict] = []
+    for step, outcome, *result in steps:
+        events += [{"type": "entered", "step": step},
+                   {"type": "outcome", "step": step, "outcome": outcome, **({"result": result[0]} if result else {})}]
+    return events
+
+
+def replayed(*steps: tuple) -> engine_core.Replay:
+    """The shipped look procedure replayed over `(step, outcome[, result])` triples, with no delivery: the action the
+    core takes next and the transitions it took. A decide step is no triple, the core grades it itself."""
+    return engine_core.replay(LOOK, HOLDER, events_of(steps))
+
+
+def sessions_along(replay_of: Callable[..., engine_core.Replay], *steps: tuple) -> list[tuple[str, int]]:
+    """The `StartSession` actions `replay_of` takes along `steps`: the action after each prefix of them."""
+    actions = [replay_of(*steps[:length]).action for length in range(1, len(steps) + 1)]
+    return [(action.step, action.visit) for action in actions if isinstance(action, StartSession)]
+
+
+def step_argv(document: dict, step: str, values: dict) -> list[str]:
+    """The arguments of the shipped `step` of a procedure `document`, built from its `in` list over `values`."""
+    spec = {each["id"]: each for each in document["steps"]}[step]
+    table = CommandTable(PLATFORM_MODULES, {}, "unused")
+    invocation = table.invocation(spec["command"], spec["subcommand"], [(path, values[path]) for path in spec["in"]])
+    return list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
+
+
+def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:
+    return [(taken.step, taken.outcome) for taken in replay.transitions]
+
+
+def in_order(walk: list, *edges: tuple[str, str]) -> None:
+    """Every edge of `edges` is in `walk`, each after the one before it."""
+    at = 0
+    for edge in edges:
+        if edge not in walk[at:]:
+            raise AssertionError(f"{edge} not after position {at} of {walk}")
+        at = walk.index(edge, at) + 1
 
 
 class LookRun(Scenario):
@@ -48,10 +110,7 @@ class LookRecovery(LookRun):
         return run.transitions(self.newest(run))
 
     def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
-        at = 0
-        for edge in edges:
-            self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
-            at = walk.index(edge, at) + 1
+        in_order(walk, *edges)
 
     def count(self, run: StubbedRun, step: str) -> int:
         return self.keys(run).count(step)

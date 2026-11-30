@@ -24,7 +24,7 @@ and joins when no teardown did.
 cannot narrow it, and leaves out each test a decorator skips: a decorator skip is part of the module's
 shape, so the check then fails if the skip lost a step. It names only the tests of `base`.
 Across modules, `check_scopes` holds the coverage modules to one rule: every procedure `deliver` reaches,
-through `call` steps (or `outline`, the entry of `--plan outline`: the `ENTRIES`), is in the scope of at least one
+through `call` steps (or `default` and `outline`, the entries of no `--plan` and of `--plan outline`: the `ENTRIES`), is in the scope of at least one
 module of `COVERAGE_MODULES`, every judged procedure is reachable from an entry, and every procedure file is
 reachable or named in `UNREACHABLE`. A new coverage module is registered in `COVERAGE_MODULES` and in `modules`.
 `toy` and `toy-child` are exempt because the engine refuses to run `toy` and nothing calls either; the exemption
@@ -46,7 +46,7 @@ from agent_tools.delivery.suite_runner import PART_DIR_ENV, PART_ENV, PART_MEMBE
 Step = tuple[str, str]
 PROCEDURE_NAMES = ("setup", "deliver", "direct", "verify", "land", "close-out")
 UNREACHABLE = ("toy", "toy-child")
-ENTRIES = ("deliver", "outline")
+ENTRIES = ("deliver", "default", "outline")
 COVERAGE_MODULES = (
     "tests.test_engine_stubbed_run", "tests.test_engine_stubbed_planned", "tests.test_engine_stubbed_planned_stops",
     "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes",
@@ -60,8 +60,9 @@ COVERAGE_MODULES = (
     "tests.test_engine_look", "tests.test_engine_look_stops", "tests.test_engine_look_closed",
     "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land",
     "tests.test_engine_look_moves", "tests.test_engine_verify_rounds", "tests.test_engine_verify_rounds_stops",
-    "tests.test_engine_verify_retest", "tests.test_engine_verify_fix_review", "tests.test_engine_outline", "tests.test_engine_outline_build", "tests.test_engine_outline_slices",
-    "tests.test_engine_outline_refusal")
+    "tests.test_engine_verify_retest", "tests.test_engine_verify_fix_review", "tests.test_engine_outline",
+    "tests.test_engine_outline_build", "tests.test_engine_outline_route_steps", "tests.test_engine_outline_refusal",
+    "tests.test_engine_default_entry", "tests.test_engine_default_entry_continue")
 
 
 class StepCoverage:

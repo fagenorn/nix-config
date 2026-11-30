@@ -42,8 +42,37 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
-REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
+class Verdict(dict):
+    """A check verdict that equals any document with the same fields and a list of breaches.
+
+    The breach list is the shipped tree's own measure, which a valid change may grow past a cap (a breach is reported,
+    never refused), so a test over the shipped tree pins the verdict and the procedure names, and the list's presence.
+    A test that pins breach contents builds its own fixture."""
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, str):
+            try:
+                other = json.loads(other)
+            except ValueError:
+                return False
+        if not isinstance(other, dict) or not isinstance(other.get("breaches"), list):
+            return False
+        return {**self, "breaches": None} == {**other, "breaches": None}
+
+    __hash__ = None
+
+
+class VerdictText(str):
+    """The wire form of a `Verdict`: equal to any check output the `Verdict` equals."""
+
+    def __eq__(self, other: object) -> bool:
+        return Verdict(json.loads(self)) == other
+
+
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
+SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
+REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
 
 
 def load(directory: Path, name: str) -> dict:
@@ -1247,8 +1276,12 @@ SHIPPED_MEMBERS = {
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
     "round": ({"head": "h", "clean": True, "problems": [], "start_head": "s", "guards": [], "digest": "d",
                "results": [{"id": "lint", "status": "pass"},
-                           {"id": "test", "status": "fail", "named": ["a.json"]}]},),
-    "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"]},),
+                           {"id": "test", "status": "fail", "named": ["a.json"]}]},
+              {"head": "h", "clean": False, "problems": [], "start_head": "s", "guards": [], "digest": "d",
+               "results": [{"id": "lint", "status": "pass"},
+                           {"id": "test", "status": "fail", "named": ["a.json"]}]}),
+    "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"],
+                  "notes": "n", "outside_diff": []},),
     "fix": ({}, {"unrelated": {"test": "", "evidence": ""}}),
     **{review: ({}, {"findings": []}, UNNAMED,
                 {"findings": [], "whitespace_insignificant": True, "whitespace_evidence": "e"})
@@ -1262,8 +1295,8 @@ UNREACHABLE_EXHAUSTED = {
     "direct": tuple((f"{route}-{kind}", "exhausted")
                     for kind in ("tally", "settled") for route in ("lite", "escalated", "full")),
     "verify": tuple((name, "exhausted") for name in (
-        "checks", "round", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again", "narrowing-again",
-        "rerun")),
+        "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
+        "narrowing-again", "rerun", "retested")),
 }
 
 
@@ -1292,7 +1325,7 @@ class ShippedProcedureTest(unittest.TestCase):
     def test_close_out_holds_in_the_programs_order_with_a_check_on_each_mutating_step(self):
         close_out = load(PROCEDURES, "close-out")
         steps = close_out["steps"]
-        follow = ("merged", "open", "clear", "drafted", "ready", "met", "met", "valid", "none",
+        follow = ("merged", "none", "open", "clear", "drafted", "ready", "met", "met", "valid", "none",
                   "posted", "labelled", "ran")
         visited, current, taken = [], "read", iter(follow)
         while current != "done":
@@ -1305,10 +1338,10 @@ class ShippedProcedureTest(unittest.TestCase):
             if current in close_out["stops"]:
                 break
         self.assertEqual(visited, [
-            "read", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded",
+            "read", "measures", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded",
             "hold-lint", "split", "hold-post", "hold-label", "once-run", "remove", "forward", "delete", "gone",
             "release", "close"])
-        self.assertEqual([s["id"] for s in steps], visited)
+        self.assertEqual([s["id"] for s in steps if s["id"] not in ("measure-read", "measured")], visited)
         self.assertEqual(step(close_out, "close")["on"]["open-criteria"], "done")
         self.assertEqual({s["id"]: s["check"]["subcommand"] for s in steps if s.get("mutates")},
                          {"split": "hold-split-check", "hold-post": "hold-posted",

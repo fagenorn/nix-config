@@ -279,7 +279,7 @@ class VerifyPromptTableTest(unittest.TestCase):
                 kind, answers, paid, confirm, detail, answered = want
                 question, check_id = (ASK_TEXT, "AC1") if reason == "verify-ask" else (SENTENCES[reason], "")
                 self.assertRegex(item["version"], r"^sha256:[0-9a-f]{64}$")
-                self.assertEqual({k: v for k, v in item.items() if k != "version"},
+                self.assertEqual({k: v for k, v in item.items() if k not in ("version", "held_check", "steps_missing")},
                                  expected(n, C1 + n, reason, kind=kind, answers=answers, paid=paid,
                                           confirm=confirm, detail=detail, answered=answered,
                                           question=question, check_id=check_id, reading="", held_work=1))
@@ -641,7 +641,7 @@ class HeldReviewTest(unittest.TestCase):
 
     def test_a_held_issue_whose_only_open_criterion_is_human_yields_one_item(self):
         node = held_issue(1091, ac_body("- [x] [code] A", "- [x] [code] B", HUMAN), blocking=1)
-        result = read(page([node]))
+        result = [{k: v for k, v in r.items() if k not in ("held_check", "steps_missing")} for r in read(page([node]))]
         self.assertEqual(result, [self.review(1091, 3, HUMAN_TEXT, held_work=2, heading=HUMAN_HEADING)])
         self.assertEqual(result[0]["key"], "octo/widgets#1091/ac3")
         self.assertIsNone(result[0]["comment_id"])

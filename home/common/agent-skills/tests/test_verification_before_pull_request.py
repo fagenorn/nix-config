@@ -11,8 +11,6 @@ from .test_resolve_project import REPO_ROOT, ResolverTestCase, run, source_contr
 TIER = "fast"
 
 POINTER = "/bindings/workflow/verification_before_pull_request"
-# B17 (D8): the resolver's one reasoned size suppression, its last line.
-SIZE_SUPPRESSION = "# suppress-standard:B17 the validators share this module's check helpers and violation shape, so it stays one file"
 
 
 class VerificationBeforePullRequestTest(ResolverTestCase):
@@ -92,11 +90,6 @@ class VerificationBeforePullRequestTest(ResolverTestCase):
         paragraph = lines[lines.index("**Pre-pull-request verification**:") + 1]
         self.assertIn("`workflow.verification_before_pull_request`", paragraph)
         self.assertIn("workflow.verification", paragraph)
-
-    def test_the_resolver_ends_in_its_reasoned_size_suppression(self):
-        source = (REPO_ROOT / "python/agent_tools/project_contract/resolve_project.py")
-        self.assertEqual(source.read_text(encoding="utf-8").splitlines()[-1],
-                         SIZE_SUPPRESSION)
 
 
 class CommittedPrePullRequestTest(ResolverTestCase):

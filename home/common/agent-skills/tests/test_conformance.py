@@ -22,9 +22,9 @@ import unittest
 from pathlib import Path
 
 from .conformance_test_support import (
-    REPO_ROOT, HERMETIC_ENV, PlatformHome, ReportAssertions,
-    Rebinding, doctor, fixture, load_module, make_root, make_stub_bin,
-    mutated_manifest, platform_env, run,
+    INTEGRATION_REF, REPO_ROOT, HERMETIC_ENV, PlatformHome, ReportAssertions,
+    Rebinding, commit_all, doctor, fixture, git, load_module, make_root,
+    make_stub_bin, mutated_manifest, platform_env, run,
 )
 from .test_resolve_project import make_project_root, source_contract
 from .test_resolve_schema_three import (
@@ -111,7 +111,7 @@ def _unreferenced_repair(report: dict) -> None:
 
 
 def _oversized_facts(report: dict) -> None:
-    report["checks"][0]["facts"] = {f"k{index}": index for index in range(9)}
+    report["checks"][0]["facts"] = {f"k{index}": index for index in range(13)}
 
 
 def _overlong_fact_string(report: dict) -> None:
@@ -1175,3 +1175,79 @@ class AdmissionDeclarationCheckTest(ReportAssertions, unittest.TestCase):
         module = load_module()
         self.assertIn(self.CHECK_ID, [c.id for c in module.select("local")])
         self.assertNotIn(self.CHECK_ID, [c.id for c in module.select("workflow_entry")])
+
+
+class SizeFindingAnnotationTest(PlatformHome, Rebinding, ReportAssertions, unittest.TestCase):
+    """A `ci` run annotates every size finding on stderr, beyond the bounded facts."""
+
+    SOURCE = REPO_ROOT / "python/agent_tools/delivery/procedures"
+
+    def test_a_ci_run_annotates_every_size_finding(self):
+        names = [f"src/big{n}.py" for n in range(9)] + ["src/we,ird:name.py"]
+        with fixture() as tmp:
+            root = make_root(tmp)
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            for name in names:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x = 1\n" * 1600, encoding="utf-8")
+            commit_all(root, "ten files over the line")
+            procedures = shutil.copytree(self.SOURCE, tmp / "procedures")
+            (procedures / "oversize.md").write_bytes(b"x" * 8193)
+            module = load_module()
+            self.rebind(module.CHECKS_MODULE, "SHIPPED_PROCEDURES", procedures)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main(["run", "--purpose", "ci", "--offline", "--repo-root", str(root)])
+        self.assertEqual(code, 0, err.getvalue())
+        checks = {c["id"]: c for c in json.loads(out.getvalue())["checks"]}
+        self.assertEqual(checks["verification.violations.never_rise"]["facts"]["finding_count"], 10)
+        self.assertGreater(10, module.MAX_FACT_LIST)
+        warnings = [line for line in err.getvalue().splitlines() if line.startswith("::warning")]
+        expected = [
+            f"::warning file={name.replace(',', '%2C').replace(':', '%3A')},line=1600,"
+            f"title=B17 size finding::B17 {name}:1600 0->1600" for name in sorted(names)]
+        expected.append("::warning title=engine size finding::prompt oversize.md 8193 of 8192 bytes")
+        self.assertEqual(sorted(warnings), sorted(expected))
+        self.assertEqual(len(warnings), 11)
+
+    def engine_tree(self, root: Path) -> Path:
+        """Copy the engine package into `root` and return its procedures directory."""
+        package = shutil.copytree(REPO_ROOT / "python/agent_tools", root / "python/agent_tools",
+                                  ignore=shutil.ignore_patterns("__pycache__"))
+        return package / "delivery/procedures"
+
+    def test_a_breach_the_merge_base_carries_is_kept_in_the_check_but_no_finding_of_the_change(self):
+        with fixture() as tmp:
+            root = make_root(tmp)
+            procedures = self.engine_tree(root)
+            (procedures / "inherited.md").write_bytes(b"x" * 9000)
+            (procedures / "grown.md").write_bytes(b"x" * 9000)
+            commit_all(root, "main already holds a prompt over its cap")
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            (procedures / "grown.md").write_bytes(b"x" * 9100)
+            (procedures / "fresh.md").write_bytes(b"x" * 8193)
+            commit_all(root, "the change grows one and adds one")
+            module = load_module()
+            self.rebind(module.CHECKS_MODULE, "SHIPPED_PROCEDURES", procedures)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main(["run", "--purpose", "ci", "--offline", "--repo-root", str(root)])
+        self.assertEqual(code, 0, err.getvalue())
+        checks = {c["id"]: c for c in json.loads(out.getvalue())["checks"]}
+        self.assertEqual(checks["verification.procedures.engine_check"]["facts"]["finding_count"], 3)
+        warnings = sorted(line for line in err.getvalue().splitlines() if line.startswith("::warning"))
+        self.assertEqual(warnings, [
+            "::warning title=engine size finding::prompt fresh.md 8193 of 8192 bytes",
+            "::warning title=engine size finding::prompt grown.md 9100 of 8192 bytes"])
+
+    def test_the_trees_own_engine_check_measures_the_tree_and_not_the_running_installation(self):
+        sizes = load_module().size_findings
+        with fixture() as tmp:
+            root = make_root(tmp)
+            self.assertIsNone(sizes.tree_breaches(root, (), 120))
+            procedures = self.engine_tree(root)
+            self.assertNotIn("prompt oversize.md", [b.thing for b in sizes.tree_breaches(root, (), 120)])
+            (procedures / "oversize.md").write_bytes(b"x" * 8193)
+            self.assertIn(("prompt oversize.md", 8193, 8192, "bytes"),
+                          [(b.thing, b.size, b.cap, b.unit) for b in sizes.tree_breaches(root, (), 120)])

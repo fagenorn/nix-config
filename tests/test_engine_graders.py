@@ -171,7 +171,7 @@ class GraderTest(unittest.TestCase):
         ("verify-narrowing", again(narrowing(**{"fix-review.findings": [UNNAMED]})), "unusable"),
         ("verify-narrowing", again(narrowing(**{"fix-review.findings": [NAMED]})), "findings"),
         ("verify-narrowing", again(narrowing()), "rerun-failed-only"),
-        ("verify-narrowing", again(narrowing(**{"fix-review.whitespace_insignificant": False})), "rerun-all"),
+        ("verify-narrowing", again(narrowing(**{"fix-review.whitespace_insignificant": False})), "rerun-failed-only"),
         ("verify-narrowing", narrowing(**{"round.clean": False}), "rerun-all"),
         ("direct-settled", settled("findings", [MINOR]), "clean"),
         ("direct-settled", settled("findings", [NAMED]), "findings"),
@@ -203,29 +203,41 @@ class GraderTest(unittest.TestCase):
         ("look-reviewed", {"owner-review.verdict": "pass", "owner-review.findings": None}, "findings"),
     ]
 
-    def test_the_narrowing_grader_reruns_all_when_any_one_condition_fails(self):
+    def test_the_narrowing_grader_reruns_all_when_the_round_cannot_bind(self):
         grader = GRADERS["verify-narrowing"]
-        no_pass = [dict(FAILING)]
+        no_failure = [{"id": "lint", "status": "pass"}, {"id": "test", "status": "pass"}]
         no_slot = [{"id": "lint", "status": "pass", "no_slot": True}, dict(FAILING)]
-        unnamed = {"id": "test", "status": "fail"}
+        no_slot_failure = [{"id": "lint", "status": "pass"}, {**FAILING, "no_slot": True}]
         broken = {
             "round.clean false": {"round.clean": False},
-            "no pass result": {"round.results": no_pass},
+            "round.clean absent": {"round.clean": None},
+            "no failure": {"round.results": no_failure},
             "a no_slot result": {"round.results": no_slot},
-            "named empty": {"round.results": [{"id": "lint", "status": "pass"}, {**FAILING, "named": []}]},
-            "named absent": {"round.results": [{"id": "lint", "status": "pass"}, unnamed]},
-            "whitespace_only false": {"ws-check.whitespace_only": False},
-            "whitespace_only 1": {"ws-check.whitespace_only": 1},
-            "changed_paths empty": {"ws-check.changed_paths": []},
-            "a path no failure named": {"ws-check.changed_paths": ["fixture/a.json", "fixture/c.json"]},
-            "a path that differs by a leading space": {"ws-check.changed_paths": [" fixture/a.json"]},
-            "not attested": {"fix-review.whitespace_insignificant": False},
-            "blank evidence": {"fix-review.whitespace_evidence": "  "},
+            "a no_slot failure": {"round.results": no_slot_failure},
+            "an unknown status": {"round.results": [{"id": "lint", "status": "error"}, dict(FAILING)]},
+            "a malformed row": {"round.results": ["lint", dict(FAILING)]},
+            "rows not a list": {"round.results": None},
         }
         self.assertEqual(grader.grade(narrowing()), "rerun-failed-only")
         for label, over in broken.items():
             with self.subTest(label):
                 self.assertEqual(grader.grade(narrowing(**over)), "rerun-all")
+
+    def test_verify_narrowing_narrows_any_reviewed_fix_of_a_clean_failed_round(self):
+        grade = GRADERS["verify-narrowing"].grade
+        bare = {"fix-review.findings": [], "round.clean": True,
+                "round.results": [{"id": "lint", "status": "pass"}, dict(FAILING)]}
+        self.assertEqual(grade(bare), "rerun-failed-only")
+        self.assertEqual(grade(narrowing(**{"ws-check.whitespace_only": False,
+                                            "ws-check.changed_paths": ["fixture/other.py"],
+                                            "fix-review.whitespace_insignificant": False,
+                                            "fix-review.whitespace_evidence": ""})), "rerun-failed-only")
+        self.assertEqual(grade({**bare, "round.results": [dict(FAILING)]}), "rerun-failed-only")
+        self.assertEqual(grade({**bare, "round.results": [
+            {"id": "lint", "status": "skipped"}, {"id": "test", "status": "fail"}]}), "rerun-failed-only")
+        self.assertEqual(grade({**bare, "round.clean": False}), "rerun-all")
+        self.assertEqual(grade({**bare, "round.results": [
+            {"id": "lint", "status": "pass", "no_slot": True}, dict(FAILING)]}), "rerun-all")
 
     def test_a_fix_review_with_a_blocking_finding_is_findings_whatever_its_verdict(self):
         grade = GRADERS["verify-narrowing"].grade
@@ -289,6 +301,18 @@ class GraderTest(unittest.TestCase):
                 body = f"## Problem\n\nx\n\n{heading}\n\n- [ ] [human] One\n"
                 self.assertEqual([c.text for c in acceptance_criteria.acceptance_criteria(body)], ["One"])
         self.assertEqual(acceptance_criteria.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
+
+    def test_a_measure_that_asks_for_a_post_deploy_figure_is_not_a_posted_measure_but_a_posted_result_is(self):
+        cases = {"[code] latency, measured: post-deploy latency is below 50 ms": False,
+                 "[code] latency, measured: a stubbed engine run": False,
+                 "[code] latency, measured: post the before and after numbers": True,
+                 "[code] latency, measured: the numbers posted on the issue": True,
+                 "[code] latency, measured: post-deploy latency, posted on the pull request": True}
+        for text, asked in cases.items():
+            with self.subTest(text=text):
+                body = f"## Acceptance criteria\n\n- [ ] {text}\n"
+                found = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(body))
+                self.assertEqual(len(found), 1 if asked else 0)
 
     def test_the_lite_tally_counts_an_ungraded_code_criterion_as_a_finding(self):
         results = {"lite-review.verdict": "pass", "lite-review.findings": [],

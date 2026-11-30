@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
+[--cover-table PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
 [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -10,7 +10,9 @@ A project's `test-touched` recipe runs this module (it has no command-table row,
 source roots, the pairs, the covers, the globs and the build command are all flags. The members
 are those of the `agent-workflow-tests` recipe in `<root>/<suite file>` (`--suite-file`, default
 `justfile`), read with
-`agent_tools.delivery.suite_runner.suite_members`. The changed paths are the lines of
+`agent_tools.delivery.suite_runner.suite_members`: a path, a pattern or a `!` exception per
+entry (`agent_tools.delivery.suite_patterns`), expanded against the files of `<root>`, or of the
+tree being compared, so a new test file the pattern names is a member with no edit to the recipe. The changed paths are the lines of
 `git diff --no-renames --name-only <base>...HEAD`, read from `<root>`.
 
 Selection rules, in member order, then the pair tests in flag order, with no duplicates.
@@ -29,7 +31,20 @@ Apart from the pairs, only members are selected, so a nightly or unregistered te
 - cover: a member matching one of a `--cover` value's member globs, when a changed path
   matches its source glob (`fnmatch`, so `*` also matches `/`). A cover never selects a
   non-member.
+- cover table: see below.
 - pair: for a changed `--pair` source, each of its tests, even when it is not a member.
+
+Cover table: `--cover-table PATH` reads a JSON table (relative to the working directory) of
+`{"steps": {NAME: {"sources": [GLOB, ...], "members": [GLOB, ...]}, ...},
+"catch_all": {"sources": [GLOB, ...], "members": [GLOB, ...]}}`, every list non-empty, and no other
+key. Each changed path is resolved on its own: a path matching a source glob (`fnmatch`) of one or
+more steps selects the members matching those steps' member globs (the union when several match);
+a path matching no step but a `catch_all` source glob selects the members matching the catch-all's
+member globs; any other path gets nothing from the table. Like a cover, the table never selects a
+non-member. A missing file, JSON that does not parse or a table of another shape is a usage error
+(exit 2), as is a bad `--cover`. The selection file's `rules` gains `cover_table`, the parsed table,
+only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays
+with no table).
 
 Full rule: `full_because` is every changed path, in diff order, matching a `--build-when` glob
 (`fnmatch`, so `*` also matches `/`), and the selection is full when it is not empty. A full
@@ -57,15 +72,25 @@ Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECT
 names a path, the selection is written there before anything runs, as one line of JSON with
 sorted keys: `base`, `changed`, `full`, `full_because`, `rules` and `selected`, even when nothing
 is selected. `rules` is the flags as given: `build_when`, `covers` and `pairs` (each source to its
-list), `dotnet_tests`, `source_roots` and `suite_file`, so a later reading can select again. A file that cannot be written prints `test-touched: cannot write the selection to
+list), `cover_table` (when given), `dotnet_tests`, `source_roots` and `suite_file`, so a later reading can select again. A file that cannot be written prints `test-touched: cannot write the selection to
 <path>: <error>` on stderr and changes no exit code. The build and the suite runner start
 without the variable.
+
+Overrides: the environment variable `VERIFIED_TREE_BASE` (`BASE_ENV`), when set and non-empty, replaces
+`--base` for the changed paths, the .NET diff, the selection's `base` and the `no suite member is touched`
+line, so a run measures what changed since a later commit. `VERIFIED_TREE_MEMBERS` (`MEMBERS_ENV`), when set
+and non-empty, is a JSON list of suite members that run in addition to the selection, in suite order; a
+name that is neither a member of the suite nor a `--pair` target is skipped, a value that is not a JSON list of strings prints
+`test-touched: VERIFIED_TREE_MEMBERS is not a JSON list of strings` on stderr and returns 2, and the
+selection file then gains `members`, the list as given. Neither is stored: the build, the `--env-from`
+commands and the suite runner start without either variable, as they do without the selection variable.
 
 .NET rule: `--dotnet-tests` also runs the .NET tests a change touches, and without it none of
 this happens (no `sources`, no tools, no `dotnet` key). The .NET rule reads the changed paths
 with `git diff --no-renames --name-only -z <base>...HEAD`, so a non-ASCII path arrives
 unquoted, and each name is decoded with `os.fsdecode`, so it compares with the filesystem's
-names byte for byte, while the Python selection keeps git's quoted lines. Only a changed `.cs`,
+names byte for byte, while the Python selection keeps git's quoted lines, and adds a suite member
+changed under its exact name that those lines do not match. Only a changed `.cs`,
 `.csproj` or `SHARED_BUILD_FILES` name under the solution root (`SOLUTION_ROOT`) counts, and with
 none the projects are never listed. Otherwise they are every `.csproj` that
 `agent_tools.delivery.dotnet_format_lint.sources` lists there (an `OSError` prints
@@ -110,7 +135,7 @@ share nothing the rules see.
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
 <base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr,
 `test-touched: running <n>: <paths>`, and the result is the exit code of
-`agent_tools.delivery.suite_runner` run on the selection from the root. A failing
+`agent_tools.delivery.suite_runner` run on the selection from the root, `<base>` being the override when set. A failing
 `git diff`, such as an unknown base, prints git's stderr and returns 2.
 """
 
@@ -138,6 +163,9 @@ from agent_tools.delivery.suite_runner import (
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
+BASE_ENV = "VERIFIED_TREE_BASE"
+MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
+OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json")
 
@@ -289,13 +317,31 @@ def imports_module(text: str, module: str) -> bool:
     return False
 
 
+def _table_globs(changed: Sequence[str], table: Mapping | None) -> list[str]:
+    """The member globs a cover table gives the changed paths, each path resolved on its own."""
+    if not table:
+        return []
+    globs: list[str] = []
+    for path in changed:
+        matched = [group["members"] for group in table["steps"].values()
+                   if any(fnmatch.fnmatchcase(path, source) for source in group["sources"])]
+        if not matched and any(fnmatch.fnmatchcase(path, source)
+                               for source in table["catch_all"]["sources"]):
+            matched = [table["catch_all"]["members"]]
+        globs.extend(g for members in matched for g in members)
+    return globs
+
+
 def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str], str], *,
            source_roots: Sequence[str] = (),
            pairs: Mapping[str, Sequence[str]] = {},
-           covers: Mapping[str, Sequence[str]] = {}) -> list[str]:
+           covers: Mapping[str, Sequence[str]] = {},
+           cover_table: Mapping | None = None,
+           exact: Sequence[str] = ()) -> list[str]:
     modules = [m for m in (module_name(p, source_roots) for p in changed) if m]
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
+    table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -307,6 +353,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
                        for source, globs in covers.items()
                        if any(fnmatch.fnmatchcase(p, source) for p in changed)
                        for g in globs)
+                or any(fnmatch.fnmatchcase(member, g) for g in table_globs)
                 or any(p in text or (Path(p).parent == Path(member).parent
                                      and Path(p).name in text) for p in changed)):
             selected.append(member)
@@ -320,6 +367,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               source_roots: Sequence[str] = (),
               pairs: Mapping[str, Sequence[str]] = {},
               covers: Mapping[str, Sequence[str]] = {},
+              cover_table: Mapping | None = None,
+              exact: Sequence[str] = (),
               build_globs: Sequence[str] = ()) -> dict:
     full_because = [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     if full_because:
@@ -329,7 +378,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                 selected.extend(t for t in tests if t not in selected)
     else:
         selected = select(changed, members, read, source_roots=source_roots,
-                          pairs=pairs, covers=covers)
+                          pairs=pairs, covers=covers, cover_table=cover_table, exact=exact)
     return {"changed": list(changed), "full": bool(full_because),
             "full_because": full_because, "selected": selected}
 
@@ -486,15 +535,16 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
     tree = merged_tree(root, base)
     texts = tree_texts(root, tree, [rules["suite_file"]])
-    members = suite_members(texts[rules["suite_file"]])
-    roots = rules["source_roots"]
     tree_files = tree_paths(root, tree)
+    members = suite_members(texts[rules["suite_file"]], tree_files)
+    roots = rules["source_roots"]
     module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
     texts.update(tree_texts(root, tree, [*members, *module_paths]))
     tips = {}
     for name, ref in (("branch", "HEAD"), ("moved", base)):
         try:
-            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]])
+            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]],
+                                        tree_paths(root, ref))
         except ValueError:  # a tip that has no suite registers no member
             own_members = []
         tips[name] =(own_members, tree_texts(root, ref, own_members))
@@ -518,10 +568,11 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
         own_members, own = tips[name]
         chosen = selection(changed, members, merged, source_roots=roots,
                            pairs=rules["pairs"], covers=rules["covers"],
-                           build_globs=rules["build_when"])
+                           cover_table=rules.get("cover_table"), build_globs=rules["build_when"])
         tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
                                source_roots=roots, pairs=rules["pairs"],
-                               covers=rules["covers"], build_globs=rules["build_when"])
+                               covers=rules["covers"], cover_table=rules.get("cover_table"),
+                               build_globs=rules["build_when"])
         chosen = {**chosen, "selected": [*chosen["selected"],
                                          *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
         reached = reaching(changed, modules_text, roots, packages)
@@ -573,6 +624,37 @@ def parse_covers(parser: argparse.ArgumentParser, values: Sequence[str]) -> dict
     return _parse_mapping(parser, "--cover", "SOURCE_GLOB=MEMBER_GLOB", values)
 
 
+def _glob_list(group: object, key: str) -> list[str]:
+    values = group.get(key) if isinstance(group, dict) else None
+    if (not isinstance(values, list) or not values
+            or not all(isinstance(v, str) and v for v in values)):
+        raise ValueError(f"{key!r} must be a non-empty list of globs")
+    return list(values)
+
+
+def _table_group(group: object) -> dict[str, list[str]]:
+    if not isinstance(group, dict) or set(group) != {"sources", "members"}:
+        raise ValueError("a group is an object of exactly 'sources' and 'members'")
+    return {"sources": _glob_list(group, "sources"), "members": _glob_list(group, "members")}
+
+
+def parse_cover_table(parser: argparse.ArgumentParser, path: str) -> dict:
+    """The table a `--cover-table` file holds; a usage error when it cannot be read or has another shape."""
+    try:
+        table = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        parser.error(f"--cover-table {path!r}: {error}")
+    try:
+        if not isinstance(table, dict) or set(table) != {"steps", "catch_all"}:
+            raise ValueError("the table is an object of exactly 'steps' and 'catch_all'")
+        if not isinstance(table["steps"], dict):
+            raise ValueError("'steps' is an object of named groups")
+        return {"steps": {str(name): _table_group(group) for name, group in table["steps"].items()},
+                "catch_all": _table_group(table["catch_all"])}
+    except ValueError as error:
+        parser.error(f"--cover-table {path!r}: {error}")
+
+
 class ExactEnv(dict):
     """An environment a launch gets whole, in place of the caller's plus an overlay."""
 
@@ -580,13 +662,13 @@ class ExactEnv(dict):
 def default_execute(argv: list[str], cwd: Path, extra: Mapping[str, str] | None = None) -> int:
     if isinstance(extra, ExactEnv):
         return subprocess.run(argv, cwd=cwd, env=dict(extra)).returncode
-    env = {k: v for k, v in os.environ.items() if k != SELECTION_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
     env.update(extra or {})
     return subprocess.run(argv, cwd=cwd, env=env).returncode
 
 
 def default_capture(argv: list[str], cwd: Path) -> tuple[int, str]:
-    env = {k: v for k, v in os.environ.items() if k != SELECTION_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
     result = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
     return result.returncode, result.stdout
 
@@ -634,6 +716,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--source-root", action="append", default=[])
     parser.add_argument("--pair", action="append", default=[])
     parser.add_argument("--cover", action="append", default=[])
+    parser.add_argument("--cover-table", default=None)
     parser.add_argument("--suite-file", default="justfile")
     parser.add_argument("--build-when", action="append", default=[])
     parser.add_argument("--build-command", default=None)
@@ -644,6 +727,7 @@ def main(argv: Sequence[str] | None = None, *,
     dotnet_inputs = _parse_mapping(parser, "--dotnet-input", "SOURCE_GLOB=TEST_PROJECT", args.dotnet_input)
     pairs = parse_pairs(parser, args.pair)
     covers = parse_covers(parser, args.cover)
+    cover_table = parse_cover_table(parser, args.cover_table) if args.cover_table else None
     if args.build_when and not args.build_command:
         parser.error("--build-when needs --build-command")
     env_commands = _parse_mapping(parser, "--env-from", "MEMBER=CMD", args.env_from)
@@ -655,9 +739,19 @@ def main(argv: Sequence[str] | None = None, *,
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
+    base = os.environ.get(BASE_ENV) or args.base
+    added: list[str] | None = None
+    if os.environ.get(MEMBERS_ENV):
+        try:
+            added = json.loads(os.environ[MEMBERS_ENV])
+        except ValueError:
+            added = None
+        if not isinstance(added, list) or not all(isinstance(m, str) for m in added):
+            _say(sys.stderr, f"test-touched: {MEMBERS_ENV} is not a JSON list of strings")
+            return 2
     try:
-        changed = changed_paths(root, args.base)
-        exact = exact_changed_paths(root, args.base) if args.dotnet_tests else []
+        changed = changed_paths(root, base)
+        exact = exact_changed_paths(root, base)
     except GitError as error:
         _say(sys.stderr, str(error))
         return 2
@@ -668,9 +762,18 @@ def main(argv: Sequence[str] | None = None, *,
         except (OSError, UnicodeDecodeError):
             return ""
 
-    members = suite_members(read(args.suite_file))
+    members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
-                       covers=covers, build_globs=args.build_when)
+                       covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when)
+    exact_members = (set(exact) & set(members)) - set(chosen["selected"])
+    if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
+        chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
+            t for t in chosen["selected"] if t not in members]
+    if added is not None:
+        targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
+        wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
+        chosen["selected"] = [m for m in members if m in wanted] + [
+            t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -689,7 +792,10 @@ def main(argv: Sequence[str] | None = None, *,
                  "dotnet_inputs": dotnet_inputs,
                  "dotnet_tests": args.dotnet_tests, "pairs": pairs,
                  "source_roots": args.source_root, "suite_file": args.suite_file}
-        document = json.dumps({"base": args.base, **chosen, "rules": rules}, sort_keys=True,
+        if cover_table is not None:
+            rules["cover_table"] = cover_table
+        held = {} if added is None else {"members": added}
+        document = json.dumps({"base": base, **chosen, **held, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"
         try:
             Path(target).write_text(document, encoding="utf-8")
@@ -705,7 +811,7 @@ def main(argv: Sequence[str] | None = None, *,
             return code
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
-        _say(sys.stdout, f"test-touched: no suite member is touched by {args.base}...HEAD")
+        _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
         return 0
     prepared: dict[str, dict[str, str]] = {}
     for member in selected:

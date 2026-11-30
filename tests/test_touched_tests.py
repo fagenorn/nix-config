@@ -3,7 +3,7 @@
 `agent_tools.delivery.touched_tests` selects the agent workflow suite's members a branch
 touches, builds the host first when a build input changed, and runs the selection through
 the suite runner. `SelectTest` and `BuildTriggerTest` run the pure functions on fixtures,
-`SelectionTableTest` pins the selection each kind of diff gets, `MainTest` runs `main` against a real temporary git repository with a recording stub for
+`SelectionTableTest` pins the selection each kind of diff gets, `TouchedTestsTest` runs `main` against a real temporary git repository with a recording stub for
 every command it would start, and `RecipeTest` reads the repository's justfile.
 """
 
@@ -25,14 +25,14 @@ from agent_tools.delivery import comment_lint
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
-    SELECTION_ENV, build_trigger, default_capture, default_execute, main, parse_assignments,
-    compare, select, selection)
+    BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
+    parse_assignments, compare, select, selection)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths)
 
-TIER = "integration"  # MainTest builds a git repository
+TIER = "integration"  # TouchedTestsTest builds a git repository
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # Real module paths are assembled from this prefix, never spelled out whole: the selector
@@ -163,6 +163,51 @@ class SelectionTableTest(unittest.TestCase):
                      "selected": selected})
 
 
+class CoverTableTest(unittest.TestCase):
+    TABLE = {"steps": {"land": {"sources": ["procs/land*", "src/landing.py"],
+                                "members": ["tests/test_land_*.py"]},
+                       "look": {"sources": ["procs/look*", "src/landing.py"],
+                                "members": ["tests/test_look_*.py"]}},
+             "catch_all": {"sources": ["src/motor*.py"], "members": ["tests/test_motor_*.py"]}}
+    MEMBERS = ["tests/test_motor_core.py", "tests/test_motor_misc.py",
+               "tests/test_land_attempt.py", "tests/test_look_scene.py",
+               "tests/test_unrelated.py"]
+
+    def selected(self, *changed):
+        return select(list(changed), self.MEMBERS, reader({}), cover_table=self.TABLE)
+
+    def test_a_step_source_selects_only_its_step_and_an_unnamed_engine_file_selects_every_engine_test(self):
+        self.assertEqual(self.selected("procs/land-attempt.json"), ["tests/test_land_attempt.py"])
+        self.assertEqual(self.selected("src/motor_brand_new.py"),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py"])
+        self.assertEqual(self.selected("src/other.json"), [])
+
+    def test_a_path_matching_several_steps_selects_the_union_of_their_members(self):
+        self.assertEqual(self.selected("src/landing.py"),
+                         ["tests/test_land_attempt.py", "tests/test_look_scene.py"])
+
+    def test_a_step_source_is_not_also_caught_by_the_catch_all(self):
+        table = {**self.TABLE, "catch_all": {"sources": ["procs/*"], "members": ["tests/test_motor_*.py"]}}
+        self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({}), cover_table=table),
+                         ["tests/test_land_attempt.py"])
+        self.assertEqual(select(["procs/other.json"], self.MEMBERS, reader({}), cover_table=table),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py"])
+
+    def test_each_path_is_resolved_on_its_own(self):
+        self.assertEqual(self.selected("procs/land-x.json", "src/motor_core.py"),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py",
+                          "tests/test_land_attempt.py"])
+
+    def test_the_table_never_selects_a_non_member_and_the_selection_takes_it(self):
+        chosen = selection(["procs/land-x.json"], self.MEMBERS, reader({}), cover_table=self.TABLE)
+        self.assertEqual(chosen["selected"], ["tests/test_land_attempt.py"])
+        self.assertEqual(select(["procs/land-x.json"], ["tests/test_other.py"], reader({}),
+                                cover_table=self.TABLE), [])
+
+    def test_no_table_selects_as_before(self):
+        self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({})), [])
+
+
 class BuildTriggerTest(unittest.TestCase):
     def test_a_build_glob_matches_nested_paths(self):
         self.assertEqual(build_trigger(["hosts/darwin/m/default.nix"], ["*.nix"]),
@@ -172,7 +217,7 @@ class BuildTriggerTest(unittest.TestCase):
         self.assertIsNone(build_trigger(["docs/a.md"], ["*.nix", "data/*"]))
 
 
-class MainTest(unittest.TestCase):
+class TouchedTestsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -300,11 +345,115 @@ class MainTest(unittest.TestCase):
             main(["--base", "HEAD", "--root", str(self.root), "--cover", "a.py"])
         self.assertEqual(raised.exception.code, 2)
 
+    TABLE = {"steps": {"land": {"sources": ["python/pkg/alpha.py"], "members": ["tests/test_beta.py"]}},
+             "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_alpha.py"]}}
+
+    def table_file(self, text=None):
+        path = self.root / "table.json"
+        path.write_text(json.dumps(self.TABLE) if text is None else text, encoding="utf-8")
+        return str(path)
+
+    def test_the_cover_table_flag_selects_by_the_table_and_is_recorded_in_the_selection(self):
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--cover-table", self.table_file())
+        document = json.loads(out.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(document["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertEqual(document["rules"]["cover_table"], self.TABLE)
+
+    def test_a_missing_bad_or_malformed_cover_table_is_a_usage_error(self):
+        malformed = [json.dumps({"steps": {}}),
+                     json.dumps({**self.TABLE, "steps": {"land": {"sources": ["a"]}}}),
+                     json.dumps({**self.TABLE, "catch_all": {"sources": [], "members": ["t"]}}),
+                     json.dumps({**self.TABLE, "steps": {"land": {"sources": "a", "members": ["t"]}}}),
+                     json.dumps([])]
+        texts = {"missing": None, "bad json": "{",
+                 **{f"malformed {i}": text for i, text in enumerate(malformed)}}
+        for name, text in texts.items():
+            with self.subTest(table=name), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                argument = str(self.root / "absent.json") if text is None else self.table_file(text)
+                main(["--base", "HEAD", "--root", str(self.root), "--cover-table", argument])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--cover-table", err.getvalue())
+
+    def test_a_non_ascii_changed_path_is_selected_by_the_table_through_its_exact_name(self):
+        self.write("python/pkg/café.py", "VALUE = 1\n")
+        self.commit("fixture")
+        table = {"steps": {}, "catch_all": {"sources": ["python/pkg/caf*.py"],
+                                            "members": ["tests/test_beta.py"]}}
+        self.write("python/pkg/café.py", "VALUE = 2\n")
+        self.commit("change")
+        code, _, _ = self.run_main("--base", "HEAD~1", "--cover-table", self.table_file(json.dumps(table)))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_beta.py"], self.root)])
+
     def test_the_commands_main_starts_do_not_see_the_selection_variable(self):
         probe = "import os, sys; sys.exit(3 if 'VERIFIED_TREE_SELECTION' in os.environ else 0)"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(self.root / "selection.json")}):
             code = default_execute([sys.executable, "-c", probe], self.root)
         self.assertEqual(code, 0)
+
+    def later_suite(self):
+        """A third commit that registers a third member, then a fourth that edits `tests/test_beta.py`."""
+        self.write("suite.just", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                                 "    tests/test_alpha.py \\\n    tests/test_beta.py \\\n    tests/test_gamma.py\n")
+        self.write("tests/test_gamma.py", "import json\n")
+        self.commit("third")
+        self.write("tests/test_beta.py", "import json\nimport os\n")
+        self.commit("fourth")
+
+    def test_the_base_override_selects_only_what_changed_since_it_and_adds_the_named_members(self):
+        self.later_suite()
+        out = self.root / "selection.json"
+        flags = ("--base", "HEAD~3", "--source-root", "python", "--suite-file", "suite.just")
+        self.run_main(*flags)
+        self.assertEqual(self.calls[-1][0], [*RUNNER, "tests/test_alpha.py", "tests/test_beta.py", "tests/test_gamma.py"])
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), BASE_ENV: "HEAD~1",
+                                          MEMBERS_ENV: json.dumps(["tests/test_gamma.py", "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", "tests/test_gamma.py"]])
+        document = json.loads(out.read_text())
+        self.assertEqual((document["base"], document["members"], document["selected"]),
+                         ("HEAD~1", ["tests/test_gamma.py", "tests/gone.py"],
+                          ["tests/test_beta.py", "tests/test_gamma.py"]))
+        self.assertEqual(document["changed"], ["tests/test_beta.py"])
+
+    def test_a_members_override_adds_a_pair_target_outside_the_suite_but_not_an_unknown_name(self):
+        self.later_suite()
+        guard = "tests/guard_outside_suite.py"
+        flags = ("--base", "HEAD~1", "--source-root", "python", "--suite-file", "suite.just",
+                 "--pair", f"python/pkg/other.py={guard}")
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps([guard, "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", guard]])
+
+    def test_an_empty_base_override_leaves_the_flag_in_force_and_names_it_when_nothing_is_touched(self):
+        with mock.patch.dict(os.environ, {BASE_ENV: ""}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python")
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        with mock.patch.dict(os.environ, {BASE_ENV: "HEAD"}):
+            code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python")
+        self.assertEqual((code, out), (0, "test-touched: no suite member is touched by HEAD...HEAD\n"))
+
+    def test_a_members_override_that_is_not_a_json_list_of_strings_is_a_failure(self):
+        for text in ("not json", '{"a": 1}', "[1]"):
+            with self.subTest(text=text), mock.patch.dict(os.environ, {MEMBERS_ENV: text}):
+                code, _, err = self.run_main("--base", "HEAD~1", "--source-root", "python")
+                self.assertEqual(code, 2)
+                self.assertIn(MEMBERS_ENV, err)
+        self.assertEqual(self.calls, [])
+
+    def test_the_commands_main_starts_do_not_see_the_override_variables(self):
+        probe = ("import os, sys; "
+                 "sys.exit(3 if 'VERIFIED_TREE_BASE' in os.environ or 'VERIFIED_TREE_MEMBERS' in os.environ else 0)")
+        with mock.patch.dict(os.environ, {BASE_ENV: "HEAD", MEMBERS_ENV: "[]"}):
+            self.assertEqual(default_execute([sys.executable, "-c", probe], self.root), 0)
+            self.assertEqual(default_capture([sys.executable, "-c", probe], self.root)[0], 0)
 
     def test_the_hermetic_environment_drops_the_selection_variable(self):
         env = hermetic_env({"VERIFIED_TREE_SELECTION": "x", "GIT_DIR": "y", "HOME": "h"})
@@ -851,6 +1000,14 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
         self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
 
+    def test_compare_replays_the_cover_table_the_rules_carry_and_an_older_record_without_one_selects_as_before(self):
+        self.main_moves("notes.txt", "two\n")
+        table = {"steps": {}, "catch_all": {"sources": ["notes.txt"], "members": ["tests/test_beta.py"]}}
+        replayed = compare(self.root, "main", {**self.RULES, "cover_table": table})
+        self.assertEqual(replayed["moved"]["selected"], ["tests/test_beta.py"])
+        older = compare(self.root, "main", self.RULES)
+        self.assertEqual(older["moved"]["selected"], [])
+
     def test_a_full_side_counts_as_overlap(self):
         self.main_moves("flake.nix", "{ }\n")
         rules = {**self.RULES, "build_when": ["*.nix"]}
@@ -1160,85 +1317,107 @@ class RecipeTest(unittest.TestCase):
                          {"CLAUDE_SETTINGS_PATH": listing[1],
                           "CLAUDE_GUARD_BASE_POLICY_PATH": listing[2]})
 
-    def test_the_recipe_covers_the_engine_with_its_tier(self):
-        for source in [f"{DELIVERY}/engine*.py",
-                       f"{DELIVERY}/host_admission.py",
-                       f"{DELIVERY}/procedure_check.py",
-                       f"{DELIVERY}/procedure_terms.py",
-                       f"{DELIVERY}/size_caps.py",
-                       f"{DELIVERY}/lane_rule.py",
-                       f"{DELIVERY}/rule_reader.py",
-                       f"{DELIVERY}/procedures/*",
-                       "tests/engine_*.py", "tests/fixtures/engine-*"]:
-            self.assertIn(f"--cover '{source}=tests/test_engine_*.py'", self.recipe)
-        self.assertTrue(any(fnmatch.fnmatchcase(m, "tests/test_engine_*.py")
-                            for m in suite_members(self.justfile)))
+    def recipe_words(self) -> list[str]:
+        return shlex.split(self.recipe.splitlines()[-1])
 
-    def test_the_recipe_covers_every_engine_module_with_the_engine_tier(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        covers = [words[i + 1].split("=", 1) for i, w in enumerate(words) if w == "--cover"]
+    def recipe_values(self, flag: str) -> list[str]:
+        words = self.recipe_words()
+        return [words[i + 1] for i, w in enumerate(words) if w == flag]
+
+    def recipe_table_path(self) -> Path:
+        return REPO_ROOT / DELIVERY / "step_covers.json"
+
+    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+        pairs, covers = {}, {}
+        for flag, table in (("--pair", pairs), ("--cover", covers)):
+            for value in self.recipe_values(flag):
+                source, member = value.split("=", 1)
+                table.setdefault(source, []).append(member)
+        paths = self.recipe_values("--cover-table")
+        cover_table = json.loads((REPO_ROOT / paths[0]).read_text(encoding="utf-8")) if paths else None
+        return selection(
+            changed, suite_members(self.justfile, REPO_ROOT),
+            lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
+            source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))["selected"]
+
+    def engine_tests(self) -> set[str]:
+        return {m for m in suite_members(self.justfile, REPO_ROOT)
+                if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
+
+    def step_members(self, *steps: str) -> set[str]:
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        return {m for m in self.engine_tests() for step in steps
+                if any(fnmatch.fnmatchcase(m, g) for g in table["steps"][step]["members"])}
+
+    def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
+        selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
+        land = self.step_members("land")
+        self.assertIn("tests/test_engine_" + "look_land.py", land)
+        self.assertGreater(len(land), 3)
+        self.assertEqual(land - selected, set())
+        for stem in ("land_lock", "land_sweep", "stubbed_landing", "stubbed_landing_stops", "look_shape"):
+            with self.subTest(required=stem):  # names are assembled so no engine member's diff names this file
+                self.assertIn(f"tests/test_engine_{stem}.py", selected)
+        self.assertEqual(selected & self.step_members("verify", "outline"), set())
+        self.assertEqual((selected & self.step_members("look")) - land, set())
+        self.assertLess(selected & self.engine_tests(), self.engine_tests())
+
+    def test_the_engine_core_and_a_new_engine_file_select_every_engine_test(self):
+        engine_tests = self.engine_tests()
+        self.assertGreater(len(engine_tests), 50)
+        for changed in (f"{DELIVERY}/engine_core.py", f"{DELIVERY}/engine_brand_new.py"):
+            with self.subTest(changed=changed):
+                self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
+
+    def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
+        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
+        self.assertIn("tests/test_engine_" + "stubbed_run.py", selected)
+
+    def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
         caps = importlib.import_module("agent_tools.delivery.size_caps")
         modules = [p.relative_to(REPO_ROOT).as_posix()
-                   for p in caps.engine_modules(REPO_ROOT / "python/agent_tools/delivery")]
+                   for p in caps.engine_modules(REPO_ROOT / DELIVERY)]
         self.assertIn(f"{DELIVERY}/procedure_terms.py", modules)
+        groups = [*table["steps"].values(), table["catch_all"]]
         for module in modules:
             with self.subTest(module=module):
                 self.assertTrue(any(fnmatch.fnmatchcase(module, source)
-                                    and fnmatch.fnmatchcase("tests/test_engine_*.py", member)
-                                    for source, member in covers))
+                                    for group in groups for source in group["sources"]))
 
-    def test_an_engine_diff_selects_the_engine_tier_and_not_this_file(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile)
-        engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
-        for name in ["engine_slots", "engine_core", "host_admission", "procedure_check"]:
-            with self.subTest(module=name):
-                result = selection(
-                    [f"{DELIVERY}/{name}.py", f"tests/test_{name}.py"], members,
-                    lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-                    source_roots=values("--source-root"), pairs=pairs, covers=covers,
-                    build_globs=values("--build-when"))
-                self.assertNotIn("tests/test_touched_tests.py", result["selected"])
-                self.assertEqual(set(engine_tier) - set(result["selected"]), set())
+    def test_a_change_to_the_step_table_selects_the_tests_of_the_selector(self):
+        self.assertIn("tests/test_touched_tests.py",
+                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"]))
+
+    def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
+        covered = [v for v in self.recipe_values("--cover")
+                   if fnmatch.fnmatchcase(v.split("=", 1)[1], "tests/test_engine_*.py")
+                   or fnmatch.fnmatchcase("tests/test_engine_*.py", v.split("=", 1)[1])]
+        self.assertEqual(covered, [])
+        paths = self.recipe_values("--cover-table")
+        self.assertEqual(len(paths), 1)
+        self.assertTrue((REPO_ROOT / paths[0]).is_file())
+        self.assertEqual((REPO_ROOT / paths[0]).parent, REPO_ROOT / DELIVERY)
+        self.assertTrue((REPO_ROOT / DELIVERY / "suite_patterns.py").is_file())
+
+    def test_every_glob_of_the_step_table_matches_an_existing_file(self):
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        tests = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts]
+        tracked = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        existing = sorted(set(tracked) | set(tests))
+        for name, group in {**table["steps"], "catch_all": table["catch_all"]}.items():
+            for kind in ("sources", "members"):
+                for glob in group[kind]:
+                    with self.subTest(group=name, kind=kind, glob=glob):
+                        self.assertTrue(any(fnmatch.fnmatchcase(p, glob) for p in existing))
 
     def test_a_diff_to_any_engine_tier_member_does_not_select_this_file(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile)
-        engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
-        for member in engine_tier:
+        for member in sorted(self.engine_tests()):
             with self.subTest(member=member):
-                result = selection(
-                    [member], members,
-                    lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-                    source_roots=values("--source-root"), pairs=pairs, covers=covers,
-                    build_globs=values("--build-when"))
-                self.assertNotIn("tests/test_touched_tests.py", result["selected"])
-
-    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        return selection(
-            changed, suite_members(self.justfile),
-            lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-            source_roots=values("--source-root"), pairs=pairs, covers=covers,
-            build_globs=values("--build-when"))["selected"]
+                self.assertNotIn("tests/test_touched_tests.py", self.selected_by_the_recipe([member]))
 
     def test_a_change_to_a_step_coverage_member_or_a_procedure_selects_the_check_that_every_step_is_judged(self):
         judged = "tests/test_step_coverage_judged.py"
@@ -1256,7 +1435,7 @@ class RecipeTest(unittest.TestCase):
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
 
     def test_this_test_is_a_suite_member(self):
-        self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile))
+        self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))
 
 
 if __name__ == "__main__":

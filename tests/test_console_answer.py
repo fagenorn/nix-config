@@ -865,6 +865,16 @@ class ReviewWriteTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), answer.REVIEW_EDITED)
         self.assertEqual(self.world.argvs("gh"), [R_STATE])
 
+    def test_editing_only_the_pass_line_after_the_card_was_read_is_refused(self):
+        read = review_body("- [x] [code] A", "- [x] [code] B", HUMAN_LINE, "  - Pass: it reads well")
+        shown = inbox.items_from_node("owner/p00", SLUG, held_issue(REVIEW_ISSUE, read))[0]["version"]
+        self.assertNotEqual(shown, V3)
+        self.reply(read.replace("it reads well", "it reads badly"))
+        with self.assertRaises(answer.Refused) as caught:
+            answer.answer_criterion(SLUG, REVIEW_ISSUE, 3, "passed", version=shown)
+        self.assertEqual(str(caught.exception), answer.REVIEW_EDITED)
+        self.assertEqual(self.world.argvs("gh"), [R_STATE])
+
     def test_an_already_ticked_criterion_is_left_alone_and_a_note_is_refused(self):
         self.reply(REVIEW_TICKED)
         self.assertIsNone(answer.answer_criterion(SLUG, REVIEW_ISSUE, 3, "passed", version=V3))

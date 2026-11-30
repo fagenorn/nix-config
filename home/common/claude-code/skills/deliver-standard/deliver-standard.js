@@ -3893,4 +3893,3 @@ try {
   released = await unlock()
 }
 return finished.stage === 'done' ? { ...finished, chunked, syncs, verify: verify.results, ...(flakySeen.length ? { flaky: flakySeen } : {}), ...(outsideFixes.length ? { outside_fixes: outsideFixes } : {}), ...released } : { ...finished, ...released }
-// suppress-standard:B17 one Workflow script that cannot import a module: the program's phases share module state (setup, verify, the look loop), and the green-first lease gate and the own-files carry stay in it

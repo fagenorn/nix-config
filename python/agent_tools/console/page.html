@@ -511,7 +511,7 @@ a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
 .pic-thumb img[hidden] { display: none; }
 .pic-failed { display: block; padding: 10px; font-size: .8125rem; color: var(--ov2); cursor: default; }
 .pic-line { margin-top: 4px; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
-.pic-missing { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
+.pic-missing, p.check-part { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
 p.reading { margin: 10px 0 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .pic-label { display: block; margin-bottom: 4px; font-size: .8125rem; color: var(--ov2); }
 html:has(#viewer:not([hidden])) { overflow: hidden; }
@@ -3884,8 +3884,8 @@ function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
 function checkHead(node, item) {
-  const reading = readingLine(item);
-  if (reading !== null) node.appendChild(reading);
+  const parts = [readingLine(item), ...(Array.isArray(item.held_check) ? item.held_check.map((p) => el("p", "check-part check-" + p.part, p.text)) : [])];
+  for (const part of parts) if (part !== null) node.appendChild(part);
   checkPictures(node, item);
 }
 function headLine(item) {
@@ -7181,4 +7181,4 @@ source.onerror = () => {
 };
 </script>
 </body>
-</html> <!-- suppress-standard:B17 the console page is one served file, so its top-bar panels are drawn in it -->
+</html>

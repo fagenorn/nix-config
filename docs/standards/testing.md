@@ -14,7 +14,7 @@ The tiers are:
 
 ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
 
-`just test-touched` runs the `fast` and `integration` members a branch touches: the touched test files, the test files named for or importing a changed module, the files naming a changed path, the engine's `tests/test_engine_*.py` when an engine module, procedure or test helper changes, and the lifecycle guard's adversarial table when the guard changes. When the branch changes a `.nix` file, `flake.lock` or another host build input, which CI cannot test because it builds no darwin configuration, it runs `just build` and then the whole suite, and its selection names that file. Deliveries run it with `lint` and `conformance` (Conformance over every rule, as the required check runs it) before a pull request (the contract's `workflow.verification_before_pull_request`), the engine's verify step included, and `Agent Workflow Tests` runs the whole suite on the pull request.
+`just test-touched` runs the `fast` and `integration` members a branch touches: the touched test files, the test files named for or importing a changed module, the files naming a changed path, the engine's `tests/test_engine_*.py` when an engine module, procedure or test helper changes that no step rule names (`python/agent_tools/delivery/step_covers.json` maps a land, look, verify, review, outline, close-out, setup or caps source to just its step's tests, and any other engine file to every engine test), and the lifecycle guard's adversarial table when the guard changes. When the branch changes a `.nix` file, `flake.lock` or another host build input, which CI cannot test because it builds no darwin configuration, it runs `just build` and then the whole suite, and its selection names that file. Deliveries run it with `lint` and `conformance` (Conformance over every rule, as the required check runs it) before a pull request (the contract's `workflow.verification_before_pull_request`), the engine's verify step included, and `Agent Workflow Tests` runs the whole suite on the pull request. A builder session runs its own test files through the contract's `test-files` command (`just test-files <files>`): one call for all of them, in parallel inside one of the host's verify slots, and the identical call again on exit 75 with the no-slot line (nothing ran); it never runs several test files in one process with `python3 -m unittest`.
 
 ### P16. A new test file declares its tier
 
@@ -22,7 +22,7 @@ A Python module has a top-level `TIER = "<tier>"`, a shell member a line `TIER=<
 
 ### P17. A test joins its tier's runner
 
-A `fast` or `integration` test is a member of `agent-workflow-tests`, and a `nightly` test is listed by one of the nightly recipes and never by `agent-workflow-tests`. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
+A `fast` or `integration` test is a member of `agent-workflow-tests`, and a `nightly` test is listed by one of the nightly recipes and never by `agent-workflow-tests`. A file named `tests/test_*.py` or `home/common/agent-skills/tests/test_*.py` is a member by its name, with no line to add anywhere; the recipe's `!` entries state, in one place, the files that are not members. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
 
 ### P18. CI reports suite time growth
 

@@ -1249,47 +1249,42 @@ never overwrites a newer hook. An unchanged registry appends nothing. A failing
 poll is one stderr line `console: session_poll_failed <Type>: <message>` and the
 loop goes on.
 
-Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by
-`start()`, calls `poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`,
-two minutes). One poll reads the tracker, through `tracker(project_id, slug, cancelled=...)`, for
-each registered project that is active (`inbox.is_active`: a log event or a git write within a
-day, or a waiting line or a not-ready card still shown, which only a read can replace by its card) and has a GitHub
-checkout (`slug_of`), one project after another and never inside the ingest
-lock; a project costs at most `inbox.MAX_CALLS` calls. The stop flag is checked between projects
-and, through `cancelled`, before every page, so `close()` waits for at most the one `gh` call
-already running and a read cancelled or finished after the stop appends and publishes nothing.
-The read also lists held issues (#1129): the due evaluation's forge reads are outside
-`inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at
-most the one `gh` call already running.
-What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
-`inbox.gone`, `inbox.health`; see `view.py`) and the view is published. A failed read is one
-stderr line `console: tracker_failed <project_id> <Type>: <message>`; the project's items stay,
-now marked stale, and only a change of read health is appended (`inbox.health`), so a failed read
-stays stale across a restart. A read that ends after its project was unregistered appends
-nothing. An exception escaping a poll is one stderr line
-`console: tracker_poll_failed <Type>: <message>` and the loop goes on. Without a tracker no
-thread starts and nothing is read. After a read succeeds, outside the lock, every item holding a
-`check_id` is replaced by `inbox.attach_pictures(item, [project root, *screenshot_dirs], pictures_dir)`
-(#1112; the roots are the project's checkout and the `--screenshots` locations the command passes), after
-which the stop flag is checked again; an exception from one item is one stderr line
-`console: picture_attach_failed <project_id> <Type>: <message>` and that item is kept without its
-`pictures` and `missing_pictures`. The attach is deterministic, so unchanged files append no row.
+Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by `start()`, calls
+`poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`, two minutes). One poll reads the tracker,
+through `tracker(project_id, slug, cancelled=...)`, for each registered project that is active (`inbox.is_active`: a
+log event or a git write within a day, or a waiting line or a not-ready card still shown, which only a read can
+replace by its card) and has a GitHub checkout (`slug_of`), one project after another and never inside the ingest lock; a project costs at most
+`inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
+`close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
+and publishes nothing. The read also lists held issues (#1129): the due evaluation's forge reads are outside
+`inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
+call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
+`inbox.gone`, `inbox.health`; see `view.py`) and the view is published; a held check without steps is left out of it,
+and its sprint's manager is messaged once in the same append (`inbox.withhold`). A failed read is one stderr line
+`console: tracker_failed <project_id> <Type>: <message>`; the project's items stay, now marked stale, and only a change
+of read health is appended (`inbox.health`), so a failed read stays stale across a restart. A read that ends after its
+project was unregistered appends nothing. An exception escaping a poll is one stderr line
+`console: tracker_poll_failed <Type>: <message>` and the loop goes on. Without a tracker no thread starts and nothing
+is read. After a read succeeds, outside the lock, every item holding a `check_id` is replaced by
+`inbox.attach_pictures(item, [project root, *screenshot_dirs], pictures_dir)` (#1112; the roots are the project's
+checkout and the `--screenshots` locations the command passes), after which the stop flag is checked again; an
+exception from one item is one stderr line `console: picture_attach_failed <project_id> <Type>: <message>` and that
+item is kept without its `pictures` and `missing_pictures`. The attach is deterministic, so unchanged files append no
+row.
 
-Activation (#1114): when the service is given an `activation_reader`, a thread, `ACTIVATION_THREAD`,
-started by `start()`, calls `poll_activation()` at once and then every `activation_seconds`
-(`ACTIVATION_SECONDS`, one minute). One poll calls the reader with the sorted roots of the registered
-projects, outside the ingest lock; the reading it returns (an `activation.Activation` or None) is kept
-in memory only, never logged, and handed to `derive_view` as `activation`; a reading equal to the last
-one publishes nothing. A reader that raises (the production reader raises `activation.ReadFailed` for
-a failed read) keeps the previous reading, publishes nothing and is one stderr line
-`console: activation_failed <Type>: <message>`; only a returned value replaces the reading. Each poll is dated by
-the count of polls begun, and a reading older than the one kept is dropped, so a slow poll never
-overwrites a newer one. When a run ends `ok`, the reading is withheld from the view and from Activate
-(`nothing to activate`) until a poll that began after the run's end has returned a value, so a switch
-that succeeded never offers Activate for its own commit again on a reading taken before it; a run that
-ended not `ok` withholds nothing. An
-exception escaping a poll is one stderr line `console: activation_poll_failed <Type>: <message>` and
-the loop goes on. Without a reader no thread starts and no line is shown.
+Activation (#1114): when the service is given an `activation_reader`, a thread, `ACTIVATION_THREAD`, started by
+`start()`, calls `poll_activation()` at once and then every `activation_seconds` (`ACTIVATION_SECONDS`, one minute).
+One poll calls the reader with the sorted roots of the registered projects, outside the ingest lock; the reading it
+returns (an `activation.Activation` or None) is kept in memory only, never logged, and handed to `derive_view` as
+`activation`; a reading equal to the last one publishes nothing. A reader that raises (the production reader raises
+`activation.ReadFailed` for a failed read) keeps the previous reading, publishes nothing and is one stderr line
+`console: activation_failed <Type>: <message>`; only a returned value replaces the reading. Each poll is dated by the
+count of polls begun, and a reading older than the one kept is dropped, so a slow poll never overwrites a newer one.
+When a run ends `ok`, the reading is withheld from the view and from Activate (`nothing to activate`) until a poll
+that began after the run's end has returned a value, so a switch that succeeded never offers Activate for its own
+commit again on a reading taken before it; a run that ended not `ok` withholds nothing. An exception escaping a poll
+is one stderr line `console: activation_poll_failed <Type>: <message>` and the loop goes on. Without a reader no
+thread starts and no line is shown.
 
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
@@ -10696,11 +10691,16 @@ class ConsoleService(ActionPermit):
             items = [self._kept_answered(project_id, i, generation) for i in items]
             self._answered = {k: g for k, g in self._answered.items()
                               if k[0] != project_id or g > generation}
+            items, asks = inbox.withhold(project_id, items, self._sprints.values())
             appended = self.log.append([*inbox_changes(self._inbox, project_id, items),
+                                        *[(SPRINT_MESSAGED, project_id, row) for row in asks],
                                         *health_change(self._health, project_id, True)])
             self._fold(appended)
             self._health[project_id] = ReadState(True, utc_now(), began)
             self._publish()
+            reserved = [row["sprint_id"] for row in asks if self._reserve_nudge(row["sprint_id"])]
+        for sprint_id in reserved:
+            self._dispatch_nudge(sprint_id)
 
     def _kept_answered(self, project_id: str, item: dict, generation: int) -> dict:
         """A read that began before the item's answer finished does not undo the answer."""
