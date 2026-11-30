@@ -1,109 +1,105 @@
-"""Scenario tests for the stops of the `look` procedure the owner's fix, the marker and the pull request cause: a pass
+"""Branch tests of the stops of the shipped `look` procedure the owner's fix, the marker and the pull request cause: a pass
 verdict that carries an important finding, a marker removed while waiting, a fix of two commits and a pull request
-closed after a green read or while waiting. Each run is a whole stubbed `engine deliver` on the fixture project
-(`tests/engine_stubbed_world.py`) over a copy of the shipped procedures that sends a marked issue down the direct
-lane. The module checks the coverage of the `look` steps it judges (`JUDGED`) from its own runs, and its runs take
-their fixtures from its own `FIXTURES`."""
+closed after a green read or while waiting. Each is replayed in this process.
+
+`engine_core.replay` walks the shipped `look` (and `deliver`) procedure over prepared `entered` and `outcome` events
+(`Replayed` in `tests/engine_look_support.py`): the core grades each decide step with the real `GRADERS` itself, and the
+action it takes next, with the transitions it took, is what each test reads. The module's coverage judges the steps
+(`JUDGED`) from those transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands
+in `tests/test_landing.py`, the look-reviewed grader in `tests/test_engine_graders.py`, the answer read in
+`tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The verdicts the replays are given
+are the ones those step-level tests show each command answers: `landing fixed` answers `not-done` for a fix that is
+not one commit on the head (`FixedOneCommitTest`), `landing required` answers `closed` for a pull request that is no
+longer open (`RequiredTest`), `landing looked` answers `closed` for a recorded pull request that is not open
+(`LookedTest`) and `look-approval status` answers `unmarked` for an issue whose marker is gone
+(`tests/test_look_approval.py`)."""
 
 from __future__ import annotations
 
 import sys
 import unittest
 
-from agent_tools.delivery import look_marker
-from tests.engine_fixture import AdoptedFixtures
-from tests.engine_look_support import FIXED, PASSING, LookRun
-from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
+from agent_tools.delivery.engine_core import Stop
+from tests.engine_look_support import DELIVERED, FIRST_READ, HEAD, PLACED, Replayed, edges_of, ended
+from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import FINDING, LOOK_BODY, Scenario, committing
-from tests.guard_policy_world import install_platform_manifest_in_environ
 
-TIER = "integration"  # every run case builds a repository and runs the engine as a child process
+TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
-FIXTURES = AdoptedFixtures()
-
-JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
-          "required", "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
-          "owner-graded")
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "reread",
+          "reasked", "owner-fix", "owner-fixed", "owner-review", "owner-graded")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
 
-UNMARKED = LOOK_BODY.replace(LOOK_BODY.splitlines(keepends=True)[-1], "- [ ] [code] greet() exists — measured: a test\n")
-
-
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
+PR = 7
+WORDS = "greet in French too"
+LOOKED = ("looked", "open", {**PLACED, "pr": PR, "head": HEAD})
+FIXED = ("owner-fix", "done", {"status": "done", "start_head": HEAD, "commit": "b" * 40,
+                               "tests": ["checks/check_greet.py"], "notes": "greeted in French"})
+FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
+CHANGES = ("reread", "needed", {"answer": "changes", "words": WORDS})
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], Replayed)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
-class LookClosedTest(LookRun):
+class LookClosedTest(Replayed):
+    steps = STEPS
+
     def test_a_pass_verdict_with_an_important_finding_stops_look_fix_review(self):
-        run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": FIXED,
-                                                    "owner-review": {"verdict": "pass", "findings": [FINDING]}})
-        procedures, pr, h1 = self.asked(run)
-        self.changes(run, pr, h1)
+        reviewed = [("renew", "renewed"), LOOKED, CHANGES, FIXED, ("owner-fixed", "committed"),
+                    ("owner-review", "pass", {"verdict": "pass", "findings": [FINDING]})]
 
-        self.stopped(run, run.deliver(procedures), "look-fix-review", "owner-decision")
+        result = self.walk("look", *reviewed)
 
-        transitions = run.transitions(self.newest(run))
-        self.assertIn(("owner-review", "pass"), transitions)
-        self.assertIn(("owner-graded", "findings"), transitions)
-        self.assertEqual(run.origin_tip(run.branch), h1)
+        self.assertEqual(result.action, Stop("look-fix-review", "owner-decision", "renew"))
+        edges = edges_of(result)
+        self.assertEqual(edges[-2:], [("owner-review", "pass"), ("owner-graded", "findings")])
+        self.assertNotIn("push", {step for step, _ in edges})  # the fix is not published
+        self.assertEqual(self.sessions("look", *reviewed), [("owner-fix", 1), ("owner-review", 1)])
 
     def test_an_owner_fix_of_two_commits_stops_at_look_fix_and_publishes_nothing(self):
-        twice = {**FIXED, "commit_again": {"path": "fixture/greet_de.py", "text": "GREETING = 'Hallo'\n"}}
-        run = self.stubbed(body=LOOK_BODY, replies={"owner-fix": twice, "owner-review": PASSING})
-        procedures, pr, h1 = self.asked(run)
-        self.changes(run, pr, h1)
+        twice = [("renew", "renewed"), LOOKED, CHANGES, FIXED, ("owner-fixed", "not-done")]
 
-        self.stopped(run, run.deliver(procedures), "look-fix", "owner-decision")
+        result = self.walk("look", *twice)
 
-        self.assertIn(("owner-fixed", "not-done"), run.transitions(self.newest(run)))
-        self.assertNotIn("owner-review", self.keys(run))
-        self.assertEqual(run.origin_tip(run.branch), h1)
+        self.assertEqual(result.action, Stop("look-fix", "owner-decision", "renew"))
+        edges = edges_of(result)
+        self.assertEqual(edges[-2:], [("owner-fix", "done"), ("owner-fixed", "not-done")])
+        self.assertNotIn("owner-review", {step for step, _ in edges})
+        self.assertNotIn("push", {step for step, _ in edges})
+        self.assertEqual(self.sessions("look", *twice), [("owner-fix", 1)])
 
     def test_a_pull_request_closed_after_a_green_rollup_stops_at_look_approve_and_asks_no_one(self):
-        run = self.stubbed(body=LOOK_BODY, forge_events=("close-pull",))
-        procedures = marked_on_the_direct_lane(run.tmp)
+        result = self.walk("look", *FIRST_READ, ("gate", "green"), ("required", "closed"))
 
-        self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")
-
-        look = self.child(run, "look")
-        transitions = run.transitions(look)
-        self.assertIn(("gate", "green"), transitions)
-        self.assertIn(("required", "closed"), transitions)
-        self.assertNotIn("answer", self.entered(run, look))
-        self.assertEqual(len(run.pulls()), 1)
+        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "renew"))
+        edges = edges_of(result)
+        self.assertEqual(edges[-2:], [("gate", "green"), ("required", "closed")])
+        self.assertNotIn("answer", {step for step, _ in edges})
 
     def test_a_marker_removed_while_waiting_stops_at_look_then_a_closed_pull_request_stops_at_look_approve(self):
-        self.assertIs(look_marker.read_look(UNMARKED).marked, False)
-        run = self.stubbed(body=LOOK_BODY)
-        procedures, pr, h1 = self.asked(run)
-        run.set_body(UNMARKED)
+        unmarked = [("renew", "renewed"), LOOKED, ("reread", "unmarked", {"answer": None, "words": None})]
 
-        self.stopped(run, run.deliver(procedures), "look", "owner-decision")
+        result = self.walk("look", *unmarked)
 
-        self.assertIn(("reread", "unmarked"), run.transitions(self.newest(run)))
-        self.assertEqual(run.pulls()[0]["state"], "OPEN")
-        self.assertFalse(self.merged(run, h1))
-        self.assertNotIn(("deliver", "landing"), run.visited_steps())
-        run.set_body(LOOK_BODY)
-        run.close_pull(pr)
+        self.assertEqual(result.action, Stop("look", "owner-decision", "renew"))
+        self.assertEqual(edges_of(result)[-1], ("reread", "unmarked"))
+        self.assertEqual(self.sessions("look", *unmarked), [])
+        stopped = self.walk("deliver", *DELIVERED, ("looking", "look", ended("look")))
 
-        self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")
+        self.assertEqual(stopped.action, Stop("look", "owner-decision", "verification"))  # not on to landing
+        self.assertNotIn("landing", {step for step, _ in edges_of(stopped)})
 
-        look = self.newest(run)
-        self.assertIn(("looked", "closed"), run.transitions(look))
-        self.assertEqual(len(run.pulls()), 1)
-        self.assertNotIn("create", self.entered(run, look))
+        closed = self.walk("look", ("renew", "renewed"), ("looked", "closed"))
+
+        self.assertEqual(closed.action, Stop("look-approve", "owner-decision", "renew"))
+        self.assertEqual(edges_of(closed), [("renew", "renewed"), ("looked", "closed")])
 
 
 if __name__ == "__main__":
