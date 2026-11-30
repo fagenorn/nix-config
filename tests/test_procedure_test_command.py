@@ -74,6 +74,14 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
                                  "the run-once rule does not except the red run and the removal runs")
                 self.assertNotRegex(text, r"(?i)run the targeted tests", "a second 'run once' rule survives beside the own-test-files rule")
 
+    def test_outline_slice_run_once_rule_excepts_the_proving_test_run_of_an_existing_change(self):
+        text = read("outline-slice")
+        self.assertRegex(text, r"(?i)when the slice's change already exists on the branch, run its proving test",
+                         "the already-exists bullet that requires the proving-test run is gone")
+        rule = next(line for line in text.splitlines() if re.search(r"(?i)apart from the red run", line))
+        self.assertRegex(rule, r"(?i)proving test[^.]*already exists",
+                         "the run-once rule does not except the proving-test run of a change that already exists")
+
     def test_failed_member_briefs_name_the_failed_members_of_their_input_as_the_only_ones_to_run(self):
         for name, source in FAILED_MEMBER_BRIEFS.items():
             with self.subTest(procedure=name):
