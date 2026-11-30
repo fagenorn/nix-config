@@ -12,14 +12,17 @@ then `release` ends at the stop the verdict names, with its need. The module's c
 
 Where the branch of each command decides the route:
 - run here: `landing checks` over a rollup holding a check with no name (`error`, the gate's own step arguments),
-  `landing pr-head` over a pull request whose head moved (`head-moved`), `landing release` for every verdict the five
-  stops end on (`head-moved`, `checks-fix`, `land-contended` with the other pull request's lock left in place, `land`,
-  `unreleased`);
-- named at step level in `tests/test_landing.py`: `checks` (green, red, pending, moved), `lock` (`no-pull`, `held`,
-  `contended`), `lock-budget`, `red` (`fix`), `free` (`released`), `fixed`, `merged`, and the release over a lock a
-  landing held, in `tests/test_landing.py` and `tests/test_land_attempt_lock_steps.py`;
-- the agent steps (`ci-fix`'s `no-reply`) and the decide steps are the core's: a `no-reply` is an outcome the replay is
-  given, and the route from it is the shipped procedure's.
+  `landing lock` (`no-pull` for a head that moved, `contended` for a lock another pull request holds, `held`) and
+  `landing lock-budget` (`again` until `spent`, the verdicts that drive the wait of the contended lock),
+  `landing pr-head` (`head-moved`, `pushed`), `landing held` (`held`), `landing merged` (`merged`) and `landing
+  release` for every verdict the five stops end on (`head-moved`, `checks-fix`, `land-contended` with the other pull
+  request's lock left in place, `land`, `unreleased` with the lock the forge refuses to free left in place);
+- named at step level in `tests/test_landing.py`: `checks` (green, red, pending, moved), `red` (`fix`), `free`
+  (`released`), `fixed`, the other verdicts of `lock` and `merged`, and the release over a lock a landing held, in
+  `tests/test_landing.py` and `tests/test_land_attempt_lock_steps.py`;
+- the agent steps (`ci-fix`'s `no-reply`), the decide steps, `fresh` (a worktree read) and `pr-merge` (the merge itself)
+  are the core's or another command's: each is an outcome the replay is given, and the route from it is the shipped
+  procedure's.
 
 The whole stubbed delivery of `tests/test_engine_stubbed_landing.py` keeps the route the engine's shell takes between
 the steps (result storage, the `wait` rule, launch counting)."""
@@ -34,6 +37,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import engine_core, landing
 from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
@@ -42,7 +46,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, SHA, SLUG, lock_main, register_lock
+from tests.test_landing import CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, lock_main, register_lock
 
 TIER = "fast"  # the shipped procedures are replayed in this process, over the fake forge; no repository, no child
 
@@ -98,6 +102,8 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
         self.enterContext(mock.patch.object(landing, "_resolve",
                                             return_value={"bindings": {"vcs": {"merge": {}}}}))
         self.enterContext(mock.patch.object(landing, "placement", return_value={"integration_branch": "main"}))
+        self.enterContext(mock.patch.object(forge_land_lock, "BOUND", 0))  # a contended lock answers at once
+        self.enterContext(mock.patch.object(forge_land_lock, "sleep"))
         self.visits: dict[str, int] = {}
 
     def command(self, document: dict, step: str, **values) -> tuple[int, dict]:
@@ -107,12 +113,21 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
             "prepare.integration_branch": "main", "opened.pr": PR, "expect.head": SHA,
             "attempt.items": "[]", **values}))
 
-    def attempt(self, *steps: tuple) -> engine_core.Replay:
-        """The shipped `land-attempt` replayed over `steps`; the ledger's attempt run takes the same visits."""
+    def record(self, *steps: tuple) -> None:
+        """The visits of `steps` in the attempt run's ledger, as the engine would have written them."""
         for step, outcome, *result in steps:
             self.visits[step] = self.visits.get(step, 0) + 1
             self.visit(self.attempt_run, step, self.visits[step], outcome, result[0] if result else {})
+
+    def attempt(self, *steps: tuple) -> engine_core.Replay:
+        """The shipped `land-attempt` replayed over `steps`; the ledger's attempt run takes the same visits."""
+        self.record(*steps)
         return engine_core.replay(ATTEMPT, HOLDER, events_of(steps))
+
+    def handed(self, step: str, *steps: tuple) -> None:
+        """The core hands `step` after `steps`: the command run next is the one the shipped procedure names."""
+        action = engine_core.replay(ATTEMPT, HOLDER, events_of(steps)).action
+        self.assertEqual((type(action), action.step), (RunCommand, step))
 
     def land(self, *steps: tuple) -> engine_core.Replay:
         """The shipped `land` procedure replayed over `steps`, and the `land` steps it reached recorded."""
@@ -136,13 +151,18 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
         self.assertFalse(set(steps) & {step for step, _ in edges_of(result)}, edges_of(result))
 
     def test_a_head_that_moves_after_the_check_poll_stops_head_moved_and_merges_nothing(self):
-        register_lock(self.forge, None, {SHA: PR, OTHER: 8})
+        register_lock(self.forge, None, {OTHER: PR})  # the pull request now heads at OTHER: no open pull at SHA
         self.forge.respond_json("gh", ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid"],
                                 {"headRefOid": OTHER})
+        self.handed("lock", *PUBLISHED, ("gate", "green"))
+        status, locked = self.command(ATTEMPT, "lock")
+        self.assertEqual((status, locked["verdict"]), (0, "no-pull"), locked)
+        self.handed("head", *PUBLISHED, ("gate", "green"), ("lock", locked["verdict"], locked))
         status, moved = self.command(ATTEMPT, "head")  # the lock answered no-pull, then the head is read again
         self.assertEqual((status, moved["verdict"], moved["remote"]), (0, "head-moved", OTHER), moved)
 
-        attempt = self.attempt(*PUBLISHED, ("gate", "green"), ("lock", "no-pull"), ("head", moved["verdict"], moved))
+        attempt = self.attempt(*PUBLISHED, ("gate", "green"), ("lock", locked["verdict"], locked),
+                               ("head", moved["verdict"], moved))
 
         self.assertEqual(attempt.action, Stop("head-moved", "owner-decision", "renew"))
         self.assertEqual(edges_of(attempt)[-3:], [("gate", "green"), ("lock", "no-pull"), ("head", "head-moved")])
@@ -178,15 +198,32 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
 
     def test_a_lock_taken_by_another_pull_request_stops_land_contended(self):
         register_lock(self.forge, OTHER, {SHA: PR, OTHER: 8})
-        contended = ("lock", "contended")
+        steps = [*PUBLISHED, ("gate", "green")]
+        self.record(*steps)
+        budgets = []
 
-        attempt = self.attempt(*PUBLISHED, ("gate", "green"), contended, ("lock-wait", "again"), contended,
-                               ("lock-wait", "spent"))
+        while "spent" not in budgets:  # the lock answers and the budget decides, until the budget is spent
+            self.assertLess(len(budgets), 10, budgets)
+            self.handed("lock", *steps)
+            status, contended = self.command(ATTEMPT, "lock")
+            self.assertEqual((status, contended["verdict"]), (0, "contended"), contended)
+            steps.append(("lock", "contended", contended))
+            self.record(steps[-1])
+            self.handed("lock-wait", *steps)
+            status, budget = self.command(ATTEMPT, "lock-wait")
+            self.assertEqual(status, 0, budget)
+            budgets.append(budget["verdict"])
+            steps.append(("lock-wait", budget["verdict"], budget))
+            self.record(steps[-1])
+
+        self.assertEqual(budgets, ["again"] * 6 + ["spent"])  # 3000 s a wait against the six-hour ceiling, as in
+        # `tests/test_landing.py`'s fake-clock test of the same budget
+        attempt = engine_core.replay(ATTEMPT, HOLDER, events_of(steps))
 
         self.assertEqual(attempt.action, Stop("land-contended", "retry", "renew"))
         edges = edges_of(attempt)
-        self.assertEqual(edges[-4:], [("lock", "contended"), ("lock-wait", "again"), ("lock", "contended"),
-                                      ("lock-wait", "spent")])
+        self.assertEqual(edges[-2:], [("lock", "contended"), ("lock-wait", "spent")])
+        self.assertEqual([outcome for step, outcome in edges if step == "lock-wait"], budgets)
         self.unreached(attempt, "recheck", "merge-pr")
 
         result = self.stop("land-contended")
@@ -194,14 +231,29 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(self.verdict, "land-contended")
         self.assertEqual(result.action, Stop("land-contended", "retry", "attempt"))
         self.assertEqual(edges_of(result), [("attempt", "land-contended"), ("release", "land-contended")])
-        self.assertEqual(self.forge.refs(), {LOCK_REF: OTHER})
+        # the other pull request's lock stays; the queue tickets of the waits are not the land lock
+        self.assertEqual({ref: sha for ref, sha in self.forge.refs().items() if "land-wait" not in ref},
+                         {LOCK_REF: OTHER})
 
     def test_a_failed_release_stops_unreleased_lock(self):
-        register_lock(self.forge, SHA, {SHA: PR, OTHER: 8})
-        self.forge.ref_store(SLUG, {LOCK_REF: SHA}, refuse_to=["0" * 40])  # the forge refuses to delete the lock
-
-        attempt = self.attempt(*PUBLISHED, ("gate", "green"), HELD, ("fresh", "clean"), ("head", "pushed"),
-                               ("recheck", "held"), ("merge-pr", "ok"), ("merged", "merged"))
+        register_lock(self.forge, None, {SHA: PR, OTHER: 8}, refuse_to=["0" * 40])  # the forge refuses to free it
+        self.forge.respond_json("gh", ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid"],
+                                {"headRefOid": SHA})
+        self.forge.respond_json("gh", PULL_VIEW, {"state": "MERGED", "headRefOid": SHA, "mergeCommit": {"oid": OTHER}})
+        steps = [*PUBLISHED, ("gate", "green")]
+        # the commands the landing's steps name run in order, each over the steps before it; `fresh` and `pr-merge`,
+        # which read a worktree and merge the pull request, are the two the replay supplies
+        for step, outcome in (("lock", "held"), ("fresh", "clean"), ("head", "pushed"), ("recheck", "held"),
+                              ("merge-pr", "ok"), ("merged", "merged")):
+            if step in ("fresh", "merge-pr"):
+                steps.append((step, outcome))
+                continue
+            self.handed(step, *steps)
+            status, answer = self.command(ATTEMPT, step)
+            self.assertEqual((status, answer["verdict"]), (0, outcome), answer)
+            steps.append((step, outcome, answer))
+        self.assertEqual(self.forge.refs(), {LOCK_REF: SHA})  # the lock `lock` took
+        attempt = self.attempt(*steps)
 
         self.assertEqual(attempt.action, Done())
         self.assertIn(("merge-pr", "ok"), edges_of(attempt))

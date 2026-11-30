@@ -8,13 +8,16 @@ the changes answer here), and the action it takes next, with the transitions it 
 module's coverage judges the steps (`JUDGED`) from those transitions, so the replays walk every step it names (`create`
 in the first replay, which finds no pull request).
 
-The tallies that decide the branches run here through `landing.main` with the argument list the shipped step's own `in`
-names (`step_argv`), over a `LedgerMaker` look run under a temporary `HOME`: `landing pending` under `unsettled` and
-`pending` (the verdicts `wait`, `wait`, `spent` of a pending read that stalled behind and of two that stalled clean, and
-of three that stalled behind) and `landing sync-fixes` under `merge-fixes` (`fix`). The `wait: checks` the shipped
-`gate` step names is what the engine shell emits a `wait_started` event for at each visit (`engine_shell._visit`): the replay
-shows the three gate visits, and the whole stubbed delivery of `tests/test_engine_stubbed_landing.py` keeps the event
-itself. The owner-fix prompt is rendered by `engine_session.render_prompt` from the `StartSession` the replay hands.
+The commands that decide the branches run here, each over everything the replay has walked so far: `landing pending` and
+`landing sync-fixes` through `landing.main` with the argument list the shipped step's own `in` names (`step_argv`), over
+a `LedgerMaker` look run under a temporary `HOME` that holds every step of the walk, the sync and the publication
+between two reads included (`landing pending` under `unsettled` and `pending`: the verdicts `wait`, `wait`, `spent` of a
+pending read that stalled behind and of two that stalled clean, and of three that stalled behind; `landing sync-fixes`
+under `merge-fixes`: `fix`), and `look-approval status` as the `answer` step names it, over the fake forge and the head
+the sync produced (the `changes` answer was posted at the head before it, so the answer for the new head is `needed`
+with no answer). The `wait: checks` the shipped `gate` step names is what the engine shell emits a `wait_started` event
+for at each visit: `engine_shell._visit` runs here for each gate visit the replay hands, and the events it wrote are
+counted. The owner-fix prompt is rendered by `engine_session.render_prompt` from the `StartSession` the replay hands.
 
 Commands whose branch has a step-level test elsewhere are not run again: `probe`, `merge-of` and `fixed` in
 `tests/test_landing.py`, the look-answer grader in `tests/test_engine_graders.py`, the answer read in
@@ -24,6 +27,9 @@ between the steps (result storage, launch counting) stays with the whole stubbed
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -31,13 +37,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_session
+from agent_tools.delivery import engine_commands, engine_core, engine_ledger, engine_session, engine_shell, look_approval
+from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
-from tests.engine_look_support import FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, events_of, replayed, step_argv
+from agent_tools.system import forge_api
+from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, replayed, sessions_along,
+                                       step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
 from tests.test_landing import ISSUE, SLUG, lock_main
+from tests.test_look_approval import BODY, comment
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
@@ -90,15 +101,13 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.look = self.run_of("look", parent=self.root)
         self.call(self.root, self.look)
         self.seen: dict[str, int] = {}
+        self.walked: list[tuple] = []
 
     def replay(self, *steps: tuple) -> engine_core.Replay:
         result = replayed(*steps)
         reached = {step for step, _ in edges_of(result)}
         self.addCleanup(lambda: STEPS.record({("look", step) for step in reached}))
         return result
-
-    def sessions(self, *steps: tuple) -> list[tuple[str, int]]:
-        return [(action.step, action.visit) for action in self.actions(*steps) if isinstance(action, StartSession)]
 
     def actions(self, *steps: tuple) -> list[engine_core.Action]:
         """The action the core takes after each prefix of `steps`."""
@@ -110,22 +119,37 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
             "run.repo_root": "/r", "run.issue": ISSUE, "run.repo": SLUG, "run.holder": f"host-a/{self.root.name}"}))
 
     def recorded(self, *steps: tuple) -> None:
-        """The visits of `steps` in the look run's ledger, as the engine would have written them."""
+        """The visits of `steps` in the look run's ledger, as the engine would have written them; `walked` keeps them,
+        the steps the replay is given."""
+        self.walked += steps
         for step, outcome, *result in steps:
             self.seen[step] = self.seen.get(step, 0) + 1
             self.visit(self.look, step, self.seen[step], outcome, result[0] if result else {})
 
-    def pending_reads(self, *stalls: tuple[str, str]) -> list[str]:
-        """The verdicts `landing pending` answers to the look run after each read of `stalls`, the `(probe outcome,
-        step)` of each: a pending gate, the stall probe's outcome, and the pending step the probe's edge names."""
-        verdicts = []
-        for probe, step in stalls:
-            self.recorded(("gate", "pending"), ("stalled", probe))
-            status, answer = self.command(step)
-            self.assertEqual((status, answer.keys()), (0, {"verdict"}), answer)
-            verdicts.append(answer["verdict"])
-            self.recorded((step, answer["verdict"]))
-        return verdicts
+    def verdict(self, step: str) -> str:
+        """The verdict the tally command `step` answers over everything walked so far, recorded as its visit: the core
+        hands that step next after the whole of the run's steps (the sync and the publication between two reads
+        included), and the ledger holds all of them."""
+        handed = replayed(*self.walked).action
+        self.assertEqual((type(handed), handed.step), (RunCommand, step))
+        status, answer = self.command(step)
+        self.assertEqual((status, answer.keys()), (0, {"verdict"}), answer)
+        self.recorded((step, answer["verdict"]))
+        return answer["verdict"]
+
+    def announced_waits(self, *steps: tuple) -> int:
+        """The `wait_started` events the engine's shell (`engine_shell._visit`) writes for the gate visits the core
+        hands along `steps`; the command it runs answers `pending`."""
+        gate = {step["id"]: step for step in LOOK["steps"]}["gate"]
+        shell = self.run_of("look", parent=self.root)
+        ran = engine_commands.Ran("pending", {}, 0, 0.0)
+        with (mock.patch.object(engine_commands, "run", return_value=ran),
+              mock.patch.object(engine_shell, "_guard", return_value=object()),
+              mock.patch.object(engine_shell, "_forward")):
+            for action in self.actions(*steps):
+                if isinstance(action, RunCommand) and action.step == "gate":
+                    engine_shell._visit(shell, mock.Mock(), gate, action, lambda: False)
+        return [event["event"] for event in engine_ledger.replay(shell / "events.jsonl")].count("wait_started")
 
     def test_a_branch_behind_in_the_look_is_synced_outside_any_lock_and_reverified(self):
         steps = [FIRST_READ[0], FIRST_READ[1], *PUBLISH[:4], ("find-pull", "absent"), ("create", "ok"),
@@ -140,17 +164,19 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                  ("presync", "done"), ("merge-of", "clean"), ("prepare", "unverified"), ("reverify", "done"),
                  ("probe", "clean"), ("answer", "needed"))
         self.assertNotIn("lock", {step for step, _ in edges})
-        self.assertEqual(self.sessions(*steps), [("presync", 1)])
+        self.assertEqual(sessions_along(replayed, *steps), [("presync", 1)])
 
     def test_a_pending_read_on_a_behind_branch_spends_a_wait_before_the_sync(self):
-        verdicts = self.pending_reads(("behind", "unsettled"), ("clean", "pending"), ("clean", "pending"))
+        read = [("gate", "pending"), ("stalled", "clean")]
+        self.recorded(*FIRST_READ, ("gate", "pending"), ("stalled", "behind"))
+        verdicts = [self.verdict("unsettled")]
+        self.recorded(*SYNCED, *PUBLISH, *read)
+        verdicts.append(self.verdict("pending"))
+        self.recorded(*read)
+        verdicts.append(self.verdict("pending"))
+        steps = self.walked
 
         self.assertEqual(verdicts, ["wait", "wait", "spent"])
-        read = [("gate", "pending"), ("stalled", "clean")]
-        steps = [*FIRST_READ, ("gate", "pending"), ("stalled", "behind"), ("unsettled", verdicts[0]), *SYNCED,
-                 *PUBLISH, *read, ("pending", verdicts[1]), *read,
-                 ("pending", verdicts[2])]
-
         result = self.replay(*steps)
 
         self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
@@ -159,20 +185,21 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                  ("pending", "wait"), ("pending", "spent"))
         self.assertEqual((edges.count(("stalled", "clean")), edges.count(("gate", "pending"))), (2, 3))
         self.assertEqual({step["id"]: step.get("wait") for step in LOOK["steps"]}["gate"], "checks")
-        gates = [action.visit for action in self.actions(*steps)
-                 if isinstance(action, RunCommand) and action.step == "gate"]
-        self.assertEqual(sorted(set(gates)), [1, 2, 3])  # each visit of the gate emits one `wait_started` event
-        self.assertEqual(self.sessions(*steps), [("presync", 1)])
+        self.assertEqual(self.announced_waits(*steps), 3)  # one `wait_started` for each of the three gate visits
+        self.assertEqual(sessions_along(replayed, *steps), [("presync", 1)])
 
     def test_a_third_pending_read_of_a_behind_branch_spends_the_bound_and_stops_with_no_third_sync(self):
-        verdicts = self.pending_reads(("behind", "unsettled"), ("behind", "unsettled"), ("behind", "unsettled"))
-
-        self.assertEqual(verdicts, ["wait", "wait", "spent"])
         sync = [("gate", "pending"), ("stalled", "behind")]
         resynced = [*SYNCED, *PUBLISH]
-        steps = [*FIRST_READ, *sync, ("unsettled", verdicts[0]), *resynced, *sync, ("unsettled", verdicts[1]),
-                 *resynced, *sync, ("unsettled", verdicts[2])]
+        self.recorded(*FIRST_READ, *sync)
+        verdicts = [self.verdict("unsettled")]
+        self.recorded(*resynced, *sync)
+        verdicts.append(self.verdict("unsettled"))
+        self.recorded(*resynced, *sync)
+        verdicts.append(self.verdict("unsettled"))
+        steps = self.walked
 
+        self.assertEqual(verdicts, ["wait", "wait", "spent"])
         result = self.replay(*steps)
 
         self.assertEqual(result.action, Stop("checks-pending", "retry", "renew"))
@@ -180,18 +207,17 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(edges.count(("gate", "pending")), 3)
         self.assertEqual(edges.count(("stalled", "behind")), 3)
         self.assertEqual(edges[-3:], [("gate", "pending"), ("stalled", "behind"), ("unsettled", "spent")])
-        self.assertEqual(self.sessions(*steps), [("presync", 1), ("presync", 2)])
+        self.assertEqual(self.announced_waits(*steps), 3)
+        self.assertEqual(sessions_along(replayed, *steps), [("presync", 1), ("presync", 2)])
 
     def test_a_conflict_in_the_look_is_resolved_reviewed_fixed_and_rereviewed(self):
-        up_to_fixes = [FIRST_READ[0], FIRST_READ[1], *PUBLISH, *READ, ("probe", "conflicted"),
-                       ("presync", "conflicted"), ("resolve", "done"), ("merge-of", "review", MERGED),
-                       ("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]})]
-        self.recorded(*up_to_fixes[2:])
-        status, answer = self.command("merge-fixes")
-        self.assertEqual((status, answer), (0, {"verdict": "fix"}))
+        self.recorded(FIRST_READ[0], FIRST_READ[1], *PUBLISH, *READ, ("probe", "conflicted"),
+                      ("presync", "conflicted"), ("resolve", "done"), ("merge-of", "review", MERGED),
+                      ("merge-review", "findings", {"verdict": "findings", "findings": [FINDING]}))
+        self.assertEqual(self.verdict("merge-fixes"), "fix")
         committed = {"status": "done", "start_head": HEAD, "commit": H2, "tests": ["checks/check_greet.py"],
                      "notes": "fixed", "declines": []}
-        steps = [*up_to_fixes, ("merge-fixes", answer["verdict"]), ("merge-fix", "done", committed),
+        steps = [*self.walked, ("merge-fix", "done", committed),
                  ("merge-fixed", "committed"), ("merge-rereview", "pass", {"verdict": "pass", "findings": []}),
                  ("prepare", "unverified"), ("reverify", "done", CALLED)]
 
@@ -202,8 +228,24 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                  ("merge-of", "review"), ("merge-review", "findings"), ("merge-fixes", "fix"),
                  ("merge-fix", "done"), ("merge-fixed", "committed"), ("merge-rereview", "pass"),
                  ("reverify", "done"))
-        self.assertEqual(self.sessions(*steps), [("presync", 1), ("resolve", 1), ("merge-review", 1),
-                                                 ("merge-fix", 1), ("merge-rereview", 1)])
+        self.assertEqual(sessions_along(replayed, *steps), [("presync", 1), ("resolve", 1), ("merge-review", 1),
+                                                            ("merge-fix", 1), ("merge-rereview", 1)])
+
+    def answered(self, handed: engine_core.Action, **posted) -> dict:
+        """What `look-approval status` answers as the shipped `answer` step names it, over a fake forge whose issue is
+        marked and holds one `changes` answer posted at `HEAD`."""
+        args = dict(handed.args)
+        repo, issue = args["run.repo"], int(args["run.issue"])
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        asked = look_marker.approval_body(issue, PR, HEAD, "changes", "m2", words=WORDS)
+        forge.comment_store(repo, issue, [comment(5, asked)])
+        forge.respond_json("gh", ["api", f"repos/{repo}/issues/{issue}"], {"number": issue, "body": BODY})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = look_approval.main(step_argv(LOOK, "answer", args))
+        self.assertEqual(status, 0, out.getvalue())
+        return json.loads(out.getvalue())
 
     def test_a_changes_answer_after_the_base_moved_is_fixed_before_any_sync(self):
         fixed = ("owner-fix", "done", {"status": "done", "start_head": HEAD, "commit": H2,
@@ -216,18 +258,24 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                     ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H3}), ("push", "ok"),
                     ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
                     ("opened", "open", {"pr": PR}), *READ, ("probe", "clean")]
-        steps = [*asked, fixed, ("owner-fixed", "committed"),
-                 ("owner-review", "pass", {"verdict": "pass", "findings": []}), *published, *resynced, NEEDED]
+        before_answer = [*asked, fixed, ("owner-fixed", "committed"),
+                         ("owner-review", "pass", {"verdict": "pass", "findings": []}), *published, *resynced]
+        answering = self.replay(*before_answer).action
+        self.assertEqual((type(answering), answering.step, dict(answering.args)["expect.head"]),
+                         (RunCommand, "answer", H3))
+        answer = self.answered(answering)  # the real command, over the head the sync produced, not the one asked at
+        steps = [*before_answer, ("answer", answer["verdict"], answer)]
 
         result = self.replay(*steps)
 
+        self.assertEqual((answer["verdict"], answer["head"], answer["answer"]), ("needed", H3, None))
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
         edges = edges_of(result)
         in_order(edges, ("reread", "needed"), ("reasked", "changes"), ("owner-fix", "done"), ("probe", "behind"),
-                 ("presync", "done"))
+                 ("presync", "done"), ("answer", "needed"))
         self.assertNotIn("create", {step for step, _ in edges})
         self.assertIn(("find-pull", "open"), edges)
-        sessions = self.sessions(*steps)
+        sessions = sessions_along(replayed, *steps)
         self.assertEqual([key for key, _ in sessions].count("presync"), 1)
         self.assertLess([key for key, _ in sessions].index("owner-fix"),
                         [key for key, _ in sessions].index("presync"))
@@ -235,8 +283,6 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(owner_fix.step, "owner-fix")
         prompt = engine_session.render_prompt((PROCEDURES / owner_fix.prompt).read_text("utf-8"), owner_fix.args)
         self.assertIn(WORDS, prompt)
-        answering = self.replay(*steps[:-1]).action
-        self.assertEqual((answering.step, dict(answering.args)["expect.head"]), ("answer", H3))
 
 
 if __name__ == "__main__":
