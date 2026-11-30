@@ -61,7 +61,7 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
         for name in OWN_TEST_BRIEFS:
             text = read(name)
             with self.subTest(procedure=name):
-                self.assertRegex(text, r"(?i)run only the test files you wrote or changed in this session, once, after your last edit, through `test-files`",
+                self.assertRegex(text, r"(?i)run only the test files you wrote or changed in this session, once, after your last edit, with `test-files`",
                                  "does not name the session's own test files as the only ones to run, once")
                 self.assertRegex(text, r"(?i)the wider touched set is the checks step's job.{0,60}never run it",
                                  "does not leave the touched set to the checks step")
