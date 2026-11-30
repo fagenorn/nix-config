@@ -464,7 +464,7 @@ REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the 
                            "suites or the project's checks, which verify runs; run one named test only when a "
                            "finding depends on it.")
 # Reviewer steps that grade a hold, a regrade, a setup check or a toy fixture, not a change: out of this rule's scope.
-OTHER_REVIEWS = ("hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
+OTHER_REVIEWS = ("close-measures.md", "hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
 
 
 def review_prompts() -> list[str]:

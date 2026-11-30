@@ -1296,7 +1296,7 @@ class ShippedProcedureTest(unittest.TestCase):
     def test_close_out_holds_in_the_programs_order_with_a_check_on_each_mutating_step(self):
         close_out = load(PROCEDURES, "close-out")
         steps = close_out["steps"]
-        follow = ("merged", "open", "clear", "drafted", "ready", "met", "met", "valid", "none",
+        follow = ("merged", "none", "open", "clear", "drafted", "ready", "met", "met", "valid", "none",
                   "posted", "labelled", "ran")
         visited, current, taken = [], "read", iter(follow)
         while current != "done":
@@ -1309,10 +1309,10 @@ class ShippedProcedureTest(unittest.TestCase):
             if current in close_out["stops"]:
                 break
         self.assertEqual(visited, [
-            "read", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded",
+            "read", "measures", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded",
             "hold-lint", "split", "hold-post", "hold-label", "once-run", "remove", "forward", "delete", "gone",
             "release", "close"])
-        self.assertEqual([s["id"] for s in steps], visited)
+        self.assertEqual([s["id"] for s in steps if s["id"] not in ("measure-read", "measured")], visited)
         self.assertEqual(step(close_out, "close")["on"]["open-criteria"], "done")
         self.assertEqual({s["id"]: s["check"]["subcommand"] for s in steps if s.get("mutates")},
                          {"split": "hold-split-check", "hold-post": "hold-posted",

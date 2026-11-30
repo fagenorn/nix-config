@@ -13,6 +13,8 @@
   "closing": {
     "subcommands": {
       "read": ["merged", "unmerged", "error"],
+      "measures": ["none", "some", "error"],
+      "measured": ["posted", "missing", "error"],
       "worktree": ["removed", "dirty", "error"],
       "forward": ["forwarded", "skipped", "error"],
       "branch": ["gone", "kept", "error"],

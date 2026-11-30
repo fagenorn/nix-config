@@ -14,6 +14,11 @@ A criterion is `Criterion(index, ticked, kind, text, line)`, `kind` being a lead
 `[human]` or `[note]` tag or None, and a checkbox line's bullet (`-`, `*` or `+`) may be followed by any run of
 spaces or tabs. `ac_id` is the id a verify block's `ac` uses for a criterion: `AC` and its 1-based index.
 
+`measure_clause(text)` is what follows the first `measured:` or `measure:` (any case) in a criterion's text, or None;
+`posted_measures(criteria)` is the criteria whose measure clause asks to post a result: it holds the word `post`,
+`posted` or `posting`, so `measured: post the before and after numbers` is one and `measured: a stubbed engine run`
+is not.
+
 The module imports nothing but `re` and `dataclasses`: the engine core's purity test pins that."""
 
 from __future__ import annotations
@@ -28,6 +33,8 @@ _HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 _AC_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+Acceptance criteria\s*:?\s*#*\s*$", re.IGNORECASE)
 _CRITERION = re.compile(r"^\s*[-*+][ \t]+\[( |x|X)\][ \t]+(.*)$")
 _KIND = re.compile(r"\[(code|evidence|human|note)\]\s*(.*)$")
+_MEASURE = re.compile(r"\bmeasured?\s*:\s*(.*)$", re.IGNORECASE)
+_POST = re.compile(r"\bpost(?:ed|ing)?\b", re.IGNORECASE)
 
 
 def _list_prefixes(line: str) -> tuple[list[int], str]:
@@ -139,3 +146,14 @@ _ISSUE_ID = re.compile(r"AC\d+", re.IGNORECASE)
 def is_issue_id(identifier: str) -> bool:
     """Whether `identifier` has the `AC<n>` shape of an id `ac_id` gives (any case), as opposed to a plan's own."""
     return _ISSUE_ID.fullmatch(identifier) is not None
+
+
+def measure_clause(text: str) -> str | None:
+    """The text after the first `measured:` or `measure:` of a criterion's text, stripped, or None when it has none."""
+    found = _MEASURE.search(text)
+    return found.group(1).strip() if found else None
+
+
+def posted_measures(criteria: list[Criterion]) -> list[Criterion]:
+    """The criteria whose measure clause asks to post a result (the verb post, posted or posting)."""
+    return [c for c in criteria if (clause := measure_clause(c.text)) is not None and _POST.search(clause)]
