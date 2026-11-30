@@ -9,6 +9,7 @@ every command it would start, and `RecipeTest` reads the repository's justfile.
 
 import contextlib
 import fnmatch
+import importlib
 import io
 import json
 import os
@@ -367,14 +368,26 @@ class TouchedTestsTest(unittest.TestCase):
                      json.dumps({**self.TABLE, "catch_all": {"sources": [], "members": ["t"]}}),
                      json.dumps({**self.TABLE, "steps": {"land": {"sources": "a", "members": ["t"]}}}),
                      json.dumps([])]
-        for name, argument in {"missing": str(self.root / "absent.json"),
-                               "bad json": self.table_file("{"),
-                               **{f"malformed {i}": self.table_file(t) for i, t in enumerate(malformed)}
-                               }.items():
-            with self.subTest(table=name), contextlib.redirect_stderr(io.StringIO()), \
+        texts = {"missing": None, "bad json": "{",
+                 **{f"malformed {i}": text for i, text in enumerate(malformed)}}
+        for name, text in texts.items():
+            with self.subTest(table=name), contextlib.redirect_stderr(io.StringIO()) as err, \
                     self.assertRaises(SystemExit) as raised:
+                argument = str(self.root / "absent.json") if text is None else self.table_file(text)
                 main(["--base", "HEAD", "--root", str(self.root), "--cover-table", argument])
             self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--cover-table", err.getvalue())
+
+    def test_a_non_ascii_changed_path_is_selected_by_the_table_through_its_exact_name(self):
+        self.write("python/pkg/café.py", "VALUE = 1\n")
+        self.commit("fixture")
+        table = {"steps": {}, "catch_all": {"sources": ["python/pkg/caf*.py"],
+                                            "members": ["tests/test_beta.py"]}}
+        self.write("python/pkg/café.py", "VALUE = 2\n")
+        self.commit("change")
+        code, _, _ = self.run_main("--base", "HEAD~1", "--cover-table", self.table_file(json.dumps(table)))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_beta.py"], self.root)])
 
     def test_the_commands_main_starts_do_not_see_the_selection_variable(self):
         probe = "import os, sys; sys.exit(3 if 'VERIFIED_TREE_SELECTION' in os.environ else 0)"
@@ -1343,6 +1356,9 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("tests/test_engine_" + "look_land.py", land)
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
+        for stem in ("land_lock", "land_sweep", "stubbed_landing", "stubbed_landing_stops", "look_shape"):
+            with self.subTest(required=stem):  # names are assembled so no engine member's diff names this file
+                self.assertIn(f"tests/test_engine_{stem}.py", selected)
         self.assertEqual(selected & self.step_members("verify", "outline"), set())
         self.assertEqual((selected & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
@@ -1353,6 +1369,26 @@ class RecipeTest(unittest.TestCase):
         for changed in (f"{DELIVERY}/engine_core.py", f"{DELIVERY}/engine_brand_new.py"):
             with self.subTest(changed=changed):
                 self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
+
+    def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
+        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
+        self.assertIn("tests/test_engine_" + "stubbed_run.py", selected)
+
+    def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        caps = importlib.import_module("agent_tools.delivery.size_caps")
+        modules = [p.relative_to(REPO_ROOT).as_posix()
+                   for p in caps.engine_modules(REPO_ROOT / DELIVERY)]
+        self.assertIn(f"{DELIVERY}/procedure_terms.py", modules)
+        groups = [*table["steps"].values(), table["catch_all"]]
+        for module in modules:
+            with self.subTest(module=module):
+                self.assertTrue(any(fnmatch.fnmatchcase(module, source)
+                                    for group in groups for source in group["sources"]))
+
+    def test_a_change_to_the_step_table_selects_the_tests_of_the_selector(self):
+        self.assertIn("tests/test_touched_tests.py",
+                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"]))
 
     def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
         covered = [v for v in self.recipe_values("--cover")

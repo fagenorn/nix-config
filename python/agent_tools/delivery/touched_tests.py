@@ -336,11 +336,12 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
            source_roots: Sequence[str] = (),
            pairs: Mapping[str, Sequence[str]] = {},
            covers: Mapping[str, Sequence[str]] = {},
-           cover_table: Mapping | None = None) -> list[str]:
+           cover_table: Mapping | None = None,
+           exact: Sequence[str] = ()) -> list[str]:
     modules = [m for m in (module_name(p, source_roots) for p in changed) if m]
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
-    table_globs = _table_globs(changed, cover_table)
+    table_globs = _table_globs(exact or changed, cover_table)  # git quotes a non-ASCII name in `changed`
     selected: list[str] = []
     for member in members:
         name = Path(member).name
@@ -367,6 +368,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               pairs: Mapping[str, Sequence[str]] = {},
               covers: Mapping[str, Sequence[str]] = {},
               cover_table: Mapping | None = None,
+              exact: Sequence[str] = (),
               build_globs: Sequence[str] = ()) -> dict:
     full_because = [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     if full_because:
@@ -376,7 +378,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                 selected.extend(t for t in tests if t not in selected)
     else:
         selected = select(changed, members, read, source_roots=source_roots,
-                          pairs=pairs, covers=covers, cover_table=cover_table)
+                          pairs=pairs, covers=covers, cover_table=cover_table, exact=exact)
     return {"changed": list(changed), "full": bool(full_because),
             "full_because": full_because, "selected": selected}
 
@@ -762,7 +764,7 @@ def main(argv: Sequence[str] | None = None, *,
 
     members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
-                       covers=covers, cover_table=cover_table, build_globs=args.build_when)
+                       covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when)
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [

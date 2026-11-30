@@ -9,7 +9,8 @@
       "members": [
         "tests/test_engine_land_*.py",
         "tests/test_engine_stubbed_landing*.py",
-        "tests/test_engine_look_land.py"
+        "tests/test_engine_look_land.py",
+        "tests/test_engine_look_shape.py"
       ]
     },
     "look": {
@@ -79,7 +80,8 @@
       "members": [
         "tests/test_engine_check.py",
         "tests/test_engine_cut_continue.py",
-        "tests/test_engine_direct_procedures.py"
+        "tests/test_engine_direct_procedures.py",
+        "tests/test_engine_stubbed_run.py"
       ]
     },
     "caps": {
