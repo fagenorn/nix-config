@@ -1097,7 +1097,11 @@ class PurityTest(unittest.TestCase):
         core = (delivery / "engine_core.py").read_text(encoding="utf-8")
         graders = (delivery / "engine_graders.py").read_text(encoding="utf-8")
         common = {"__future__", "dataclasses", "typing", "collections.abc"}
-        self.assertEqual(impure(core, common | {"agent_tools.delivery.engine_graders"}), [])
+        actions = (delivery / "engine_actions.py").read_text(encoding="utf-8")
+        self.assertEqual(impure(actions, common), [])
+        action_names = ("Action", "Done", "Graded", "Replay", "RunCall", "RunCommand", "RunGroup", "StartSession", "Stop", "Transition")
+        core_imports = {"agent_tools.delivery.engine_graders"} | {f"agent_tools.delivery.engine_actions.{name}" for name in action_names}
+        self.assertEqual(impure(core, common | core_imports), [])
         lane_rule = (delivery / "lane_rule.py").read_text(encoding="utf-8")
         grading = {"agent_tools.delivery.lane_rule", "agent_tools.delivery.acceptance_criteria"}
         self.assertEqual(impure(graders, common | grading), [])
