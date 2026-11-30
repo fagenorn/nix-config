@@ -1433,6 +1433,26 @@ class PlanTest(unittest.TestCase):
         self.assertIn("plan-review", names)
         self.assertIn("plan-codex", names)
 
+    def test_a_codex_review_that_cannot_run_for_a_usage_limit_falls_back_to_a_fresh_claude_reviewer(self):
+        _, calls = run()
+        for text in (prompt(calls, "plan-codex"), prompt(calls, "final-codex")):
+            for needle in ("a usage limit, a missing sign-in or a missing install",
+                           "a fresh Claude reviewer that built and reviewed nothing in the change",
+                           "fallback: Claude reviewer; Codex unavailable:",
+                           "never substitute your own review"):
+                with self.subTest(needle=needle):
+                    self.assertIn(needle, text)
+
+    def test_a_fallback_codex_review_goes_on_instead_of_stopping(self):
+        fallback = {"available": True, "verdict": "pass", "findings": [],
+                    "raw_summary": "fallback: Claude reviewer; Codex unavailable: runtime: "
+                                   "You've hit your usage limit. Try again at 12:27.\nscope: full"}
+        result, calls = run(replies={"plan-codex": fallback, "final-codex": fallback})
+        names = labels(calls)
+        self.assertNotEqual(result["stage"], "codex-unavailable")
+        self.assertIn("verify", names[names.index("final-codex"):])
+        self.assertIn("pr", names[names.index("final-codex"):])
+
     def test_plan_without_tasks_stops_instead_of_crashing(self):
         result, calls = run(replies={"plan": {"status": "planned", "plan_root": "/g/plan.md",
                                               "acceptance": PLAN["acceptance"]}})
