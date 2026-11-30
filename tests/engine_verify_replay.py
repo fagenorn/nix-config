@@ -1,4 +1,4 @@
-"""The shared base of the verify branch modules (`tests/test_engine_verify_*.py`, `tests/test_engine_stubbed_verify*.py`): the
+"""The shared base of the verify branch modules (`tests/test_engine_verify*.py`): the
 shipped `verify` procedure replayed in this process, and the `Verification` case that reports each step of a verify run both
 to the engine ledger the real `verify-rounds` command reads and to the events the replay walks.
 

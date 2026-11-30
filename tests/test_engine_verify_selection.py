@@ -8,7 +8,7 @@ ones the round carries on. The module's coverage judges the steps (`JUDGED`) fro
 here and run at step level elsewhere (`verified-tree run` in `tests/test_verified_tree.py`, which runs each id in the verify
 slot and reports its slot seconds and the selection the command wrote; the selection itself in
 `tests/test_touched_tests.py`; the preflight in `tests/test_issue_setup.py`); the continued verification a clean sync skips is
-`tests/test_engine_stubbed_verify_continue.py`."""
+`tests/test_engine_verify_continue.py`."""
 
 from __future__ import annotations
 
