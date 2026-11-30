@@ -1,6 +1,15 @@
-"""Scenario tests for the verification a continued run skips after a clean sync, each run as a whole stubbed `engine
-deliver` on the fixture project (`tests/engine_stubbed_world.py`). The module checks the coverage of the `verify` steps it
-judges (`JUDGED`); the checks verify selects are `tests/test_engine_stubbed_verify_selection.py`."""
+"""Branch tests of the verification a continued run skips after a clean sync, replayed in this process: the verify run of the
+continue reads a verification that skipped every check and goes through the round to `done`, with no fix and no session, and
+the delivery a `checks-fix` stop stopped re-enters its verification at the continue and lands.
+
+`engine_core.replay` walks the shipped `verify` procedure over prepared `entered` and `outcome` events (`replayed` in
+`tests/engine_verify_replay.py`); the round is the answer of the real `verify-rounds round-reviewed` command over the engine
+ledger of the delivery's two verify runs (`Verification`): the first passed at its head, the second, the continue's, read
+every check `skipped` with `synced_since` that head. The module's coverage judges the steps (`JUDGED`) from those transitions:
+a step it names is walked here and run at step level elsewhere (the skip itself, `verified-tree run`'s sync skip, in
+`tests/test_verified_tree.py`'s `SyncSkipTest`, which also holds that the skip runs no command and so takes no slot); the
+checks verify selects are `tests/test_engine_stubbed_verify_selection.py`. The `deliver` replay of the second test walks no
+`verify` step: its coverage is the verify replay's."""
 
 from __future__ import annotations
 
@@ -8,84 +17,77 @@ import json
 import sys
 import unittest
 
-from tests.engine_fixture import AdoptedFixtures
-from tests.engine_procedure_copies import PROCEDURES, keeping_the_run, stopping_after_verify
+from agent_tools.delivery import engine_core
+from agent_tools.delivery.engine_core import Done, RunCall, Stop
+from tests.engine_look_support import HOLDER, edges_of, events_of
+from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import RED, Scenario
-from tests.engine_stubbed_world import GREEN
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.engine_verify_replay import PREFLIGHT, START, Verification, replayed_case
+from tests.test_verify_rounds import LINT_PASS, document
 
-TIER = "integration"  # every case builds a repository and runs the engine as a child process
-
-FIXTURES = AdoptedFixtures()
-
-
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
-
-
-def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
-
-
-def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
-
+TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
 JUDGED = ("preflight", "checks", "round")
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
+Replayed = replayed_case(STEPS)
+
+DELIVER = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
+BODY = "title\n\n## Acceptance criteria\n\n- [ ] [code] a\n"
 
 
-class VerifyTest(Scenario):
+def ended(end: str, **returned) -> dict:
+    """What a `call` step reports for one child that ended `end`."""
+    return {"items": [{"end": end}], **returned}
+
+
+# a direct-lane delivery up to its landing, which a red check stopped at `checks-fix`
+STOPPED = [("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w")),
+           ("issue", "read", {"body": BODY, "marked": False, "lane_paths": {"s": ["secrets/"]}}), ("direct-lane", "done", ended("done")),
+           ("verification", "done", ended("done")), ("landing", "checks-fix", ended("checks-fix"))]
+SKIPPED = [{"id": "lint", "status": "skipped", "reason": "no change"}, {"id": "test", "status": "skipped", "reason": "no change"}]
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Replayed)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Replayed)
+
+
+class VerifyTest(Verification, Replayed):
     def test_a_continued_run_after_a_clean_sync_that_changes_none_of_the_pull_requests_files_runs_no_verification(self):
-        run = self.stubbed(before_pull_request=True)
-        procedures = stopping_after_verify(run.tmp)
-        self.stopped(run, run.deliver(procedures), "verified", "owner-decision")
-        first = self.stored(self.child(run, "verify"), "checks")
-        self.assertEqual(first["verdict"], "passed")
-        held = len(run.slot_history())
-        root = run.fixture.root
-        (root / "README.md").write_text((root / "README.md").read_text("utf-8") + "more\n", "utf-8")
-        run.world.git(root, "commit", "-qam", "unrelated")
-        run.world.git(root, "push", "-q", "origin", "main")
-        run.world.git(run.worktree_path, "fetch", "-q", "origin")
-        run.world.git(run.worktree_path, "merge", "-q", "--no-edit", "origin/main")
+        self.report("preflight", "clear", PREFLIGHT)
+        self.report("checks", "passed", document("passed", results=[LINT_PASS]))
+        self.assertEqual(self.read_round()["verdict"], "passed")
+        self.again()
+        self.report("preflight", "clear", PREFLIGHT)
+        self.report("checks", "passed", {**document("passed", results=SKIPPED), "synced_since": START})
 
-        done = run.deliver(procedures)
+        answer = self.read_round()
 
-        self.stopped(run, done, "verified", "owner-decision")
-        self.assertEqual(len(run.runs()), 1)
-        self.assertEqual([e["event"] for e in run.events(run.runs()[0])].count("run_continued"), 1)
-        second = self.stored(self.child(run, "verify", last=True), "checks")
-        self.assertEqual(second["verdict"], "passed")
-        self.assertEqual(second["synced_since"], first["head"])
-        self.assertEqual([r["status"] for r in second["results"]], ["skipped", "skipped"])
-        self.assertEqual(len(run.slot_history()), held)
+        self.assertEqual((answer["verdict"], answer["problems"]), ("passed", []))
+        self.assertEqual([r["status"] for r in answer["results"]], ["skipped", "skipped"])
+        result = self.replay(*self.walked)
+        self.assertEqual(result.action, Done())
+        self.assertEqual(edges_of(result), [("preflight", "clear"), ("checks", "passed"), ("round", "passed")])
+        self.assertEqual(self.sessions(*self.walked), [])
 
     def test_a_continued_run_that_skips_verification_after_a_clean_sync_still_lands(self):
-        run = self.stubbed(before_pull_request=True, rollup=RED)
-        procedures = keeping_the_run(run.tmp)
-        self.stopped(run, run.deliver(procedures), "checks-fix", "owner-decision")
-        held = len(run.slot_history())
-        state = json.loads(run.pulls_state.read_text("utf-8"))
-        state["rollup"] = GREEN
-        run.pulls_state.write_text(json.dumps(state), encoding="utf-8")
-        root = run.fixture.root
-        (root / "README.md").write_text((root / "README.md").read_text("utf-8") + "more\n", "utf-8")
-        run.world.git(root, "commit", "-qam", "unrelated")
-        run.world.git(root, "push", "-q", "origin", "main")
-        run.world.git(run.worktree_path, "fetch", "-q", "origin")
-        run.world.git(run.worktree_path, "merge", "-q", "--no-edit", "origin/main")
+        stopped = engine_core.replay(DELIVER, HOLDER, events_of(STOPPED))
+        self.assertEqual(stopped.action, Stop("checks-fix", "owner-decision", "verification"))
+        events = events_of(STOPPED)
+        events.append({"type": "continued", "step": "verification",
+                       "visit": engine_core.result_visits(DELIVER, HOLDER, events)["verification"]})
 
-        done = run.deliver(procedures)
+        continued = engine_core.replay(DELIVER, HOLDER, events)
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(run.line(done)["end"], "done")
-        skipped = self.stored(self.child(run, "verify", last=True), "checks")
-        self.assertEqual([r["status"] for r in skipped["results"]], ["skipped", "skipped"])
-        self.assertEqual(len(run.slot_history()), held)
-        self.assertEqual([p["state"] for p in run.pulls()], ["MERGED"])
+        self.assertEqual(continued.action.step, "verification")
+        self.assertIsInstance(continued.action, RunCall)
+        landing = [("verification", "done", ended("done")), ("landing", "done", ended("done"))]
+        landed = engine_core.replay(DELIVER, HOLDER, [*events, *events_of(landing)])
+        self.assertEqual(landed.action.step, "closing")
+        self.assertEqual(edges_of(landed)[-3:], [("verification", "done"), ("look-gate", "unmarked"), ("landing", "done")])
 
 
 if __name__ == "__main__":

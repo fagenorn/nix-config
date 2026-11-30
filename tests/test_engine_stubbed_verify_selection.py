@@ -1,69 +1,65 @@
-"""Scenario tests for the checks verify selects, each run as a whole stubbed `engine deliver` on the fixture project
-(`tests/engine_stubbed_world.py`). The module checks the coverage of the `verify` steps it judges (`JUDGED`); the
-verification a continued run skips is `tests/test_engine_stubbed_verify_continue.py`."""
+"""Branch test of the checks verify selects before a pull request, replayed in this process: a verification that passes with
+the selection and the slot seconds each check recorded goes through the round to `done` and starts no session.
+
+`engine_core.replay` walks the shipped `verify` procedure over prepared `entered` and `outcome` events (`replayed` in
+`tests/engine_verify_replay.py`); the round is the answer of the real `verify-rounds round-reviewed` command over an engine
+ledger of the read before it (`Verification`), so the results the read recorded, selection and slot seconds included, are the
+ones the round carries on. The module's coverage judges the steps (`JUDGED`) from those transitions: a step it names is walked
+here and run at step level elsewhere (`verified-tree run` in `tests/test_verified_tree.py`, which runs each id in the verify
+slot and reports its slot seconds and the selection the command wrote; the selection itself in
+`tests/test_touched_tests.py`; the preflight in `tests/test_issue_setup.py`); the continued verification a clean sync skips is
+`tests/test_engine_stubbed_verify_continue.py`."""
 
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 
-from tests.engine_fixture import AdoptedFixtures
+from agent_tools.delivery.engine_core import Done
+from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import Scenario
-from tests.engine_verify_fixtures import implementing
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.engine_verify_replay import PREFLIGHT, Verification, replayed_case
+from tests.test_verify_rounds import document
 
-TIER = "integration"  # every case builds a repository and runs the engine as a child process
-
-FIXTURES = AdoptedFixtures()
-
-
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
-
-
-def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
-
-
-def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
-
+TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
 JUDGED = ("preflight", "checks", "round")
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
+Replayed = replayed_case(STEPS)
+
+SELECTION = {"base": "origin/main", "changed": ["fixture/greet.py"], "full": False, "full_because": [],
+             "selected": ["checks/check_greet.py"],
+             "rules": {"build_when": [], "covers": {"fixture/greet.py": ["checks/check_greet.py"]},
+                       "dotnet_inputs": {}, "dotnet_tests": False, "pairs": {}, "source_roots": [],
+                       "suite_file": "suite.just"}}
+RESULTS = [{"id": "lint", "status": "pass", "exit": 0, "summary": "", "waited_seconds": 0.0, "held_seconds": 1.5},
+           {"id": "test-touched", "status": "pass", "exit": 0, "summary": "", "waited_seconds": 0.5,
+            "held_seconds": 2.0, "selection": SELECTION}]
 
 
-class VerifyTest(Scenario):
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Replayed)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Replayed)
+
+
+class VerifyTest(Verification, Replayed):
     def test_before_a_pull_request_verify_runs_lint_and_the_touched_checks_and_records_the_selection_and_slot_seconds(self):
-        greet = 'def greet(name: str) -> str:\n    return "Hello, " + name + "."\n'
-        run = self.stubbed(before_pull_request=True,
-                           replies={"implement": implementing("fixture/greet.py", greet)})
+        self.report("preflight", "clear", PREFLIGHT)
+        self.report("checks", "passed", document("passed", results=RESULTS))
 
-        self.finish(run, "done")
+        answer = self.read_round()
 
-        verify = self.child(run, "verify")
-        event = next(e for e in run.events(verify) if e["event"] == "result_stored" and e["step"] == "checks")
-        checks = json.loads((verify / event["result"]).read_text("utf-8"))
-        self.assertEqual(checks["verdict"], "passed")
-        self.assertEqual([(r["id"], r["status"]) for r in checks["results"]],
-                         [("lint", "pass"), ("test-touched", "pass")])
-        self.assertEqual(checks["results"][1]["selection"],
-                         {"base": "origin/main", "changed": ["fixture/greet.py"], "full": False,
-                          "full_because": [], "selected": ["checks/check_greet.py"],
-                          "rules": {"build_when": [], "covers": {"fixture/greet.py": ["checks/check_greet.py"]},
-                                    "dotnet_inputs": {}, "dotnet_tests": False, "pairs": {},
-                                    "source_roots": [],
-                                    "suite_file": "suite.just"}})
-        for result in checks["results"]:
-            for member in ("waited_seconds", "held_seconds"):
-                self.assertNotIsInstance(result[member], bool)
-                self.assertIsInstance(result[member], (int, float))
-                self.assertGreaterEqual(result[member], 0)
-        self.assertEqual(len(run.slot_history()), 2)
+        self.assertEqual((answer["verdict"], answer["problems"]), ("passed", []))
+        self.assertEqual([(r["id"], r["status"]) for r in answer["results"]], [("lint", "pass"), ("test-touched", "pass")])
+        self.assertEqual(answer["results"][1]["selection"], SELECTION)
+        result = self.replay(*self.walked)
+        self.assertEqual(result.action, Done())
+        self.assertEqual(edges_of(result), [("preflight", "clear"), ("checks", "passed"), ("round", "passed")])
+        self.assertEqual(self.sessions(*self.walked), [])
 
 
 if __name__ == "__main__":
