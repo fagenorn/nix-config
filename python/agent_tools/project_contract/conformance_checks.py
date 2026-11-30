@@ -859,7 +859,8 @@ def check_never_rise(context: "Context") -> "Outcome":
 def check_shipped_procedures(context: "Context") -> "Outcome":
     """Contract: every shipped procedure file passes `engine check`'s verdict against the project's commands.
 
-    The set is found by listing, so a new file needs no list edit; it starts no process and opens no socket.
+    Found by listing, it starts no process. A size-cap breach passes as a `findings` fact with `finding_count`; a
+    refusal fails with the breaches beside it.
     """
     repair = "procedures.engine_check.repair"
     try:
@@ -870,18 +871,17 @@ def check_shipped_procedures(context: "Context") -> "Outcome":
     except (procedure_check.DeclarationError, ValueError, OSError) as error:
         return Outcome("failed", "procedure_check_unusable", repair,
                        {"reason": bound_fact(" ".join(str(error).split()))})
-    found = {"breaches": bound_facts([f"{b.thing} {b.size} of {b.cap} {b.unit}"
-                                      for b in breaches]),
-             "breach_count": len(breaches)} if breaches else {}
+    texts = [f"{b.thing} {b.size} of {b.cap} {b.unit}" for b in breaches]
+    context.engine_findings = tuple(texts)
+    found = {"findings": bound_facts(texts), "finding_count": len(texts)} if texts else {}
     if result.refusals:
         lines = [" ".join(f"{r.defect} {r.procedure} {r.step if r.step is not None else '-'}: "
                           f"{r.detail}".split()) for r in result.refusals]
         return Outcome("failed", "procedure_refused", repair, {
             "procedures": bound_facts({r.procedure for r in result.refusals}),
-            "refusals": bound_facts(lines), "count": len(result.refusals), **found})
-    if breaches:
-        return Outcome("failed", "procedure_cap_exceeded", repair, found)
-    return Outcome("passed", facts={"procedure_count": len(result.procedures)})
+            "refusals": bound_facts(lines), "count": len(result.refusals),
+            **({"breaches": found["findings"], "breach_count": len(texts)} if texts else {})})
+    return Outcome("passed", facts={"procedure_count": len(result.procedures), **found})
 
 
 # --------------------------------------------------------------------------

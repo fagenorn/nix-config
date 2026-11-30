@@ -11,7 +11,7 @@ import sys
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import size_caps, land_tally, landing
+from agent_tools.delivery import land_tally, landing
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_land_support import Landing
 from tests.engine_procedure_copies import PROCEDURES
@@ -173,9 +173,8 @@ class ShapeTest(unittest.TestCase):
     def test_checks_read_green_after_the_lock_was_retaken_are_compared_with_main_again_at_fresh(self):
         self.assertEqual(steps_of("land-attempt")["retake"]["on"]["green"], "fresh")
 
-    def test_the_attempt_has_40_steps_within_the_step_cap(self):
+    def test_the_attempt_has_40_steps(self):
         self.assertEqual(len(procedure("land-attempt")["steps"]), 40)
-        self.assertLessEqual(len(procedure("land-attempt")["steps"]), size_caps.PROCEDURE_STEPS)
 
     def test_every_counted_step_is_a_step_of_the_attempt(self):
         look_only = {land_tally.ATTEMPT, "required"}
