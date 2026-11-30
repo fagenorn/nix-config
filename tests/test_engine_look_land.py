@@ -77,9 +77,6 @@ def read_at(head: str) -> list[tuple]:
 class LookLandTest(LedgerMaker, Replayed):
     steps = STEPS
 
-    def document(self, procedure: str) -> dict:
-        return json.loads((PROCEDURES / f"{procedure}.json").read_text("utf-8"))
-
     def held(self, approved: str) -> tuple[int, dict]:
         """`landing held` at head h2 of a marked delivery, run as the shipped `recheck` step names it, over the fake
         forge: the issue carries a look marker, the owner's trusted approval is of `approved`, the pull request is at

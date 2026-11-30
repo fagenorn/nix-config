@@ -960,6 +960,31 @@ class LookedTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(answer["verdict"], "first", answer)
         self.assertIn("worktree_path", answer)
 
+    def test_looked_is_first_for_a_repair_commit_after_a_verify_fix_retested_in_the_looks_own_verify_run(self):
+        """A CI fix passed its review, the look's nested verify run fixed a failure and retested, and the owner then
+        committed a repair: the worktree is a commit distinct from the reviewed fix, and `looked` still answers
+        `first` for it; a verify fix no retest followed stays `moved`."""
+        for retest, want in ((True, "first"), (False, "moved")):
+            with self.subTest(retest=retest):
+                land, worktree, head = self.world()
+                land.commit(worktree, "fix.txt")
+                repair = land.commit(worktree, "repair.txt")
+                land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
+                root = self.run_of("deliver")
+                look = self.run_of("look", parent=root)
+                verify = self.run_of("verify", parent=look)
+                self.call(root, look, 1)
+                self.call(look, verify, 1)
+                self.visit(look, "opened", 1, "open", {"verdict": "open", "pr": 12, "head": head})
+                for step, outcome in (("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified")):
+                    self.visit(look, step, 1, outcome, {})
+                self.visit(verify, "fixed", 1, "done", {})
+                if retest:
+                    self.visit(verify, "retested", 1, "done", {})
+                status, answer = self.looked(land, f"host-a/{root.name}")
+                self.assertEqual((status, answer["verdict"]), (0, want), answer)
+                self.assertNotEqual(repair, head)
+
     def test_looked_is_first_for_a_reviewed_commit_whose_push_failed(self):
         land, worktree, head = self.world()
         _, answer = self.reviewed_fix(land, worktree, head, ("pushed", "absent", {}))

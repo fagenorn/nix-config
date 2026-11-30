@@ -9,8 +9,8 @@ run at step level elsewhere. The verdicts the replays are given are the ones tho
 answers over a ledger or a repository: `landing red` answers `fix` for the first red read of a look run, `stale` for
 a red read after a fix that changed nothing and `checks` for a second one (`TallyCommandTest`), `landing fixed` reads
 a fix, a fix cut by its wall bound included (`FixedHolderTest`), `landing looked` answers `first` for a reviewed
-commit a later stop kept from the push (`LookedTest`) and `landing pull` answers `closed` for a pull request that
-closed (`LookedTest`). The agent steps are walked and the step that reads their result (`ci-fixed`) is run; the review
+commit a later stop kept from the push, and for a repair commit made after the look's own nested verify run fixed
+and retested (`LookedTest`), and `landing pull` answers `closed` for a pull request that closed (`LookedTest`). The agent steps are walked and the step that reads their result (`ci-fixed`) is run; the review
 and the stale check have no reader, so the core's routing of their outcomes is what the replays judge."""
 
 from __future__ import annotations
@@ -65,12 +65,6 @@ def part_finished() -> None:
 class LookRedCheckTest(Replayed):
     steps = STEPS
 
-    def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
-        at = 0
-        for edge in edges:
-            self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
-            at = walk.index(edge, at) + 1
-
     def test_one_red_check_in_the_look_gets_one_fix_its_review_and_a_reverified_head(self):
         fixed = [*FIRST_READ, *RED, *REVIEWED, *REPUBLISHED, *GREEN]
 
@@ -97,7 +91,8 @@ class LookRedCheckTest(Replayed):
         self.assertNotIn("push", {step for step, _ in edges[edges.index(("ci-review", "pass")):]})
         # the continue: the owner settled the stop with a repair commit of the worktree, a head that is neither the
         # published one (`HEAD`) nor the reviewed fix that failed verification (`FIXED_HEAD`); `landing looked`
-        # answers `first` for the reviewed commit, so the new look run publishes the repaired head
+        # answers `first` for it (`LookedTest`, over the look's nested verify run), so the new look run publishes the
+        # repaired head
         republished = [("renew", "renewed"), ("looked", "first", PLACED), ("prepare", "ready", WORKTREE),
                        ("expect", "clean", {"head": REPAIRED_HEAD}), *PUBLISHED, *GREEN]
 

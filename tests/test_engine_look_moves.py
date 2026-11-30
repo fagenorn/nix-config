@@ -72,7 +72,8 @@ class LookMovesTest(Replayed):
                          {"renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
                           "gate", "required", "probe", "answer"})
         self.assertEqual(self.sessions("look", *asked), [])
-        # a look takes no lock, so the stop leaves none held
+        # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
+        # `lock_refs() == {}` in `test_engine_look`
         self.assertNotIn(("landing", "lock"), {(step.get("command"), step.get("subcommand")) for step in LOOK["steps"]})
 
     def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):
@@ -89,11 +90,8 @@ class LookMovesTest(Replayed):
 
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
         edges = edges_of(result)
-        position = -1
-        for edge in (("owner-fixed", "committed"), ("owner-graded", "clear"), ("prepare", "unverified"),
-                     ("reverify", "done"), ("prepare", "ready"), ("push", "ok"), ("answer", "needed")):
-            self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
-            position = edges.index(edge, position + 1)
+        self.in_order(edges, ("owner-fixed", "committed"), ("owner-graded", "clear"), ("prepare", "unverified"),
+                      ("reverify", "done"), ("prepare", "ready"), ("push", "ok"), ("answer", "needed"))
         self.assertEqual(self.sessions("look", *fixing), [("owner-fix", 1), ("owner-review", 1)])
 
     def test_four_base_moves_after_approvals_each_stop_at_awaiting_look_and_the_last_head_still_merges(self):
