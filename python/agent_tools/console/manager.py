@@ -263,6 +263,11 @@ RESUME_REFUSED = "No conversation found"
 ID_ENV = "CONSOLE_SPRINT_ID"
 SECRET_ENV = "CONSOLE_SPRINT_SECRET"
 ROOT_ENV = "CONSOLE_SPRINT_ROOT"
+# A manager's session compacts its conversation at this many tokens (the owner's rule of 30 Nov 2026: a manager's
+# session never goes above 400k of context). Every turn re-reads the whole conversation, so an 875k session made
+# each turn cost several times a compacted one. Claude Code reads the window from this variable at launch.
+COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+COMPACT_TOKENS = 400_000
 ACCOUNT_ENV = "CLAUDE_ACCOUNT"
 LAUNCH_TIMEOUT = 60
 STOP_TIMEOUT = 60
@@ -692,7 +697,7 @@ def settings_document(env: Mapping[str, str], permission: permissions.Permission
     refusal = json.dumps({"hookSpecificOutput": {
         "hookEventName": "PermissionRequest",
         "decision": {"behavior": "deny", "message": REFUSAL}}})
-    return {"env": dict(env),
+    return {"env": {**env, COMPACT_ENV: str(COMPACT_TOKENS)},
             "worktree": {"bgIsolation": "none"},
             "hooks": {
                 "PermissionRequest": [{"hooks": [{
