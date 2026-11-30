@@ -90,7 +90,7 @@ the worktree, `commits` the `{sha, subject}` of the commits the branch already h
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
-commit and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
+commit, `notes` each slice's notes followed by `Holds: <the commit its build reported in `holds`>` and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
 assigns it to (none at all for an outline with no criterion); a slice without a done build is `error`
 `slice_unbuilt`, and a criterion whose slice returned no entry for it is `error` `acceptance_missing`. Git output is
 decoded as UTF-8 with undecodable bytes replaced.
@@ -645,7 +645,7 @@ def outline_built(args: argparse.Namespace) -> dict:
     return {"verdict": "built", "status": "done", "start_head": results[0]["start_head"],
             "commit": results[-1]["commit"], "acceptance": acceptance,
             "sensitive": any(r["sensitive"] for r in results), "ineligible": False,
-            "notes": "\n\n".join(r["notes"] for r in results),
+            "notes": "\n\n".join(f"{r['notes']}\nHolds: {r.get('holds', '')}" for r in results),
             "tests": list(dict.fromkeys(t for r in results for t in r["tests"]))}
 
 

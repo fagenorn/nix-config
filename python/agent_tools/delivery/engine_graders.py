@@ -13,6 +13,8 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   (`escalated` is no group member, so its no reply never reaches the tally).
 - `direct-full-tally`: the full review and its independent one, no `escalate`.
 - `direct-fixed`: a fix reply -> done or not-done (keys on the suffixes).
+- `slice-built`: an outline slice's build reply -> done or not-done. `direct-fixed`, and `holds` must be non-blank
+  too: the commit that holds the slice's change, which may be the start head when the change already existed.
 - `direct-settled`: a re-review reply -> unusable, findings or clean (keys on
   the suffixes).
 - `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated,
@@ -343,6 +345,12 @@ def _direct_fixed(results: Mapping[str, object]) -> str:
     return "done" if done else "not-done"
 
 
+def _slice_built(results: Mapping[str, object]) -> str:
+    """`done` when the build is a done one with a start head and a commit (equal when the change already existed)
+    and names the commit that `holds` the change."""
+    return "done" if _direct_fixed(results) == "done" and not _blank(_suffixed(results, ".holds")) else "not-done"
+
+
 def _direct_settled(results: Mapping[str, object]) -> str:
     results = _kept(results)
     verdict, findings = _suffixed(results, ".verdict"), _own_findings(results)
@@ -469,6 +477,7 @@ GRADERS: Mapping[str, Grader] = {
     "direct-full-tally": Grader(
         ("no-review", "unusable", "codex-unavailable", "findings", "clean"), _direct_full_tally, drops=dropped),
     "direct-fixed": Grader(("done", "not-done"), _direct_fixed),
+    "slice-built": Grader(("done", "not-done"), _slice_built),
     "direct-settled": Grader(("unusable", "findings", "clean"), _direct_settled, drops=dropped),
     "direct-round-settled": Grader(
         ("unusable", "restated", "findings", "clean"), _round_settled, drops=dropped, names=restated),
