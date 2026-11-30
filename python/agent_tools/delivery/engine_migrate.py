@@ -50,7 +50,8 @@ def _pending(run_dir: Path, directory: Path, run: dict) -> engine_core.Action:
 
 def _on(directory: Path) -> dict[str, object]:
     return {f"{path.stem}/{step['id']}": step.get("on")
-            for path in directory.glob("*.json") for step in load(path).get("steps", ())}
+            for path in directory.glob("*.json") if path.is_file() and not path.name.endswith(".reply.json")
+            for step in load(path).get("steps", ())}  # the procedure files the checker reads, never a reply schema
 
 
 def _swap(run_dir: Path, source: str) -> None:
@@ -70,7 +71,7 @@ def finish(run_dir: Path) -> None:
         _swap(run_dir, last[0]["from"])
 
 
-def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated | Moved:
+def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = False) -> Kept | Migrated | Moved:
     from agent_tools.delivery import engine_shell  # engine_shell imports this module
     finish(run_dir)
     run, copy, staged = engine_ledger.read_run(run_dir), run_dir / "procedure", run_dir / STAGED
@@ -92,6 +93,8 @@ def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated
                 raise engine_core.CoreError(f"the run recorded no input {needed}")
         if _pending(run_dir, copy, run) != _pending(run_dir, staged, run):
             raise engine_core.CoreError("the ledger reaches another pending action through the source")
+        if answer:  # an answer the staged copy would drop is refused before the swap is committed
+            engine_rounds.refuse_answer([run_dir], None, staged)
     except BaseException as error:
         shutil.rmtree(staged, ignore_errors=True)
         if isinstance(error, (engine_core.CoreError, KeyError)):  # KeyError: a grade the source's groups do not hold

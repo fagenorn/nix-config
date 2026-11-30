@@ -259,6 +259,64 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(len(kept), 2, sorted(path.name for path in run.iterdir()))
         self.assertIn(edit, [(path / edited.name).read_bytes() for path in kept])
 
+    @staticmethod
+    def reenter_a_fix(directory: Path) -> None:
+        """`direct-review` re-enters `implement`, an agent step of a procedure that declares `answers`."""
+        document = json.loads((directory / "direct.json").read_text(encoding="utf-8"))
+        document["stops"]["direct-review"]["reenter"] = "implement"
+        (directory / "direct.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def answered_direct_run(self) -> Path:
+        """A direct run on the older copy whose last event is the answerable stop `direct-review`."""
+        older = self.procedures("older-direct", lambda d: (self.older_edit(d), self.reenter_a_fix(d)))
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="direct", procedures_dir=older,
+            platform_revision="revision", host="host", inputs=INPUTS,
+            now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="abcd", root=self.base / "runs")
+        engine_ledger.append_event(run, {"event": "stop_reached", "at": NOW, "step": "implemented",
+                                         "stop": "direct-review", "need": "owner-decision"})
+        return run
+
+    @staticmethod
+    def without_answers(directory: Path) -> None:
+        document = json.loads((directory / "direct.json").read_text(encoding="utf-8"))
+        document["inputs"].remove("answers")
+        for item in document["steps"]:
+            if "in" in item:
+                item["in"] = [name for name in item["in"] if name != "run.answers"]
+        (directory / "direct.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def test_a_source_that_drops_the_answers_input_an_answered_stop_needs_is_refused_and_nothing_is_changed(self):
+        run = self.answered_direct_run()
+        before = snapshot(run)
+
+        source = self.procedures("source", lambda d: (self.reenter_a_fix(d), self.without_answers(d)))
+
+        with mock.patch.object(engine_migrate, "_pending", return_value=None):  # the stop's replay is not under test
+            with self.assertRaises(engine_shell.Refused) as refused:
+                engine_migrate.migrate(run, source, self.table, answer=True)
+
+        self.assertIn("answers", str(refused.exception))
+        self.assertEqual(snapshot(run), before)
+        self.assertFalse((run / ".procedure-next").exists())
+
+    def test_a_source_that_keeps_the_answers_input_is_migrated_for_an_answered_stop(self):
+        run = self.answered_direct_run()
+
+        with mock.patch.object(engine_migrate, "_pending", return_value=None):
+            result = engine_migrate.migrate(run, self.procedures("source", self.reenter_a_fix), self.table, answer=True)
+
+        self.assertIsInstance(result, engine_migrate.Migrated)
+
+    def test_a_reply_schema_that_is_not_an_object_does_not_stop_a_migration(self):
+        run = self.run_of(self.older())
+        source = self.procedures("source", lambda d: (d / "extra.reply.json").write_text("true", encoding="utf-8"))
+
+        result = engine_migrate.migrate(run, source, self.table)
+
+        self.assertIsInstance(result, engine_migrate.Migrated)
+        self.assertFalse((run / ".procedure-next").exists())
+
     def test_a_source_that_needs_an_input_the_run_never_recorded_is_moved_and_nothing_is_changed(self):
         def without_holder(directory: Path) -> None:
             path = directory / "close-out.json"

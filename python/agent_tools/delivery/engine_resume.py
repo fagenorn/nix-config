@@ -122,10 +122,12 @@ def open_waits(ledger: list[dict]) -> list[str]:
 
 def named_children(ledger: list[dict], step: str, visit: int) -> dict[int, str]:
     """The child run each item index of the call visit has, by the visit's `call` events; `{}` when the visit
-    was not entered or a stop was recorded after its entry (such a call is rewound to a new visit, as before)."""
+    was not entered or a stop other than `engine-updated` was recorded after its entry (such a call is rewound to a
+    new visit, as before; after an engine update the call walks its child runs on, whose own stops are continued)."""
     entered = [i for i, e in enumerate(ledger) if e["event"] == "step_entered"
                and (e["step"], e["visit"]) == (step, visit)]
-    if not entered or any(e["event"] == "stop_reached" for e in ledger[entered[-1]:]):
+    if not entered or any(e["event"] == "stop_reached" and e["stop"] != procedure_terms.ENGINE_UPDATED
+                          for e in ledger[entered[-1]:]):  # an engine update ends no child run: it is walked on
         return {}
     return {e["index"]: e["child"] for e in ledger
             if e["event"] == "call" and (e["step"], e["visit"]) == (step, visit)}

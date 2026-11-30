@@ -136,10 +136,13 @@ step's process. None are open: a new run is created. A copy the active commands 
 first (`engine_migrate`, ADR-delivery-027; a swap a kill cut is finished before the copy is read): from `procedures_dir`
 for a root run, from the parent's current copy for a child. A migration that is `Moved` (the source does not continue the
 ledger) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
-last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`. The command
+last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends
+the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). A
+`--answer` the staged copy would drop is refused before the swap. The command
 outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
-file changed since the process started, `engine_reloading`) is continued by `engine deliver`, which execs the active
-`engine` on PATH (`engine._reload`); with none on PATH the stop stands.
+file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one
+changed records no result) is continued by `engine deliver`, which execs the active
+`engine` on PATH (`engine._reload`); with none on PATH the stop stands, and a call walks its child runs on.
 
 The leftover rule comes after the procedure rule and before every other rule, for a continued and a superseded run: the
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
@@ -497,8 +500,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             # unreadable-format run it replaces is ended.
             old = _take_run_lock(replaced, holder["started"])
             try:
-                for one in engine_runs.family(replaced):  # a killed engine's child run may have a fix still running
-                    _end_leftover(one)
+                _end_family(replaced)  # a killed engine's child run may have a fix still running
                 if edited:  # its claim ends first (a failure refuses, nothing written), so the new run acquires its own
                     engine_runs.release_claim(table, guard, replaced, supplied["repo"], issue)
                 _supersede(replaced, clock)
@@ -529,6 +531,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             if len(open_runs) > 1:
                 raise Refused(f"runs {', '.join(run.name for run in open_runs)} of issue "
                               f"{issue} are all open; the engine continues one run only")
+            if open_runs:
+                engine_migrate.finish(open_runs[0])  # a swap cut by a kill: `procedure/` may be absent or old
             replaced, edited = engine_runs.replacement(open_runs, reading, identity)
             if answer is not None and not (open_runs and replaced is None):
                 engine_rounds.refuse_answer(open_runs, replaced)
@@ -536,13 +540,12 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
                 held.append(_take_run_lock(run_dir, holder["started"]))
-                engine_migrate.finish(run_dir)  # a swap cut by a kill: `procedure/` may be absent or old
                 if answer is not None:  # after the swap is finished: the answer reads the copy the stop re-enters
                     engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
-                except ProcedureRefused:
-                    moved = engine_migrate.migrate(run_dir, procedures_dir, table)  # the copy it records is checked
+                except ProcedureRefused:  # the copy it records is checked; a staged copy must take the answer too
+                    moved = engine_migrate.migrate(run_dir, procedures_dir, table, answer=answer is not None)
                     if isinstance(moved, engine_migrate.Kept):
                         raise
                     moved = moved if isinstance(moved, engine_migrate.Moved) else None
@@ -577,11 +580,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if moved is not None:
-            _end_leftover(run_dir)  # the interrupted visit's process group stops before the stop is reported
-            code, line = _stop(run_dir, _last_entered(run_dir), procedure_terms.PROCEDURE_MOVED,
-                               procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved), lambda: False)
-            engine_housekeeping.record_history(run_dir, clock)
-            return code, line
+            return _stop_moved(run_dir, moved, holder, clock)
         if continued:
             _continue(run_dir, table, inputs, answer)
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
@@ -591,6 +590,24 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise Fault(str(error)) from error
     finally:
         _release(held)
+
+
+def _stop_moved(run_dir: Path, moved: engine_migrate.Moved, holder: Mapping[str, object],
+                clock: Callable[[], datetime]) -> tuple[int, dict]:
+    """End a root run at `procedure-moved`, after the process groups of its whole family stop; a request the
+    holder accepted meanwhile ends it instead."""
+    _end_family(run_dir)
+    code, line = _stop(run_dir, _last_entered(run_dir), procedure_terms.PROCEDURE_MOVED,
+                       procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved),
+                       lambda: engine_stop.requested(run_dir, holder))
+    engine_housekeeping.record_history(run_dir, clock)
+    return code, line
+
+
+def _end_family(run_dir: Path) -> None:
+    """End the leftover process group of the run and of every child run its `call` events name."""
+    for one in engine_runs.family(run_dir):
+        _end_leftover(one)
 
 
 def _end_leftover(run_dir: Path) -> None:
@@ -712,8 +729,23 @@ class _Scope:
 def installed_fingerprint() -> dict[str, str | None]:
     """The sha256 of each installed file the process depends on (`$HOME/.agents/share/<name>`), None if missing."""
     share = Path(os.environ.get("HOME", "")) / ".agents/share"
-    return {name: hashlib.sha256((share / name).read_bytes()).hexdigest() if (share / name).is_file() else None
-            for name in ("platform-revision.json", "host-declaration.json")}
+    return {name: _sha256(share / name) for name in ("platform-revision.json", "host-declaration.json")}
+
+
+def _sha256(path: Path) -> str | None:
+    """The file's sha256; None when it is missing, vanishes or cannot be read (a later change still differs)."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+class _Updated(Exception):
+    """A command step ended after an installed file changed under the process: its result is not recorded."""
+
+    def __init__(self, now: Mapping[str, str | None]) -> None:
+        super().__init__("an installed file changed during the step")
+        self.now = now
 
 
 def _forced(action, steps: dict[str, dict], first: bool):
@@ -812,9 +844,11 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                                   stop)
                     if lost is not None:
                         return lost
-                _visit(run_dir, table, steps[action.step], action, stop)
+                _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed)
             except engine_stop.Stopped:
                 return _stopped(run_dir, action.step)
+            except _Updated as changed:
+                return _engine_updated(run_dir, action.step, scope, changed.now)
             ran += 1
         elif isinstance(action, engine_core.RunGroup):
             try:
@@ -844,7 +878,8 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
 
 
 def _engine_updated(run_dir: Path, step: str, scope: _Scope, now: Mapping[str, str | None]) -> tuple[int, dict]:
-    """The stop before `step` when an installed file changed since the process started: `step` is not entered."""
+    """The stop at `step` when an installed file changed since the process started: `step` is not entered, or (a
+    command step that ran while the file changed) it is entered and records no result."""
     engine_ledger.append_event(run_dir, {"event": "engine_reloading", "at": _now(),
                                          "from": dict(scope.installed), "to": dict(now)})
     return _stop(run_dir, step, procedure_terms.ENGINE_UPDATED, procedure_terms.ENGINE_UPDATED_NEED,
@@ -984,7 +1019,11 @@ def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool 
 
 
 def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.RunCommand,
-           stop: Callable[[], bool], member: bool = False) -> None:
+           stop: Callable[[], bool], member: bool = False,
+           installed: Mapping[str, str | None] | None = None) -> None:
+    """Run a command step and grade it. With `installed` (the files the process started with), a step that does not
+    mutate and ended while they differ raises `_Updated` before anything is recorded: a check it ran on the changed
+    files is not a result, and the reloaded engine runs the step again."""
     name, visit = action.step, action.visit
     engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(), "step": name,
                                          "visit": visit, "stage": step["stage"]})
@@ -1015,6 +1054,9 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
         engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(), "wait": wait})
     after = read_head(table.root) if step["holds"] == "head" else None
     try:
+        if (installed is not None and step.get("mutates") is not True
+                and (now := installed_fingerprint()) != installed):
+            raise _Updated(now)
         _grade_command(run_dir, step, name, visit, ran, before if before == after else None, member)
     finally:  # forwarding a diagnostic never decides whether the step is graded
         _forward(ran.stderr)
@@ -1117,6 +1159,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
                 os.close(creation)
             migration = engine_migrate.migrate(child_dir, run_dir / "procedure", table)
             if isinstance(migration, engine_migrate.Moved):
+                _end_family(child_dir)  # its interrupted session stops before the stop reaches the owner
                 raise engine_session.EngineStop(procedure_terms.PROCEDURE_MOVED, procedure_terms.PROCEDURE_MOVED_NEED,
                                                 _moved_detail(child_dir, migration))
             _continue(child_dir, table, engine_ledger.read_run(child_dir)["inputs"])
