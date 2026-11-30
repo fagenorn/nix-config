@@ -7,10 +7,11 @@ answer for that head is fixed. Each is replayed in this process.
 the transitions it took, is what each test reads. The module's coverage judges the `look` steps (`JUDGED`) from those
 transitions: a step it names is walked here and run at step level elsewhere (`landing`'s commands in
 `tests/test_landing.py`, the look-answer and look-reviewed graders in `tests/test_engine_graders.py`, the answer read in
-`tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The one command with no step-level
-test of its branch, `landing held` over an approval of an earlier head, runs here through `landing.main` with the
-argument list the shipped `recheck` step's own `in` names, over the fake forge and the real `look_approval.read_status`;
-it needs no repository, so the module is `fast`. The route the engine's shell takes between the steps (result
+`tests/test_look_approval.py`, the claim renewal in `tests/test_forge_claim.py`). The two commands with no step-level
+test of their branch run here through `landing.main` with the argument list the shipped step's own `in` names, over the
+fake forge: `landing held` over an approval of an earlier head (and over an approval of the head itself), with the real
+`look_approval.read_status`, and `landing release` over a two-head lock ledger; neither needs a repository, so the
+module is `fast`. The route the engine's shell takes between the steps (result
 storage, launch counting, the kept run) stays with the whole stubbed deliveries of `tests/test_engine_look.py` and
 `tests/test_engine_look_moves.py`."""
 
@@ -24,17 +25,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, look_marker
-from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
-from agent_tools.delivery.engine_core import Done, RunCommand, StartSession, Stop
+from agent_tools.delivery import engine_core, landing, look_marker
+from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
-from agent_tools.system.siblings import sibling_argv
-from tests.engine_look_support import ASKED, PLACED, WORKTREE, edges_of
+from tests.engine_look_support import ASKED, HOLDER, PLACED, WORKTREE, edges_of, events_of, sessions_along, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import ISSUE, OTHER, SHA, SLUG, lock_main, register_lock
+from tests.test_landing import ISSUE, LOCK_REF, OTHER, SHA, SLUG, lock_main, register_lock
 from tests.test_look_approval import CONSOLE, PAGE, cmp, comment
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
@@ -48,7 +47,6 @@ H1, H2, H3 = SHA, OTHER, "3" * 40  # the approved head, the head land moved it t
 BASE, FORK = "4" * 40, "e" * 40
 PR = 12
 WORDS = "greet in French too"
-HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
 MARKED = ("## Acceptance criteria\n\n- [ ] [human] before merge: the settings page at 390 px"
           " — measured: the owner, on the console\n")
 OPENED = ("opened", "open", {"pr": PR})
@@ -90,13 +88,7 @@ class Replayed(unittest.TestCase):
     def walk(self, procedure: str, *steps: tuple) -> engine_core.Replay:
         """The shipped `procedure` replayed over `(step, outcome[, result])` triples, each an entered and an outcome
         event: the action the core takes next and the transitions it took. A decide step is no triple."""
-        events: list[dict] = []
-        for step, outcome, *result in steps:
-            events += [{"type": "entered", "step": step},
-                       {"type": "outcome", "step": step, "outcome": outcome,
-                        **({"result": result[0]} if result else {})}]
-        document = json.loads((PROCEDURES / f"{procedure}.json").read_text("utf-8"))
-        result = engine_core.replay(document, HOLDER, events)
+        result = engine_core.replay(self.document(procedure), HOLDER, events_of(steps))
         if procedure == "look":
             reached = {step for step, _ in edges_of(result)}
             self.addCleanup(lambda: STEPS.record({("look", step) for step in reached}))
@@ -104,8 +96,10 @@ class Replayed(unittest.TestCase):
 
     def sessions(self, procedure: str, *steps: tuple) -> list[tuple[str, int]]:
         """The `StartSession` actions the core takes along `steps`: the action after each prefix of them."""
-        actions = [self.walk(procedure, *steps[:length]).action for length in range(1, len(steps) + 1)]
-        return [(action.step, action.visit) for action in actions if isinstance(action, StartSession)]
+        return sessions_along(lambda *prefix: self.walk(procedure, *prefix), *steps)
+
+    def document(self, procedure: str) -> dict:
+        return json.loads((PROCEDURES / f"{procedure}.json").read_text("utf-8"))
 
 
 class LookLandTest(LedgerMaker, Replayed):
@@ -134,21 +128,27 @@ class LookLandTest(LedgerMaker, Replayed):
         self.call(root, self.run_of("look", parent=root), 1)  # the delivery has a look run: it is marked
         land = self.run_of("land", parent=root)
         self.call(root, land, 2)
-        self.call(land, self.run_of("land-attempt", parent=land))
-        return lock_main(self, *self.recheck_argv(f"host-a/{root.name}"))
+        attempt = self.run_of("land-attempt", parent=land)
+        self.call(land, attempt)
+        for visit, sha in enumerate((H1, H2), 1):  # the attempt held the lock at h1, then retook it at h2 after the sync
+            self.visit(attempt, "lock", visit, "held", {"verdict": "held", "lock": {"lock_sha": sha}})
+        self.forge, self.holder = forge, f"host-a/{root.name}"
+        return lock_main(self, *step_argv(self.document("land-attempt"), "recheck", {
+            "run.repo": SLUG, "prepare.integration_branch": "main", "expect.head": H2, "run.holder": self.holder,
+            "run.issue": ISSUE, "opened.pr": PR}))
 
-    def recheck_argv(self, holder: str) -> list[str]:
-        """The arguments of the shipped land-attempt `recheck` step, built from its `in` list."""
-        spec = {step["id"]: step for step in json.loads(
-            (PROCEDURES / "land-attempt.json").read_text("utf-8"))["steps"]}["recheck"]
-        values = {"run.repo": SLUG, "prepare.integration_branch": "main", "expect.head": H2, "run.holder": holder,
-                  "run.issue": ISSUE, "opened.pr": PR}
-        table = CommandTable(PLATFORM_MODULES, {}, "unused")
-        invocation = table.invocation(spec["command"], spec["subcommand"],
-                                      [(path, values[path]) for path in spec["in"]])
-        return list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
+    def release(self, items: list) -> tuple[int, dict]:
+        """`landing release` as the shipped `land` `release` step names it, for the delivery `held` built."""
+        self.enterContext(mock.patch.object(landing, "placement", return_value=PLACED))
+        return lock_main(self, *step_argv(self.document("land"), "release", {
+            "run.repo_root": HOLDER["repo_root"], "run.issue": ISSUE, "run.repo": SLUG, "run.holder": self.holder,
+            "attempt.items": json.dumps(items)}))
 
     def test_a_base_move_after_the_approval_hands_the_new_head_back_to_awaiting_look_with_no_lock_held(self):
+        status, answer = self.held(H2)  # the owner approved the head the pull request is at: merge it
+
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "held", PR, H2), answer)
+
         status, answer = self.held(H1)  # the owner approved h1; the pull request is at h2
 
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", PR, H2), answer)
@@ -176,7 +176,14 @@ class LookLandTest(LedgerMaker, Replayed):
 
         self.assertIsInstance(released.action, RunCommand)
         self.assertEqual(released.action.step, "release")
-        self.assertEqual(dict(released.action.args)["attempt.items"], [{"end": "awaiting-look"}])
+        items = dict(released.action.args)["attempt.items"]
+        self.assertEqual(items, [{"end": "awaiting-look"}])
+        self.assertEqual(self.forge.refs()[LOCK_REF], H2)  # the lock the attempt retook at h2 is still held
+
+        status, freed = self.release(items)
+
+        self.assertEqual((status, freed["verdict"]), (0, "awaiting-look"), freed)
+        self.assertNotIn(LOCK_REF, self.forge.refs())
         stopped = self.walk("land", *landed, ("release", "awaiting-look"))
         self.assertEqual(stopped.action, Stop("awaiting-look", "owner-look", "attempt"))
         self.assertEqual(edges_of(stopped), [("attempt", "awaiting-look"), ("release", "awaiting-look")])
@@ -222,15 +229,6 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "renew"))
         self.assertEqual(edges_of(continued), ASKED)
         self.assertEqual(self.sessions("look", *asking), [])
-
-    def test_held_merges_the_head_the_owner_approved_and_hands_back_one_nobody_approved(self):
-        status, answer = self.held(H2)
-
-        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "held", PR, H2), answer)
-
-        status, answer = self.held(H1)
-
-        self.assertEqual((status, answer["verdict"], answer["head"]), (0, "look", H2), answer)
 
     def test_approving_the_head_that_moved_in_land_merges_it_at_the_first_continue(self):
         approved = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None})]

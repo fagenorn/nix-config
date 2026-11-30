@@ -6,9 +6,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from agent_tools.delivery import engine_core, look_marker
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
+from agent_tools.delivery.engine_core import StartSession
+from agent_tools.system.siblings import sibling_argv
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
@@ -34,15 +38,36 @@ FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
               ("refresh", "unchanged"), OPENED]
 
 
-def replayed(*steps: tuple) -> engine_core.Replay:
-    """The shipped look procedure replayed over `(step, outcome[, result])` triples, each as an entered and an outcome
-    event, with no delivery: the action the core takes next and the transitions it took. A decide step is no triple,
-    the core grades it itself."""
+HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
+
+
+def events_of(steps: tuple) -> list[dict]:
+    """`(step, outcome[, result])` triples as the replay's events, each an entered and an outcome event."""
     events: list[dict] = []
     for step, outcome, *result in steps:
         events += [{"type": "entered", "step": step},
                    {"type": "outcome", "step": step, "outcome": outcome, **({"result": result[0]} if result else {})}]
-    return engine_core.replay(LOOK, {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}, events)
+    return events
+
+
+def replayed(*steps: tuple) -> engine_core.Replay:
+    """The shipped look procedure replayed over `(step, outcome[, result])` triples, with no delivery: the action the
+    core takes next and the transitions it took. A decide step is no triple, the core grades it itself."""
+    return engine_core.replay(LOOK, HOLDER, events_of(steps))
+
+
+def sessions_along(replay_of: Callable[..., engine_core.Replay], *steps: tuple) -> list[tuple[str, int]]:
+    """The `StartSession` actions `replay_of` takes along `steps`: the action after each prefix of them."""
+    actions = [replay_of(*steps[:length]).action for length in range(1, len(steps) + 1)]
+    return [(action.step, action.visit) for action in actions if isinstance(action, StartSession)]
+
+
+def step_argv(document: dict, step: str, values: dict) -> list[str]:
+    """The arguments of the shipped `step` of a procedure `document`, built from its `in` list over `values`."""
+    spec = {each["id"]: each for each in document["steps"]}[step]
+    table = CommandTable(PLATFORM_MODULES, {}, "unused")
+    invocation = table.invocation(spec["command"], spec["subcommand"], [(path, values[path]) for path in spec["in"]])
+    return list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
 
 
 def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:

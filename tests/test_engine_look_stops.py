@@ -14,7 +14,6 @@ delivery of `tests/test_engine_look.py` keeps the one walk of the route."""
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile
@@ -22,15 +21,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core
-from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
-from agent_tools.delivery.engine_core import StartSession, Stop
-from agent_tools.system.siblings import sibling_argv
-from tests.engine_look_support import FIRST_READ, HEAD, LOOK, PLACED, edges_of, replayed
+from agent_tools.delivery import engine_core, landing
+from agent_tools.delivery.engine_core import Stop
+from agent_tools.system import forge_api
+from tests.engine_look_support import FIRST_READ, HEAD, LOOK, PLACED, edges_of, replayed, sessions_along, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import lock_main
+from tests.test_landing import SLUG, lock_main
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
@@ -74,9 +73,7 @@ class Replayed(unittest.TestCase):
         return result
 
     def sessions(self, *steps: tuple) -> list[tuple[str, int]]:
-        """The `StartSession` actions the core takes along `steps`: the action after each prefix of them."""
-        actions = [replayed(*steps[:length]).action for length in range(1, len(steps) + 1)]
-        return [(action.step, action.visit) for action in actions if isinstance(action, StartSession)]
+        return sessions_along(replayed, *steps)
 
 
 class LookStopsTest(LedgerMaker, Replayed):
@@ -122,7 +119,7 @@ class LookStopsTest(LedgerMaker, Replayed):
         for round_ in range(3):
             for step, outcome in read:
                 self.visit(run, step, round_ + 1, outcome, {"verdict": outcome})
-            status, answer = lock_main(self, *self.pending_argv(f"host-a/{root.name}"))
+            status, answer = lock_main(self, *step_argv(LOOK, "pending", {"run.holder": f"host-a/{root.name}"}))
             self.assertEqual((status, answer.keys()), (0, {"verdict"}), answer)
             verdicts.append(answer["verdict"])
 
@@ -136,14 +133,6 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertEqual(edges.count(("stalled", "clean")), 3)
         self.assertEqual(edges.count(("pending", "spent")), 1)
         self.assertNotIn("answer", {step for step, _ in edges})
-
-    def pending_argv(self, holder: str) -> list[str]:
-        """The arguments of the shipped look `pending` step, built from its `in` list."""
-        spec = {step["id"]: step for step in LOOK["steps"]}["pending"]
-        table = CommandTable(PLATFORM_MODULES, {}, "unused")
-        invocation = table.invocation(spec["command"], spec["subcommand"],
-                                      [(path, {"run.holder": holder}[path]) for path in spec["in"]])
-        return list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
 
     def test_a_head_moved_on_the_pull_request_stops_head_moved(self):
         result = self.replay(*FIRST_READ, ("gate", "moved"))
@@ -182,11 +171,45 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertNotIn("push", {step for step, _ in edges})
         self.assertEqual(self.sessions(*reviewed), [("owner-fix", 1), ("owner-review", 1)])
 
-        moved = self.replay(("renew", "renewed"), ("looked", "moved"))
+        holder = self.rejected_fix_ledger(reviewed)
+
+        status, answer = lock_main(self, *step_argv(LOOK, "looked", {
+            "run.repo_root": "/r", "run.issue": 1, "run.repo": SLUG, "run.holder": holder}))
+
+        self.assertEqual((status, answer["verdict"], answer["head"], answer["worktree"], answer["remote"]),
+                         (0, "moved", HEAD, COMMITTED[2]["commit"], HEAD), answer)
+        moved = self.replay(("renew", "renewed"), ("looked", answer["verdict"], answer))
 
         self.assertEqual(moved.action, Stop("head-moved", "owner-decision", "renew"))
         self.assertEqual(edges_of(moved), [("renew", "renewed"), ("looked", "moved")])
         self.assertNotIn("push", {step for step, _ in edges_of(moved)})
+
+    def rejected_fix_ledger(self, reviewed: list[tuple]) -> str:
+        """The holder of a delivery whose look run published the pull request at h1, read the look and then ran the
+        `reviewed` steps (an owner fix whose review found something), over a fake forge that still has the pull request
+        at h1 and a worktree at the fix's commit: the state a continue meets."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp)}))
+        self.use_home(tmp)
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        forge.respond_json("gh", ["pr", "view", str(PR), "--repo", SLUG, "--json", "state,headRefOid"],
+                           {"state": "OPEN", "headRefOid": HEAD})
+        place = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}
+        self.enterContext(mock.patch.object(landing, "placement", return_value=place))
+        local = COMMITTED[2]["commit"]
+        self.enterContext(mock.patch.object(
+            landing, "_git", side_effect=lambda root, *args: f"{local}\n" if args[0] == "rev-parse" else ""))
+        root = self.run_of("deliver")
+        run = self.run_of("look", parent=root)
+        self.call(root, run)
+        read = {"verdict": "needed", "pr": PR, "head": HEAD}
+        seen: dict[str, int] = {}
+        for step, outcome, *result in [("opened", "open", {"pr": PR, "head": HEAD}), ("answer", "needed", read),
+                                       *reviewed]:
+            seen[step] = seen.get(step, 0) + 1
+            self.visit(run, step, seen[step], outcome, result[0] if result else {})
+        return f"host-a/{root.name}"
 
 
 if __name__ == "__main__":
