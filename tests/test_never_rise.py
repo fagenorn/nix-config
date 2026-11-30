@@ -864,6 +864,35 @@ class MergeOfMainTest(unittest.TestCase):
             Finding("B19", "lib.py", 3, 0, 1)))
 
 
+class ReportingBaseTest(unittest.TestCase):
+    """A reporting rule's base is judged before reasoned suppressions and its new count
+    violations are matched to the base through the hunks, so a shrunk file, a moved block and
+    a removed reasoned marker raise no finding."""
+
+    BLOCK = "".join(f"# comment {n}\n" for n in range(6))
+
+    @staticmethod
+    def code(count, prefix="x"):
+        return "".join(f"{prefix}{i} = {i}\n" for i in range(count))
+
+    def test_a_shrunk_file_and_a_removed_suppression_raise_no_finding(self):
+        marker = "x = 1  # " + bare_marker("B17") + " kept whole"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", self.code(99) + self.BLOCK + "y = 1\n")
+            write(root, "big.py", self.code(1599, "b") + marker + "\n")
+            commit_all(root)
+            mark_base(root)
+            write(root, "a.py", self.code(89) + self.BLOCK + "y = 1\n")
+            write(root, "b.py", "z = 1\n" + self.BLOCK)
+            write(root, "big.py", self.code(1599, "b"))
+            commit_all(root)
+            verdict = never_rise.judge(
+                root, "main", [size_lint.ENFORCER, *comment_lint.enforcers(None)], timeout=60)
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (Finding("B19", "b.py", 2, 1, 2),))
+
+
 class SizeLintOutputTest(unittest.TestCase):
     def run_command(self, *arguments):
         return subprocess.run(
