@@ -74,10 +74,10 @@ def read(head: str = H1, probe: str = "clean") -> list[tuple]:
     return [("probe", probe), ("gate", "green", {"verdict": "green", "head": head})]
 
 
-def merged() -> list[tuple]:
-    """From the lock to the merge read back."""
-    return [("lock", "held"), ("fresh", "clean"), ("head", "pushed"), ("recheck", "held"), ("merge-pr", "ok"),
-            ("merged", "merged")]
+def merged(held: str | None = None) -> list[tuple]:
+    """From the lock to the merge read back; the lock is taken at `held` when that is named."""
+    return [lock_held(held) if held else ("lock", "held"), ("fresh", "clean"), ("head", "pushed"),
+            ("recheck", "held"), ("merge-pr", "ok"), ("merged", "merged")]
 
 
 class LandReplay(LedgerMaker, unittest.TestCase):
@@ -123,7 +123,7 @@ class LandReplay(LedgerMaker, unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"HOME": str(tmp)}))
         self.use_home(tmp)
         root, _, first, _, attempt = self.delivery()
-        self.current = attempt
+        self.current, self.earlier = attempt, first
         for run, ran in ((first, earlier), (attempt, steps)):
             seen: dict[str, int] = {}
             for step, outcome, *result in ran:
@@ -153,7 +153,6 @@ class LandReplay(LedgerMaker, unittest.TestCase):
         """The `land` procedure's `release` step for the attempt of `ledger` that stopped at `end`."""
         items = [{"end": end, "item": None, "run": self.current.name}]
         return self.command("land", "release", holder, **{"attempt.items": items})
-
 
 
 def lock_held(head: str = H1) -> tuple:

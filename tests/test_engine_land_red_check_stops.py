@@ -16,11 +16,11 @@ import sys
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import landing
+from agent_tools.delivery import engine_core, landing
 from agent_tools.delivery.engine_core import Stop
-from tests.engine_land_replay import (FINDINGS, H1, H2, H3, PASS, RED, SYNCED, LandReplay, fix_reply, merged, published,
-                                      read, republished)
-from tests.engine_look_support import edges_of
+from tests.engine_land_replay import (FINDINGS, H1, H2, H3, PASS, RED, SYNCED, LandReplay, document, fix_reply, merged,
+                                      published, read, republished)
+from tests.engine_look_support import HOLDER, edges_of, events_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 
@@ -82,11 +82,15 @@ class RedCheckTest(Replayed):
 
         self.assertEqual(stopped.action, Stop("checks", "owner-decision", "renew"))
         self.assertEqual(self.sessions(*first), [("ci-fix", 1), ("ci-review", 1)])
+        reentered = engine_core.reentry(document("land-attempt"), HOLDER, events_of(first), None)
+        self.assertEqual(reentered.step, "renew")  # a continue starts the attempt again at the stop's re-entry step
         holder = self.ledger([*published(), ("probe", "clean"), RED], earlier=first[:-1])
+        self.assertNotEqual(self.current, self.earlier)  # the child it starts is another attempt than the stopped one
         self.assertEqual(self.command("land-attempt", "red", holder)["verdict"], "checks")
 
         continued = self.attempt(*again)
 
+        self.assertEqual(edges_of(continued)[0], ("renew", "renewed"))
         self.assertEqual(continued.action, Stop("checks", "owner-decision", "renew"))
         self.assertEqual(self.sessions(*again), [])
         self.assertEqual(continued.transitions[-1].outcome, "checks")

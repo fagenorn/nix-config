@@ -13,10 +13,12 @@ shell takes between the steps stays with the whole stubbed deliveries of `tests/
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from unittest import mock
 
+from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import landing
 from agent_tools.delivery.engine_core import RunCommand, Stop
 from tests.engine_land_replay import (CONFLICTED, FIXING, H1, H2, PASS, RESOLVED, LandReplay, fix_reply, merged,
@@ -30,7 +32,7 @@ TIER = "fast"  # the shipped procedure is replayed in this process; no repositor
 
 JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "opened", "probe", "gate",
           "lock", "fresh", "head", "recheck", "merge-pr", "merged", "resolve", "merge-of", "merge-review",
-          "merge-fixes", "merge-fix", "merge-fixed", "merge-rereview", "pending")
+          "merge-fixes", "merge-fix", "merge-fixed", "merge-rereview", "pending", "create")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
 
@@ -88,12 +90,14 @@ class ConflictReviewTest(Replayed):
 
 class PendingTest(Replayed):
     def test_three_pending_waits_stop_checks_pending(self):
-        read_pending = [*published(), ("probe", "clean"), PENDING]
-        steps = [*read_pending, ("pending", "wait"), PENDING, ("pending", "wait"), PENDING, ("pending", "spent")]
-        verdicts = []
-        for reads in (1, 2, 3):
-            holder = self.ledger([*published(), ("probe", "clean"), *[PENDING] * reads])
-            verdicts.append(self.command("land-attempt", "pending", holder)["verdict"])
+        steps, verdicts = [*published(), ("probe", "clean")], []
+        for _ in range(5):  # the command runs on each prefix of the replay, and its verdict is the next transition
+            steps.append(PENDING)
+            answer = self.command("land-attempt", "pending", self.ledger(steps))
+            verdicts.append(answer["verdict"])
+            steps.append(("pending", answer["verdict"], answer))
+            if answer["verdict"] == "spent":
+                break
 
         result = self.attempt(*steps)
 
@@ -104,7 +108,7 @@ class PendingTest(Replayed):
         self.assertNotIn("lock", {step for step, _ in edges})
 
     def test_a_pull_request_closed_between_two_attempts_stops_at_land_and_opens_no_other(self):
-        first = [*published(), ("probe", "clean"), PENDING, ("pending", "wait"), PENDING, ("pending", "wait"), PENDING,
+        first = [*published(created=True), ("probe", "clean"), PENDING, ("pending", "wait"), PENDING, ("pending", "wait"), PENDING,
                  ("pending", "spent")]
         again = [("renew", "renewed"), ("prepare", "ready", published()[1][2]), ("settled", "unmerged"),
                  *pushed(H1)]
@@ -129,6 +133,8 @@ class PendingTest(Replayed):
         declared = {"bindings": {"vcs": {"merge": {"required_checks": ["Fixture Checks"]}}}}
         self.enterContext(mock.patch.object(landing, "_resolve", return_value=declared))
         self.enterContext(mock.patch.object(landing, "CHECK_BOUND_SECONDS", 0))
+        self.enterContext(mock.patch.object(forge_land_lock, "BOUND", 0))  # `landing.main` sets both from the variable
+        self.enterContext(mock.patch.dict(os.environ, {"LANDING_BOUND_SECONDS": "0"}))
 
         answer = self.command("land-attempt", "gate", "host-a/unused")
 

@@ -73,13 +73,14 @@ class Replayed(LandReplay):
 
 
 class SyncTest(Replayed):
-    def cycle(self) -> list[tuple]:
-        """The lock taken at a branch that is behind, the sync under it and the pull request published again."""
-        return [lock_held(H1), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
+    def cycle(self, held: str = H1) -> list[tuple]:
+        """The lock taken at `held` on a branch that is behind, the sync under it and the pull request published again."""
+        return [lock_held(held), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
 
-    def released(self, end: str) -> dict:
-        """`landing release` of the attempt that held the lock at h1 and, after its sync, at h2: the lock is h2."""
-        holder = self.ledger([*published(), *read(), lock_held(H1), *self.cycle()[1:], lock_held(H2)])
+    def released(self, steps: list[tuple], end: str) -> dict:
+        """`landing release` of the attempt that ran `steps`, over a forge whose lock is the head the attempt last
+        published: the command frees it only when the ledger carries that lock."""
+        holder = self.ledger(steps)
         forge = self.forge(H2)
         answer = self.command("land", "release", holder, **{"attempt.items": [
             {"end": end, "item": None, "run": self.current.name}]})
@@ -87,7 +88,7 @@ class SyncTest(Replayed):
         return answer
 
     def test_a_branch_behind_at_the_lock_is_synced_pushed_and_merged(self):
-        steps = [*published(), *read(), *self.cycle(), *merged()]
+        steps = [*published(), *read(), *self.cycle(), *merged(H2)]
 
         result = self.attempt(*steps)
 
@@ -98,10 +99,10 @@ class SyncTest(Replayed):
         landed = self.landed(("attempt", "done", ended("done")), ("waited", "forced"), ("release", "done"))
         self.assertEqual(landed.action, Done())
         self.assertEqual(edges_of(landed)[-1], ("release", "done"))
-        self.assertEqual(self.released("done")["verdict"], "done")
+        self.assertEqual(self.released(steps, "done")["verdict"], "done")
 
     def test_a_third_sync_at_the_lock_stops_sync_contention_with_the_lock_released(self):
-        steps = [*published(), *read(), *self.cycle(), *self.cycle(), lock_held(H1), ("fresh", "forced")]
+        steps = [*published(), *read(), *self.cycle(H1), *self.cycle(H2), lock_held(H2), ("fresh", "forced")]
 
         result = self.attempt(*steps)
 
@@ -112,7 +113,7 @@ class SyncTest(Replayed):
                              ("release", "sync-contention"))
         self.assertEqual(landed.action, Stop("sync-contention", "retry", "attempt"))
         self.assertEqual(edges_of(landed)[-1], ("release", "sync-contention"))
-        self.assertEqual(self.released("sync-contention")["verdict"], "sync-contention")
+        self.assertEqual(self.released(steps, "sync-contention")["verdict"], "sync-contention")
         self.assertNotIn("merge-pr", {step for step, _ in edges_of(result)})
 
 
