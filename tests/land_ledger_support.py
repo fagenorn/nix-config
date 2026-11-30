@@ -3,25 +3,34 @@ temporary `HOME`'s runs root, the state `land_tally` and the landing's tally com
 
 from __future__ import annotations
 
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import engine_ledger
 
+from .engine_procedure_copies import PROCEDURES
+
 NOW = datetime(2026, 11, 24, 9, 0, 0, tzinfo=timezone.utc)
 AT = "2026-11-24T09:00:00Z"
 ZERO_TOKENS = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
+OUTLINE_PROCEDURES = ("outline", "outline-build", "outline-slice")
 
 
 class LedgerMaker:
     """Builds runs, calls and step visits with `engine_ledger` under `use_home`'s runs root."""
 
-    def use_home(self, home: Path) -> None:
+    def use_home(self, home: Path, *, outline: bool = False) -> None:
+        """The land callers keep the `{}` procedure stubs; `outline` copies the shipped outline, outline-build and
+        outline-slice procedure files, the copies `outline_record` reads a run's steps from."""
         self.home = home
         self.procedures = home / "procedures"
         self.procedures.mkdir(exist_ok=True)
         for name in ("deliver", "land", "land-attempt", "look", "verify"):
             (self.procedures / f"{name}.json").write_text("{}", encoding="utf-8")
+        if outline:
+            for name in OUTLINE_PROCEDURES:
+                shutil.copyfile(PROCEDURES / f"{name}.json", self.procedures / f"{name}.json")
         self.token = iter("abcdefghijklmnopqrstuvwxyz")
 
     def run_of(self, procedure: str, *, issue: int = 7, parent: Path | None = None) -> Path:

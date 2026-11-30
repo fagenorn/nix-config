@@ -1,7 +1,10 @@
 """Scenario tests for the default entry of `engine deliver`: with no `--plan` the lane step sends a small issue to the
 small route (`direct`) and a planned issue to the outline route, and `--plan blueprint` and `--plan outline` each run
-their own route. Each case runs the engine as a child process against a built fixture project, a fake tracker and a
-stubbed launcher (`tests/engine_stubbed_world.py`) and reads the steps the run's ledger entered."""
+their own route. That `--plan outline` enters the `outline` procedure and no plan step is asserted by the walk of
+`tests/test_engine_outline.py`, the one whole delivery of the outline route; its branches are tested in process in
+`tests/test_engine_outline_route_steps.py` and `tests/test_outline_prompts.py`. Each case runs the engine as a child
+process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`) and reads the
+steps the run's ledger entered."""
 
 from __future__ import annotations
 
@@ -85,16 +88,6 @@ class DefaultEntryTest(OutlineScenario):
         self.assertEqual(procedure_of(run.runs()[0]), "deliver")
         self.assertIn("plan", entered)
         self.assertNotIn("outline", entered)
-
-    def test_plan_outline_runs_the_outline_route(self):
-        run = self.outlined(reads=True)
-
-        self.finish(run, "done")
-
-        entered = self.entered_root(run)
-        self.assertEqual(procedure_of(run.runs()[0]), "outline")
-        self.assertIn("outline", entered)
-        self.assertNotIn("plan", entered)
 
     def test_plan_outline_plans_a_small_issue_too(self):
         run = self.outlined(body=DEFAULT_BODY, reads=True)
