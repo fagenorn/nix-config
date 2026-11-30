@@ -7,10 +7,13 @@ the report schema are in test_conformance.py."""
 
 from __future__ import annotations
 
+import base64
 import fcntl
+import gzip
 import hashlib
 import json
 import os
+import random
 import shutil
 import types
 import unittest
@@ -618,6 +621,27 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
                  {"merge_base": base, "rule": "B20", "base_count": 0,
                   "branch_count": 1, "violations": ["B20 src/todo.py:2"],
                   "rules": ["B20"]}])
+
+    def test_the_fullest_never_rise_failure_stays_within_the_fact_key_limit(self):
+        marker = "x = 1  # " + "suppress" + "-standard:B17 kept whole for one read"
+        record = "docs/areas/demo/adr/001-demo.md"
+        with fixture() as tmp:
+            root = make_root(tmp)
+            write_file(root, "src/todo.py", "x = 1\n# TODO: finish\n")
+            write_file(root, "src/big.py", "x = 1\n" * 1600)
+            write_file(root, "src/kept.py", marker + "\n")
+            write_file(root, record, "# ADR-demo-001 — Demo\n\nOne paragraph naming the rejected alternative.\n")
+            commit_all(root, "everything at once")
+            code, report, by_id = self.ci(root)
+            self.assertEqual(code, 1)
+            facts = by_id[self.CHECK_ID]["facts"]
+            self.assertEqual(
+                sorted(facts),
+                sorted(["merge_base", "rule", "base_count", "branch_count", "violations", "rules",
+                        "added_records", "added_record_count", "findings", "finding_count",
+                        "suppressions", "suppression_count"]))
+            self.assertLessEqual(len(facts), load_module().MAX_FACT_KEYS)
+            self.assert_validates(report)
 
     def test_a_long_block_holding_a_fixme_turns_ci_red_naming_b20_and_reports_b19(self):
         with fixture() as tmp:
@@ -1574,6 +1598,13 @@ class RoutedSetReportTest(ReportAssertions, unittest.TestCase):
         report = json.loads(out)
         return code, {c["id"]: c for c in report["checks"]}
 
+    def ci_with_log(self, root: Path) -> tuple[int, dict]:
+        """`ci`'s exit code and each check by id, with the run's stderr beside the never-rise one."""
+        code, out, err = run("run", "--purpose", "ci", "--repo-root", str(root))
+        self.assertIn(code, (0, 1), err)
+        checks = {c["id"]: c for c in json.loads(out)["checks"]}
+        return code, {self.NEVER_RISE: (checks[self.NEVER_RISE], err)}
+
     def test_routed_set_and_skill_measures_report_under_their_rules(self):
         index = ("# Project standards\n\n| Shard | governs | Gist |\n|---|---|---|\n"
                  "| [big.md](big.md) | `src/**` | Big. |\n") + "\n" * 40
@@ -1605,12 +1636,12 @@ class RoutedSetReportTest(ReportAssertions, unittest.TestCase):
             self.assertEqual(check["facts"]["merge_base"], base)
             self.assertEqual(
                 sorted(check["facts"]["findings"]),
-                sorted([f"B25 {self.STUB}:1 0->600",
+                sorted([f"B25 {self.STUB}:1 1->600",
                         f"B26 docs/standards/README.md:41 0->{len(index.splitlines())}",
                         f"B26 docs/standards/big.md:1 0->{len(shard.encode())}",
                         f"B26 docs/standards/big.md:3 0->{len(heading)}",
-                        f"B26 docs/CONTEXT-MAP.md:151 0->{len(CLEAN_MAP.splitlines()) + 150}",
-                        f"B26 docs/fixture-CONTEXT.md:21 0->{len(area.splitlines())}",
+                        f"B26 docs/CONTEXT-MAP.md:151 {len(CLEAN_MAP.splitlines())}->{len(CLEAN_MAP.splitlines()) + 150}",
+                        f"B26 docs/fixture-CONTEXT.md:21 {len(CLEAN_AREA.splitlines())}->{len(area.splitlines())}",
                         f"B26 .agents/knowledge/hints/{hint_phases.HINT_FILES[0]}:61 0->70"]))
             self.assertEqual(check["facts"]["finding_count"], 7)
             hot = sized("always-loaded", B["always-loaded"] + 100, CORPUS_FILES)
@@ -1625,3 +1656,85 @@ class RoutedSetReportTest(ReportAssertions, unittest.TestCase):
                 [1, "failed", "violation_count_rose", "B25",
                  [f"B25 instruction-surface/always-loaded/demo/claude:{B['always-loaded'] + 100}"]])
             self.assertEqual(check["facts"]["finding_count"], 7)
+
+    def test_a_first_crossing_of_each_kind_starts_at_its_base_size(self):
+        fixed = (len((STANDARDS / "the-bar.md").read_bytes())
+                 + len((STANDARDS / "stacks/python.md").read_bytes()))
+        budget = standards_lint.ROUTED_SET_BUDGET
+        page = "python/agent_tools/console/page.html"
+        hint = ".agents/knowledge/hints/" + hint_phases.HINT_FILES[0]
+        heading_at = lambda length: "### P1. " + "x" * (length - len("### P1. "))
+        pad = lambda total, head: head + "y" * (total - len(head.encode()) - 1) + "\n"
+        rows = ["under_a.md", "under_b.md", "over_a.md", "over_b.md", "crossing.md"]
+        globs = ["under/**"] * 2 + ["over/**"] * 2 + ["docs/**"]
+
+        def index(lines):
+            table = "# P\n\n| Shard | governs | Gist |\n|---|---|---|\n" + "".join(
+                f"| [{name}]({name}) | `{glob}` | Gist. |\n" for name, glob in zip(rows, globs))
+            return table + "\n" * (lines - len(table.splitlines()))
+
+        def shards(heading_length, under_total, over_total, crossing):
+            half = lambda total: (total - fixed) // 2
+            first = pad(half(under_total), f"# U\n\n{heading_at(heading_length)}\n\n")
+            rest = under_total - fixed - len(first.encode())
+            over_first = half(over_total)
+            return {"docs/standards/under_a.md": first,
+                    "docs/standards/under_b.md": pad(rest, "# U2\n"),
+                    "docs/standards/over_a.md": pad(over_first, "# O\n"),
+                    "docs/standards/over_b.md": pad(over_total - fixed - over_first, "# O2\n"),
+                    "docs/standards/crossing.md": pad(crossing, "# C\n")}
+
+        rng = random.Random(7)
+        text = base64.b64encode(rng.randbytes(120000)).decode()
+        fits = [n for n in range(90000, 110000, 50)
+                if len(gzip.compress(text[:n].encode(), 9)) <= 77824]
+        page_base, page_branch = text[:fits[-1]], text[:fits[-1] + 400]
+        page_sizes = [len(gzip.compress(t.encode(), 9)) for t in (page_base, page_branch)]
+        self.assertLessEqual(page_sizes[0], 77824)
+        self.assertGreater(page_sizes[1], 77824)
+
+        def write_state(*, over_heading, under_total, over_total, crossing, lines, hints, map_lines,
+                        body, page_text):
+            for path, content in shards(over_heading, under_total, over_total, crossing).items():
+                write_file(root, path, content)
+            write_file(root, "docs/standards/README.md", index(lines))
+            write_file(root, hint, "hint\n" * hints)
+            write_file(root, "docs/CONTEXT-MAP.md",
+                       CLEAN_MAP + "\n" * (map_lines - len(CLEAN_MAP.splitlines())))
+            write_file(root, self.STUB,
+                       "---\nname: stub\ndescription: Stubs. Use when testing.\n---\n"
+                       + "line\n" * body)
+            write_file(root, page, page_text)
+            write_file(root, "under/x.py", "x = 1\n")
+            write_file(root, "over/y.py", "y = 1\n")
+
+        with fixture() as tmp:
+            root = make_root(tmp)
+            write_instruction_files(root, CORPUS_FILES)
+            write_state(over_heading=100, under_total=budget, over_total=budget + 100,
+                        crossing=8192, lines=40, hints=60, map_lines=150, body=500,
+                        page_text=page_base)
+            commit_all(root, "just under every number")
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            base = git(root, "rev-parse", "HEAD").strip()
+            write_state(over_heading=101, under_total=budget + 1, over_total=budget + 150,
+                        crossing=8230, lines=41, hints=61, map_lines=151, body=501,
+                        page_text=page_branch)
+            commit_all(root, "just over every number")
+            code, by_id = self.ci_with_log(root)
+            check = by_id[self.NEVER_RISE][0]
+            self.assertEqual([check["status"], check["reason_code"]], ["passed", None])
+            self.assertEqual(check["facts"]["merge_base"], base)
+            self.assertEqual(check["facts"]["finding_count"], 9)
+            self.assertEqual(
+                sorted(line for line in by_id[self.NEVER_RISE][1].splitlines()
+                       if line.startswith("size finding ")),
+                sorted([f"size finding B17 {page} {page_sizes[0]}->{page_sizes[1]}",
+                        f"size finding B25 {self.STUB} 500->501",
+                        "size finding B26 docs/standards/README.md 40->41",
+                        "size finding B26 docs/standards/crossing.md 8192->8230",
+                        "size finding B26 docs/standards/under_a.md 100->101",
+                        "size finding B26 docs/CONTEXT-MAP.md 150->151",
+                        f"size finding B26 {hint} 60->61",
+                        f"size finding B26 under/x.py {budget}->{budget + 1}",
+                        f"size finding B26 over/y.py {budget + 100}->{budget + 150}"]))

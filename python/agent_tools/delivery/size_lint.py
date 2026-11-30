@@ -14,7 +14,7 @@ extension, an executable script or a sourced shell fragment, is therefore judged
 
 `ENFORCER` is a per-file reporting rule for the never-rise check: a file over the
 budget that grows, or a file that crosses it, is a finding whose trend runs from the
-file's line count on the merge base (`size`) to its line count at the head. It fails
+file's line count on the merge base (`size`, of its kind) to its line count at the head. It fails
 nothing; the finding is the review record. A console page of `CONSOLE_PAGES` whose gzip
 bytes (`gzip.compress(bytes, 9)`) are over its cap is a second violation of the same
 file, of kind `gzip` at line 1, its measure the gzip bytes, so a page that grows past
@@ -64,13 +64,16 @@ def find(snapshot: Snapshot) -> list[Violation]:
              for path, count in sorted(snapshot.line_counts.items())
              if is_source(path) and count > BUDGET]
     for path, cap in CONSOLE_PAGES.items():
-        compressed = len(gzip.compress(snapshot.contents[path], 9)) if path in snapshot.contents else 0
+        compressed = size(snapshot, path, GZIP_KIND)
         if compressed > cap:
             found.append(Violation(RULE_ID, path, 1, compressed, GZIP_KIND))
     return found
 
 
-def size(snapshot: Snapshot, path: str) -> int:
+def size(snapshot: Snapshot, path: str, kind: str) -> int:
+    """The line count of `path`, or for the `gzip` kind of a page its gzip bytes; 0 when absent."""
+    if kind == GZIP_KIND:
+        return len(gzip.compress(snapshot.contents[path], 9)) if path in snapshot.contents else 0
     return snapshot.line_counts.get(path, 0)
 
 

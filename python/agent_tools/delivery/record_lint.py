@@ -176,7 +176,7 @@ def find_record_form(snapshot: Snapshot) -> list[Violation]:
     return _record_violations_of(snapshot, RECORD_FORM_RULE)
 
 
-def record_bytes(snapshot: Snapshot, path: str) -> int:
+def record_bytes(snapshot: Snapshot, path: str, kind: str) -> int:
     return len(snapshot.blobs.get(path, b"")) if is_record_path(path) else 0
 
 
