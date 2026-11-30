@@ -42,6 +42,7 @@ from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FIN
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import AT, NOW, LedgerMaker
 from tests.test_engine_check import load
@@ -94,6 +95,11 @@ def part_finished() -> None:
 def reported(step: str, outcome: str, result: dict | None = None) -> list[dict]:
     return [{"type": "entered", "step": step},
             {"type": "outcome", "step": step, "outcome": outcome, **({"result": result} if result is not None else {})}]
+
+
+def called(step: str, end: str) -> list[dict]:
+    """A call step's entry and the outcome of its one child run that ended at `end`."""
+    return reported(step, end, {"items": [{"end": end}]})
 
 
 def planned(outline: dict) -> list[dict]:
@@ -186,6 +192,7 @@ class OutlineRouteTest(Replayed):
 
 
 def review(verdict: str, findings: list[dict], escalate: bool = False, acceptance: list[dict] = GRADING) -> dict:
+    """A lite review's reply: only the lite reply schema has `escalate`; the full and escalated use `full_findings`."""
     return {"verdict": verdict, "findings": findings, "acceptance": acceptance, "escalate": escalate}
 
 
@@ -225,7 +232,7 @@ class OutlineBuildRouteTest(Replayed):
 
     def test_findings_of_the_full_review_of_a_sensitive_change_are_fixed_once_and_settle_clean(self):
         replay = self.build(to_the_review(dict(BUILT, sensitive=True)),
-                            group(("full-review", review("findings", [FINDING])), ("full-independent", INDEPENDENT)),
+                            group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
                             fixed_and_rereviewed("full"))
 
         self.assertEqual(self.edges(replay)[-7:], [
@@ -236,7 +243,7 @@ class OutlineBuildRouteTest(Replayed):
     def test_findings_of_the_escalated_review_are_fixed_once_and_settle_clean(self):
         replay = self.build(to_the_review(), group(("lite-review", review("pass", [], escalate=True)),
                                                    ("lite-independent", INDEPENDENT)),
-                            reported("escalated", "findings", review("findings", [FINDING])),
+                            reported("escalated", "findings", full_findings()),
                             fixed_and_rereviewed("escalated"))
 
         edges = self.edges(replay)
@@ -304,10 +311,10 @@ class OutlinePromptTest(Replayed):
 
     def test_an_outline_and_setup_facts_naming_nohup_reach_the_implementer(self):
         prompt = self.slice_prompt(dict(OUTLINE, approach=NOHUP_PLAN_TEXT), SLICE_ONE,
-                                   "the doc says never start a run with nohup")
+                                   "SETUP FACT: the cache lives under fixture/cache.json")
 
         self.assertIn(NOHUP_PLAN_TEXT, prompt)
-        self.assertIn("the doc says never start a run with nohup", prompt)
+        self.assertIn("SETUP FACT: the cache lives under fixture/cache.json", prompt)
 
 
 class OutlineRunTest(LedgerMaker, unittest.TestCase):
@@ -429,8 +436,9 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
 
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "acceptance_missing"), answer)
         self.assertIn("AC1", answer["detail"])
-        self.assertEqual(replay.action.__class__, Stop)
-        self.assertEqual(replay.action.name, "task")
+        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["build-slices"]
+        self.assertEqual(replay.action, Stop("task", "owner-decision", reenter["id"]))
+        self.assertEqual(reenter["kind"], "call")
         self.assertEqual(self.edges(replay)[-1], ("implement", "error"))
         self.assertNotIn("implemented", [taken.step for taken in replay.transitions])
 
@@ -451,6 +459,21 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
         self.assertEqual(self.edges(replay)[-3:], [("implemented", "lite"), ("lite-group", "pass"),
                                                    ("lite-tally", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
+
+    def test_the_parent_of_an_issue_with_no_criteria_lands_the_built_change_and_stops_at_hold_for_the_owner(self):
+        free = dict(OUTLINE, criteria=[])
+        preflight = dict(PREFLIGHT, issue_text="title\n\nAdd greet() to the fixture module.\n")
+        design = (reported("start", "done", START) + reported("issue", "read", {"marked": False})
+                  + reported("plan-preflight", "clear", preflight) + planned(free)
+                  + reported("outline-read", "read", FIRST_READ))
+
+        replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), called("build", "done"),
+                             called("verification", "done"), called("landing", "done"), called("closing", "hold"))
+
+        self.assertEqual(self.edges(replay)[-5:], [("build", "done"), ("verification", "done"),
+                                                   ("look-gate", "unmarked"), ("landing", "done"),
+                                                   ("closing", "hold")])
+        self.assertEqual(replay.action, Stop("hold", "owner-decision", "closing"))
 
 
 class OutlineShapeTest(unittest.TestCase):

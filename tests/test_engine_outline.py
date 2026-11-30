@@ -2,8 +2,8 @@
 fixture project, walked from the outline entry through the graders, the design review, the build, its review, the
 verification and the landing to done. The walk also asserts what `tests/test_engine_default_entry.py` once did: the root
 run's procedure is `outline` and no plan step is entered. The route's branches are tested in process, not by whole
-deliveries: the revision, the build's review half and the slices' builds in `tests/test_outline_route_steps.py`, the
-prompts in `tests/test_outline_prompts.py` and `tests/test_outline_route_steps.py`. The case runs the engine as a child
+deliveries: the revision, the build's review half and the slices' builds in `tests/test_engine_outline_route_steps.py`,
+the prompts in `tests/test_outline_prompts.py` and `tests/test_engine_outline_route_steps.py`. The case runs the engine as a child
 process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`). The
 module's coverage judges exactly the steps the walk visits (`JUDGED`); the build, refusal and in-process modules judge
 the rest."""
@@ -60,6 +60,9 @@ class OutlineWalkTest(OutlineScenario):
         self.assertEqual(procedure_of(root), "outline")
         self.assertEqual([step for step in entered if step in ROOT_ORDER], ROOT_ORDER)
         self.assertNotIn("plan", entered)
+        note = [(e["event"], e["step"]) for e in run.events(root)
+                if e["event"] in ("keep_alive_ran", "step_entered") and e["step"] == "outline-note"]
+        self.assertEqual(note, [("keep_alive_ran", "outline-note"), ("step_entered", "outline-note")])
         transitions = run.transitions(root)
         graded = [transitions.index(edge) for edge in (("outline-mapped", "mapped"), ("outline-proven", "proven"))]
         self.assertEqual(graded, sorted(graded))

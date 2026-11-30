@@ -2,8 +2,8 @@
 small route (`direct`) and a planned issue to the outline route, and `--plan blueprint` and `--plan outline` each run
 their own route. That `--plan outline` enters the `outline` procedure and no plan step is asserted by the walk of
 `tests/test_engine_outline.py`, the one whole delivery of the outline route; its branches are tested in process in
-`tests/test_outline_route_steps.py` and `tests/test_outline_prompts.py`. Each case runs the engine as a child process
-against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`) and reads the
+`tests/test_engine_outline_route_steps.py` and `tests/test_outline_prompts.py`. Each case runs the engine as a child
+process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`) and reads the
 steps the run's ledger entered."""
 
 from __future__ import annotations
