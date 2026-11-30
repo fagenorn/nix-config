@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery.suite_patterns import directory_listing
 from agent_tools.delivery.suite_runner import suite_members
@@ -184,13 +185,9 @@ class MembersByPatternTest(unittest.TestCase):
     def test_a_listing_reads_a_missing_directory_as_empty_and_raises_on_an_unreadable_one(self):
         listing = directory_listing(self.root)
         self.assertEqual(listing("no/such/directory"), [])
-        unreadable = self.root / "tests"
-        unreadable.chmod(0)
-        self.addCleanup(unreadable.chmod, 0o755)
-        if os.access(unreadable, os.R_OK):
-            self.skipTest("the directory is readable despite mode 0 (running as root)")
-        with self.assertRaises(PermissionError):
-            listing("tests")
+        with mock.patch("os.listdir", side_effect=PermissionError("denied")):
+            with self.assertRaises(PermissionError):
+                listing("tests")
 
 
 if __name__ == "__main__":
