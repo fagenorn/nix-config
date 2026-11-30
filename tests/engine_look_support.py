@@ -74,6 +74,15 @@ def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:
     return [(taken.step, taken.outcome) for taken in replay.transitions]
 
 
+def in_order(walk: list, *edges: tuple[str, str]) -> None:
+    """Every edge of `edges` is in `walk`, each after the one before it."""
+    at = 0
+    for edge in edges:
+        if edge not in walk[at:]:
+            raise AssertionError(f"{edge} not after position {at} of {walk}")
+        at = walk.index(edge, at) + 1
+
+
 class LookRun(Scenario):
     def asked(self, run: StubbedRun) -> tuple[Path, int, str]:
         """Run the delivery to its first `awaiting-look` stop; the copy it ran on, the pull request and its head."""
@@ -101,10 +110,7 @@ class LookRecovery(LookRun):
         return run.transitions(self.newest(run))
 
     def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
-        at = 0
-        for edge in edges:
-            self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
-            at = walk.index(edge, at) + 1
+        in_order(walk, *edges)
 
     def count(self, run: StubbedRun, step: str) -> int:
         return self.keys(run).count(step)

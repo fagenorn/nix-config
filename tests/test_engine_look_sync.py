@@ -41,8 +41,8 @@ from agent_tools.delivery import engine_commands, engine_core, engine_ledger, en
 from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from agent_tools.system import forge_api
-from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, replayed, sessions_along,
-                                       step_argv)
+from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, in_order, replayed,
+                                       sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -78,13 +78,6 @@ def tearDownModule() -> None:
 
 def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], LookSyncTest)
-
-
-def in_order(edges: list[tuple[str, str]], *expected: tuple[str, str]) -> None:
-    at = 0
-    for edge in expected:
-        assert edge in edges[at:], f"{edge} not after position {at} of {edges}"
-        at = edges.index(edge, at) + 1
 
 
 class LookSyncTest(LedgerMaker, unittest.TestCase):
@@ -138,17 +131,17 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         return answer["verdict"]
 
     def announced_waits(self, *steps: tuple) -> int:
-        """The `wait_started` events the engine's shell (`engine_shell._visit`) writes for the gate visits the core
-        hands along `steps`; the command it runs answers `pending`."""
-        gate = {step["id"]: step for step in LOOK["steps"]}["gate"]
+        """The `wait_started` events the engine's shell (`engine_shell._visit`) writes for every visit of a step that
+        declares a `wait`, along the visits the core hands over `steps`; the command it runs answers `pending`."""
+        specs = {step["id"]: step for step in LOOK["steps"]}
         shell = self.run_of("look", parent=self.root)
         ran = engine_commands.Ran("pending", {}, 0, 0.0)
         with (mock.patch.object(engine_commands, "run", return_value=ran),
               mock.patch.object(engine_shell, "_guard", return_value=object()),
               mock.patch.object(engine_shell, "_forward")):
             for action in self.actions(*steps):
-                if isinstance(action, RunCommand) and action.step == "gate":
-                    engine_shell._visit(shell, mock.Mock(), gate, action, lambda: False)
+                if isinstance(action, RunCommand) and specs[action.step].get("wait"):
+                    engine_shell._visit(shell, mock.Mock(), specs[action.step], action, lambda: False)
         return [event["event"] for event in engine_ledger.replay(shell / "events.jsonl")].count("wait_started")
 
     def test_a_branch_behind_in_the_look_is_synced_outside_any_lock_and_reverified(self):
@@ -164,6 +157,8 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                  ("presync", "done"), ("merge-of", "clean"), ("prepare", "unverified"), ("reverify", "done"),
                  ("probe", "clean"), ("answer", "needed"))
         self.assertNotIn("lock", {step for step, _ in edges})
+        # no lock ref is left: no look step runs `landing lock`, the one command that takes the land lock
+        self.assertEqual([step["id"] for step in LOOK["steps"] if step.get("subcommand") in ("lock", "relock")], [])
         self.assertEqual(sessions_along(replayed, *steps), [("presync", 1)])
 
     def test_a_pending_read_on_a_behind_branch_spends_a_wait_before_the_sync(self):
@@ -185,7 +180,7 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                  ("pending", "wait"), ("pending", "spent"))
         self.assertEqual((edges.count(("stalled", "clean")), edges.count(("gate", "pending"))), (2, 3))
         self.assertEqual({step["id"]: step.get("wait") for step in LOOK["steps"]}["gate"], "checks")
-        self.assertEqual(self.announced_waits(*steps), 3)  # one `wait_started` for each of the three gate visits
+        self.assertEqual(self.announced_waits(*steps), 3)  # one `wait_started` for each of the gate's three visits
         self.assertEqual(sessions_along(replayed, *steps), [("presync", 1)])
 
     def test_a_third_pending_read_of_a_behind_branch_spends_the_bound_and_stops_with_no_third_sync(self):
@@ -219,15 +214,15 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
                      "notes": "fixed", "declines": []}
         steps = [*self.walked, ("merge-fix", "done", committed),
                  ("merge-fixed", "committed"), ("merge-rereview", "pass", {"verdict": "pass", "findings": []}),
-                 ("prepare", "unverified"), ("reverify", "done", CALLED)]
+                 ("prepare", "unverified"), ("reverify", "done", CALLED), *PUBLISH, *READ, ("probe", "clean"), NEEDED]
 
         result = self.replay(*steps)
 
-        self.assertEqual((result.action.step, type(result.action)), ("prepare", RunCommand))
+        self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
         in_order(edges_of(result), ("probe", "conflicted"), ("presync", "conflicted"), ("resolve", "done"),
                  ("merge-of", "review"), ("merge-review", "findings"), ("merge-fixes", "fix"),
                  ("merge-fix", "done"), ("merge-fixed", "committed"), ("merge-rereview", "pass"),
-                 ("reverify", "done"))
+                 ("reverify", "done"), ("push", "ok"), ("pushed", "pushed"), ("probe", "clean"), ("answer", "needed"))
         self.assertEqual(sessions_along(replayed, *steps), [("presync", 1), ("resolve", 1), ("merge-review", 1),
                                                             ("merge-fix", 1), ("merge-rereview", 1)])
 
@@ -273,8 +268,13 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         edges = edges_of(result)
         in_order(edges, ("reread", "needed"), ("reasked", "changes"), ("owner-fix", "done"), ("probe", "behind"),
                  ("presync", "done"), ("answer", "needed"))
-        self.assertNotIn("create", {step for step, _ in edges})
-        self.assertIn(("find-pull", "open"), edges)
+        self.assertNotIn("create", {step for step, _ in edges})  # the one pull request is found, never opened again
+        self.assertEqual(edges.count(("find-pull", "open")), 2)
+        # each publication checks the new head against the remote: the owner's fix, then the sync's merge, neither the
+        # head the answer was asked at
+        published_heads = [dict(action.args)["expect.head"] for action in self.actions(*before_answer)
+                           if isinstance(action, RunCommand) and action.step == "pushed"]
+        self.assertEqual(published_heads, [H2, H3])
         sessions = sessions_along(replayed, *steps)
         self.assertEqual([key for key, _ in sessions].count("presync"), 1)
         self.assertLess([key for key, _ in sessions].index("owner-fix"),
