@@ -1,0 +1,77 @@
+"""The `test-files +files` justfile recipe (issue 2087): it runs the files it is given through the
+suite runner, in parallel, and the runner names each failed file. The tests extract the recipe's
+command from the justfile and run it with `nix` stubbed to print a fake tools directory."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HEADER = "test-files +files:"
+
+PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n"
+FAILING = "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.fail('boom')\n"
+
+
+def recipe_lines() -> list[str]:
+    lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
+    start = lines.index(HEADER) + 1
+    end = start
+    while end < len(lines) and lines[end].startswith(" "):
+        end += 1
+    return lines[start:end]
+
+
+def recipe_command(files: str = "") -> str:
+    body = " ".join(line.strip().removesuffix(" \\") for line in recipe_lines())
+    return (body.replace("{{justfile_directory()}}", str(REPO_ROOT))
+            .replace("{{agent_tools_path}}", str(REPO_ROOT / "python"))
+            .replace("{{files}}", files))
+
+
+class TestFilesRecipe(unittest.TestCase):
+    def run_recipe(self, files: list[str], work: Path, nix_script: str) -> subprocess.CompletedProcess:
+        bin_dir = work / "fakebin"
+        bin_dir.mkdir()
+        fake_nix = bin_dir / "nix"
+        fake_nix.write_text("#!/bin/sh\n" + nix_script, encoding="utf-8")
+        fake_nix.chmod(0o755)
+        python_dir = Path(sys.executable).parent
+        env = {"PATH": f"{bin_dir}:{python_dir}:/usr/bin:/bin", "HOME": str(work)}
+        return subprocess.run(["/bin/sh", "-c", recipe_command(" ".join(files))], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=120, check=False)
+
+    def test_two_passing_and_one_failing_file_exit_nonzero_naming_the_failed_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for name, source in (("test_a.py", PASSING), ("test_b.py", FAILING), ("test_c.py", PASSING)):
+                (work / name).write_text(source, encoding="utf-8")
+            done = self.run_recipe(["test_a.py", "test_b.py", "test_c.py"], work, f"echo {work}/tools\n")
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        output = done.stdout + done.stderr
+        self.assertIn("suite-runner: failed test_b.py", output)
+        self.assertNotIn("suite-runner: failed test_a.py", output)
+        self.assertNotIn("suite-runner: failed test_c.py", output)
+
+    def test_the_recipe_passes_no_jobs_number(self):
+        command = recipe_command("{{files}}")
+        self.assertNotIn("--jobs", command)
+        self.assertNotIn("SUITE_RUNNER_JOBS", command)
+        after = command.split("agent_tools.delivery.suite_runner", 1)[1]
+        self.assertEqual(after.strip(), "{{files}}")
+
+    def test_the_suite_never_starts_when_the_pinned_tools_do_not_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "test_b.py").write_text(FAILING, encoding="utf-8")
+            done = self.run_recipe(["test_b.py"], work, "exit 1\n")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("suite-runner", done.stdout + done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
