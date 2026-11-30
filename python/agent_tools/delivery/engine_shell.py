@@ -544,10 +544,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
 def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
     """Keep the last lock holder's `started` when that holder is this process: the exec of `engine._reload` keeps its pid.
 
-    A pid another process reused fails `engine_stop.same_process`, so only the exec'd process is adopted."""
+    The holder's `started` may be taken any time after this process began, so `engine_stop.began_by` decides: a pid
+    another process reused began after that `started` and is refused, so only the exec'd process is adopted."""
     previous = engine_ledger.read_holder(run_dir)
     if (previous is not None and previous["pid"] == holder["pid"]
-            and engine_stop.same_process(previous["pid"], previous["started"])):
+            and engine_stop.began_by(previous["pid"], previous["started"])):
         holder["started"] = previous["started"]
 
 

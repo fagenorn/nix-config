@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -530,6 +530,18 @@ class AdoptStartedTest(unittest.TestCase):
         began = engine_stop.process_started_at(os.getpid()).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         self.assertEqual(self.adopted(os.getpid(), began), began)
+
+    def test_a_holder_whose_started_lags_this_process_start_past_the_slack_is_kept_and_its_request_is_honoured(self):
+        lagged = (engine_stop.process_started_at(os.getpid()) + timedelta(seconds=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        kept = self.adopted(os.getpid(), lagged)
+
+        self.assertEqual(kept, lagged)
+        holder = {"pid": os.getpid(), "started": kept}
+        engine_stop.write_request(self.base, holder)
+        self.assertTrue(engine_stop.requested(self.base, holder))
+        engine_stop.clear(self.base)
+        self.assertFalse(engine_stop.requested(self.base, holder))
 
     def test_the_started_of_a_holder_that_began_long_before_this_process_is_not_kept(self):
         self.assertEqual(self.adopted(os.getpid(), "2001-01-01T00:00:00Z"), "2000-01-01T00:00:00Z")  # a reused pid
