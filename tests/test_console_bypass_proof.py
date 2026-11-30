@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import json
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -127,11 +128,9 @@ class BypassProofRunTest(unittest.TestCase):
 
     @staticmethod
     def running(pid):
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        except OSError:
-            return False
-        return stat.rsplit(")", 1)[1].split()[0] != "Z"
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                               capture_output=True, text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")
 
     def test_each_session_starts_in_bypass_with_the_manager_settings(self):
         world = BypassProofWorld(self)
