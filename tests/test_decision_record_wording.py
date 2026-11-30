@@ -101,6 +101,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery.suite_runner import suite_members as suite_members_of
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ADR_PATH = re.compile(r"docs/areas/[^/\s'\"\x60]+/adr(?:/|$)")
@@ -110,7 +112,6 @@ DOCS_ROOT = re.compile(r"(?:^|/)docs/?$")
 # `logins_in` is the check that a record names no login, a credential-shaped leak check.
 CREDENTIAL_WORDS = re.compile(r"token|credential|secret|password|keychain|\blogins_in\b", re.IGNORECASE)
 GUARD_FILES = frozenset({"tests/test_claude_permission_guard.py", "tests/test_guard_policy.py"})
-SUITE_RECIPE = "agent-workflow-tests *args:"
 SUITE_GLOBS = ("tests/*.py", "home/common/agent-skills/tests/*.py")
 PATH_BUILDERS = frozenset({"Path", "PurePath", "PurePosixPath", "PureWindowsPath", "joinpath"})
 GLOB_CALLS = frozenset({"glob", "rglob"})
@@ -144,15 +145,7 @@ TRIES = tuple(t for t in (getattr(ast, "Try", None), getattr(ast, "TryStar", Non
 
 
 def suite_members(root: Path) -> list[str]:
-    lines = (root / "justfile").read_text(encoding="utf-8").splitlines()
-    if SUITE_RECIPE not in lines:
-        raise ValueError(f"justfile has no {SUITE_RECIPE!r} recipe")
-    body = []
-    for line in lines[lines.index(SUITE_RECIPE) + 1:]:
-        if not line.startswith("  "):
-            break
-        body.append(line)
-    return [line.strip().removesuffix(" \\") for line in body[1:]]
+    return suite_members_of((root / "justfile").read_text(encoding="utf-8"), root)
 
 
 def suite_sources(root: Path) -> list[tuple[str, str]]:

@@ -10,7 +10,9 @@ A project's `test-touched` recipe runs this module (it has no command-table row,
 source roots, the pairs, the covers, the globs and the build command are all flags. The members
 are those of the `agent-workflow-tests` recipe in `<root>/<suite file>` (`--suite-file`, default
 `justfile`), read with
-`agent_tools.delivery.suite_runner.suite_members`. The changed paths are the lines of
+`agent_tools.delivery.suite_runner.suite_members`: a path, a pattern or a `!` exception per
+entry (`agent_tools.delivery.suite_patterns`), expanded against the files of `<root>`, or of the
+tree being compared, so a new test file the pattern names is a member with no edit to the recipe. The changed paths are the lines of
 `git diff --no-renames --name-only <base>...HEAD`, read from `<root>`.
 
 Selection rules, in member order, then the pair tests in flag order, with no duplicates.
@@ -486,15 +488,16 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     Raises `GitError`, `OSError` or `Refusal` when a side cannot be read."""
     tree = merged_tree(root, base)
     texts = tree_texts(root, tree, [rules["suite_file"]])
-    members = suite_members(texts[rules["suite_file"]])
-    roots = rules["source_roots"]
     tree_files = tree_paths(root, tree)
+    members = suite_members(texts[rules["suite_file"]], tree_files)
+    roots = rules["source_roots"]
     module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
     texts.update(tree_texts(root, tree, [*members, *module_paths]))
     tips = {}
     for name, ref in (("branch", "HEAD"), ("moved", base)):
         try:
-            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]])
+            own_members = suite_members(tree_texts(root, ref, [rules["suite_file"]])[rules["suite_file"]],
+                                        tree_paths(root, ref))
         except ValueError:  # a tip that has no suite registers no member
             own_members = []
         tips[name] =(own_members, tree_texts(root, ref, own_members))
@@ -668,7 +671,7 @@ def main(argv: Sequence[str] | None = None, *,
         except (OSError, UnicodeDecodeError):
             return ""
 
-    members = suite_members(read(args.suite_file))
+    members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, build_globs=args.build_when)
     dotnet_targets: list[str] = []
