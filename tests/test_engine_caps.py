@@ -618,7 +618,7 @@ class CheckListsTest(unittest.TestCase):
             procedure = engine_shell._validate(
                 root / "agent_tools/delivery/procedures", Table(), caps=True)
         self.assertEqual(procedure["steps"][0]["id"], json.loads(
-            (PROCEDURES / "default.json").read_text(encoding="utf-8"))["steps"][0]["id"])
+            (PROCEDURES / f"{engine_shell.ENTRY}.json").read_text(encoding="utf-8"))["steps"][0]["id"])
 
     def test_a_filesystem_error_while_measuring_is_usage(self):
         error = FileNotFoundError(2, "No such file or directory", "toy-review.md")

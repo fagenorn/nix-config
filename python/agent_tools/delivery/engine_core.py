@@ -106,9 +106,8 @@ Calls
     `done`, in list order. The result may carry other members beside `items` (those the call's `returns` names),
     readable as `<call>.<member>`.
 
-`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; a `reentered` naming no step of
-the procedure; an
-`entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
+`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; a `reentered` naming no step of the
+procedure; an `entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
 `entered` for the same visit; an `outcome` naming a step but the pending one, or before its `entered`; an `outcome`
 naming a pending group; any event once the run ended in a stop or `done`; an `outcome` reporting `exhausted`; any
 outcome (reported, graded or `exhausted`) the step's `on` does not map; a member outcome that is not a string; a
@@ -127,6 +126,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from agent_tools.delivery import engine_graders
+from agent_tools.delivery.engine_actions import (
+    Action, Done, Graded, Replay, RunCall, RunCommand, RunGroup, StartSession, Stop, Transition)
 
 EXHAUSTED = "exhausted"
 EVENT_TYPES = ("entered", "outcome", "continued", "reentered")
@@ -139,84 +140,6 @@ class CoreError(ValueError):
     `graded` holds the group grades the walk reached before it raised, so the shell can still record them."""
 
     graded: tuple["Graded", ...] = ()
-
-
-@dataclass(frozen=True)
-class RunCommand:
-    step: str
-    visit: int
-    command: str
-    subcommand: str | None
-    args: tuple[tuple[str, object], ...]
-    recheck: bool = False
-
-
-@dataclass(frozen=True)
-class StartSession:
-    step: str
-    visit: int
-    role: str
-    prompt: str
-    reply: str
-    args: tuple[tuple[str, object], ...]
-
-
-@dataclass(frozen=True)
-class RunGroup:
-    step: str
-    visit: int
-    members: tuple[RunCommand | StartSession, ...]
-
-
-@dataclass(frozen=True)
-class RunCall:
-    step: str
-    visit: int
-    procedure: str
-    items: tuple[object, ...] | None
-    parallel: int
-    args: tuple[tuple[str, object], ...]
-    recheck: bool = False
-
-
-@dataclass(frozen=True)
-class Stop:
-    name: str
-    need: str
-    reenter: str
-
-
-@dataclass(frozen=True)
-class Done:
-    pass
-
-
-Action = RunCommand | StartSession | RunGroup | RunCall | Stop | Done
-
-
-@dataclass(frozen=True)
-class Transition:
-    step: str
-    outcome: str
-    target: str
-    visit: int = field(default=0, compare=False)  # the step's visit number the transition left
-    dropped: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader dropped
-    named: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader names
-
-
-@dataclass(frozen=True)
-class Graded:
-    step: str
-    visit: int
-    outcome: str
-    target: str
-
-
-@dataclass(frozen=True)
-class Replay:
-    action: Action
-    transitions: tuple[Transition, ...]
-    graded: tuple[Graded, ...] = ()
 
 
 @dataclass
