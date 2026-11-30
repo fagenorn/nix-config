@@ -33,15 +33,39 @@ def recipe_command(files: str = "") -> str:
             .replace("{{files}}", files))
 
 
+NO_SLOT_LINE = "verify-slot: no verify slot came free within 600s; nothing ran"
+
+# A stand-in for the built tools' `verify-slot`: it records its argv, then either reports no slot
+# (exit 75, child never run) or runs the child after `--` and passes its exit code through.
+VERIFY_SLOT_STUB = """#!/bin/sh
+printf '%s\\n' "$@" > "$STUB_ARGV"
+if [ "$STUB_NO_SLOT" = 1 ]; then
+  echo "$STUB_NO_SLOT_LINE" >&2
+  exit 75
+fi
+while [ "$1" != "--" ]; do shift; done
+shift
+exec "$@"
+"""
+
+
 class TestFilesRecipe(unittest.TestCase):
-    def run_recipe(self, files: list[str], work: Path, nix_script: str) -> subprocess.CompletedProcess:
+    def run_recipe(self, files: list[str], work: Path, nix_script: str,
+                   extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         bin_dir = work / "fakebin"
         bin_dir.mkdir()
         fake_nix = bin_dir / "nix"
         fake_nix.write_text("#!/bin/sh\n" + nix_script, encoding="utf-8")
         fake_nix.chmod(0o755)
+        tools_bin = work / "tools" / "bin"
+        tools_bin.mkdir(parents=True)
+        stub = tools_bin / "verify-slot"
+        stub.write_text(VERIFY_SLOT_STUB, encoding="utf-8")
+        stub.chmod(0o755)
         python_dir = Path(sys.executable).parent
-        env = {"PATH": f"{bin_dir}:{python_dir}:/usr/bin:/bin", "HOME": str(work)}
+        env = {"PATH": f"{bin_dir}:{python_dir}:/usr/bin:/bin", "HOME": str(work),
+               "VERIFY_SLOT_DIR": str(work / "slots"), "STUB_ARGV": str(work / "argv.txt"),
+               **(extra_env or {})}
         return subprocess.run(["/bin/sh", "-c", recipe_command(" ".join(files))], cwd=work, env=env,
                               capture_output=True, text=True, timeout=120, check=False)
 
@@ -63,6 +87,32 @@ class TestFilesRecipe(unittest.TestCase):
         self.assertNotIn("SUITE_RUNNER_JOBS", command)
         after = command.split("agent_tools.delivery.suite_runner", 1)[1]
         self.assertEqual(after.strip(), "{{files}}")
+
+    def test_the_runner_runs_only_inside_a_bounded_verify_slot(self):
+        files = ["test_c.py", "test_a.py", "test_b.py"]
+        expected = ["run", "--wait-limit", "600", "--", "python3", "-m",
+                    "agent_tools.delivery.suite_runner", *files]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for name, source in (("test_a.py", PASSING), ("test_b.py", FAILING), ("test_c.py", PASSING)):
+                (work / name).write_text(source, encoding="utf-8")
+            nix = f"echo {work}/tools\n"
+            ran = self.run_recipe(files, work, nix)
+            self.assertEqual((work / "argv.txt").read_text(encoding="utf-8").splitlines(), expected)
+            self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+            self.assertIn("suite-runner: failed test_b.py", ran.stdout + ran.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            marker = work / "runner-started"
+            (work / "test_a.py").write_text(
+                PASSING + f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+            denied = self.run_recipe(["test_a.py"], work, f"echo {work}/tools\n",
+                                     {"STUB_NO_SLOT": "1", "STUB_NO_SLOT_LINE": NO_SLOT_LINE})
+            self.assertEqual(denied.returncode, 75, denied.stdout + denied.stderr)
+            self.assertIn(NO_SLOT_LINE, denied.stderr)
+            self.assertFalse(marker.exists())
+            self.assertNotIn("suite-runner", denied.stdout + denied.stderr)
 
     def test_the_suite_never_starts_when_the_pinned_tools_do_not_build(self):
         with tempfile.TemporaryDirectory() as tmp:
