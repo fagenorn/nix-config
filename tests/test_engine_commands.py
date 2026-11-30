@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import size_caps, engine_commands
+from agent_tools.delivery import size_caps, engine_commands, engine_stop
 from agent_tools.delivery.engine_commands import (
     LIFECYCLE_ARGV, LIFECYCLE_WALL_SECONDS, PLATFORM_MODULES, PLATFORM_WALL_SECONDS, PROJECT_WALL_SECONDS, CommandTable, Invocation,
     Injection, UnknownCommand, argument, command_text, grade, run)
@@ -171,6 +171,7 @@ class InjectedResultTest(unittest.TestCase):
         "git-push": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
         "pr-create": LifecycleTest.CASES[1][1],
         "pr-merge": LifecycleTest.CASES[2][1],
+        "branch-delete": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
     }
 
     def refusing_guard(self) -> Hook:
@@ -203,6 +204,13 @@ class InjectedResultTest(unittest.TestCase):
             ran = run(table(**{"standin-json": entry}), "standin-json", None, (),
                       guard=Unavailable("none"), on_start=lambda pid: None)
         self.assertEqual(ran.outcome, "refused")  # it reached the guard, which is unusable here
+
+    def test_an_injected_id_still_raises_stopped_when_a_stop_is_requested(self):
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(0)}), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")):
+            with self.assertRaises(engine_stop.Stopped):
+                run(table(), "pr-merge", None, self.ARGS["pr-merge"], guard=self.refusing_guard(),
+                    on_start=lambda pid: None, stop=lambda: True)
 
     def test_nothing_is_injected_by_default(self):
         self.assertEqual(dict(engine_commands.INJECTED), {})

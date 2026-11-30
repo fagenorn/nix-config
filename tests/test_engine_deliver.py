@@ -1487,7 +1487,8 @@ class InjectedLifecycleTest(unittest.TestCase):
         merge = step("merge-pr", "pr-merge", "after")
         merge["in"] = ["run.issue", "run.repo", "run.repo_root"]
         procedures = project.procedures(
-            [merge, step("after", "standin-record", "done")], inputs=("issue", "repo", "repo_root"))
+            [merge, {**step("after", "standin-record", "done"), "in": ["merge-pr.merged"]}],
+            inputs=("issue", "repo", "repo_root"))
         real_popen = subprocess.Popen
         spawned: list[list[str]] = []
 
@@ -1508,7 +1509,7 @@ class InjectedLifecycleTest(unittest.TestCase):
         self.assertEqual(graded, [("merge-pr", "ok"), ("after", "ok")])
         self.assertEqual(events[-1]["event"], "run_done")
         self.assertEqual([e["step"] for e in events if e["event"] == "process_started"], ["after"])
-        self.assertEqual(len(payloads(project.record)), 1)  # the step after the merge ran its command
+        self.assertEqual([p["argv"] for p in payloads(project.record)], [["true"]])  # it read merge-pr's injected `merged`
 
     def test_an_injected_failure_routes_to_the_stop_and_the_following_step_never_runs(self):
         project, events = self.deliver_with(engine_commands.Injection(1))

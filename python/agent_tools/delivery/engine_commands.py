@@ -27,7 +27,8 @@ Four lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slot
 values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
 
 A test may supply a lifecycle id's result by name (`INJECTED`, issue 2090): `run` then returns that exit status and stdout
-graded as a run one, with no guard and no process, and `on_start` is not called. `INJECTED` is empty in production.
+graded as a run one, with no guard and no process, and `on_start` is not called; a `stop` already true still
+raises `Stopped`. `INJECTED` is empty in production.
 
 The platform command table holds each platform id's wall bound (`PLATFORM_WALL_SECONDS`) and the one bound of every
 project command (`PROJECT_WALL_SECONDS`); the engine times every step run by it and captures its stderr. The module runs
@@ -280,6 +281,8 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     invocation = table.invocation(command, subcommand, args)
     started = time.monotonic()
     if command in LIFECYCLE_ARGV and command in INJECTED:
+        if stop is not None and stop():
+            raise engine_stop.Stopped
         injection = INJECTED[command]
         outcome, result = grade(injection.stdout, injection.exit_code)
         return Ran(outcome, result, injection.exit_code, time.monotonic() - started, injection.stdout)
