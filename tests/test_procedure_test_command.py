@@ -50,5 +50,52 @@ class ProcedureTestCommand(unittest.TestCase):
         self.assertTrue(re.search(r"^test-files \+files:$", justfile, re.M), "the justfile has no test-files recipe")
 
 
+OWN_TEST_BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated")
+FAILED_MEMBER_BRIEFS = {"verify-fix": "the problems", "land-ci-fix": "the failed jobs' logs"}
+
+
+class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
+    """Issue 2120: a builder runs the test files it wrote or changed, once; the touched set is the checks step's."""
+
+    def test_builder_briefs_name_own_test_files_once_and_leave_the_touched_set_to_the_checks_step(self):
+        for name in OWN_TEST_BRIEFS:
+            text = read(name)
+            with self.subTest(procedure=name):
+                self.assertRegex(text, r"(?i)run only the test files you wrote or changed in this session, once, after your last edit, with `test-files`",
+                                 "does not name the session's own test files as the only ones to run, once")
+                self.assertRegex(text, r"(?i)the wider touched set is the checks step's job.{0,60}never run it",
+                                 "does not leave the touched set to the checks step")
+
+    def test_red_and_removal_runs_stay_exceptions_to_the_run_once_rule(self):
+        for name in ("direct-implement", "outline-slice"):
+            text = read(name)
+            with self.subTest(procedure=name):
+                self.assertRegex(text, r"(?i)apart from the red run and the removal runs above, run only the test files you wrote",
+                                 "the run-once rule does not except the red run and the removal runs")
+                self.assertNotRegex(text, r"(?i)run the targeted tests", "a second 'run once' rule survives beside the own-test-files rule")
+
+    def test_outline_slice_run_once_rule_excepts_the_proving_test_run_of_an_existing_change(self):
+        text = read("outline-slice")
+        self.assertRegex(text, r"(?i)when the slice's change already exists on the branch, run its proving test",
+                         "the already-exists bullet that requires the proving-test run is gone")
+        rule = next(line for line in text.splitlines() if re.search(r"(?i)apart from the red run", line))
+        self.assertRegex(rule, r"(?i)proving test[^.]*already exists",
+                         "the run-once rule does not except the proving-test run of a change that already exists")
+
+    def test_failed_member_briefs_name_the_failed_members_of_their_input_as_the_only_ones_to_run(self):
+        for name, source in FAILED_MEMBER_BRIEFS.items():
+            with self.subTest(procedure=name):
+                self.assertRegex(read(name), r"(?i)run only the failed members " + re.escape(source) + r" names?, once each",
+                                 "does not name the failed members of its input as the only ones to run, once")
+
+    def test_no_procedure_prompt_tells_a_session_to_run_the_tests_covering_its_changed_files(self):
+        for path in sorted(PROCEDURES.glob("*.md")):
+            for sentence in re.split(r"(?<=[.:])\s+", path.read_text(encoding="utf-8")):
+                if re.search(r"(?i)tests? covering the files (you|it) changed", sentence):
+                    with self.subTest(procedure=path.stem, sentence=sentence[:80]):
+                        self.assertRegex(sentence, r"(?i)\b(never|do not)\b[^;]*\b(run|runs|running)\b[^;]*tests? covering the files (you|it) changed",
+                                         "tells the session to run the tests covering the files it changed")
+
+
 if __name__ == "__main__":
     unittest.main()
