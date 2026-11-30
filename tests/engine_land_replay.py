@@ -34,7 +34,6 @@ FINDINGS = {"verdict": "findings", "findings": [FINDING]}
 PASS = {"verdict": "pass", "findings": []}
 TESTS = ["checks/check_greet.py"]
 RED = ("gate", "red", {"verdict": "red", "failing": ["Fixture Checks"]})
-GREEN = ("gate", "green", {"verdict": "green", "head": H1})
 SYNCED = ("merge-of", "clean", {"verdict": "clean", "head": H2})
 REVIEW = ("merge-of", "review", {"verdict": "review", "merge_commit": H3, "head": H2})
 RESOLVED = [("resolve", "done"), REVIEW]  # a conflict resolved, then the merge it made read back for review
