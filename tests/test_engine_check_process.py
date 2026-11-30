@@ -21,7 +21,7 @@ from agent_tools.delivery.engine_shell import Refused
 from agent_tools.delivery.size_caps import Breach
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_check import (
-    PROCEDURES, REPEAT_SCOPE_REFUSED, REPO_ROOT, SHIPPED_OK, _repeat_scope, broken_copy, compact, editing, load, run_check, save,
+    PROCEDURES, REPEAT_SCOPE_DOCUMENT, REPEAT_SCOPE_REFUSED, REPO_ROOT, SHIPPED_DOCUMENT, SHIPPED_OK, _repeat_scope, broken_copy, compact, editing, load, run_check, save,
     step)
 
 setUpModule = install_platform_manifest_in_environ
@@ -161,10 +161,10 @@ def fake_child(script: str):
 
 class VerdictTest(unittest.TestCase):
     def test_verdict_reads_the_check_process_verdict(self):
-        self.assertEqual(engine_check.verdict(PROCEDURES, (), caps=True), (0, json.loads(SHIPPED_OK)))
+        self.assertEqual(engine_check.verdict(PROCEDURES, (), caps=True), (0, SHIPPED_DOCUMENT))
         broken = broken_copy(editing("toy", _repeat_scope))
         self.assertEqual(engine_check.verdict(broken, (), caps=True),
-                         (1, json.loads(REPEAT_SCOPE_REFUSED)))
+                         (1, REPEAT_SCOPE_DOCUMENT))
 
     def test_the_arguments_reach_the_child_unambiguously(self):
         with fake_child(ECHO_ARGV):

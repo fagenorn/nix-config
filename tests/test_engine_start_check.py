@@ -14,18 +14,19 @@ from agent_tools.delivery.engine_ledger import creation_lock_path
 from tests.test_engine_deliver import (
     LAUNCH, EngineProject, run_continued, start_deliver, step, wait_for_process_started,
 )
+from tests.test_engine_check import Verdict
 from tests.test_engine_resume import history, rewrite, seed
 
 TIER = "integration"
 
 BROKEN = [step("a", "standin-record", "b"), step("b", "no-such-command", "done")]
-REFUSED = {
+REFUSED = Verdict({
     "breaches": [],
     "refusals": [{"defect": "unknown_command",
                   "detail": "'no-such-command' is not a command-table id.",
                   "procedure": "deliver", "step": "b"}],
     "verdict": "refused",
-}
+})
 
 
 def runs_root(project: EngineProject):

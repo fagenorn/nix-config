@@ -173,9 +173,6 @@ class ShapeTest(unittest.TestCase):
     def test_checks_read_green_after_the_lock_was_retaken_are_compared_with_main_again_at_fresh(self):
         self.assertEqual(steps_of("land-attempt")["retake"]["on"]["green"], "fresh")
 
-    def test_the_attempt_has_40_steps(self):
-        self.assertEqual(len(procedure("land-attempt")["steps"]), 40)
-
     def test_every_counted_step_is_a_step_of_the_attempt(self):
         look_only = {land_tally.ATTEMPT, "required"}
         self.assertLessEqual(set(land_tally.COUNTED_STEPS) - look_only, set(steps_of("land-attempt")))

@@ -38,7 +38,7 @@ REPAIR_MEMBERS = ("repair_id", "module", "safety_class", "operation")
 OPERATION_MEMBERS = ("subcommand", "args")
 REPAIR_MODULES = ("conformance", "resolve-project", "promotion")
 FORBIDDEN_MEMBER_NAMES = ("created_at", "generated_at", "time", "timestamp")
-MAX_FACT_KEYS = 16
+MAX_FACT_KEYS = 12
 MAX_FACT_STRING = 200
 MAX_FACT_LIST = 8
 

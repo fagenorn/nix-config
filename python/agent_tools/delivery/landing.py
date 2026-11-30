@@ -15,12 +15,19 @@ a dirty worktree; else `unverified`. `head` is the worktree's `HEAD`. `title` is
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
 the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true, else
-`Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and every size finding of the worktree
+`Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and the size findings of the worktree
 against the merge base with `refs/remotes/origin/<integration>` (`size_findings.worktree_size_findings`: the
-reporting rules' findings, then the shipped procedures' cap breaches) joined by `; `, passed through the
-filter of `title`, so the pull request's record names them all; when none is found nothing is added, and when
-they cannot be read it ends `Size findings unavailable: <reason>`. Findings inform and never gate: the verdict
-is that of the worktree and the tree alone.
+reporting rules' findings, then the cap breaches of the worktree's own engine the merge base does not carry)
+joined by `; `, each encoded by `guard_safe` (a character the guard refuses in a quoted word, or `%`, becomes
+`%` and its two hex digits, so a path reads back exactly). The section holds at most `FINDINGS_BYTES` bytes:
+the findings that fit, then `and <n> more; the conformance ci job log lists every one`. When none is found
+nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. Findings inform
+and never gate: the verdict is that of the worktree and the tree alone.
+
+`body --repo <o/n> --pr <n> --body <text>` refreshes the findings of a pull request already open for a pushed
+head: when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
+`Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
+body someone else wrote, or one already equal, is `unchanged`.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -238,6 +245,16 @@ def criteria_close(body: str) -> bool:
     return bool(kinds) and all(kind in ("code", "note") for kind in kinds)
 
 
+GUARD_REFUSED = re.compile("[%\"'$`\\\\!\r\n\t]")
+FINDINGS_BYTES = 6000
+ENGINE_LEAD = "Delivered by the engine."
+
+
+def guard_safe(text: str) -> str:
+    """The text with every character the guard refuses in a quoted word, and `%`, as `%` and two hex digits."""
+    return GUARD_REFUSED.sub(lambda match: f"%{ord(match.group()):02X}", text)
+
+
 def safe_title(title: str) -> str:
     """The title with every character the guard refuses in a quoted word removed."""
     return re.sub(" +", " ", REMOVED_FROM_TITLE.sub("", title)).strip()
@@ -304,8 +321,17 @@ def findings_text(repo_root: str, worktree: str) -> str:
                 Path(worktree), _resolve(repo_root), GIT_TIMEOUT)
     except Exception as error:
         reason = error.detail if isinstance(error, Failure) else str(error)
-        return safe_title(f"Size findings unavailable: {reason or type(error).__name__}")
-    return safe_title(f"Size findings: {'; '.join(f.text for f in found)}") if found else ""
+        return guard_safe(f"Size findings unavailable: {' '.join((reason or type(error).__name__).split())}")
+    if not found:
+        return ""
+    shown: list[str] = []
+    for number, finding in enumerate(found):
+        text = guard_safe(finding.text)
+        if len(("Size findings: " + "; ".join([*shown, text])).encode("utf-8")) > FINDINGS_BYTES and shown:
+            shown.append(f"and {len(found) - number} more; the conformance ci job log lists every one")
+            break
+        shown.append(text)
+    return "Size findings: " + "; ".join(shown)
 
 
 def prepare(args: argparse.Namespace) -> dict:
@@ -839,6 +865,18 @@ def merge_state(args: argparse.Namespace) -> dict:
     return {"verdict": {"BEHIND": "behind", "BLOCKED": "blocked"}.get(state, "other"), "state": state}
 
 
+def body(args: argparse.Namespace) -> dict:
+    lead = args.body.split(ENGINE_LEAD, 1)[0] + ENGINE_LEAD if ENGINE_LEAD in args.body else None
+    view = _forge(["api", f"repos/{args.repo}/pulls/{args.pr}"])
+    current = view.get("body") if isinstance(view, dict) else None
+    if not isinstance(current, str):
+        raise Failure("payload_invalid", "the pull request has no body")
+    if lead is None or not current.startswith(lead) or current == args.body:
+        return {"verdict": "unchanged"}
+    _forge(["api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-f", f"body={args.body}"])
+    return {"verdict": "refreshed"}
+
+
 def pr_head(args: argparse.Namespace) -> dict:
     view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "headRefOid"])
     remote = view.get("headRefOid") if isinstance(view, dict) else None
@@ -929,6 +967,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("body")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--body", required=True)
     sub = commands.add_parser("checks")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -946,7 +988,7 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head}
+            "pr-head": pr_head, "body": body}
 
 
 def _apply_bound() -> None:

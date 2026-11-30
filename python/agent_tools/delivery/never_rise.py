@@ -63,8 +63,10 @@ kind, else 0, so a file that crosses its line reads 1490->1530 and not 0->1530. 
 counts. `compare_all` returns `(rises, findings)`; `compare` returns the rises alone.
 A reporting rule's base side is counted from all its violations before reasoned suppressions
 and its branch side from those left after them, so removing a reasoned marker over an existing
-measure is no growth, while adding one still hides the finding; a bare marker keeps gating. When
-a count rule's reporting count rises, its findings are the branch violations no base violation
+measure is no growth, while adding one still hides the finding; a bare marker keeps gating. A
+count rule's reporting count rises when the branch holds more violations, suppressed or not,
+than the base, so a suppressed violation the branch carries never hides one it adds. When
+that count rises, its findings are the branch violations no base violation
 reaches through the renames and the `line_changes` hunks (`compare_all`'s `changes`, empty for a
 pure caller), by the matching `added_suppressions` uses, so a violation that only moved because
 lines above it were added or removed is never reported.
@@ -654,7 +656,7 @@ def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
     found = []
     for enforcer in enforcers:
         every_before, kept_before, marked_before = _judged(enforcer, base)
-        kept_after, marked_after = counted(enforcer, branch)
+        every_after, kept_after, marked_after = _judged(enforcer, branch)
         gating: list[Violation] = []
         reported: list[Violation] = []
         trend: dict[Violation, tuple[int, int]] = {}
@@ -677,7 +679,7 @@ def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
         else:
             sized_before = [v for v in every_before if enforcer.reporting(v)]
             sized_after = [v for v in kept_after if enforcer.reporting(v)]
-            if len(sized_after) > len(sized_before):
+            if sum(1 for v in every_after if enforcer.reporting(v)) > len(sized_before):
                 reported = [sized_after[number] for number in _unmatched(
                     [(v.path, v.line, v.kind) for v in sized_before],
                     [(v.path, v.line, v.kind) for v in sized_after], renamed, changes)]

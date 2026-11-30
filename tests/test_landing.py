@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
+import shutil
 import tempfile
 import unittest
+import urllib.parse
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from email.utils import format_datetime
@@ -21,7 +24,7 @@ from unittest import mock
 
 from agent_tools.claims import forge_land_lock, forge_markers
 from agent_tools.delivery import engine_commands, landing
-from agent_tools.project_contract import resolve_project
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
 
@@ -30,6 +33,8 @@ from .forge_world import ForgeWorld
 from .guard_policy_world import GuardPolicyWorld
 from .test_issue_setup import gh_only
 from .test_land_tally import LedgerMaker, answer
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 TIER = "integration"
 
@@ -601,6 +606,20 @@ class PrepareFindingsTest(unittest.TestCase):
         argv = ["gh", "pr", "create", "--repo", SLUG, "--base", "main", "--head", ready["branch"],
                 "--title", ready["title"], "--body", ready["body"]]
         self.assertEqual(shlex.split(engine_commands.command_text(argv)), argv)
+
+    def test_the_engine_breaches_are_the_worktrees_not_the_running_installations(self):
+        land = LandingWorld(self, project=BigBase)
+        worktree = land.worktree()
+        engine = shutil.copytree(REPO_ROOT / "python/agent_tools", worktree / "python/agent_tools",
+                                 ignore=shutil.ignore_patterns("__pycache__"))
+        (engine / "delivery/procedures/oversize.md").write_bytes(b"x" * 8193)
+        with mock.patch.dict(os.environ, land.env), landing._own_repository():
+            found = size_findings.worktree_size_findings(
+                worktree, landing._resolve(str(land.fixture.root)), landing.GIT_TIMEOUT)
+        self.assertIn(("engine", "prompt oversize.md 8193 of 8192 bytes"), [(f.rule, f.text) for f in found])
+        self.assertEqual([f for f in found if f.rule == "engine"],
+                         [size_findings.SizeFinding("engine", None, None, None, 8192,
+                                                    "prompt oversize.md 8193 of 8192 bytes")])
 
 
 class PushedTest(unittest.TestCase):
@@ -1349,6 +1368,68 @@ class MergeStateTest(unittest.TestCase):
                 forge.respond_json("gh", view, payload)
                 status, answer = lock_main(self, "merge-state", "--repo", SLUG, "--pr", "7")
                 self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
+
+
+class BodyRefreshTest(unittest.TestCase):
+    """`body` replaces the findings of the engine's own pull request body, and only that body."""
+
+    LEAD = "Closes #41. Delivered by the engine."
+    VIEW = ["api", f"repos/{SLUG}/pulls/7"]
+    PATCH = ["api", "-X", "PATCH", f"repos/{SLUG}/pulls/7"]
+
+    def refresh(self, current: str, fresh: str) -> tuple[int, dict, list[list[str]]]:
+        forge = ForgeWorld(self)
+        forge.respond_json("gh", self.VIEW, {"body": current})
+        forge.respond_json("gh", [*self.PATCH, "-f", f"body={fresh}"], {})
+        status, answer = lock_main(self, "body", "--repo", SLUG, "--pr", "7", "--body", fresh)
+        return status, answer, [a for a in forge.argvs("gh") if a[:3] == self.PATCH[:3]]
+
+    def test_a_stale_findings_section_is_replaced_by_the_pushed_heads(self):
+        fresh = f"{self.LEAD} Size findings: B17 big.py:1600 0->1600"
+        status, answer, writes = self.refresh(f"{self.LEAD} Size findings: B17 old.py:1520 0->1520", fresh)
+        self.assertEqual((status, answer), (0, {"verdict": "refreshed"}))
+        self.assertEqual(writes, [[*self.PATCH, "-f", f"body={fresh}"]])
+
+    def test_a_section_that_is_gone_is_removed_and_an_equal_one_is_left(self):
+        status, answer, writes = self.refresh(f"{self.LEAD} Size findings: B17 old.py:1520 0->1520", self.LEAD)
+        self.assertEqual((status, answer, len(writes)), (0, {"verdict": "refreshed"}, 1))
+        status, answer, writes = self.refresh(self.LEAD, self.LEAD)
+        self.assertEqual((status, answer, writes), (0, {"verdict": "unchanged"}, []))
+
+    def test_a_body_someone_else_wrote_is_left(self):
+        status, answer, writes = self.refresh("A reviewer's own words.", f"{self.LEAD} Size findings: B17 a.py:1 0->1")
+        self.assertEqual((status, answer, writes), (0, {"verdict": "unchanged"}, []))
+
+
+class FindingsTextTest(unittest.TestCase):
+    def findings(self, texts: list[str]):
+        return [size_findings.SizeFinding("B17", "p.py", 1, 0, 1, text) for text in texts]
+
+    def text_of(self, texts: list[str]) -> str:
+        with mock.patch.object(landing.size_findings, "worktree_size_findings",
+                               return_value=tuple(self.findings(texts))), \
+                mock.patch.object(landing, "_resolve", return_value={}):
+            return landing.findings_text("/repo", "/worktree")
+
+    def test_a_path_with_a_character_the_guard_refuses_reads_back_exactly(self):
+        path = "src/$schema `x` \"q\" it's 100%!.py"
+        text = self.text_of([f"B17 {path}:1530 0->1530"])
+        self.assertFalse(set(text) & set("\"'$`\\!\r\n"), text)
+        self.assertEqual(urllib.parse.unquote(text), f"Size findings: B17 {path}:1530 0->1530")
+
+    def test_a_report_too_large_for_one_argument_keeps_what_fits_and_counts_the_rest(self):
+        texts = [f"B17 src/module_{n}.py:1600 0->1600" for n in range(2000)]
+        text = self.text_of(texts)
+        self.assertLessEqual(len(text.encode("utf-8")), landing.FINDINGS_BYTES + 200)
+        match = re.fullmatch(r"Size findings: (.*); and (\d+) more; the conformance ci job log lists every one", text)
+        self.assertIsNotNone(match, text[-120:])
+        kept = match.group(1).split("; ")
+        self.assertEqual(kept, texts[:len(kept)])
+        self.assertEqual(int(match.group(2)), 2000 - len(kept))
+
+    def test_findings_that_fit_are_all_listed(self):
+        texts = ["B17 a.py:1600 0->1600", "B19 b.py:2 0->1"]
+        self.assertEqual(self.text_of(texts), "Size findings: " + "; ".join(texts))
 
 
 class PrHeadTest(unittest.TestCase):

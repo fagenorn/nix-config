@@ -32,8 +32,10 @@ and the report's facts keep their bounds and list at most `MAX_FACT_LIST` of the
 run also writes one `size finding <rule> <path> <base>-><head>` line for each finding of a
 reporting rule (`never_rise.Finding`), the full list the facts bound, and then one GitHub
 `::warning` annotation for each of those findings and each size-cap breach of the shipped
-procedures (`size_findings.annotation`: the file and line, an engine breach with none), all of
-them, so the job log carries every finding.
+procedures the merge base with the integration branch does not already carry
+(`size_findings.change_breaches`; `size_findings.annotation`: the file and line, an engine
+breach with none), all of them, so the job log carries every finding. The report's check keeps
+every breach of the tree; only the change's own are annotated.
 """
 
 from __future__ import annotations
@@ -686,7 +688,15 @@ def command_run(args: argparse.Namespace) -> int:
             sys.stderr.write(ADDED_RECORD_PREFIX + escape_line_breaks(path) + "\n")
         for finding in context.findings:
             sys.stderr.write(finding.log_line() + "\n")
-        for record in size_findings.size_findings(context.findings, context.engine_findings):
+        engine = context.engine_findings
+        if engine:
+            commands = CHECKS_MODULE.engine_commands.CommandTable(
+                CHECKS_MODULE.engine_commands.PLATFORM_MODULES, context.bindings["commands"],
+                str(context.root))
+            engine = size_findings.change_breaches(
+                context.root, context.bindings["vcs"]["integration_branch"], engine,
+                commands.project_ids(), size_findings.CHECK_SECONDS)
+        for record in size_findings.size_findings(context.findings, engine):
             sys.stderr.write(size_findings.annotation(record) + "\n")
     record = stopwatch.record() if stopwatch is not None else None
     if record is not None:

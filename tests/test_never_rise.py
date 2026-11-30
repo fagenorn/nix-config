@@ -892,6 +892,18 @@ class ReportingBaseTest(unittest.TestCase):
         self.assertEqual(verdict.rises, ())
         self.assertEqual(verdict.findings, (Finding("B19", "b.py", 2, 1, 2),))
 
+    def test_a_carried_suppressed_violation_does_not_hide_an_added_one(self):
+        marked = f"# comment 0 {bare_marker('B19')} kept whole\n" + self.BLOCK.split("\n", 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "z = 1\n" + marked)
+            commit_all(root)
+            mark_base(root)
+            write(root, "b.py", "z = 1\n" + self.BLOCK)
+            commit_all(root)
+            verdict = never_rise.judge(root, "main", [*comment_lint.enforcers(None)], timeout=60)
+        self.assertEqual(verdict.findings, (Finding("B19", "b.py", 2, 1, 1),))
+
 
 class SizeLintOutputTest(unittest.TestCase):
     def run_command(self, *arguments):
