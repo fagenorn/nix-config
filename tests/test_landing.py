@@ -68,6 +68,8 @@ class LandingWorld:
         self.forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], issue)
         self.forge.respond_json("gh", ["api", "--paginate", "--slurp",
                                        f"repos/{SLUG}/pulls?state=open&per_page=100"], [[]])
+        # the rules the size enforcers read, as an installed host has them, so no case depends on the machine's own
+        shutil.copytree(REPO_ROOT / "home/common/agent-skills/standards", self.world.home / ".agents/standards")
         tmp = self.world.tmp / "landing"
         tmp.mkdir()
         self.env = {**self.world.env, "FORGE_WORLD": str(self.forge.state),
