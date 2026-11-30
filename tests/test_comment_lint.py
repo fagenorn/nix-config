@@ -583,9 +583,10 @@ class NeverRiseCommentTest(unittest.TestCase):
         verdict = self.judge({"a.py": "x = 1\n"}, {"a.py": "x = 1\n# TODO: finish\n"})
         self.assertEqual(verdict.rises, (Rise("B20", 0, 1, (Violation("B20", "a.py", 2),)),))
 
-    def test_a_branch_adding_an_issue_reference_rises_on_b18(self):
+    def test_a_branch_adding_an_issue_reference_is_a_b18_finding(self):
         verdict = self.judge({"a.py": "x = 1\n"}, {"a.py": "x = 1\n# fixes #12\n"})
-        self.assertEqual(verdict.rises, (Rise("B18", 0, 1, (Violation("B18", "a.py", 2),)),))
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (never_rise.Finding("B18", "a.py", 2, 0, 1),))
 
     def test_existing_comments_are_carried_by_the_merge_base(self):
         base = {"a.py": "x = 1\n# fixes #12\n# TODO: x\n"}
@@ -655,7 +656,6 @@ class ConsoleCommentsStayShortTest(unittest.TestCase):
         ("python/agent_tools/console/service.py", "`read()` with retries:"),
         ("python/agent_tools/console/view.py", "What a running sprint is doing right now as one sentence"),
     )
-    PAGE = ("tests/test_console_page.py", "Raised from 75776 by the Host alerts panel")
 
     def flagged(self, path, anchor):
         text = (REPO_ROOT / path).read_text("utf-8")
@@ -668,10 +668,6 @@ class ConsoleCommentsStayShortTest(unittest.TestCase):
         for path, anchor in self.DOCSTRINGS:
             with self.subTest(path=path):
                 self.assertEqual(self.flagged(path, anchor)[1], [])
-
-    def test_the_page_size_note_has_no_line_over_the_cap(self):
-        hit, flagged = self.flagged(*self.PAGE)
-        self.assertNotIn(hit, flagged)
 
 
 if __name__ == "__main__":

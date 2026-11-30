@@ -1,34 +1,25 @@
 """Host agent-slot admission vocabulary: the host declaration and its terms (#150).
 
-This module is the one home of the declaration vocabulary: the declaration's
-schema, the route-name grammar, the fixed role sets, the supported-route slot
-floor and the closed reason codes (D18). It is imported by the conformance
+This module is the one home of the declaration vocabulary: the declaration's schema, the route-name grammar, the fixed
+role sets, the supported-route slot floor and the closed reason codes (D18). It is imported by the conformance
 evaluator, never run, so it carries no entry point.
 
-The declaration is authored host policy installed at exactly
-`$HOME/.agents/share/host-declaration.json` (D2). It declares, per route,
-whether the route is supported and, when it is, the agent slots one root
-session may hold at once. It also states, optionally, the host's verify slot
-count (`verify_slots`), which `agent_tools.delivery.verify_slot` reads,
-`verify_budget_seconds`, the hold in seconds a repository's median verify run
-should stay within, which `verify-slot report` reads,
-`verify_repository_slots`, a map of `owner/repo` to the number of that
-repository's runs that may hold verify slots at once, which
-`agent_tools.delivery.verify_slot` reads (`DEFAULT_REPOSITORY_VERIFY_SLOTS` for
-a repository it does not name), and `verify_short_lane`, which
-names, per repository, the short commands that run beside the verify slots in
-their own lane, with that lane's slot count and time bound (a command's entry may
-carry its own bound instead);
-`agent_tools.delivery.verify_slot` reads it through `short_command`. Nothing else is
-declared: agent admission reasons over declared `agent_slots` only, never CPU, memory
-or load. Verify admission may also wait for memory when the host declares
-`verify_memory`: `{floor_record, default_run_gib, repository_run_gib}`, the absolute
-path of the memory floor's record, the GiB one long-lane run needs beyond the floor
-and, per repository, the same bound where it differs; `agent_tools.delivery.verify_slot`
-reads it through `verify_memory`.
-The `engine` route has no role sets: it counts one slot per live engine
-session, so a supported engine route is valid with one slot or more.
-"""
+The declaration is authored host policy installed at exactly `$HOME/.agents/share/host-declaration.json` (D2). It
+declares, per route, whether the route is supported and, when it is, the agent slots one root session may hold at once.
+It also states, optionally, the host's verify slot count (`verify_slots`), which `agent_tools.delivery.verify_slot`
+reads, `verify_budget_seconds`, the hold in seconds a repository's median verify run should stay within, which
+`verify-slot report` reads, `verify_repository_slots`, a map of `owner/repo` to the number of that repository's runs
+that may hold verify slots at once, which `agent_tools.delivery.verify_slot` reads (`DEFAULT_REPOSITORY_VERIFY_SLOTS`
+for a repository it does not name), and `verify_short_lane`, which names, per repository, the short commands that run
+beside the verify slots in their own lane, with that lane's slot count and time bound (a command's entry may carry its
+own bound instead); `agent_tools.delivery.verify_slot` reads it through `short_command`. Nothing else is declared: agent
+admission reasons over declared `agent_slots` only, never CPU, memory or load. Verify admission may also wait for memory
+when the host declares `verify_memory`: `{floor_record, default_run_gib, repository_run_gib}`, the absolute path of the
+memory floor's record, the GiB one long-lane run needs beyond the floor and, per repository, the same bound where it
+differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
+number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
+`agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
+session, so a supported engine route is valid with one slot or more."""
 from __future__ import annotations
 
 import copy
@@ -86,7 +77,7 @@ SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
     {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane",
-     "verify_memory"})
+     "verify_memory", "suite_jobs"})
 VERIFY_MEMORY_MEMBERS = frozenset({"floor_record", "default_run_gib", "repository_run_gib"})
 _SUPPORTED_MEMBERS = frozenset({"support", "agent_slots"})
 _UNSUPPORTED_MEMBERS = frozenset({"support"})
@@ -95,8 +86,7 @@ _UNSUPPORTED_MEMBERS = frozenset({"support"})
 class DeclarationError(Exception):
     """The declaration cannot be used; `reason_code` names why.
 
-    `reason_code` is a member of `REASON_CODES`.
-    """
+    `reason_code` is a member of `REASON_CODES`."""
 
     def __init__(self, reason_code: str, detail: str | None = None) -> None:
         super().__init__(detail or reason_code)
@@ -143,8 +133,7 @@ def _argv_valid(argv: object) -> bool:
 def _short_entry(entry: object) -> tuple[list, int | None] | None:
     """`(argv, own bound or None)` of a short-command entry, `None` when it is not of the declared shape.
 
-    An entry is an argv list, which takes the lane's bound, or exactly `{argv, bound_seconds}`.
-    """
+    An entry is an argv list, which takes the lane's bound, or exactly `{argv, bound_seconds}`."""
     if isinstance(entry, dict):
         if set(entry) != SHORT_COMMAND_MEMBERS or not _argv_valid(entry["argv"]) \
                 or not _bound_valid(entry["bound_seconds"]):
@@ -198,22 +187,16 @@ def _verify_memory_valid(value: object) -> bool:
 def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
-    Exact members at every level (D2): the top is `{schema_version, routes}`
-    plus the optional `verify_slots` and `verify_budget_seconds`, each a plain
-    int >= 1, `verify_repository_slots`, an object whose keys are
-    lowercase `owner/repo` and whose values are plain ints >= 1, and
-    `verify_memory`, exactly `{floor_record, default_run_gib, repository_run_gib}`: an
-    absolute path, a plain int >= 1, and an object whose keys are lowercase `owner/repo`
-    and whose values are plain ints >= 1, and
-    `verify_short_lane`, `{slots, bound_seconds, commands}` with
-    two such ints and `commands` mapping `owner/repo` to non-empty lists of
-    entries, each a non-empty argv list (the lane's bound applies) or exactly
-    `{argv, bound_seconds}` (its own bound applies);
-    `schema_version` is a plain int equal to 1; `routes` is a non-empty object
-    whose keys match the route grammar and are not `direct`; a supported route
-    is exactly `{"support": "supported", "agent_slots": <int >= floor>}` and an
-    unsupported one exactly `{"support": "unsupported"}`.
-    """
+    Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
+    `verify_budget_seconds` and `suite_jobs`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
+    are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
+    `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
+    are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
+    `{slots, bound_seconds, commands}` with two such ints and `commands` mapping `owner/repo` to non-empty lists of
+    entries, each a non-empty argv list (the lane's bound applies) or exactly `{argv, bound_seconds}` (its own bound
+    applies); `schema_version` is a plain int equal to 1; `routes` is a non-empty object whose keys match the route
+    grammar and are not `direct`; a supported route is exactly `{"support": "supported", "agent_slots": <int >= floor>}`
+    and an unsupported one exactly `{"support": "unsupported"}`."""
     if not isinstance(value, dict):
         raise _invalid("declaration members")
     if not (_DECLARATION_MEMBERS <= set(value)
@@ -227,6 +210,10 @@ def validate_declaration(value: object) -> dict:
         budget = value["verify_budget_seconds"]
         if type(budget) is not int or budget < 1:
             raise _invalid("verify_budget_seconds")
+    if "suite_jobs" in value:
+        jobs = value["suite_jobs"]
+        if type(jobs) is not int or jobs < 1:
+            raise _invalid("suite_jobs")
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
@@ -266,13 +253,10 @@ def validate_declaration(value: object) -> dict:
 def load_declaration() -> dict:
     """Read, parse and validate the installed declaration; return a deep copy.
 
-    Symlinks are followed (the installed file is a store link). Only an absent
-    entry (no such file, or a parent that is not a directory) is
-    `declaration_missing`; an entry that cannot be inspected (a parent that
-    denies traversal) or is not a readable file (a directory, a dangling
-    symlink), and anything unparseable or refused by `validate_declaration`,
-    is `declaration_invalid`.
-    """
+    Symlinks are followed (the installed file is a store link). Only an absent entry (no such file, or a parent that is
+    not a directory) is `declaration_missing`; an entry that cannot be inspected (a parent that denies traversal) or is
+    not a readable file (a directory, a dangling symlink), and anything unparseable or refused by
+    `validate_declaration`, is `declaration_invalid`."""
     path = declaration_path()
     if path is None:
         raise DeclarationError("declaration_missing")
@@ -303,11 +287,32 @@ def load_declaration() -> dict:
     return copy.deepcopy(validate_declaration(value))
 
 
-def verify_slots(declaration: dict) -> int:
-    """The host's verify slot count, or `DEFAULT_VERIFY_SLOTS` when undeclared.
+def load_optional_declaration() -> dict | None:
+    """`load_declaration()`, or `None` when no declaration is installed.
+
+    Any other `DeclarationError` (an invalid declaration) propagates, so every
+    caller treats a missing declaration as optional and an invalid one as an error.
+    """
+    try:
+        return load_declaration()
+    except DeclarationError as error:
+        if error.reason_code == "declaration_missing":
+            return None
+        raise
+
+
+def suite_jobs(declaration: dict) -> int | None:
+    """The declared `suite_jobs`, or `None` when the declaration has none.
 
     `declaration` is one `validate_declaration` already accepted.
     """
+    return declaration.get("suite_jobs")
+
+
+def verify_slots(declaration: dict) -> int:
+    """The host's verify slot count, or `DEFAULT_VERIFY_SLOTS` when undeclared.
+
+    `declaration` is one `validate_declaration` already accepted."""
     return declaration.get("verify_slots", DEFAULT_VERIFY_SLOTS)
 
 
@@ -321,8 +326,7 @@ def short_command(declaration: dict, repository: str | None,
     """`(slots, bound_seconds)` when `argv` is a declared short command of `repository`, else `None`.
 
     Matching is exact: a prefix, a longer argv or another repository never matches.
-    `declaration` is one `validate_declaration` already accepted.
-    """
+    `declaration` is one `validate_declaration` already accepted."""
     lane = declaration.get("verify_short_lane")
     if lane is None or repository is None:
         return None
@@ -337,8 +341,7 @@ def verify_memory(declaration: dict, repository: str | None) -> tuple[Path, int]
     """`(floor record, run GiB)` for `repository`, or `None` when the host declares no `verify_memory`.
 
     The run bound is the repository's own, else the default; no repository gets the default.
-    `declaration` is one `validate_declaration` already accepted.
-    """
+    `declaration` is one `validate_declaration` already accepted."""
     member = declaration.get("verify_memory")
     if member is None:
         return None
@@ -349,8 +352,7 @@ def verify_memory(declaration: dict, repository: str | None) -> tuple[Path, int]
 def repository_verify_slots(declaration: dict, repository: str) -> int:
     """The verify slots `repository` may hold at once, `DEFAULT_REPOSITORY_VERIFY_SLOTS` if unnamed.
 
-    `declaration` is one `validate_declaration` already accepted.
-    """
+    `declaration` is one `validate_declaration` already accepted."""
     return declaration.get("verify_repository_slots", {}).get(
         repository, DEFAULT_REPOSITORY_VERIFY_SLOTS)
 
@@ -359,8 +361,7 @@ def route_slots(declaration: dict, route: str) -> int:
     """The agent slots `route` declares; raise `DeclarationError` when it admits none.
 
     `declaration` is one `validate_declaration` already accepted. An absent
-    route is `route_undeclared`; an `unsupported` one is `declared_unsupported`.
-    """
+    route is `route_undeclared`; an `unsupported` one is `declared_unsupported`."""
     entry = declaration["routes"].get(route)
     if entry is None:
         raise DeclarationError("route_undeclared", route)

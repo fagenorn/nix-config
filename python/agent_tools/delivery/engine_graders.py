@@ -51,8 +51,7 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   that is not of the `AC<n>` shape is a criterion of the plan's own and is allowed, while an `AC<n>` id the issue
   does not have is not; else unmapped.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
-  every slice carries a non-blank test and a non-blank assertion; else unproven.
-"""
+  every slice carries a non-blank test and a non-blank assertion; else unproven."""
 
 from __future__ import annotations
 
@@ -92,8 +91,7 @@ def _names(text: str, cid: str) -> bool:
 def _refs(text: str) -> list[tuple[str, int]]:
     """Each finding name `<step>:<n>` in `text`: a step name with a lowercase letter, and a place of 1 or more.
 
-    A place too long to be one reads as 0.
-    """
+    A place too long to be one reads as 0."""
     refs = []
     for place, ch in enumerate(text):
         if ch != ":" or text[place + 1:place + 2] not in tuple("123456789"):
@@ -131,8 +129,7 @@ def _named(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[s
 def _own(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[str]:
     """The criteria a finding of kind `other`, restating none, names in `restates` or `summary`.
 
-    Empty unless every one named is a non-code criterion.
-    """
+    Empty unless every one named is a non-code criterion."""
     restates = finding.get("restates")
     if finding.get("kind", "other") != "other" or (isinstance(restates, str) and _restates_a_finding(restates)):
         return []

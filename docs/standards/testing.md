@@ -22,7 +22,7 @@ A Python module has a top-level `TIER = "<tier>"`, a shell member a line `TIER=<
 
 ### P17. A test joins its tier's runner
 
-A `fast` or `integration` test is a member of `agent-workflow-tests`, and a `nightly` test is listed by one of the nightly recipes and never by `agent-workflow-tests`. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
+A `fast` or `integration` test is a member of `agent-workflow-tests`, and a `nightly` test is listed by one of the nightly recipes and never by `agent-workflow-tests`. A file named `tests/test_*.py` or `home/common/agent-skills/tests/test_*.py` is a member by its name, with no line to add anywhere; the recipe's `!` entries state, in one place, the files that are not members. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
 
 ### P18. CI reports suite time growth
 

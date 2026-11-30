@@ -62,10 +62,11 @@ class LookSyncTest(LookRecovery):
         self.in_order(walk, ("gate", "pending"), ("stalled", "behind"), ("unsettled", "wait"), ("presync", "done"),
                       ("pending", "wait"))
         self.assertEqual((walk.count(("stalled", "clean")), walk.count(("gate", "pending"))), (2, 3))
+        self.assertIn(("pending", "spent"), walk)
         self.assertEqual(len([e for e in run.events(look) if e["event"] == "wait_started"]), 3)
         self.assertEqual(self.count(run, "presync"), 1)
 
-    def test_a_third_pending_read_on_a_behind_branch_stops_checks_pending_before_a_sync_or_a_fourth_wait(self):
+    def test_a_third_pending_read_of_a_behind_branch_spends_the_bound_and_stops_with_no_third_sync(self):
         run, procedures = self.asked_run(rollup=[], advance_main=3, replies={"presync": SYNCED})
 
         self.stopped(run, run.deliver(procedures), "checks-pending", "retry")

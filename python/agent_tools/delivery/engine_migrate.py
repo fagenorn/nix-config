@@ -1,0 +1,109 @@
+"""Migrate a run's procedure copy to its source when the active commands refuse the copy.
+
+`migrate(run_dir, source, table)` returns `Kept` (the copy checks; nothing is written), `Migrated` or `Moved` (nothing is
+changed: the source lacks the run's procedure or the ledger reaches another pending action through it); a source that
+is not a runnable set, as a new run's is judged, is refused. A migration appends `procedure_migrated {from, to, changed}`
+(the sha256 of each `SHA256SUMS`; the `<procedure>/<step>`s whose `on` differs), renames the copy to `procedure-<from>/`
+and the staged `.procedure-next/` to `procedure/`; `finish` completes a swap cut after its event or between its renames."""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_rounds
+from agent_tools.delivery.engine_commands import CommandTable
+from agent_tools.delivery.engine_runs import load
+
+STAGED = ".procedure-next"
+
+
+@dataclass(frozen=True)
+class Kept: ...
+
+
+@dataclass(frozen=True)
+class Migrated:
+    source: str
+    target: str
+    changed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Moved:
+    reason: str
+
+
+def digest(directory: Path) -> str | None:
+    sums = directory / "SHA256SUMS"
+    return hashlib.sha256(sums.read_bytes()).hexdigest() if sums.is_file() else None
+
+
+def _pending(run_dir: Path, directory: Path, run: dict) -> engine_core.Action:
+    from agent_tools.delivery import engine_shell  # engine_shell imports this module
+    procedure = load(directory / f"{run['procedure']}.json")
+    events = engine_shell.core_events(run_dir, engine_ledger.replay(run_dir / "events.jsonl"), engine_core.group_ids(procedure))
+    return engine_core.replay(procedure, engine_rounds.run_inputs(run_dir, procedure, run["inputs"]), events).action
+
+
+def _on(directory: Path) -> dict[str, object]:
+    return {f"{path.stem}/{step['id']}": step.get("on")
+            for path in directory.glob("*.json") if path.is_file() and not path.name.endswith(".reply.json")
+            for step in load(path).get("steps", ())}  # the procedure files the checker reads, never a reply schema
+
+
+def _swap(run_dir: Path, source: str) -> None:
+    copy, kept = run_dir / "procedure", run_dir / f"procedure-{source}"
+    if copy.exists():
+        while kept.exists() and {p.name: p.read_bytes() for p in kept.iterdir()} != {p.name: p.read_bytes() for p in copy.iterdir()}:
+            kept = run_dir / f"{kept.name}-again"  # a name another copy holds (the checksums do not cover every byte) is not reused
+        shutil.rmtree(copy) if kept.exists() else copy.rename(kept)  # kept: the same bytes
+    (run_dir / STAGED).rename(copy)
+
+
+def finish(run_dir: Path) -> None:
+    last = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "procedure_migrated"][-1:]
+    if last and digest(run_dir / "procedure") != last[0]["to"]:
+        if digest(run_dir / STAGED) != last[0]["to"]:
+            raise engine_ledger.LedgerError(f"the procedure copy is not {last[0]['to']} and no staged copy is left")
+        _swap(run_dir, last[0]["from"])
+
+
+def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = False) -> Kept | Migrated | Moved:
+    from agent_tools.delivery import engine_shell  # engine_shell imports this module
+    finish(run_dir)
+    run, copy, staged = engine_ledger.read_run(run_dir), run_dir / "procedure", run_dir / STAGED
+    name = run["procedure"]
+    if not engine_check.verdict(copy, table.project_ids(), caps=False)[1].get("refusals"):
+        return Kept()
+    try:
+        load(copy / f"{name}.json")
+    except ValueError:  # a copy that does not parse is not migrated: nothing is written and the caller's refusal stands
+        return Kept()
+    if source.is_dir() and any(source.glob("*.json")) and not (source / f"{name}.json").is_file():
+        return Moved(f"the active procedures have no {name} procedure")
+    shutil.rmtree(staged, ignore_errors=True)  # a staging a cut left before its event was appended
+    try:
+        engine_ledger.copy_procedures(source, staged)
+        procedure = engine_shell._validate(staged, table, caps=True, entry=name, supplied=tuple(run["inputs"]))  # as a new run's is
+        for needed in procedure["inputs"]:  # a built-in the run never recorded has no value for its walk
+            if needed not in (*run["inputs"], *engine_rounds.LEDGER_INPUTS):
+                raise engine_core.CoreError(f"the run recorded no input {needed}")
+        if _pending(run_dir, copy, run) != _pending(run_dir, staged, run):
+            raise engine_core.CoreError("the ledger reaches another pending action through the source")
+        if answer:  # an answer the staged copy would drop is refused before the swap is committed
+            engine_rounds.refuse_answer([run_dir], None, staged)
+    except BaseException as error:
+        shutil.rmtree(staged, ignore_errors=True)
+        if isinstance(error, (engine_core.CoreError, KeyError)):  # KeyError: a grade the source's groups do not hold
+            return Moved(f"the ledger does not replay through the source ({error})" if isinstance(error, KeyError) else str(error))
+        raise
+    old, new = _on(copy), _on(staged)
+    changed = sorted(step for step in old.keys() | new.keys() if old.get(step) != new.get(step))
+    result = Migrated(digest(copy), digest(staged), tuple(changed))
+    engine_ledger.append_event(run_dir, {"event": "procedure_migrated", "at": engine_shell._now(),
+                                         "from": result.source, "to": result.target, "changed": changed})
+    _swap(run_dir, result.source)
+    return result

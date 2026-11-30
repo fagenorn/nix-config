@@ -1,23 +1,20 @@
 """The engine's one reader of rule ids: the `###` rule headings of the standards layers.
 
-A rule heading is `### B12. Fail loud`: the heading hashes, one id (capital letters then a number
-with no leading zero), a full stop, then the title. `RULE_ID_HEADING` is the form's single home.
-This module is the engine's only reader of rule ids (by owner ruling), so it imports nothing from `agent_tools`: importing it brings no other delivery
-module into the engine package.
+A rule heading is `### B12. Fail loud`: the heading hashes, one id (capital letters then a number with no leading
+zero), a full stop, then the title. `RULE_ID_HEADING` is the form's single home. This module is the engine's only reader
+of rule ids (by owner ruling), so it imports nothing from `agent_tools`: importing it brings no other delivery module
+into the engine package.
 
-`scan` reads a Markdown file the way CommonMark renders it, skipping fences, indented code and HTML
-blocks, so a rule commented out or shown as an example defines nothing. The platform layer is
-`the-bar.md` and each `stacks/*.md` of the platform standards directory (`platform_rules`); the
-project layer is each `*.md` of the project's standards directory except `README.md`
-(`project_rules`). A shard is read only when it is a regular file, so a pipe or a directory named
-`*.md` is never opened. A heading names a rule only when it has one id (`rule_match`): one whose
-title opens with a second id (`### P98. P99. Example`) defines none.
+`scan` reads a Markdown file the way CommonMark renders it, skipping fences, indented code and HTML blocks, so a rule
+commented out or shown as an example defines nothing. The platform layer is `the-bar.md` and each `stacks/*.md` of the
+platform standards directory (`platform_rules`); the project layer is each `*.md` of the project's standards directory
+except `README.md` (`project_rules`). A shard is read only when it is a regular file, so a pipe or a directory named
+`*.md` is never opened. A heading names a rule only when it has one id (`rule_match`): one whose title opens with a
+second id (`### P98. P99. Example`) defines none.
 
-`known_ids` is the ids a citation may name: the platform layer's ids that do not carry the project
-prefix (`P`), united with the project layer's ids that do. A layer whose read raises `OSError` or
-`ValueError` (a missing `the-bar.md`, a missing directory, undecodable text) adds no id; `known_ids`
-never raises.
-"""
+`known_ids` is the ids a citation may name: the platform layer's ids that do not carry the project prefix (`P`), united
+with the project layer's ids that do. A layer whose read raises `OSError` or `ValueError` (a missing `the-bar.md`, a
+missing directory, undecodable text) adds no id; `known_ids` never raises."""
 
 from __future__ import annotations
 
@@ -67,8 +64,7 @@ def scan(text: str):
 
     The fence, indented-code and HTML lines are excluded. `content` is the line with the content column of the
     list item it continues removed, which is how it reads when rendered; `line` is as written.
-    An HTML block opens at CommonMark's seven start conditions and ends at its end condition.
-    """
+    An HTML block opens at CommonMark's seven start conditions and ends at its end condition."""
     fence: tuple[str, int] | None = None
     html: re.Pattern | None = None   # the end marker of an open block 1-5
     until_blank = False              # an open block 6 or 7

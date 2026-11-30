@@ -1,6 +1,7 @@
 """Run the agent workflow suite's members, each in its own process, at most --jobs at a time (issue 436).
 
-`just agent-workflow-tests` hands its curated member list to this module
+`just agent-workflow-tests` hands its member entries to this module, paths, patterns and `!` exceptions that
+`agent_tools.delivery.suite_patterns` expands against the working directory
 (`python -m agent_tools.delivery.suite_runner`; it has no command-table row). Each member runs from
 the working directory with the recipe's environment plus two git configuration entries and
 the run's bytecode cache: a `.py` member as `python -m unittest -v <path>`, a `.sh` member
@@ -59,10 +60,13 @@ its members, or on an error, and a failure to remove it is raised, never ignored
 descendant still running after the run ends may recreate part of the removed directory.
 
 Jobs and order (issue 604). At most `--jobs N` members run at once. The default is
-`SUITE_RUNNER_JOBS` when that variable is set and non-empty, else `min(8, CPUs - 2)` with a
-floor of 1 (also when the CPU count is unknown); an explicit `--jobs` wins over both, and a
-bad `SUITE_RUNNER_JOBS` is a usage error (exit 2); the hosted CI job sets it to 4, the vCPUs
-of the hosted CI job's shards. In parallel mode members start
+`SUITE_RUNNER_JOBS` when that variable is set and non-empty, else the `suite_jobs` member of
+the host declaration (`~/.agents/share/host-declaration.json`, read through
+`agent_tools.delivery.host_admission`; eleven-m5 declares 16), else `min(8, CPUs - 2)` with a
+floor of 1 (also when the CPU count is unknown); an explicit `--jobs` wins over all of them,
+and a bad `SUITE_RUNNER_JOBS` is a usage error (exit 2); the hosted CI job sets it to 4, the
+vCPUs of the hosted CI job's shards. The declaration is read only when neither `--jobs` nor the
+variable gives the count, and a missing declaration declares nothing. In parallel mode members start
 longest-first (LPT): the order comes from `python/agent_tools/delivery/suite_timings.json`, a
 committed map of member path to wall seconds taken from a full run's timing table, with
 members it does not name starting first in list order, ties in list order, and a missing or
@@ -147,7 +151,8 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 
 Exits. 0 means every member passed and 1 that one failed. 2 is a usage error, raised before
 anything starts: a bad `--jobs`, no members, a duplicate, a member that is missing, is not a
-file or lies outside the working directory, or a suffix other than `.py` or `.sh`. 130 is an
+file or lies outside the working directory, a suffix other than `.py` or `.sh`, or a host
+declaration that is invalid when the runner reads it. 130 is an
 interrupt: the runner starts nothing more, prints `suite-runner: interrupted, waiting for
 running members`, waits for those members and prints no report.
 """
@@ -169,9 +174,11 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Mapping, Sequence
+from typing import BinaryIO, Callable, Iterable, Mapping, Sequence
 
+from agent_tools.delivery import host_admission
 from agent_tools.delivery.suite_part import FAILED_CLASSES
+from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
 
 PREFIX = "suite-runner:"
@@ -250,17 +257,36 @@ class Unit:
         return f"{self.member}{PART_SEPARATOR}{','.join(self.classes)}"
 
 
-def default_jobs(cpu_count: int | None, environ: Mapping[str, str]) -> int:
+def _nothing_declared() -> int | None:
+    return None
+
+
+def declared_suite_jobs() -> int | None:
+    """The installed host declaration's `suite_jobs`, or `None` when the host declares
+    none or has no declaration. An invalid declaration raises `UsageError`."""
+    try:
+        declaration = host_admission.load_optional_declaration()
+    except host_admission.DeclarationError as error:
+        raise UsageError(f"the host declaration is invalid: {error}") from None
+    return None if declaration is None else host_admission.suite_jobs(declaration)
+
+
+def default_jobs(cpu_count: int | None, environ: Mapping[str, str],
+                 declared: Callable[[], int | None] = _nothing_declared) -> int:
     """The job count used when `--jobs` is not given: `SUITE_RUNNER_JOBS` when
-    it is set and non-empty, else `min(8, cpu_count - 2)` with a floor of 1
-    (also the value when the CPU count is unknown). A bad `SUITE_RUNNER_JOBS`
-    raises `UsageError`."""
+    it is set and non-empty, else what `declared()` returns when it is not `None`,
+    else `min(8, cpu_count - 2)` with a floor of 1 (also the value when the CPU
+    count is unknown). A bad `SUITE_RUNNER_JOBS` raises `UsageError`; `declared`
+    is not called when the variable gives the count."""
     text = environ.get(JOBS_ENV, "")
     if text:
         try:
             return _jobs(text)
         except argparse.ArgumentTypeError as error:
             raise UsageError(f"{JOBS_ENV}: {error}") from None
+    jobs = declared()
+    if jobs is not None:
+        return jobs
     return max(1, min(MAX_DEFAULT_JOBS, (cpu_count or 1) - RESERVED_CPUS))
 
 
@@ -409,8 +435,13 @@ def assign_shards(members: Sequence[str], timings: Mapping[str, float],
 SUITE_RECIPE = "agent-workflow-tests *args:"
 
 
-def suite_members(justfile_text: str) -> list[str]:
-    """The suite's members: the recipe `SUITE_RECIPE` is their registration, one per line after the runner line."""
+def suite_members(justfile_text: str, where: Path | Iterable[str] | None = None) -> list[str]:
+    """The suite's members: the entries after the runner line of the recipe `SUITE_RECIPE`, expanded.
+
+    An entry is a path, a pattern or a `!` exception (`agent_tools.delivery.suite_patterns`),
+    expanded against the working tree at `where` when it is a directory path, else against the
+    paths `where` lists; with none, a pattern names nothing.
+    """
     lines = justfile_text.splitlines()
     if SUITE_RECIPE not in lines:
         raise ValueError(f"justfile has no {SUITE_RECIPE!r} recipe")
@@ -419,7 +450,9 @@ def suite_members(justfile_text: str) -> list[str]:
         if not line.startswith("  "):
             break
         body.append(line.strip().removesuffix(" \\"))
-    return body[1:]
+    listing = (directory_listing(where) if isinstance(where, Path)
+               else path_listing(where or ()))
+    return expand(body[1:], listing)
 
 
 def member_command(member: str) -> list[str]:
@@ -986,10 +1019,12 @@ def _parser() -> argparse.ArgumentParser:
         "--jobs", metavar="N", type=_jobs, default=None,
         help="run at most N members at a time; 1 runs them one at a time "
              f"with live output (default: ${JOBS_ENV} when set, else "
-             f"min({MAX_DEFAULT_JOBS}, CPUs - {RESERVED_CPUS}))")
+             f"the host declaration's suite_jobs, else min({MAX_DEFAULT_JOBS}, CPUs - {RESERVED_CPUS}))")
     parser.add_argument(
         "members", nargs="+", metavar="member",
-        help="a test file (.py, run by unittest) or a shell script (.sh, run by bash)")
+        help="a test file (.py, run by unittest) or a shell script (.sh, run by bash); "
+             "a pattern in the last segment names every file there that matches, and "
+             "`!` before a path or a pattern removes the files it names")
     return parser
 
 
@@ -998,12 +1033,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.jobs is None:
         try:
-            args.jobs = default_jobs(os.cpu_count(), os.environ)
+            args.jobs = default_jobs(os.cpu_count(), os.environ, declared_suite_jobs)
         except UsageError as error:
             parser.error(str(error))
     try:
+        args.members = expand(args.members, directory_listing(Path.cwd()))
         validate_members(args.members, Path.cwd())
-    except UsageError as error:
+    except (UsageError, ValueError) as error:
         parser.error(str(error))
     try:
         shard = shard_from(os.environ)

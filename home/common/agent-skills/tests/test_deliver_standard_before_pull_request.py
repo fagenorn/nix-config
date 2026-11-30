@@ -31,8 +31,6 @@ SETUP_READ = ("- verification_before_pull_request: only when bindings.workflow.v
               "for each of its ids its bindings.commands argv, its cwd relative to project.root (. for the root), and any "
               "bindings.workflow.verification_conditions entry for that id (when_changed globs, skip_reason); omit "
               "verification_before_pull_request when the binding is absent or null.")
-MARKER = ("// suppress-standard:B17 one Workflow script that cannot import a module: the program's phases share module state "
-          "(setup, verify, the look loop), and the green-first lease gate and the own-files carry stay in it")
 
 
 def setup_with(**members):
@@ -108,10 +106,6 @@ class VerifyBeforePullRequestTest(unittest.TestCase):
     def test_the_setup_reads_the_binding(self):
         _, calls = program.run(patch=setup_with())
         self.assertIn(SETUP_READ, program.prompt(calls, "setup"))
-
-    def test_the_program_ends_in_its_reasoned_size_suppression(self):
-        lines = program.PROGRAM.read_text(encoding="utf-8").split("\n")
-        self.assertEqual(lines[-2:], [MARKER, ""])
 
 
 UNTOUCHED_SENTENCE = "When untouched is true, run no verification command and return results []."

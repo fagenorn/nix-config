@@ -14,6 +14,7 @@ import unittest
 
 from agent_tools import instruction_load, skill_lint
 from agent_tools.agent_model_matrix import MATRIX_PATH
+from agent_tools.delivery.suite_runner import suite_members
 
 
 REPO_ROOT = Path(__file__).parents[4]
@@ -232,15 +233,24 @@ class RuleTest(unittest.TestCase):
         self.files[f"{SHARED}/orphan/NOTES.md"] = b"notes\n"
         self.assertEqual(self.keys(), {f"L1 {SHARED}/orphan/SKILL.md"})
 
-    def test_l2_counts_reflowed_body_lines(self):
+    def test_a_long_body_is_no_violation_and_is_a_size_measure_over_500_reflowed_lines(self):
         path = f"{ALPHA}/SKILL.md"
-        for body, expected in ((ALPHA_BODY + "x\n" * 498, set()),
-                               (ALPHA_BODY + "x\n" * 499, {f"L2 {path}"}),
-                               (ALPHA_BODY + "x\n" * 496 + "y" * 201 + "\n", {f"L2 {path}"})):
+        for body, expected in ((ALPHA_BODY + "x\n" * 498, []),
+                               (ALPHA_BODY + "x\n" * 499, [(path, "body", 501)]),
+                               (ALPHA_BODY + "x\n" * 496 + "y" * 201 + "\n", [(path, "body", 501)])):
             with self.subTest(lines=body.count("\n")):
                 files = clean_files()
                 files[path] = skill("alpha", "Alphas things. Use when testing.", body)
-                self.assertEqual(self.keys(files), expected)
+                self.assertEqual(self.keys(files), set())
+                self.assertEqual(skill_lint.size_measures(dict_snapshot(files)), expected)
+
+    def test_a_reference_over_100_reflowed_lines_is_a_size_measure(self):
+        guide = f"{ALPHA}/GUIDE.md"
+        for lines, expected in ((100, []), (101, [(guide, "reference", 101)])):
+            with self.subTest(lines=lines):
+                files = clean_files()
+                files[guide] = ("## Contents\n\n- a\n" + "line\n" * (lines - 3)).encode()
+                self.assertEqual(skill_lint.size_measures(dict_snapshot(files)), expected)
 
     def test_l3_demands_a_contents_list_past_100_reflowed_lines(self):
         guide = f"{ALPHA}/GUIDE.md"
@@ -386,9 +396,7 @@ class LiveTreeTest(unittest.TestCase):
 
     def test_the_required_suite_runs_the_skill_lint(self):
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-        recipe = re.search(r"^agent-workflow-tests.*?(?:\n\n|\Z)", justfile, re.M | re.S)
-        self.assertIsNotNone(recipe)
-        self.assertIn("home/common/agent-skills/tests/test_skill_lint.py", recipe.group(0))
+        self.assertIn("home/common/agent-skills/tests/test_skill_lint.py", suite_members(justfile, REPO_ROOT))
         protection = json.loads(
             (REPO_ROOT / ".github/branch-protection.json").read_text(encoding="utf-8"))
         contexts = [check["context"]

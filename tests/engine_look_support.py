@@ -4,11 +4,12 @@ delivery to its `awaiting-look` stop on a copy of the shipped procedures and rea
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
-from agent_tools.delivery import look_marker
-from tests.engine_procedure_copies import marked_on_the_direct_lane
+from agent_tools.delivery import engine_core, look_marker
+from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT
@@ -19,6 +20,32 @@ PASSING = {"verdict": "pass", "findings": []}
 FIXING = {"owner-fix": FIXED, "owner-review": PASSING}
 CI_FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
 CI_FIXING = {"ci-fix": CI_FIXED, "ci-review": PASSING}
+
+
+LOOK = json.loads((PROCEDURES / "look.json").read_text("utf-8"))
+HEAD = "a" * 40
+WORKTREE = {"worktree_path": "/w", "branch": "b", "integration_branch": "main", "title": "t", "body": "b"}
+PLACED = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}  # what `landing looked` returns first
+OPENED = ("opened", "open", {"pr": 7})
+# a look run's steps up to its first checks read
+FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
+              ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
+              ("pushed", "pushed"), ("find-pull", "open"), OPENED]
+
+
+def replayed(*steps: tuple) -> engine_core.Replay:
+    """The shipped look procedure replayed over `(step, outcome[, result])` triples, each as an entered and an outcome
+    event, with no delivery: the action the core takes next and the transitions it took. A decide step is no triple,
+    the core grades it itself."""
+    events: list[dict] = []
+    for step, outcome, *result in steps:
+        events += [{"type": "entered", "step": step},
+                   {"type": "outcome", "step": step, "outcome": outcome, **({"result": result[0]} if result else {})}]
+    return engine_core.replay(LOOK, {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}, events)
+
+
+def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:
+    return [(taken.step, taken.outcome) for taken in replay.transitions]
 
 
 class LookRun(Scenario):
