@@ -16,7 +16,7 @@ The prompts of the design reviews, the revision and the slice implementer are re
 `engine_session.render_prompt` is applied to the shipped `.md` prompt with the arguments of the `StartSession` action the
 replay reaches, the outline and slice texts being those `outline_record.render` gives prepared replies.
 
-The module's later slice adds the `outline-build` review half."""
+The `outline-build` review half (the lite, full and escalated review, fix and re-review rounds) is replayed the same way."""
 
 from __future__ import annotations
 
@@ -48,7 +48,13 @@ from tests.test_landing import SLUG
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
 JUDGED = ("outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
-          "outline.design-rereview", "outline.design-regraded", "outline.outline-revised-note")
+          "outline.design-rereview", "outline.design-regraded", "outline.outline-revised-note",
+          "outline-build.full-group", "outline-build.full-review", "outline-build.full-independent",
+          "outline-build.escalated", "outline-build.escalated-tally", "outline-build.full-tally",
+          "outline-build.lite-fix", "outline-build.escalated-fix", "outline-build.full-fix",
+          "outline-build.lite-fixed", "outline-build.escalated-fixed", "outline-build.full-fixed",
+          "outline-build.lite-rereview", "outline-build.escalated-rereview", "outline-build.full-rereview",
+          "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
@@ -61,6 +67,18 @@ PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integrat
 FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
+BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
+BUILD_INPUTS = {**INPUTS, "rounds": [], "answers": []}
+SHA = "a" * 40
+BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": BODY,
+                   "plan": "", "slices": [1]}
+GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
+FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
+BUILT = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [], "ineligible": False,
+         "acceptance": [{"id": "AC1", "text": "t", "kind": "code", "result": "r"}], "sensitive": False}
+INDEPENDENT = {"verdict": "pass", "findings": []}
+FIXED = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": [], "declines": []}
+CLEAN_REREVIEW = {"verdict": "pass", "findings": []}
 
 
 def tearDownModule() -> None:
@@ -113,8 +131,14 @@ class Replayed(unittest.TestCase):
         return super().run(result)
 
     def replay(self, *events: list[dict]) -> engine_core.Replay:
-        replay = engine_core.replay(OUTLINE_PROCEDURE, INPUTS, [event for part in events for event in part])
-        self.addCleanup(lambda: STEPS.record({("outline", taken.step) for taken in replay.transitions}))
+        return self.replayed("outline", OUTLINE_PROCEDURE, INPUTS, events)
+
+    def replayed(self, name: str, procedure: dict, inputs: dict, events) -> engine_core.Replay:
+        flat = [event for part in events for event in part]
+        replay = engine_core.replay(procedure, inputs, flat)
+        # a group's members report outcomes the core folds into the group's own transition
+        reached = {taken.step for taken in replay.transitions} | {e["step"] for e in flat if e["type"] == "outcome"}
+        self.addCleanup(lambda: STEPS.record({(name, step) for step in reached}))
         return replay
 
     def edges(self, replay: engine_core.Replay) -> list[tuple[str, str]]:
@@ -157,6 +181,65 @@ class OutlineRouteTest(Replayed):
 
     def entries(self, edges: list[tuple[str, str]], step: str) -> int:
         return sum(1 for name, _ in edges if name == step)
+
+
+def review(verdict: str, findings: list[dict], escalate: bool = False) -> dict:
+    return {"verdict": verdict, "findings": findings, "acceptance": GRADING, "escalate": escalate}
+
+
+def to_the_review(built: dict = BUILT) -> list[dict]:
+    return (reported("preflight", "clear", BUILD_PREFLIGHT)
+            + reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]})
+            + reported("implement", "built", built))
+
+
+def group(*members: tuple[str, dict]) -> list[dict]:
+    """A review group's entry and its members' replies, each reported under its own verdict."""
+    (first, _), *_ = members
+    return [{"type": "entered", "step": first.rsplit("-", 1)[0] + "-group"}] + [
+        event for step, reply in members for event in reported(step, reply["verdict"], reply)]
+
+
+def fixed_and_rereviewed(route: str, rereview: dict = CLEAN_REREVIEW) -> list[dict]:
+    return reported(f"{route}-fix", "done", FIXED) + reported(f"{route}-rereview", rereview["verdict"], rereview)
+
+
+class OutlineBuildRouteTest(Replayed):
+    def build(self, *events: list[dict]) -> engine_core.Replay:
+        return self.replayed("outline-build", BUILD_PROCEDURE, BUILD_INPUTS, events)
+
+    def test_lite_findings_are_fixed_once_and_settle_clean_after_a_clean_rereview(self):
+        replay = self.build(to_the_review(), group(("lite-review", review("findings", [FINDING])),
+                                                   ("lite-independent", INDEPENDENT)),
+                            fixed_and_rereviewed("lite"))
+
+        self.assertEqual(self.edges(replay)[-5:], [("lite-tally", "findings"), ("lite-fix", "done"),
+                                                   ("lite-fixed", "done"), ("lite-rereview", "pass"),
+                                                   ("lite-settled", "clean")])
+        self.assertIsInstance(replay.action, engine_core.Done)
+
+    def test_findings_of_the_full_review_of_a_sensitive_change_are_fixed_once_and_settle_clean(self):
+        replay = self.build(to_the_review(dict(BUILT, sensitive=True)),
+                            group(("full-review", review("findings", [FINDING])), ("full-independent", INDEPENDENT)),
+                            fixed_and_rereviewed("full"))
+
+        self.assertEqual(self.edges(replay)[-7:], [
+            ("implemented", "full"), ("full-group", "pass"), ("full-tally", "findings"), ("full-fix", "done"),
+            ("full-fixed", "done"), ("full-rereview", "pass"), ("full-settled", "clean")])
+        self.assertIsInstance(replay.action, engine_core.Done)
+
+    def test_findings_of_the_escalated_review_are_fixed_once_and_settle_clean(self):
+        replay = self.build(to_the_review(), group(("lite-review", review("pass", [], escalate=True)),
+                                                   ("lite-independent", INDEPENDENT)),
+                            reported("escalated", "findings", review("findings", [FINDING])),
+                            fixed_and_rereviewed("escalated"))
+
+        edges = self.edges(replay)
+        taken = [edge for edge in edges if edge in (("lite-tally", "escalate"), ("escalated-tally", "findings"),
+                                                    ("escalated-fixed", "done"), ("escalated-settled", "clean"))]
+        self.assertEqual(taken, [("lite-tally", "escalate"), ("escalated-tally", "findings"),
+                                 ("escalated-fixed", "done"), ("escalated-settled", "clean")])
+        self.assertIsInstance(replay.action, engine_core.Done)
 
 
 class OutlinePromptTest(Replayed):
