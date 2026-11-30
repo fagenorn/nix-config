@@ -15,6 +15,7 @@ import sys
 import unittest
 
 from agent_tools.delivery import engine_core, holding
+from tests.engine_look_support import edges_of, events_of  # noqa: F401 (the replay modules import edges_of from here)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.test_engine_check import SHIPPED_INPUTS, load
 
@@ -38,12 +39,7 @@ NO_INDEPENDENT = {"verdict": "none", "findings": []}
 
 def reported(step: str, outcome: str, result: dict | None = None) -> list[dict]:
     """An `entered` event and the `outcome` event of `step`, the result stored when one is given."""
-    return [{"type": "entered", "step": step},
-            {"type": "outcome", "step": step, "outcome": outcome, **({"result": result} if result is not None else {})}]
-
-
-def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:
-    return [(taken.step, taken.outcome) for taken in replay.transitions]
+    return events_of(((step, outcome) if result is None else (step, outcome, result),))
 
 
 def fixed(commit: str = FIXED_SHA, **members) -> dict:
@@ -67,6 +63,30 @@ class Replayed(unittest.TestCase):
         coverage = sys.modules[type(self).__module__].STEPS
         self.addCleanup(lambda: coverage.record({(procedure, step) for step in reached}))
         return replay
+
+    @staticmethod
+    def ended(end: str, **returned) -> dict:
+        """What a `call` step reports for one child that ended `end`."""
+        return {"items": [{"end": end}], **returned}
+
+    @classmethod
+    def events_to_direct_lane(cls) -> list[dict]:
+        """The events of the shipped `deliver` procedure from its start through the planning to the `direct-lane`
+        call."""
+        walked = [("start", "done", cls.ended("done", details="d", merged_refs=[], branch=BRANCH, worktree_path="/w")),
+                  ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
+                  ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
+                                               "integration_branch": "main", "routed": [], "route_detail": ""}),
+                  ("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+                  ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted")]
+        return [event for step in walked for event in reported(*step)]
+
+    def deliver_through_direct_lane(self, child: engine_core.Replay) -> engine_core.Replay:
+        """The shipped `deliver` procedure replayed to its `direct-lane` call, over the stop the `child` replay of the
+        `direct` procedure ended on as that call's end."""
+        end = child.action.name
+        return self.replay("deliver", CLOSE_OUT_INPUTS, self.events_to_direct_lane(),
+                           reported("direct-lane", end, self.ended(end)))
 
 
 class DirectWalk(Replayed):
@@ -133,21 +153,15 @@ class CloseOutWalk(Replayed):
                 + reported("hold-look", "clear", {"verdict": "clear", "answered": []})
                 + reported("hold-draft", "drafted", draft))
 
-    @staticmethod
-    def ended(end: str, **returned) -> dict:
-        """What a `call` step reports for one child that ended `end`."""
-        return {"items": [{"end": end}], **returned}
+    @classmethod
+    def events_to_closing(cls) -> list[dict]:
+        """The events of the shipped `deliver` procedure from its start through the direct lane, the verification and
+        the landing, up to the `closing` call."""
+        ended = cls.ended
+        walked = [("direct-lane", "done", ended("done")), ("verification", "done", ended("done")),
+                  ("landing", "done", ended("done"))]
+        return cls.events_to_direct_lane() + [event for step in walked for event in reported(*step)]
 
     def deliver_to_closing(self, *closing: list[dict]) -> engine_core.Replay:
-        """The shipped `deliver` procedure replayed from its start through the direct lane, the verification and the
-        landing to the `closing` call, then over the events `closing` gives."""
-        ended = self.ended
-        walked = [("start", "done", ended("done", details="d", merged_refs=[], branch=BRANCH, worktree_path="/w")),
-                  ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
-                  ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
-                                               "integration_branch": "main", "routed": [], "route_detail": ""}),
-                  ("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
-                  ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
-                  ("direct-lane", "done", ended("done")), ("verification", "done", ended("done")),
-                  ("landing", "done", ended("done"))]
-        return self.replay("deliver", CLOSE_OUT_INPUTS, *(reported(*step) for step in walked), *closing)
+        """The shipped `deliver` procedure replayed over `events_to_closing`, then over the events `closing` gives."""
+        return self.replay("deliver", CLOSE_OUT_INPUTS, self.events_to_closing(), *closing)

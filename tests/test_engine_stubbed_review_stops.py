@@ -49,6 +49,9 @@ class ReviewStopsTest(DirectWalk):
 
         self.assertEqual(replay.action, Stop("codex-unavailable", "retry", "implemented"))
         self.assertIn(("lite-tally", "codex-unavailable"), edges_of(replay))
+        delivered = self.deliver_through_direct_lane(replay)
+        self.assertEqual(delivered.action, Stop("codex-unavailable", "retry", "direct-lane"))
+        self.assertIn(("direct-lane", "codex-unavailable"), edges_of(delivered))
 
     def test_a_project_that_configures_no_independent_review_runs_the_review_alone(self):
         at_the_group = self.direct(self.built())

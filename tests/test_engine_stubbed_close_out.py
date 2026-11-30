@@ -156,15 +156,16 @@ class CloseOutStepsTest(LedgerMaker, CloseOutWalk):
         self.assertEqual(missing["named"], [
             {"finding": "AC2", "restates": "no posted result: post the before and after numbers"}])
 
+        verdict = missing["verdict"]
         replay = self.close_out(reported("read", "merged", READ), reported("measures", "some", asked),
-                                reported("measure-read", "cited", NO_RESULT), reported("measured", "missing", missing))
+                                reported("measure-read", "cited", NO_RESULT), reported("measured", verdict, missing))
 
         self.assertEqual(replay.action, Stop("close-out", "owner-decision", "read"))
         walk = edges_of(replay)
-        self.assertEqual(walk[-3:], [("measures", "some"), ("measure-read", "cited"), ("measured", "missing")])
+        self.assertEqual(walk[-3:], [("measures", "some"), ("measure-read", "cited"), ("measured", verdict)])
         self.assertFalse({step for step, _ in walk} & {"remove", "close", "hold-facts"})
         run = self.run_of("close-out")
-        self.visit(run, "measured", 1, "missing", missing)
+        self.visit(run, "measured", 1, verdict, missing)
         named = engine_rounds.stop_names(run, engine_ledger.replay(run / "events.jsonl"), replay.transitions[-1])
         sentence = engine_rounds.named_sentence(named)
         self.assertIn("AC2", sentence)

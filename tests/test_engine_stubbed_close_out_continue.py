@@ -21,14 +21,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import holding
+from agent_tools.delivery import engine_core, holding
 from agent_tools.delivery.engine_core import Done, RunCall, Stop
 from agent_tools.verification import verify_block
 from tests.engine_close_out_support import CloseOut
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_look_support import step_argv
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import BRANCH, HEAD, MERGE, CloseOutWalk, edges_of, reported
+from tests.engine_route_walk import BRANCH, CLOSE_OUT_INPUTS, HEAD, MERGE, CloseOutWalk, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import EVIDENCE_BODY, EVIDENCE_CHECK, NOT_BEFORE, REGRADED, drafted
 from tests.forge_world import ForgeWorld
@@ -182,8 +182,11 @@ class CloseOutCutTest(CloseOutWalk):
         self.assertEqual(resumed.action, Done())
         for edge in (("hold-label", "labelled"), ("once-run", "ran"), ("close", "open-criteria")):
             self.assertIn(edge, edges_of(resumed))
+        stopped = self.events_to_closing() + reported("closing", "hold", self.ended("hold"))
+        entry = engine_core.reentry(load(PROCEDURES, "deliver"), CLOSE_OUT_INPUTS, stopped, HEAD)
+        self.assertEqual((entry.step, entry.visit), ("closing", 1))
         cut_at_closing = [reported("closing", "hold", self.ended("hold")),
-                          [{"type": "continued", "step": "closing", "visit": 1}]]
+                          [{"type": "continued", "step": entry.step, "visit": entry.visit}]]
         reentered = self.deliver_to_closing(*cut_at_closing)
         self.assertEqual((type(reentered.action), reentered.action.step, reentered.action.procedure),
                          (RunCall, "closing", "close-out"))
