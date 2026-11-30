@@ -652,16 +652,19 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(
             len(SHARD_MATRIX_RE.match(listed[0]).group(1).split(", ")),
             suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
+        matrix_line = "        shard: [1, 2, 3, 4, 5, 6, 7, 8]"
+        self.assertIn(matrix_line, lines)
+        self.assertEqual(8, suite_timing.declared_shard_count(WORKFLOW.read_text(), SHARD_JOB))
         fail_fast = "      fail-fast: false"
         suite_run = f"        run: {SUITE_INVOCATION}"
         shard_line = "          SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}"
         mutations = {
             "fail-fast dropped": (fail_fast, []),
             "shards serialised": (fail_fast, [fail_fast, "      max-parallel: 1"]),
-            "a shard missing": ("        shard: [1, 2, 3, 4]", ["        shard: [1, 2, 4]"]),
-            "one shard": ("        shard: [1, 2, 3, 4]", ["        shard: [1]"]),
+            "a shard missing": (matrix_line, ["        shard: [1, 2, 3, 4, 5, 6, 8]"]),
+            "one shard": (matrix_line, ["        shard: [1]"]),
             "shard line dropped": (shard_line, []),
-            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "4")]),
+            "shard count fixed": (shard_line, [shard_line.replace("${{ strategy.job-total }}", "8")]),
             "artifact without attempt": (
                 f"          name: {SHARD_ARTIFACT}", ["          name: suite-timing-shard-${{ matrix.shard }}"]),
             "suite failure ignored": (suite_run, [suite_run, "        continue-on-error: true"]),
