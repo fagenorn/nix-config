@@ -181,8 +181,8 @@ class RoundsTest(RoundsCase):
 
         self.finish(run, "done")
 
-        self.assertIn(("narrowing", "rerun-all"), self.walk(run))
-        self.assertEqual(self.entered(run, "checks"), 2)
+        self.assertIn(("narrowing", "rerun-failed-only"), self.walk(run))
+        self.assertEqual(self.entered(run, "checks"), 1)
         self.assertEqual(self.count(run, "fix-review"), 1)
         role = engine_session.read_role(ROLES, "reviewer")
         argv = self.launch(run, "fix-review")["argv"]

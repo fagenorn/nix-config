@@ -38,6 +38,7 @@ JUDGED = ("preflight", "checks", "round", "fix", "fixed", "ws-check", "fix-revie
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
 
 MEMBER_A = "checks/check_member_a.py"
+MEMBER_B = "checks/check_member_b.py"
 # A check that fails and records itself the way the suite runner does: a line `suite-runner: failed <member>`.
 FAILS_ON_A = {MEMBER_A: (
     "import sys\nimport unittest\n\n\nclass MemberATest(unittest.TestCase):\n    def test_a(self):\n"
@@ -63,7 +64,6 @@ FAILS_IN_TURN = {
     "checks/check_third.py": _fails_until("third", "fixture/fourth.py", after="fixture/third.py")}
 
 # Member A fails at first and again once the second fix has added fixture/third.py; member B fails in between.
-MEMBER_B = "checks/check_member_b.py"
 FAILS_ON_A_THEN_B_THEN_A = {
     MEMBER_A: (
         "import sys\nimport unittest\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\n"
@@ -77,6 +77,20 @@ FAILS_ON_A_THEN_B_THEN_A = {
         "        if not (ROOT / 'fixture/second.py').exists() or (ROOT / 'fixture/third.py').exists():\n"
         "            return\n"
         f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_B}\\n')\n        self.fail('b')\n")}
+
+# The fixture's main branch with `fixture/greet.py` not compiling (so `lint` fails until the fix) and three suite members:
+# `check_member_a` fails with it, `check_member_b` passes, and both name `fixture/first.py`, so a change to it selects both.
+BROKEN_GREET = 'def greet(name: str) -> str\n    return f"Hello, {name}."\n'
+FIXED_GREET = 'def greet(name: str) -> str:\n    return f"Hello, {name}."\n'
+MEMBER_A_CHECK = ("# covers fixture/first.py\nimport unittest\n\nfrom fixture.greet import greet\n\n\n"
+                  "class MemberATest(unittest.TestCase):\n    def test_a(self):\n"
+                  "        self.assertEqual(greet('Ada'), 'Hello, Ada.')\n")
+MEMBER_B_CHECK = ("# covers fixture/first.py\nimport unittest\n\n\nclass MemberBTest(unittest.TestCase):\n"
+                  "    def test_b(self):\n        self.assertTrue(True)\n")
+SUITE = ("agent-workflow-tests *args:\n  runner {{args}} \\\n    checks/check_greet.py \\\n"
+         "    checks/check_other.py \\\n    checks/check_member_a.py \\\n    checks/check_member_b.py\n")
+LINT_AND_A_FAIL = {"fixture/greet.py": BROKEN_GREET, "suite.just": SUITE,
+                   "checks/check_member_a.py": MEMBER_A_CHECK, "checks/check_member_b.py": MEMBER_B_CHECK}
 
 
 class StubbedVerifyTest(Scenario):
@@ -173,6 +187,33 @@ class StubbedVerifyTest(Scenario):
         self.assertEqual(sum(1 for e in events if e["event"] == "review_round"), 3)
         self.assertNotIn(("round", "spent"), run.transitions(verify))
         self.assertFalse([e for e in events if e["event"] == "stop_reached"])
+
+    def test_after_a_fix_touching_one_file_the_rerun_runs_the_failed_checks_and_only_that_files_touched_tests(self):
+        run = self.stubbed(before_pull_request=True, extra_files=LINT_AND_A_FAIL, replies={
+            "implement": implementing("fixture/first.py", "FIRST = 1\n", tests=[MEMBER_A]),
+            "fix": fixing("fixture/greet.py", FIXED_GREET, tests=["checks/check_greet.py"]),
+            "fix-review": PASS_PLAIN})
+
+        self.finish(run, "done")
+
+        verify = self.child(run, "verify")
+        first = self.stored(verify, "checks")
+        self.assertEqual([(r["id"], r["status"]) for r in first["results"]],
+                         [("lint", "fail"), ("test-touched", "fail")])
+        self.assertEqual(first["results"][1]["failed"], [MEMBER_A])
+        self.assertEqual(first["results"][1]["selection"]["selected"], [MEMBER_A, MEMBER_B])
+        rerun = self.stored(verify, "rerun")
+        self.assertEqual(rerun["verdict"], "passed")
+        lint, touched = rerun["results"]
+        base = first["head"]
+        self.assertEqual((lint["status"], lint["narrowed"], lint["base"]), ("pass", True, base))
+        self.assertEqual((touched["status"], touched["narrowed"], touched["base"]), ("pass", True, base))
+        self.assertEqual(touched["selection"]["members"], [MEMBER_A])
+        self.assertEqual(touched["selection"]["selected"], ["checks/check_greet.py", MEMBER_A])
+        self.assertEqual(touched["selection"]["changed"], ["fixture/greet.py"])
+        self.assertIn(("narrowing", "rerun-failed-only"), run.transitions(verify))
+        self.assertEqual(run.transitions(verify).count(("checks", "failed")), 1)
+        self.assertEqual(run.pulls()[0]["state"], "MERGED")
 
 
 if __name__ == "__main__":
