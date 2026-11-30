@@ -44,6 +44,25 @@ FAILS_ON_A = {MEMBER_A: (
     f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_A}\\n')\n        self.fail('a')\n")}
 
 
+def _fails_until(member: str, needs: str, after: str | None = None) -> str:
+    """A check that records `member` as failed, the way the suite runner does, until the fix has added `needs`; it
+    stays silent until `after` exists, so each round fails on one member only."""
+    gate = "" if after is None else f"        if not (ROOT / {after!r}).exists():\n            return\n"
+    return ("import sys\nimport unittest\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\n"
+            "class MemberTest(unittest.TestCase):\n    def test_member(self):\n" + gate +
+            f"        if (ROOT / {needs!r}).exists():\n            return\n"
+            f"        sys.stderr.write('\\nsuite-runner: failed checks/check_{member}.py\\n')\n"
+            "        self.fail('member')\n")
+
+
+# Three members that fail one after another: the first until the fix adds fixture/second.py, the second then until it
+# adds fixture/third.py, the third then until it adds fixture/fourth.py.
+FAILS_IN_TURN = {
+    "checks/check_first.py": _fails_until("first", "fixture/second.py"),
+    "checks/check_second.py": _fails_until("second", "fixture/third.py", after="fixture/second.py"),
+    "checks/check_third.py": _fails_until("third", "fixture/fourth.py", after="fixture/third.py")}
+
+
 class StubbedVerifyTest(Scenario):
     def test_a_failing_verification_id_with_no_fix_reply_stops_verify_fix(self):
         broken = implementing("fixture/greet.py", 'def greet(name: str) -> str:\n    return f"Hi, {name}."\n')
@@ -108,6 +127,22 @@ class StubbedVerifyTest(Scenario):
         self.assertEqual(spent["verdict"], "spent")
         self.assertIn(["test", MEMBER_A], spent["repeated"])
         self.assertEqual(spent["named"], [{"finding": f"test: {MEMBER_A}", "restates": "round 1"}])
+
+    def test_a_verify_failing_on_a_new_check_in_each_of_three_rounds_fixes_each_and_passes_on_the_fourth(self):
+        run = self.stubbed(extra_files=FAILS_IN_TURN, replies={
+            "fix.1": fixing("fixture/second.py", "SECOND = 1\n", tests=["checks/check_first.py"]),
+            "fix.2": fixing("fixture/third.py", "THIRD = 1\n", tests=["checks/check_second.py"]),
+            "fix.3": fixing("fixture/fourth.py", "FOURTH = 1\n", tests=["checks/check_third.py"]),
+            "fix-review": PASS_PLAIN})
+
+        self.finish(run, "done")
+
+        verify = self.child(run, "verify", last=True)
+        events = run.events(verify)
+        self.assertEqual(sum(1 for e in events if e["event"] == "step_entered" and e["step"] == "fix"), 3)
+        self.assertEqual(sum(1 for e in events if e["event"] == "review_round"), 3)
+        self.assertNotIn(("round", "spent"), run.transitions(verify))
+        self.assertFalse([e for e in events if e["event"] == "stop_reached"])
 
 
 if __name__ == "__main__":

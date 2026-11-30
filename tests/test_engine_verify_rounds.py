@@ -219,6 +219,19 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(declared["round-reviewed"],
                          ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"])
 
+    def test_the_rerun_and_both_narrowings_loop_through_round_stops_the_engine_continues(self):
+        verify = procedure("verify")
+        steps = steps_of("verify")
+        self.assertEqual(verify["stops"]["verify-round"],
+                         {"need": "nothing", "reenter": "round", "round": "round.problems"})
+        self.assertEqual(verify["stops"]["verify-recheck"],
+                         {"need": "nothing", "reenter": "checks", "round": "round.problems"})
+        for name in ("narrowing", "narrowing-again"):
+            with self.subTest(step=name):
+                self.assertEqual((steps[name]["on"]["findings"], steps[name]["on"]["rerun-all"]),
+                                 ("verify-round", "verify-recheck"))
+        self.assertEqual({steps["rerun"]["on"][o] for o in ("passed", "failed", "dirty")}, {"verify-round"})
+
     def test_each_verification_stop_maps_to_the_deliver_stop_of_the_same_name(self):
         deliver, verify = procedure("deliver"), procedure("verify")
         mapped = steps_of("deliver")["verification"]["on"]
