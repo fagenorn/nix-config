@@ -395,7 +395,10 @@ def _is_dropped(one: object) -> bool:
 
 
 def _is_named(one: object) -> bool:
-    """One entry of a `named`: the re-review finding, the earlier finding it restates, and its file and summary."""
+    """One entry of a `named`: a re-review finding, the earlier finding it restates, and its file and summary; or a
+    failure a verify round repeats and the round whose fix addressed it, `{finding, restates}` alone."""
+    if isinstance(one, dict) and set(one) == {"finding", "restates"}:
+        return all(isinstance(one[k], str) and one[k] for k in ("finding", "restates"))
     return (isinstance(one, dict) and set(one) == {"finding", "restates", "file", "summary"}
             and all(isinstance(one[k], str) and DROPPED_FINDING_RE.fullmatch(one[k]) is not None
                     for k in ("finding", "restates"))

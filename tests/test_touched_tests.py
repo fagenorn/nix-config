@@ -3,7 +3,7 @@
 `agent_tools.delivery.touched_tests` selects the agent workflow suite's members a branch
 touches, builds the host first when a build input changed, and runs the selection through
 the suite runner. `SelectTest` and `BuildTriggerTest` run the pure functions on fixtures,
-`SelectionTableTest` pins the selection each kind of diff gets, `MainTest` runs `main` against a real temporary git repository with a recording stub for
+`SelectionTableTest` pins the selection each kind of diff gets, `TouchedTestsTest` runs `main` against a real temporary git repository with a recording stub for
 every command it would start, and `RecipeTest` reads the repository's justfile.
 """
 
@@ -25,14 +25,14 @@ from agent_tools.delivery import comment_lint
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
-    SELECTION_ENV, build_trigger, default_capture, default_execute, main, parse_assignments,
-    compare, select, selection)
+    BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
+    parse_assignments, compare, select, selection)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths)
 
-TIER = "integration"  # MainTest builds a git repository
+TIER = "integration"  # TouchedTestsTest builds a git repository
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # Real module paths are assembled from this prefix, never spelled out whole: the selector
@@ -172,7 +172,7 @@ class BuildTriggerTest(unittest.TestCase):
         self.assertIsNone(build_trigger(["docs/a.md"], ["*.nix", "data/*"]))
 
 
-class MainTest(unittest.TestCase):
+class TouchedTestsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -305,6 +305,66 @@ class MainTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(self.root / "selection.json")}):
             code = default_execute([sys.executable, "-c", probe], self.root)
         self.assertEqual(code, 0)
+
+    def later_suite(self):
+        """A third commit that registers a third member, then a fourth that edits `tests/test_beta.py`."""
+        self.write("suite.just", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                                 "    tests/test_alpha.py \\\n    tests/test_beta.py \\\n    tests/test_gamma.py\n")
+        self.write("tests/test_gamma.py", "import json\n")
+        self.commit("third")
+        self.write("tests/test_beta.py", "import json\nimport os\n")
+        self.commit("fourth")
+
+    def test_the_base_override_selects_only_what_changed_since_it_and_adds_the_named_members(self):
+        self.later_suite()
+        out = self.root / "selection.json"
+        flags = ("--base", "HEAD~3", "--source-root", "python", "--suite-file", "suite.just")
+        self.run_main(*flags)
+        self.assertEqual(self.calls[-1][0], [*RUNNER, "tests/test_alpha.py", "tests/test_beta.py", "tests/test_gamma.py"])
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), BASE_ENV: "HEAD~1",
+                                          MEMBERS_ENV: json.dumps(["tests/test_gamma.py", "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", "tests/test_gamma.py"]])
+        document = json.loads(out.read_text())
+        self.assertEqual((document["base"], document["members"], document["selected"]),
+                         ("HEAD~1", ["tests/test_gamma.py", "tests/gone.py"],
+                          ["tests/test_beta.py", "tests/test_gamma.py"]))
+        self.assertEqual(document["changed"], ["tests/test_beta.py"])
+
+    def test_a_members_override_adds_a_pair_target_outside_the_suite_but_not_an_unknown_name(self):
+        self.later_suite()
+        guard = "tests/guard_outside_suite.py"
+        flags = ("--base", "HEAD~1", "--source-root", "python", "--suite-file", "suite.just",
+                 "--pair", f"python/pkg/other.py={guard}")
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps([guard, "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", guard]])
+
+    def test_an_empty_base_override_leaves_the_flag_in_force_and_names_it_when_nothing_is_touched(self):
+        with mock.patch.dict(os.environ, {BASE_ENV: ""}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python")
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        with mock.patch.dict(os.environ, {BASE_ENV: "HEAD"}):
+            code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python")
+        self.assertEqual((code, out), (0, "test-touched: no suite member is touched by HEAD...HEAD\n"))
+
+    def test_a_members_override_that_is_not_a_json_list_of_strings_is_a_failure(self):
+        for text in ("not json", '{"a": 1}', "[1]"):
+            with self.subTest(text=text), mock.patch.dict(os.environ, {MEMBERS_ENV: text}):
+                code, _, err = self.run_main("--base", "HEAD~1", "--source-root", "python")
+                self.assertEqual(code, 2)
+                self.assertIn(MEMBERS_ENV, err)
+        self.assertEqual(self.calls, [])
+
+    def test_the_commands_main_starts_do_not_see_the_override_variables(self):
+        probe = ("import os, sys; "
+                 "sys.exit(3 if 'VERIFIED_TREE_BASE' in os.environ or 'VERIFIED_TREE_MEMBERS' in os.environ else 0)")
+        with mock.patch.dict(os.environ, {BASE_ENV: "HEAD", MEMBERS_ENV: "[]"}):
+            self.assertEqual(default_execute([sys.executable, "-c", probe], self.root), 0)
+            self.assertEqual(default_capture([sys.executable, "-c", probe], self.root)[0], 0)
 
     def test_the_hermetic_environment_drops_the_selection_variable(self):
         env = hermetic_env({"VERIFIED_TREE_SELECTION": "x", "GIT_DIR": "y", "HOME": "h"})

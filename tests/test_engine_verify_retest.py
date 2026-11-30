@@ -81,7 +81,7 @@ class RoundsTest(RoundsCase):
         self.assertIn(("retested", "dirty"), self.walk(run))
         self.nothing_pushed(run)
 
-    def test_the_two_round_bound_holds_across_a_stop_and_a_continue(self):
+    def test_the_repeated_failure_stop_holds_across_a_stop_and_a_continue(self):
         run = self.stubbed(extra_files=FORMAT, replies={
             "implement": FOUR, **NEW_FILE_FIX, "fix-review": FOUND})
         self.finish(run, "verify-fix-review", "owner-decision")

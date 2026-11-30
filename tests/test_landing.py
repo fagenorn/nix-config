@@ -514,6 +514,18 @@ class PrepareTest(unittest.TestCase):
         code, moved = land.prepare()
         self.assertEqual((code, moved["verdict"]), (0, "unverified"), moved)
 
+    def test_prepare_refs_an_issue_with_a_criterion_measured_by_a_posted_result_so_the_merge_does_not_close_it(self):
+        land = LandingWorld(self)
+        body = BODY + "- [ ] [code] it is faster, measured: post the before and after numbers\n"
+        land.forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"],
+                                {"number": ISSUE, "title": "Add a greeting", "state": "open", "labels": [],
+                                 "body": body})
+        land.worktree()
+        code, answer = land.prepare()
+        self.assertEqual(code, 0, answer)
+        self.assertIs(answer["closes"], True)
+        self.assertEqual(answer["body"], "Refs #41. Delivered by the engine.")
+
     def test_prepare_is_unverified_for_a_dirty_worktree_of_the_recorded_tree(self):
         land = LandingWorld(self)
         worktree = land.worktree()

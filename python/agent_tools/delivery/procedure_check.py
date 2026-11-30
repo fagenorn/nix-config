@@ -173,13 +173,13 @@ PLATFORM_LISTS: Mapping[str, frozenset[str]] = {
     "look-approval": frozenset({"acs", "covers"}),
     "resolve-project": frozenset(),
     "verified-tree": frozenset({"results"}),
-    "verify-rounds": frozenset({"changed_paths", "guards", "problems", "results"}),
+    "verify-rounds": frozenset({"changed_paths", "guards", "outside_diff", "problems", "results"}),
 }
 # A command whose subcommands publish different lists: the member must be one the step's own subcommand lists.
 SUBCOMMAND_LISTS: Mapping[tuple[str, str], frozenset[str]] = {
     ("verify-rounds", "round"): frozenset({"guards", "problems", "results"}),
     ("verify-rounds", "round-reviewed"): frozenset({"guards", "problems", "results"}),
-    ("verify-rounds", "fix-range"): frozenset({"changed_paths"}),
+    ("verify-rounds", "fix-range"): frozenset({"changed_paths", "outside_diff"}),
     ("verify-rounds", "retested"): frozenset(),
     ("issue-setup", "outline-preflight"): frozenset({"slices"}),
 }

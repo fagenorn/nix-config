@@ -34,9 +34,14 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Scenario)
 
 
-JUDGED = ("read", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded", "hold-lint", "split",
+JUDGED = ("read", "measures", "measure-read", "measured", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded", "hold-lint", "split",
           "hold-post", "hold-label", "once-run", "remove", "forward", "delete", "gone", "release", "close")
 STEPS = StepCoverage(PROCEDURES, ("close-out",), only=JUDGED)
+
+MEASURED_BODY = ("Add a greet() function.\n\n## Acceptance criteria\n\n"
+                 "- [ ] [code] greet() returns the greeting\n"
+                 "- [ ] [code] the greeting is faster, measured: post the before and after numbers\n")
+NO_RESULT = {"verdict": "cited", "citations": [{"id": "AC2", "url": ""}]}
 
 HOLD_STEPS = {"hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded", "hold-lint",
               "split", "hold-post", "hold-label", "once-run", "close"}
@@ -98,6 +103,23 @@ class CloseOutTest(CloseOut):
         self.assertIn(("graded", "unmet"), walk)
         self.assertFalse([t for t in walk if t[0] in ("hold-lint", "split", "hold-post")])
         self.assertEqual(run.transitions(run.runs()[0])[-1], ("closing", "code-unmet"))
+
+    def test_a_criterion_measured_by_a_posted_result_with_none_posted_stops_before_closing_and_names_it(self):
+        run = self.stubbed(body=MEASURED_BODY, replies={"measure-read": NO_RESULT})
+
+        line = self.finish(run, "close-out", "owner-decision")
+
+        self.posted_nothing(run)
+        self.assertTrue(run.pulls()[0]["body"].startswith("Refs #41."), run.pulls()[0]["body"])
+        child = self.child(run, "close-out")
+        walk = run.transitions(child)
+        self.assertEqual(walk[-3:], [("measures", "some"), ("measure-read", "cited"), ("measured", "missing")])
+        self.assertFalse([t for t in walk if t[0] in ("remove", "close", "hold-facts")])
+        self.assertIn("AC2", line["detail"])
+        self.assertIn("post the before and after numbers", line["detail"])
+        self.assertEqual(self.stored(child, "measured")["named"], [
+            {"finding": "AC2", "restates": "no posted result: post the before and after numbers"}])
+        self.assertEqual(run.forge.issue()["state"], "open")
 
 
 if __name__ == "__main__":

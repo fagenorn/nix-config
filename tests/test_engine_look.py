@@ -6,6 +6,7 @@ steps it judges (`JUDGED`) from its own runs, and its runs take their fixtures f
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import unittest
@@ -15,7 +16,8 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_look_support import ASKED, FIXING, LookRun
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
+from tests.engine_verify_fixtures import PASS_PLAIN, fixing
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 
 TIER = "integration"  # every run case builds a repository and runs the engine as a child process
@@ -27,6 +29,24 @@ JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull",
           "owner-graded", "reverify")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
+
+MEMBER_A = "checks/check_member_a.py"
+MEMBER_B = "checks/check_member_b.py"
+# Member A fails until the first verify fix writes fixture/second.py as `SECOND = 1`, and again once the look fix has
+# overwritten it; member B fails after that first fix, until the second fix adds fixture/third.py.
+FAILS_ON_A_AGAIN_AFTER_THE_LOOK = {
+    MEMBER_A: (
+        "import sys\nimport unittest\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\n"
+        "class MemberATest(unittest.TestCase):\n    def test_a(self):\n"
+        "        second = ROOT / 'fixture/second.py'\n"
+        "        if second.exists() and second.read_text(encoding='utf-8') == 'SECOND = 1\\n':\n            return\n"
+        f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_A}\\n')\n        self.fail('a')\n"),
+    MEMBER_B: (
+        "import sys\nimport unittest\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[1]\n\n\n"
+        "class MemberBTest(unittest.TestCase):\n    def test_b(self):\n"
+        "        if not (ROOT / 'fixture/second.py').exists() or (ROOT / 'fixture/third.py').exists():\n"
+        "            return\n"
+        f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_B}\\n')\n        self.fail('b')\n")}
 
 
 def setUpModule() -> None:
@@ -135,6 +155,25 @@ class LookTest(LookRun):
             if cursor < len(walk) and edge == walk[cursor]:
                 cursor += 1
         self.assertEqual(cursor, len(walk), transitions)
+
+    def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):
+        run = self.stubbed(body=LOOK_BODY, extra_files=FAILS_ON_A_AGAIN_AFTER_THE_LOOK, replies={
+            "fix.1": fixing("fixture/second.py", "SECOND = 1\n", tests=[MEMBER_A]),
+            "fix.2": fixing("fixture/third.py", "THIRD = 1\n", tests=[MEMBER_B]),
+            "fix-review": PASS_PLAIN,
+            "owner-fix": committing("fixture/second.py", "SECOND = 0\n", tests=["checks/check_greet.py"]),
+            "owner-review": {"verdict": "pass", "findings": []}})
+        procedures, pr, h1 = self.asked(run)
+        self.changes(run, pr, h1)
+
+        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+
+        look = self.newest(run)
+        reverify = next(c for c in run.children(look)
+                        if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "verify")
+        self.assertEqual(sum(1 for e in run.events(reverify) if e["event"] == "step_entered" and e["step"] == "fix"), 1)
+        self.assertNotIn(("round", "spent"), run.transitions(reverify))
+        self.assertIn(("reverify", "done"), run.transitions(self.newest(run)))
 
 
 if __name__ == "__main__":

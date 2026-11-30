@@ -32,10 +32,11 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   grade as if a dropped finding were absent, and their `drops` lists, for the steps whose `.verdict` they read,
   each one as `<step>:<place>`.
 - `verify-fixed`: a verify fix reply -> unrelated (a test and its evidence), not-done or done.
-- `verify-narrowing`: the fix review (read by the suffixes `.findings`, `.whitespace_insignificant` and
-  `.whitespace_evidence`, so a second ask of the review is graded the same), the round and the fix's range -> unusable (a finding that is not minor
-  and names neither a file nor a failing input), findings, rerun-failed-only or rerun-all (a rerun of only the
-  failing ids needs every condition, else all).
+- `verify-narrowing`: the fix review (read by the suffix `.findings`, so a second ask of the review is graded the
+  same) and the round -> unusable (a finding that is not minor and names neither a file nor a failing input),
+  findings, rerun-failed-only or rerun-all. A reviewed fix with no blocking finding is rerun-failed-only when the
+  round is clean, every row is pass, fail or skipped with no no_slot, and at least one row fails; the fix need not
+  be whitespace-only and needs no attestation. Any other round is rerun-all.
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or
   standard, by `lane_rule.choose`, with an unknown marker read as marked.
 - `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
@@ -379,23 +380,18 @@ def _verify_fixed(results: Mapping[str, object]) -> str:
 
 
 def _failed_only(results: Mapping[str, object]) -> bool:
+    """True when the verified-tree run can narrow to the failed checks after a reviewed fix.
+
+    That holds when the round is clean, every row is `pass`, `fail` or `skipped` with no `no_slot`,
+    and at least one row fails. The fix need not be whitespace-only and carries no attestation:
+    `verified_tree` decides what to run from the stored results and the pre-fix head (issue 2062)."""
     rows = results.get("round.results")
     if results.get("round.clean") is not True or not isinstance(rows, list):
         return False
     if not all(isinstance(r, Mapping) and r.get("status") in ("pass", "fail", "skipped")
                and r.get("no_slot") is not True for r in rows):
         return False
-    failed = [r for r in rows if r.get("status") == "fail"]
-    named = [r.get("named") for r in failed]
-    if not failed or not any(r.get("status") == "pass" for r in rows):
-        return False
-    if not all(isinstance(n, list) and n and all(isinstance(x, str) for x in n) for n in named):
-        return False
-    paths = results.get("ws-check.changed_paths")
-    return (results.get("ws-check.whitespace_only") is True and isinstance(paths, list) and bool(paths)
-            and all(isinstance(p, str) and p in {x for n in named for x in n} for p in paths)
-            and _suffixed(results, ".whitespace_insignificant") is True
-            and not _blank(_suffixed(results, ".whitespace_evidence")))
+    return any(r.get("status") == "fail" for r in rows)
 
 
 def _verify_narrowing(results: Mapping[str, object]) -> str:

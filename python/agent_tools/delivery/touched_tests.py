@@ -63,6 +63,15 @@ list), `dotnet_tests`, `source_roots` and `suite_file`, so a later reading can s
 <path>: <error>` on stderr and changes no exit code. The build and the suite runner start
 without the variable.
 
+Overrides: the environment variable `VERIFIED_TREE_BASE` (`BASE_ENV`), when set and non-empty, replaces
+`--base` for the changed paths, the .NET diff, the selection's `base` and the `no suite member is touched`
+line, so a run measures what changed since a later commit. `VERIFIED_TREE_MEMBERS` (`MEMBERS_ENV`), when set
+and non-empty, is a JSON list of suite members that run in addition to the selection, in suite order; a
+name that is neither a member of the suite nor a `--pair` target is skipped, a value that is not a JSON list of strings prints
+`test-touched: VERIFIED_TREE_MEMBERS is not a JSON list of strings` on stderr and returns 2, and the
+selection file then gains `members`, the list as given. Neither is stored: the build, the `--env-from`
+commands and the suite runner start without either variable, as they do without the selection variable.
+
 .NET rule: `--dotnet-tests` also runs the .NET tests a change touches, and without it none of
 this happens (no `sources`, no tools, no `dotnet` key). The .NET rule reads the changed paths
 with `git diff --no-renames --name-only -z <base>...HEAD`, so a non-ASCII path arrives
@@ -113,7 +122,7 @@ share nothing the rules see.
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
 <base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr,
 `test-touched: running <n>: <paths>`, and the result is the exit code of
-`agent_tools.delivery.suite_runner` run on the selection from the root. A failing
+`agent_tools.delivery.suite_runner` run on the selection from the root, `<base>` being the override when set. A failing
 `git diff`, such as an unknown base, prints git's stderr and returns 2.
 """
 
@@ -141,6 +150,9 @@ from agent_tools.delivery.suite_runner import (
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"
+BASE_ENV = "VERIFIED_TREE_BASE"
+MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
+OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json")
 
@@ -584,13 +596,13 @@ class ExactEnv(dict):
 def default_execute(argv: list[str], cwd: Path, extra: Mapping[str, str] | None = None) -> int:
     if isinstance(extra, ExactEnv):
         return subprocess.run(argv, cwd=cwd, env=dict(extra)).returncode
-    env = {k: v for k, v in os.environ.items() if k != SELECTION_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
     env.update(extra or {})
     return subprocess.run(argv, cwd=cwd, env=env).returncode
 
 
 def default_capture(argv: list[str], cwd: Path) -> tuple[int, str]:
-    env = {k: v for k, v in os.environ.items() if k != SELECTION_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
     result = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
     return result.returncode, result.stdout
 
@@ -659,9 +671,19 @@ def main(argv: Sequence[str] | None = None, *,
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
+    base = os.environ.get(BASE_ENV) or args.base
+    added: list[str] | None = None
+    if os.environ.get(MEMBERS_ENV):
+        try:
+            added = json.loads(os.environ[MEMBERS_ENV])
+        except ValueError:
+            added = None
+        if not isinstance(added, list) or not all(isinstance(m, str) for m in added):
+            _say(sys.stderr, f"test-touched: {MEMBERS_ENV} is not a JSON list of strings")
+            return 2
     try:
-        changed = changed_paths(root, args.base)
-        exact = exact_changed_paths(root, args.base)
+        changed = changed_paths(root, base)
+        exact = exact_changed_paths(root, base)
     except GitError as error:
         _say(sys.stderr, str(error))
         return 2
@@ -679,6 +701,11 @@ def main(argv: Sequence[str] | None = None, *,
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
+    if added is not None:
+        targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
+        wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
+        chosen["selected"] = [m for m in members if m in wanted] + [
+            t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -697,7 +724,8 @@ def main(argv: Sequence[str] | None = None, *,
                  "dotnet_inputs": dotnet_inputs,
                  "dotnet_tests": args.dotnet_tests, "pairs": pairs,
                  "source_roots": args.source_root, "suite_file": args.suite_file}
-        document = json.dumps({"base": args.base, **chosen, "rules": rules}, sort_keys=True,
+        held = {} if added is None else {"members": added}
+        document = json.dumps({"base": base, **chosen, **held, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"
         try:
             Path(target).write_text(document, encoding="utf-8")
@@ -713,7 +741,7 @@ def main(argv: Sequence[str] | None = None, *,
             return code
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
-        _say(sys.stdout, f"test-touched: no suite member is touched by {args.base}...HEAD")
+        _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
         return 0
     prepared: dict[str, dict[str, str]] = {}
     for member in selected:

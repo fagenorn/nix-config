@@ -39,9 +39,12 @@ def document(verdict: str, head: str = H, results: list | None = None, clean: bo
 
 
 FAILED = document("failed", results=[LINT_PASS, failing("s")])
+TEST_PROBLEM = {"id": "test", "status": "fail", "summary": "s", "reran": False}
 FINDING = {"severity": "important", "file": "fixture/greeting.json:2", "failing_input": "indent 2",
            "summary": "the moved test dropped an assertion", "kind": "weak-test"}
 MINOR = dict(FINDING, severity="minor", summary="a style point")
+REVIEW_PROBLEM = {"id": "review", "status": "finding", "summary": FINDING["summary"], "file": FINDING["file"],
+                  "failing_input": FINDING["failing_input"], "kind": FINDING["kind"], "reran": False}
 
 
 class Delivery(LedgerMaker):
@@ -80,8 +83,16 @@ class Delivery(LedgerMaker):
                    {"verdict": "read", "start_head": start, "commit": commit})
 
 
+    def graded(self, run: Path, visit: int, read: dict, *extra: dict) -> None:
+        """The `round` result graded for `read` (plus the `extra` problems) just before the fix of the same visit."""
+        problems = [{"id": r["id"], "status": "fail", "summary": r["summary"], "reran": False}
+                    for r in read["results"] if r["status"] == "fail"]
+        self.visit(run, "round", visit, "fix", {"results": read["results"], "problems": [*problems, *extra]})
+
     def reviewed(self, run: Path, fix_visit: int, step: str = "fix-review", narrowing: str = "narrowing") -> None:
-        """A fix, its review that returned `FINDING` and the narrowing that took those findings to `round`."""
+        """The round graded before a fix (a second one carries the earlier review's finding), the fix, its review
+        that returned `FINDING` and the narrowing that took those findings to `round`."""
+        self.graded(run, fix_visit, FAILED, *([REVIEW_PROBLEM] if fix_visit > 1 else []))
         self.fix(run, fix_visit, tests=["just test"])
         self.visit(run, step, fix_visit, "findings", {"verdict": "findings", "findings": [FINDING, MINOR]})
         self.visit(run, narrowing, fix_visit, "findings", {})
@@ -121,13 +132,15 @@ class RoundTest(LedgerCase):
         self.assertEqual(answer["start_head"], "")
         self.assertIsInstance(answer["guards"], list)
 
-    def test_two_fixes_over_two_verify_runs_of_the_delivery_spend_the_rounds(self):
+    def test_a_failure_the_fix_of_an_earlier_verify_run_addressed_is_spent_and_named(self):
         first = self.verify_run()
+        self.graded(first, 1, FAILED)
         self.fix(first)
-        second = self.verify_run()
-        self.fix(second)
-        self.visit(second, "checks", 1, "failed", FAILED)
-        self.assertEqual(self.round()["verdict"], "spent")
+        self.verified(FAILED)
+        answer = self.round()
+        self.assertEqual(answer["verdict"], "spent")
+        self.assertEqual(answer["repeated"], [["test"]])
+        self.assertEqual(answer["named"], [{"finding": "test", "restates": "round 1"}])
 
     def test_one_fix_over_two_verify_runs_leaves_a_round(self):
         first = self.verify_run()
@@ -135,12 +148,53 @@ class RoundTest(LedgerCase):
         self.verified(FAILED)
         self.assertEqual(self.round()["verdict"], "fix")
 
-    def test_two_fixes_in_one_verify_run_spend_the_rounds(self):
+    def test_a_failure_two_fixes_of_one_verify_run_addressed_names_the_earliest_round(self):
         run = self.verify_run()
+        self.graded(run, 1, FAILED)
         self.fix(run, 1)
+        self.graded(run, 2, FAILED)
         self.fix(run, 2)
         self.visit(run, "checks", 1, "failed", FAILED)
-        self.assertEqual(self.round()["verdict"], "spent")
+        answer = self.round()
+        self.assertEqual((answer["verdict"], answer["named"]),
+                         ("spent", [{"finding": "test", "restates": "round 1"}]))
+
+    def test_any_number_of_fixes_leave_a_round_while_each_round_fails_on_a_new_member(self):
+        run = self.verify_run()
+        for number, member in enumerate(("a", "b", "c"), 1):
+            self.graded(run, number, document("failed", results=[failing("s", failed=[member])]))
+            self.fix(run, number)
+        self.visit(run, "checks", 1, "failed", document("failed", results=[failing("s", failed=["d"])]))
+        answer = self.round()
+        self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
+
+    def test_a_member_an_earlier_fix_addressed_is_repeated_though_the_round_also_fails_on_a_new_one(self):
+        run = self.verify_run()
+        self.graded(run, 1, document("failed", results=[failing("s", failed=["a"])]))
+        self.fix(run, 1)
+        self.graded(run, 2, document("failed", results=[failing("s", failed=["b"])]))
+        self.fix(run, 2)
+        self.visit(run, "checks", 1, "failed", document("failed", results=[failing("s", failed=["a", "c"])]))
+        answer = self.round()
+        self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]),
+                         ("spent", [["test", "a"]], [{"finding": "test: a", "restates": "round 1"}]))
+
+    def test_a_failure_on_one_member_does_not_repeat_the_id_failing_on_no_named_member(self):
+        run = self.verify_run()
+        self.graded(run, 1, FAILED)
+        self.fix(run, 1)
+        self.visit(run, "checks", 1, "failed", document("failed", results=[failing("s", failed=["a"])]))
+        self.assertEqual(self.round()["verdict"], "fix")
+
+    def test_a_dirty_tree_with_the_summary_an_earlier_fix_addressed_is_spent(self):
+        run = self.verify_run()
+        dirty = document("dirty", clean=False)
+        self.visit(run, "round", 1, "fix", {"results": dirty["results"], "problems": [
+            {"id": "?", "status": "dirty", "summary": verify_rounds.DIRTY, "reran": False}]})
+        self.fix(run, 1)
+        self.visit(run, "checks", 1, "dirty", dirty)
+        answer = self.round()
+        self.assertEqual((answer["verdict"], answer["named"]), ("spent", [{"finding": "?", "restates": "round 1"}]))
 
     def test_the_latest_of_checks_and_rerun_is_the_verification_read(self):
         run = self.verified(FAILED)
@@ -252,11 +306,23 @@ class RoundTest(LedgerCase):
             {"id": "review", "status": "finding", "summary": FINDING["summary"], "file": FINDING["file"],
              "failing_input": FINDING["failing_input"], "kind": FINDING["kind"], "reran": False}])
 
-    def test_findings_of_the_review_after_two_fixes_answer_review_spent(self):
+    def test_a_finding_the_previous_fix_addressed_answers_review_spent_naming_it(self):
         run = self.verified(FAILED)
         self.reviewed(run, 1)
         self.reviewed(run, 2)
-        self.assertEqual(self.round()["verdict"], "review-spent")
+        answer = self.round()
+        self.assertEqual(answer["verdict"], "review-spent")
+        self.assertEqual(answer["named"], [{"finding": f"review: {FINDING['file']}", "restates": "round 2"}])
+
+    def test_a_new_finding_after_a_fix_that_addressed_the_checks_answers_fix(self):
+        run = self.verified(FAILED)
+        self.reviewed(run, 1)
+        self.reviewed(run, 2)
+        self.visit(run, "fix-review", 3, "findings", {"verdict": "findings", "findings": [
+            dict(FINDING, file="fixture/other.json:1")]})
+        self.visit(run, "narrowing", 3, "findings", {})
+        answer = self.round()
+        self.assertEqual((answer["verdict"], answer["repeated"]), ("fix", []))
 
     def test_findings_of_the_second_ask_of_the_review_carry_that_replys_findings(self):
         run = self.verified(FAILED)
@@ -268,12 +334,13 @@ class RoundTest(LedgerCase):
         self.visit(run, "narrowing-again", 1, "findings", {})
         self.assertEqual([p["summary"] for p in self.round()["problems"]], ["s", "again"])
 
-    def test_findings_of_a_fix_review_in_an_earlier_verify_run_count_toward_the_two_fixes(self):
+    def test_a_finding_the_fix_of_an_earlier_verify_run_addressed_answers_review_spent(self):
         first = self.verified(FAILED)
-        self.fix(first)
+        self.reviewed(first, 1)
+        self.reviewed(first, 2)
         second = self.verify_run()
         self.visit(second, "checks", 1, "failed", FAILED)
-        self.reviewed(second, 2)
+        self.reviewed(second, 1)
         self.assertEqual(self.round()["verdict"], "review-spent")
 
     def test_a_verification_read_after_the_findings_is_answered_as_a_verification(self):
@@ -298,6 +365,7 @@ class RoundTest(LedgerCase):
     def test_findings_stay_outstanding_when_the_run_is_continued_during_the_second_fix(self):
         run = self.verified(FAILED)
         self.reviewed(run, 1)
+        self.graded(run, 2, FAILED, REVIEW_PROBLEM)
         self.enter(run, "fix", 2)
         self.visit(run, "preflight", 2, "clear", {})
         self.visit(run, "checks", 2, "passed", document("passed"))
@@ -316,7 +384,7 @@ class RoundTest(LedgerCase):
         run = self.verified(FAILED)
         self.reviewed(run, 1)
         answer = self.round(reviewed=False)
-        self.assertEqual((answer["verdict"], [p["id"] for p in answer["problems"]]), ("fix", ["test"]))
+        self.assertEqual((answer["verdict"], [p["id"] for p in answer["problems"]]), ("spent", ["test"]))
         self.reviewed(run, 2)
         self.assertEqual(self.round(reviewed=False)["verdict"], "spent")
 
@@ -390,7 +458,8 @@ class CommandLineTest(RoundCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.count("\n"), 1)
         self.assertEqual(sorted(json.loads(done.stdout)),
-                         ["clean", "digest", "guards", "head", "problems", "results", "start_head", "verdict"])
+                         ["clean", "digest", "guards", "head", "named", "problems", "repeated", "results",
+                          "start_head", "verdict"])
 
     def test_the_versioned_round_prints_one_line_and_reads_review_findings(self):
         run = self.verified(FAILED)
@@ -421,12 +490,12 @@ class CommandLineTest(RoundCase):
                          {"verdict": "read", "start_head": start, "commit": self.git("rev-parse", "HEAD"),
                           "whitespace_only": True, "changed_paths": ["a.json"]})
 
-    def test_a_fix_range_with_an_unknown_start_is_unread_and_disables_narrowing(self):
+    def test_a_fix_range_with_an_unknown_start_is_unread_but_names_the_live_head_the_rerun_binds_to(self):
         done = self.run_tool("fix-range", "--worktree-path", str(self.repo), "--head", "f" * 40)
         self.assertEqual(done.returncode, 0, done.stderr)
         answer = json.loads(done.stdout)
         self.assertEqual((answer["verdict"], answer["whitespace_only"], answer["changed_paths"],
-                          answer["commit"], answer["start_head"]), ("unread", False, [], "", "f" * 40))
+                          answer["commit"], answer["start_head"]), ("unread", False, [], self.git("rev-parse", "HEAD"), "f" * 40))
         self.assertTrue(answer["detail"])
 
 
@@ -520,6 +589,150 @@ class RetestedTest(RoundCase):
     def test_an_untracked_file_is_dirty_whatever_the_reply_says(self):
         (self.repo / "scratch.txt").write_text("x\n")
         self.assertEqual(self.reread(clean=True)["verdict"], "dirty")
+
+
+class CutSessionTest(RoundCase):
+    """A fix or retest session cut by its wall bound stores `{bound}`, no reply: the worktree says what it did."""
+
+    def setUp(self):
+        super().setUp()
+        self.head = self.git("rev-parse", "HEAD")
+
+    def run_tool(self, *args):
+        return subprocess.run([sys.executable, "-m", "agent_tools.delivery.verify_rounds", *args],
+                              cwd=self.repo, capture_output=True, text=True, check=False,
+                              env={**self.env, "PYTHONPATH": os.pathsep.join(sys.path)})
+
+    def commit_on_top(self) -> str:
+        (self.repo / "cut.txt").write_text("cut\n")
+        self.commit_all("the cut session's commit")
+        return self.git("rev-parse", "HEAD")
+
+    def fixed(self, **reply) -> Path:
+        """A verify run whose latest round is graded and whose fix stored `reply` (a fired bound's by default)."""
+        run = self.verify_run()
+        self.visit(run, "round", 1, "fix", {"verdict": "fix", "head": self.head, "results": [], "problems": []})
+        self.visit(run, "fix", 1, "out-of-bounds", reply or {"bound": "wall-time"})
+        return run
+
+    def range(self) -> dict:
+        return verify_rounds.fix_range(str(self.repo), self.head, self.holder)
+
+    def test_a_fix_that_replied_gives_its_notes_and_outside_diff(self):
+        self.fixed(status="done", notes="the notes", outside_diff=["a.txt"], tests=["t"])
+        commit = self.commit_on_top()
+        answer = self.range()
+        self.assertEqual((answer["verdict"], answer["commit"], answer["notes"], answer["outside_diff"]),
+                         ("read", commit, "the notes", ["a.txt"]))
+
+    def test_a_fix_reply_outside_diff_entry_with_its_file_and_why_reaches_the_reviewer_whole(self):
+        entry = {"file": "checks/data.json", "why": "the delivery's environment wrote it"}
+        self.fixed(status="done", notes="n", outside_diff=[entry, {"file": 3, "why": "x"}, "b.txt"], tests=["t"])
+        self.commit_on_top()
+        self.assertEqual(self.range()["outside_diff"], [entry, "b.txt"])
+
+    def test_a_cut_fix_that_committed_on_the_verified_head_is_read_with_notes_saying_so(self):
+        self.fixed()
+        commit = self.commit_on_top()
+        answer = self.range()
+        self.assertEqual((answer["verdict"], answer["start_head"], answer["commit"], answer["changed_paths"],
+                          answer["outside_diff"], answer["notes"]),
+                         ("read", self.head, commit, ["cut.txt"], [], verify_rounds.CUT_NOTES))
+
+    def test_a_cut_fix_that_left_no_commit_or_a_dirty_tree_is_uncommitted(self):
+        self.fixed()
+        self.assertEqual(self.range()["verdict"], "uncommitted")
+        (self.repo / "cut.txt").write_text("cut\n")
+        self.assertEqual(self.range()["verdict"], "uncommitted")
+        self.commit_all("committed")
+        (self.repo / "more.txt").write_text("more\n")
+        self.assertEqual(self.range()["verdict"], "uncommitted")
+
+    def test_a_cut_fix_of_an_earlier_round_is_not_the_current_rounds_reply(self):
+        run = self.fixed(status="done", notes="earlier", outside_diff=[], tests=["t"])
+        self.visit(run, "round", 2, "fix", {"verdict": "fix", "head": self.head, "results": [], "problems": []})
+        self.enter(run, "fix", 2)
+        self.commit_on_top()
+        self.assertEqual(self.range()["notes"], verify_rounds.CUT_NOTES)
+
+    def test_the_fix_range_without_a_holder_reads_no_ledger(self):
+        answer = verify_rounds.fix_range(str(self.repo), self.head)
+        self.assertEqual((answer["verdict"], "notes" in answer), ("read", False))
+
+    def test_the_fix_range_command_takes_an_optional_holder(self):
+        self.fixed()
+        commit = self.commit_on_top()
+        done = self.run_tool("fix-range", "--worktree-path", str(self.repo), "--head", self.head,
+                             "--holder", self.holder)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual((answer["verdict"], answer["commit"], answer["notes"]),
+                         ("read", commit, verify_rounds.CUT_NOTES))
+
+    def cut_retest(self) -> str:
+        run = self.verify_run()
+        self.visit(run, "round", 1, "retest", {"verdict": "retest", "head": self.head})
+        self.visit(run, "retest", 1, "out-of-bounds", {"bound": "wall-time"})
+        return verify_rounds.retested(self.holder, str(self.repo))["verdict"]
+
+    def test_a_cut_retest_that_left_the_head_and_the_tree_alone_is_cut(self):
+        self.assertEqual(self.cut_retest(), "cut")
+
+    def test_a_cut_retest_that_committed_is_committed(self):
+        self.commit_on_top()
+        self.assertEqual(self.cut_retest(), "committed")
+
+    def test_a_cut_retest_that_left_the_tree_dirty_is_untested(self):
+        (self.repo / "scratch.txt").write_text("x\n")
+        self.assertEqual(self.cut_retest(), "untested")
+
+    def test_a_pass_after_a_cut_retest_at_the_same_head_clears_the_pending_start(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.assertEqual(self.round()["verdict"], "retest")
+        self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=C))
+        self.assertEqual(self.round()["verdict"], "passed")
+
+    def test_a_synced_pass_that_skipped_every_check_after_a_cut_retest_leaves_the_start_pending(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
+        skipped = {"id": "lint", "status": "skipped", "summary": "passed earlier", "reason": "passed earlier"}
+        self.visit(run, "checks", 2, "passed", {**document("passed", head=C, results=[skipped]), "synced_since": C})
+        self.assertEqual(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)), S)
+
+    def test_a_pass_at_a_new_head_after_a_committed_retest_clears_the_pending_start(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.assertEqual(self.round()["verdict"], "retest")
+        self.visit(run, "retested", 1, "committed", {"verdict": "committed"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=H))
+        self.assertIsNone(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)))
+
+    def test_a_pass_at_the_same_head_after_a_committed_retest_leaves_the_start_pending(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.visit(run, "retested", 1, "committed", {"verdict": "committed"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=C))
+        self.assertEqual(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)), S)
+
+    def test_a_pass_at_another_head_after_a_cut_retest_leaves_the_start_pending(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=H))
+        self.assertEqual(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)), S)
 
 
 class PackageTest(unittest.TestCase):

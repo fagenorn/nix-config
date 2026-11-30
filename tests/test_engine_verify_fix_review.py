@@ -67,7 +67,7 @@ class RoundsTest(RoundsCase):
         first, second = [launch for launch in run.launches() if launch["key"] == "fix"]
         self.assertNotIn("the moved test dropped an assertion", first["prompt"])
         self.assertIn("the moved test dropped an assertion", second["prompt"])
-        self.assertIn(("narrowing", "rerun-all"), walk)
+        self.assertIn(("narrowing", "rerun-failed-only"), walk)
         self.assertEqual(walk[-1], ("round", "passed"))
         self.merged(run)
 
