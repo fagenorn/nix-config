@@ -304,10 +304,9 @@ def _directory_violations(snapshot: Snapshot, directory: SkillDir) -> list[Viola
         return [Violation(f"L1 {path}", "SKILL.md is not UTF-8")]
     found: list[Violation] = []
     try:
-        fields, body = parse_frontmatter(text)
+        fields = parse_frontmatter(text)[0]
     except ValueError as error:
         found.append(Violation(f"L1 {path}", str(error)))
-        body = text
     else:
         found.extend(_frontmatter_violations(directory, path, fields))
     for reference in directory.references:
