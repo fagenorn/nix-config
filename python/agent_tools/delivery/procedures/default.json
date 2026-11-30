@@ -3,7 +3,7 @@
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root", "answers"],
   "stops": {
-    "setup": {"need": "owner-decision", "reenter": "start"},
+    "setup": {"need": "owner-decision", "reenter": "criteria"},
     "review-blocked": {"need": "owner-decision", "reenter": "start"},
     "claimed": {"need": "owner-decision", "reenter": "start"},
     "claim": {"need": "retry", "reenter": "start"},
@@ -46,6 +46,9 @@
     "code-unmet": {"need": "owner-decision", "reenter": "closing", "pinned": true}
   },
   "steps": [
+    {"id": "criteria", "stage": "setup", "kind": "command", "command": "issue-setup", "subcommand": "criteria-form", "holds": "run",
+     "in": ["run.repo_root", "run.repo", "run.issue"],
+     "on": {"clear": "start", "plain": "setup", "error": "setup", "refused": "setup"}},
     {"id": "start", "stage": "setup", "kind": "call", "procedure": "setup", "holds": "run",
      "returns": ["applies.details", "preflight.merged_refs", "preflight.branch", "preflight.worktree_path"],
      "on": {"done": "issue", "setup": "setup", "review-blocked": "review-blocked", "claimed": "claimed",

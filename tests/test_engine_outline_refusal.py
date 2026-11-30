@@ -13,6 +13,7 @@ from agent_tools.delivery import engine_session, issue_setup
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import NO_CARRIES, OUTLINE, TWO_CRITERIA_BODY, UNMAPPED, UNPROVEN
 from tests.engine_outline_scenario import OutlineScenario, procedure_document
+from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
@@ -24,10 +25,14 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
+PLAIN_BODY = ("Add a greet() function to the fixture module, next to `secrets/x.yaml`.\n\n"
+              "## Acceptance criteria\n\n- AC1: greet() returns the greeting\n- AC2: greet() takes a name\n"
+              "- AC3: greet() is documented\n")
+
+JUDGED = ("outline.criteria", "default.criteria", "outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
           "outline.outline-proven", "outline.outline-fix", "outline.fix-mapped", "outline.fix-proven",
           "outline.outline-read", "outline.design-review", "outline.design-graded", "outline.outline-note")
-STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice"), only=JUDGED)
+STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice", "default"), only=JUDGED)
 
 
 def setUpModule() -> None:
@@ -73,6 +78,32 @@ class OutlineRefusalTest(OutlineScenario):
         run = self.refused({"outline": UNPROVEN, "outline-fix": UNPROVEN})
 
         self.assertIn(("outline-proven", "unproven"), run.transitions(run.runs()[0]))
+
+    def test_an_issue_with_plain_ac_lines_stops_at_setup_on_the_outline_routes_before_any_session_and_passes_on_the_blueprint_route(self):
+        for route, plan in (("outline", "outline"), ("default", None)):
+            with self.subTest(route=route):
+                run = self.outlined(body=PLAIN_BODY)
+
+                line = self.stopped(run, run.deliver(plan=plan), "setup", "owner-decision")
+
+                root = run.runs()[0]
+                self.assertTrue(line["detail"].startswith(f"The {route} procedure stopped at step criteria with setup"))
+                found = self.stored(root, "criteria")
+                self.assertEqual(found["verdict"], "plain")
+                self.assertIn("- [ ] [code|evidence|human|note] ... \u2014 measured: ...", found["detail"])
+                self.assertEqual([e["step"] for e in run.events(root) if e["event"] == "step_entered"], ["criteria"])
+                for directory in run.run_dirs():
+                    if (directory / "events.jsonl").is_file():
+                        kinds = {e["event"] for e in run.events(directory)}
+                        self.assertNotIn("session_starting", kinds)
+        blueprint = self.stubbed(body=PLAIN_BODY, replies=REFUSED_REPLIES)
+
+        self.stopped(blueprint, blueprint.deliver(plan="blueprint"), "plan-refused", "owner-decision")
+
+        entered = [e["step"] for e in blueprint.events(blueprint.runs()[0]) if e["event"] == "step_entered"]
+        self.assertIn("start", entered)
+        self.assertIn("plan", entered)
+        self.assertNotIn("criteria", entered)
 
     def test_the_outline_reply_has_exactly_the_ruled_members(self):
         schema = json.loads((PROCEDURES / "outline.reply.json").read_text("utf-8"))

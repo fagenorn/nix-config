@@ -93,6 +93,11 @@
   "issue-branch": null,
   "issue-setup": {
     "subcommands": {
+      "criteria-form": [
+        "clear",
+        "plain",
+        "error"
+      ],
       "note": [
         "posted",
         "error"

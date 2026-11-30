@@ -93,6 +93,11 @@ route: `findings` those of the run's latest review (a first review or a re-revie
 outline route, `text` the latest outline rendered; an outline refused at its mapping before any review has one finding
 naming the refusal. A plan-refused stop re-enters this step.
 
+`criteria-form --repo-root <path> --repo <owner/name> --issue <n>` reads the issue body from the forge and prints
+`{verdict, detail}`: `plain` when the `Acceptance criteria` sections, outside fences, hold plain `AC<n>` lines
+(`acceptance_criteria.plain_ids`) and no checkbox criterion, whose `detail` names the form the outline route reads
+(`- [ ] [code|evidence|human|note] ... — measured: ...`); otherwise `clear`.
+
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
 commit, `notes` each slice's notes followed by `Holds: <the commit its build reported in `holds`>` and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
@@ -137,7 +142,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import issue_branch, lane_rule, look_marker, outline_record, planner_reads, router
+from agent_tools.delivery import acceptance_criteria, issue_branch, lane_rule, look_marker, outline_record, planner_reads, router
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -367,6 +372,22 @@ def lane_paths(repo_root: str) -> dict[str, list[str]] | None:
 def _entry(entry: object) -> bool:
     return (isinstance(entry, str) and re.fullmatch(lane_rule.SHAPE, entry) is not None
             and not entry.startswith("/") and not {".", ".."} & set(entry.split("/")))
+
+
+CRITERIA_FORM = "- [ ] [code|evidence|human|note] ... \u2014 measured: ..."
+
+
+def criteria_form(args: argparse.Namespace) -> dict:
+    try:
+        body = _issue(args.repo, args.issue).get("body") or ""
+    except forge_api.ForgeError as error:
+        raise _forge_failure(error) from None
+    plain = acceptance_criteria.plain_ids(body)
+    if not plain or acceptance_criteria.acceptance_criteria(body) or lane_rule.criteria(body):
+        return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form or absent"}
+    return {"verdict": "plain",
+            "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
+                      f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
 
 
 def lane(args: argparse.Namespace) -> dict:
@@ -902,6 +923,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("criteria-form")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
     sub = commands.add_parser("lane")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -911,7 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
-            "plan-note": plan_note, "read": read, "lane": lane, "outline-read": outline_read,
+            "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-slice": outline_slice, "outline-built": outline_built}

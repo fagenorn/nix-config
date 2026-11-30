@@ -67,6 +67,7 @@ BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() 
 START = {"items": [{"end": "done"}], "details": "", "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",
              "routed": None, "route_detail": None, "adopted": None}
+CRITERIA = {"detail": "the acceptance criteria are in the checkbox form or absent"}
 FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
@@ -113,7 +114,8 @@ def read_of(outline: dict, digest: str) -> dict:
 
 def to_the_design_review(outline: dict, fixed: dict | None = None, read: dict = FIRST_READ) -> list[dict]:
     """The events up to the first outline read: the outline, and `fixed` when the core refused it once."""
-    events = (reported("start", "done", START) + reported("issue", "read", {"marked": False})
+    events = (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
+              + reported("issue", "read", {"marked": False})
               + reported("plan-preflight", "clear", PREFLIGHT) + planned(outline))
     if fixed is not None:
         events += reported("outline-fix", "planned", fixed)
@@ -159,6 +161,15 @@ class Replayed(unittest.TestCase):
 
 
 class OutlineRouteTest(Replayed):
+    def test_the_criteria_step_comes_first_and_sends_a_plain_form_to_the_setup_stop_that_re_enters_it(self):
+        plain = self.replay(reported("criteria", "plain", {"detail": "plain"}))
+        clear = self.replay(reported("criteria", "clear", CRITERIA))
+
+        self.assertEqual(plain.action, Stop("setup", "owner-decision", "criteria"))
+        self.assertEqual(self.edges(plain), [("criteria", "plain")])
+        self.assertEqual(getattr(clear.action, "step", None), "start")
+        self.assertEqual(OUTLINE_PROCEDURE["steps"][0]["id"], "criteria")
+
     def test_one_revision_with_findings_again_ends_at_plan_refused(self):
         replay = self.replay(to_the_design_review(UNPROVEN, fixed=OUTLINE), reviewed(DESIGN_FINDINGS),
                              opened(DESIGN_FINDINGS, OUTLINE), revised(OUTLINE), rereviewed(DESIGN_FINDINGS))
@@ -337,6 +348,7 @@ class OutlineRunTest(LedgerMaker, unittest.TestCase):
         self.forge = ForgeWorld(self)
         self.forge.answer_in_process(forge_api)
         self.forge.comment_store(SLUG, 7, labels=[])
+        self.visit(self.run_dir, "criteria", 1, "clear", CRITERIA)
         self.visit(self.run_dir, "start", 1, "done", {k: START[k] for k in ("details", "merged_refs")})
         self.visit(self.run_dir, "plan-preflight", 1, "clear",
                    {k: PREFLIGHT[k] for k in ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
@@ -470,7 +482,8 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
     def test_the_parent_of_an_issue_with_no_criteria_lands_the_built_change_and_stops_at_hold_for_the_owner(self):
         free = dict(OUTLINE, criteria=[])
         preflight = dict(PREFLIGHT, issue_text="title\n\nAdd greet() to the fixture module.\n")
-        design = (reported("start", "done", START) + reported("issue", "read", {"marked": False})
+        design = (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
+                  + reported("issue", "read", {"marked": False})
                   + reported("plan-preflight", "clear", preflight) + planned(free)
                   + reported("outline-read", "read", FIRST_READ))
 
