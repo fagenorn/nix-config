@@ -23,5 +23,6 @@ Fix each real defect with a regression test and commit it in the worktree. A fin
 
 Before committing, read git status in the worktree you commit in and stage by path only the files the fix itself changed or created; never run git add -A, git commit -a or git add on a directory (the dot included); a lock file, a generated file or an untracked file the fix did not need is left unstaged and named in notes.
 Run only the tests covering the files you changed, not the full suite or the declared verification (it runs once later).
+Run your test files with the project's declared `test-files` command (resolve-project gives its argv and cwd; the test files go after the argv), all of them in one call, with a Bash timeout of at least 15 minutes. On exit 75 with the no-slot line, nothing ran and it is not a test result: run the identical call again (same files, same order, same directory), which keeps its queue place. Never run several test files in one process with python3 -m unittest. With no such command declared, run each file in its own process.
 
 Return status, notes, declines (an empty list when you declined nothing), tests (the tests you ran), start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit). Both are full shas.

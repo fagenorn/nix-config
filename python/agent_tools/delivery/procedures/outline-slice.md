@@ -28,6 +28,7 @@ Test first:
 - An earlier attempt may have left commits or edits in the worktree (git -C <worktree> status, diff and log): inspect them, keep what matches, finish or redo the rest. start_head is the head before this slice's first commit.
 - Do not write the declared verification commands as an acceptance criterion: the verify step gates on them.
 - Run only the tests covering the files you changed, not the full suite or the declared verification (it runs once later).
+- Run your test files with the project's declared `test-files` command (resolve-project gives its argv and cwd; the test files go after the argv), all of them in one call, with a Bash timeout of at least 15 minutes. On exit 75 with the no-slot line, nothing ran and it is not a test result: run the identical call again (same files, same order, same directory), which keeps its queue place. Never run several test files in one process with python3 -m unittest. With no such command declared, run each file in its own process.
 - When the slice cannot be built as outlined, change nothing you cannot finish, return status blocked and the reason in notes.
 
 Return:
