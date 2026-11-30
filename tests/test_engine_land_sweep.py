@@ -1,75 +1,114 @@
-"""Scenario tests for the land procedures' release sweep: every stop after the lock was taken leaves no land lock of the
-delivery, each run as a whole stubbed `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`). The
-module checks the coverage of the `land-attempt` steps it judges (`JUDGED`) from its own runs, and its runs take their
-fixtures from its own `FIXTURES`."""
+"""Branch test of the land procedures' release sweep: every stop after the lock was taken leaves no land lock of the
+delivery. Each stop is replayed in this process.
+
+`engine_core.replay` walks the shipped `land-attempt` and `land` procedures over prepared `entered` and `outcome` events
+(`LandReplay` in `tests/engine_land_replay.py`) up to each stop: the action the core takes next, with the transitions it
+took, is what the test reads. The module's coverage judges the `land-attempt` steps (`JUDGED`) from those transitions.
+`landing release` (and `landing free` where the attempt freed the lock before its stop) runs here through `landing.main`
+with the arguments the shipped step's own `in` list names, over a `LedgerMaker` ledger of the lock steps the attempt ran
+and the fake forge (`ForgeWorld.answer_in_process`) with the land lock where the stop left it, so the lock of the
+delivery is freed by the command itself and a lock another pull request took is left. The merge, policy, retake and
+stolen-lock branches are also run with the real lock, merge-state and tally commands in
+`tests/test_land_attempt_lock_steps.py`; the route the engine's shell takes between the steps stays with the whole
+stubbed deliveries of `tests/test_engine_land_lock.py`, `tests/test_engine_land_lock_wait.py` and
+`tests/test_engine_stubbed_landing.py`."""
 
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 
 from agent_tools.delivery import land_tally
-from tests.engine_fixture import AdoptedFixtures
-from tests.engine_land_support import Landing
+from agent_tools.delivery.engine_core import Stop
+from tests.engine_land_replay import (FINDINGS, H1, H2, H3, REVIEW, SYNCED, LandReplay, fix_reply, lock_held, published,
+                                      read, republished)
+from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import CONFLICTED, CONFLICTING_MAIN, FINDING, RESOLVED, SYNCED, Scenario, committing
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_landing import LOCK_REF
 
-TIER = "integration"  # every run case builds a repository and runs the engine as a child process
+TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
-FIXTURES = AdoptedFixtures()
-
-JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "create", "opened",
-          "probe", "gate", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake",
-          "merge-state", "policy", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review",
-          "merge-fixes", "merge-fix", "merge-fixed")
+JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "opened", "probe", "gate",
+          "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
+          "policy", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
+          "merge-fix", "merge-fixed")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
 
 
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
-
-
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], Replayed)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
-class ReleaseSweepTest(Landing):
-    def scenarios(self):
-        findings = {"verdict": "findings", "findings": [FINDING]}
-        untested = committing("fixture/fix.py", "FIX = 1\n", tests=[])
-        return (
-            ("sync-contention", {"advance_main": 3, "replies": {"lock-sync": SYNCED}}),
-            ("merge", {"merge_behind": 3, "replies": {"resync": SYNCED}}),
-            ("merge", {"merge_policy": 2}),
-            ("land-contended", {"forge_events": ("drop-lock-at-head", "drop-lock-at-head")}),
-            ("land-contended", {"forge_events": ("steal-lock-at-head",)}),
-            ("sync-fix", {"advance_main": 1, "main_change": CONFLICTING_MAIN, "replies": {
-                "lock-sync": CONFLICTED, "resolve": RESOLVED, "merge-review": findings,
-                "merge-fix": untested}}))
+STOLEN = H2  # the head of pull request 8, which the forge has open and which holds the lock
+GREEN = {"verdict": "green"}
+HELD = [*published(), *read(), lock_held(H1)]  # the lock taken at the head the attempt published
 
+
+class Replayed(LandReplay):
+    steps = STEPS
+
+
+def refused(state: str) -> list[tuple]:
+    """A merge `merge-pr` could not make, the pull request read still open, and the merge state read."""
+    return [("merge-pr", "failed"), ("merged", "open"), ("merge-state", state)]
+
+
+def behind_again() -> list[tuple]:
+    """A merge refused for being behind, the resync, and the attempt back at the merge at the resynced head h2."""
+    return [*refused("behind"), ("resync", "done"), SYNCED, *republished(H2), *read(H2), lock_held(H2),
+            ("fresh", "clean"), ("head", "pushed"), ("recheck", "held")]
+
+
+def scenarios() -> tuple:
+    """Each stop and its need: the steps that reach it, the heads the lock steps held, and where the lock was."""
+    cycle = [lock_held(H1), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
+    quiet = [("fresh", "clean"), ("head", "pushed"), ("recheck", "held")]
+    retaken = [("recheck", "retaken"), ("retake", "green", GREEN), ("fresh", "clean"), ("head", "pushed")]
+    conflicted = [lock_held(H1), ("fresh", "conflicted"), ("lock-sync", "conflicted"), ("resolve-unlock", "released"),
+                  ("resolve", "done"), REVIEW, *FIXING_UNTESTED]
+    third_sync = [*published(), *read(), *cycle, *cycle, lock_held(H1), ("fresh", "forced")]
+    third_behind = [*HELD, *quiet, *behind_again(), *behind_again(), *refused("behind")]
+    second_policy = [*HELD, *quiet, *refused("blocked"), ("policy", "green", GREEN), ("head", "pushed"),
+                     ("recheck", "held"), *refused("blocked")]
+    second_retake = [*HELD, *quiet[:2], *retaken, ("recheck", "retaken")]
+    lost_lock = [*HELD, *quiet[:2], ("recheck", "contended"), ("relock", "contended"), ("lock-wait", "spent")]
+    return (
+        ("sync-contention", "retry", third_sync, (H1, H2), H2),
+        ("merge", "owner-decision", third_behind, (H1, H2), H2),
+        ("merge", "owner-decision", second_policy, (H1,), H1),
+        ("land-contended", "retry", second_retake, (H1,), H1),
+        ("land-contended", "retry", lost_lock, (H1,), STOLEN),
+        ("sync-fix", "owner-decision", [*published(), *read(), *conflicted], (H1,), None))
+
+
+FIXING_UNTESTED = [("merge-review", "findings", FINDINGS), ("merge-fixes", "fix"),
+                   ("merge-fix", "done", fix_reply(H2, H3, tests=[])),
+                   ("merge-fixed", "untested", {"verdict": "untested", "commit": H3})]
+
+
+class ReleaseSweepTest(Replayed):
     def test_every_stop_after_the_lock_was_taken_leaves_no_land_lock_of_this_delivery(self):
-        for stop, scenario in self.scenarios():
-            with self.subTest(stop=stop, scenario=sorted(scenario)):
-                run = self.stubbed(**scenario)
+        for stop, need, steps, held, ref in scenarios():
+            with self.subTest(stop=stop, steps=len(steps)):
+                result = self.attempt(*steps)
 
-                done = run.deliver()
-
-                self.assertEqual(run.line(done)["end"], stop, done.stdout + done.stderr)
-                self.assertEqual(run.transitions(self.land_run(run))[-1], ("release", stop))
-                root = run.runs()[0]
-                holder = json.loads((root / "run.json").read_text("utf-8"))["inputs"]["holder"]
-                held = land_tally.held_shas(holder, run.world.home / ".agents/state/engine/runs")
-                self.assertTrue(held)
-                self.assertFalse(held & set(run.lock_refs().values()), run.lock_refs())
+                self.assertEqual(result.action, Stop(stop, need, "renew"))
+                landed = self.landed(("attempt", stop, {"items": [{"end": stop}]}), ("release", stop))
+                self.assertEqual(edges_of(landed)[-1], ("release", stop))
+                ran = [lock_held(sha) for sha in held]
+                holder = self.ledger(ran)
+                forge = self.forge(ref)
+                answer = self.released(holder, stop)
+                self.assertEqual(answer["verdict"], stop)
+                self.assertTrue(land_tally.held_shas(holder))
+                self.assertFalse(land_tally.held_shas(holder) & set(forge.refs().values()), forge.refs())
+                self.assertEqual(forge.refs().get(LOCK_REF), None if ref in held else ref)
 
 
 if __name__ == "__main__":
