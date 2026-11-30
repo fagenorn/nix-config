@@ -12,7 +12,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine_ledger
 
-from .test_land_tally import ZERO_TOKENS, LedgerMaker
+from .land_ledger_support import ZERO_TOKENS, LedgerMaker
 from .test_landing import SLUG, LandingWorld, commit_text, publish
 
 TIER = "integration"
