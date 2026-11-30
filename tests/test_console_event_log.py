@@ -1024,6 +1024,23 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(json.loads(rows(self.store)[0][4])["wait"]["what"], "y")
         self.assertEqual(self.retain_at(log, NOW), 0)
 
+    def test_a_pass_keeps_the_newest_row_of_an_inbox_item_that_still_has_open_blockers(self):
+        log = self.open()
+        self.now = OLD
+        row = lambda kind, project, key, **more: (kind, project, {"key": key, **more})
+        log.append([row("inbox.seen", "o/a", "k1", blocked_by=[40])])
+        log.append([row("inbox.changed", "o/a", "k1", blocked_by=[40, 41])])
+        log.append([row("inbox.seen", "o/a", "k2", blocked_by=[40])])
+        log.append([row("inbox.changed", "o/a", "k2", blocked_by=[])])
+        log.append([row("inbox.seen", "o/a", "k3", blocked_by=[40])])
+        log.append([row("inbox.gone", "o/a", "k3")])
+        log.append([row("inbox.seen", "o/b", "k4", blocked_by=[40])])
+        log.append([("project.unregistered", "o/b", {})])
+        self.assertEqual(self.retain_at(log, NOW), 7)
+        self.assertEqual([(r[0], r[2], r[3]) for r in rows(self.store)], [(2, "inbox.changed", "o/a")])
+        self.assertEqual(json.loads(rows(self.store)[0][4])["blocked_by"], [40, 41])
+        self.assertEqual(self.retain_at(log, NOW), 0)
+
     def test_a_pass_keeps_the_assignment_in_force_of_a_session_with_a_hook_in_the_window(self):
         log = self.open()
         seen = lambda sid, profile: (event_log.SESSION_SEEN, None, {
