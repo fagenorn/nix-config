@@ -163,7 +163,8 @@ DEFERRAL_NOTICE = ("rule {rule} needs a fix change; the verify-pending pass open
 # The wire form of the cleanup marker, kept for reference; `forge_markers.body_markers` parses it.
 MARKER = re.compile(r"<!-- agent:cleanup v1 rule=(?P<rule>[A-Za-z0-9._:/@+-]+) -->")
 B17_GUIDANCE = ("Split each listed file so that no file is over 1,500 lines, without changing "
-                "behaviour. Move code with its history (B9) and keep every test.")
+                "behaviour. Move code with its history (B9) and keep every test. A console page "
+                "listed for its gzip bytes is cut to at most its cap in compressed bytes.")
 
 
 @dataclass(frozen=True)
@@ -227,12 +228,16 @@ RECORD_GUIDANCE = {
 
 SURFACE_GUIDANCE = ("Cut each listed instruction surface to at most its platform budget: keep what "
                     "an agent must read on that route and move the rest to a document loaded only "
-                    "on the branch that needs it.")
+                    "on the branch that needs it. A SKILL.md body over 500 reflowed lines, or a "
+                    "reference file over 100, is cut or split into references the same way.")
 
 ROUTED_SET_BATCH = 100
 ROUTED_SET_GUIDANCE = ("Bring each listed path's routed set to at most 24 KB: split or trim the shards "
                        "its globs route to it, narrow a shard's or an area's `governs` globs, or move "
-                       "decision records the path does not need into a narrower area.")
+                       "decision records the path does not need into a narrower area. A standards "
+                       "shard, index, hint, heading, context map or area file listed for its own "
+                       "size is cut to at most that size (8192 bytes, 40 lines, 60 lines, 100 "
+                       "characters, 150 lines, its `budget:`).")
 
 NODE_BATCH = 10
 NODE_GUIDANCE = {

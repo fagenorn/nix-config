@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import citation_lint, look_marker, rule_ids, rule_reader
-from agent_tools.delivery.context_map_lint import MAP_BUDGET, TERM_DEF_RE, section, table_rows
+from agent_tools.delivery.context_map_lint import TERM_DEF_RE, section, table_rows
 from agent_tools.delivery.rule_ids import (
     layer_problems, numbered_items, prefix_table, rule_headings, sections)
 from agent_tools.project_contract.adopt_links import links
@@ -261,7 +261,6 @@ class LiveStandardsTest(unittest.TestCase):
             ids, problems = rule_headings(path.read_text())
             self.assertEqual(problems, [], path.name)
             counts.update(f"{p}{n}" for p, n, _ in ids)
-            self.assertLessEqual(len(path.read_bytes()), 8192, path.name)
         for n in range(1, 12):
             with self.subTest(id=f"NET{n}"):
                 self.assertEqual(counts[f"NET{n}"], 1)
@@ -313,7 +312,7 @@ class LiveStandardsTest(unittest.TestCase):
         wanted = {
             "B13": ("check what fraction of it is signal rather than plumbing",),
             "B14": ("watch which assertion turns red", "cut or rewritten"),
-            "B21": ("stops growing without a hand-set exception",),
+            "B21": ("reports a finding against the merge base",),
             "B22": ("which carries the records written before the rule",),
             "B23": ("skips, disables, focuses away or excludes",),
         }
@@ -426,7 +425,6 @@ class GlossaryTest(unittest.TestCase):
             with self.subTest(term=term):
                 self.assertTrue(entries[term])
                 self.assertEqual(rows.count([term, "Delivery"]), 1)
-        self.assertLessEqual(len(map_text.splitlines()), MAP_BUDGET)
 
 
 if __name__ == "__main__":

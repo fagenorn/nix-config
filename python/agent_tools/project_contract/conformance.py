@@ -28,7 +28,9 @@ A `ci` run (no other purpose) also writes one stderr line, `ADDED_RECORD_PREFIX`
 and the path, for each decision record the never-rise check found the branch
 adds, so the job log names every one whatever their number and length; control
 characters and backslashes in a path are backslash-escaped to keep it one line,
-and the report's facts keep their bounds and list at most `MAX_FACT_LIST` of them.
+and the report's facts keep their bounds and list at most `MAX_FACT_LIST` of them. A `ci`
+run also writes one `size finding <rule> <path> <base>-><head>` line for each finding of a
+reporting rule (`never_rise.Finding`), the full list the facts bound.
 """
 
 from __future__ import annotations
@@ -679,6 +681,8 @@ def command_run(args: argparse.Namespace) -> int:
     if args.purpose == "ci":
         for path in context.added_records:
             sys.stderr.write(ADDED_RECORD_PREFIX + escape_line_breaks(path) + "\n")
+        for finding in context.findings:
+            sys.stderr.write(finding.log_line() + "\n")
     record = stopwatch.record() if stopwatch is not None else None
     if record is not None:
         sys.stderr.write(lint_time.record_line(record) + "\n")

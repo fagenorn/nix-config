@@ -17,7 +17,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from agent_tools.delivery import context_map_lint, standards_lint
+from agent_tools import instruction_load
+from agent_tools.delivery import context_map_lint, hint_phases, standards_lint
 from agent_tools.project_contract import resolve_project
 
 from .conformance_test_support import (
@@ -25,10 +26,21 @@ from .conformance_test_support import (
     commit_all, doctor, fixture, git, load_module, make_root, platform_env, run,
     write_clean_map,
 )
+from .test_instruction_load import CORPUS_FILES
+from .test_instruction_surface_lint import B, model_bytes, sized
+from .test_instruction_load import fixture_model
 from .test_resolve_project import STANDARDS
 
 
 RELEASE_FIXTURES = REPO_ROOT / "tests/fixtures/release"
+
+
+def write_instruction_files(root: Path, files: dict) -> None:
+    """The instruction-surface fixture files and their model, written under `root`."""
+    for path, content in {**files, instruction_load.MODEL_PATH: model_bytes(fixture_model())}.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
 
 
 def conformance_lint_facts(problems: list) -> dict:
@@ -464,7 +476,7 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
         git(root, "update-ref", INTEGRATION_REF, "HEAD")
         return git(root, "rev-parse", "HEAD").strip()
 
-    def test_a_grown_over_budget_file_turns_ci_red_and_names_the_rule(self):
+    def test_a_grown_over_budget_file_passes_ci_with_a_finding(self):
         with fixture() as tmp:
             root = make_root(tmp)
             base = self.big_base(root)
@@ -472,16 +484,63 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
                 handle.write("x = 1\n")
             commit_all(root, "grow")
             code, report, by_id = self.ci(root)
-            self.assertEqual(code, 1)
-            self.assertEqual(report["outcome"], {
-                "status": "failed", "primary_check_id": self.CHECK_ID})
+            self.assertEqual(code, 0)
+            self.assertEqual(report["outcome"]["status"], "passed")
             self.assertEqual(
                 self.summary(by_id[self.CHECK_ID]),
-                ["failed", "violation_count_rose", "violations.never_rise.reduce",
-                 {"merge_base": base, "rule": "B17", "base_count": 1,
-                  "branch_count": 1, "violations": ["B17 src/big.py:1601"],
-                  "rules": ["B17"]}])
+                ["passed", None, None,
+                 {"merge_base": base, "findings": ["B17 src/big.py:1601 1600->1601"],
+                  "finding_count": 1}])
             self.assert_validates(report)
+
+    def test_size_and_comment_growth_passes_with_findings(self):
+        long_line = "# " + "w" * 119
+        self.assertEqual(len(long_line), 121)
+        header = "# ADR-demo-001 \u2014 Demo\n\n"
+        record = "docs/areas/demo/adr/001-demo.md"
+        grown = [len((header + "x" * size + "\n").encode()) for size in (1400, 1600)]
+        with fixture() as tmp:
+            root = make_root(tmp)
+            write_file(root, "src/big.py", "x = 1\n" * 1400)
+            write_file(root, record, header + "x" * 1400 + "\n")
+            commit_all(root, "base")
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            base = git(root, "rev-parse", "HEAD").strip()
+            write_file(root, "src/big.py", "x = 1\n" * 1600)
+            write_file(root, "src/c.py",
+                       "x = 1\n# a\n# b\n# c\n# d\n# e\n# f\ny = 2\n"
+                       f"{long_line}\nz = 3\n# see #12\n")
+            write_file(root, record, header + "x" * 1600 + "\n")
+            commit_all(root, "grow")
+            code, out, err = run("run", "--purpose", "ci", "--repo-root", str(root))
+            report = json.loads(out)
+            check = {c["id"]: c for c in report["checks"]}[self.CHECK_ID]
+            self.assertEqual(
+                [check["status"], check["reason_code"], check["facts"]],
+                ["passed", None, {"merge_base": base, "finding_count": 5, "findings": [
+                    "B17 src/big.py:1600 1400->1600",
+                    "B18 src/c.py:11 0->1",
+                    "B19 src/c.py:2 0->2",
+                    "B19 src/c.py:9 0->2",
+                    f"B21 {record}:3 {grown[0]}->{grown[1]}"]}])
+            self.assertEqual(
+                [line for line in err.splitlines() if line.startswith("size finding ")],
+                ["size finding B17 src/big.py 1400->1600",
+                 "size finding B18 src/c.py 0->1",
+                 "size finding B19 src/c.py 0->2",
+                 "size finding B19 src/c.py 0->2",
+                 f"size finding B21 {record} {grown[0]}->{grown[1]}"])
+            self.assert_validates(report)
+            write_file(root, "src/c.py",
+                       "x = 1\n# a\n# b\n# c\n# d\n# e\n# f\ny = 2\n"
+                       f"{long_line}\nz = 3\n# see #12\n# TODO: later\n")
+            commit_all(root, "todo")
+            code, out, _ = run("run", "--purpose", "ci", "--repo-root", str(root))
+            check = {c["id"]: c for c in json.loads(out)["checks"]}[self.CHECK_ID]
+            self.assertEqual(
+                [code, check["status"], check["reason_code"], check["facts"]["rule"],
+                 check["facts"]["violations"], check["facts"]["finding_count"]],
+                [1, "failed", "violation_count_rose", "B20", ["B20 src/c.py:12"], 5])
 
     def test_a_tree_level_with_its_merge_base_passes_ci(self):
         with fixture() as tmp:
@@ -529,17 +588,16 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
             self.assertEqual(by_id[self.CHECK_ID]["status"], "passed")
             self.assertEqual(code, 0)
 
-    def test_the_new_violations_are_bounded(self):
+    def test_the_findings_are_bounded_and_counted(self):
         with fixture() as tmp:
             root = make_root(tmp)
             for index in range(9):
                 write_file(root, f"src/n{index}.py", "x = 1\n" * 1501)
             commit_all(root, "many")
             code, report, by_id = self.ci(root)
-            self.assertEqual(code, 1)
+            self.assertEqual(code, 0)
             facts = by_id[self.CHECK_ID]["facts"]
-            self.assertEqual([facts["base_count"], facts["branch_count"],
-                              len(facts["violations"])], [0, 9, 8])
+            self.assertEqual([facts["finding_count"], len(facts["findings"])], [9, 8])
             self.assert_validates(report)
 
     def red(self, root: Path) -> dict:
@@ -561,7 +619,7 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
                   "branch_count": 1, "violations": ["B20 src/todo.py:2"],
                   "rules": ["B20"]}])
 
-    def test_a_long_block_holding_a_fixme_turns_ci_red_naming_b19_and_b20(self):
+    def test_a_long_block_holding_a_fixme_turns_ci_red_naming_b20_and_reports_b19(self):
         with fixture() as tmp:
             root = make_root(tmp)
             base = git(root, "rev-parse", "refs/remotes/origin/main").strip()
@@ -571,11 +629,12 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
             self.assertEqual(
                 self.summary(self.red(root)),
                 ["failed", "violation_count_rose", "violations.never_rise.reduce",
-                 {"merge_base": base, "rule": "B19", "base_count": 0,
-                  "branch_count": 1, "violations": ["B19 src/long.py:2"],
-                  "rules": ["B19", "B20"]}])
+                 {"merge_base": base, "rule": "B20", "base_count": 0,
+                  "branch_count": 1, "violations": ["B20 src/long.py:3"],
+                  "rules": ["B20"], "findings": ["B19 src/long.py:2 0->1"],
+                  "finding_count": 1}])
 
-    def test_a_link_to_the_contracts_own_tracker_turns_ci_red_naming_b18(self):
+    def test_a_link_to_the_contracts_own_tracker_passes_ci_with_a_b18_finding(self):
         with fixture() as tmp:
             root = make_root(tmp)
             contract = root / ".agents/project.json"
@@ -589,9 +648,11 @@ class NeverRiseCheckTest(ReportAssertions, unittest.TestCase):
                        "x = 1\n# https://github.com/fixture-owner/fixture-repo/issues/7\n"
                        + f"# https://github.com/{other}/issues/7\n")
             commit_all(root, "ref")
-            facts = self.red(root)["facts"]
-            self.assertEqual(facts["rule"], "B18")
-            self.assertEqual(facts["violations"], ["B18 src/ref.py:2"])
+            code, report, by_id = self.ci(root)
+            self.assertEqual(code, 0)
+            facts = by_id[self.CHECK_ID]["facts"]
+            self.assertEqual(facts["findings"], ["B18 src/ref.py:2 0->1"])
+            self.assert_validates(report)
 
     def rise(self, base_files: dict, added: dict, rule: str, line: int) -> None:
         with fixture() as tmp:
@@ -1498,3 +1559,69 @@ class PromotedDuplicateResidueTest(ReportAssertions, unittest.TestCase):
             promoted(root, ["not-an-object", {"path": "notes/lesson.md"}], name="f.json")
             _, check = self.judge(root)
             self.assertEqual([check["status"], check["facts"]["count"]], ["passed", 0])
+
+
+class RoutedSetReportTest(ReportAssertions, unittest.TestCase):
+    """Issue 2077: the shard, index, hint, heading, map and skill-body measures report
+    findings under B26 and B25; B25's budget still fails."""
+
+    NEVER_RISE = "verification.violations.never_rise"
+    STUB = "home/common/agent-skills/skills/stub/SKILL.md"
+
+    def ci(self, root: Path) -> tuple[int, dict]:
+        code, out, err = run("run", "--purpose", "ci", "--repo-root", str(root))
+        self.assertIn(code, (0, 1), err)
+        report = json.loads(out)
+        return code, {c["id"]: c for c in report["checks"]}
+
+    def test_routed_set_and_skill_measures_report_under_their_rules(self):
+        index = ("# Project standards\n\n| Shard | governs | Gist |\n|---|---|---|\n"
+                 "| [big.md](big.md) | `src/**` | Big. |\n") + "\n" * 40
+        heading = "### P1. " + "x" * 100
+        shard = f"# Big\n\n{heading}\n\n" + "y" * 8200 + "\n"
+        area = CLEAN_AREA + "\n" * 21
+        stub_body = "line\n" * 600
+        with fixture() as tmp:
+            root = make_root(tmp)
+            write_instruction_files(root, CORPUS_FILES)
+            commit_all(root, "instruction surface")
+            git(root, "update-ref", INTEGRATION_REF, "HEAD")
+            base = git(root, "rev-parse", "HEAD").strip()
+            write_file(root, "docs/standards/README.md", index)
+            write_file(root, "docs/standards/big.md", shard)
+            write_file(root, "docs/CONTEXT-MAP.md", CLEAN_MAP + "\n" * 150)
+            write_file(root, "docs/fixture-CONTEXT.md", area)
+            write_file(root, ".agents/knowledge/hints/" + hint_phases.HINT_FILES[0],
+                       "hint\n" * 70)
+            write_file(root, self.STUB,
+                       "---\nname: stub\ndescription: Stubs. Use when testing.\n---\n" + stub_body)
+            commit_all(root, "grow")
+            code, by_id = self.ci(root)
+            for check_id in ("verification.standards.lint", "verification.context_map.lint"):
+                self.assertEqual([by_id[check_id]["status"], by_id[check_id]["facts"]],
+                                 ["passed", {}], check_id)
+            check = by_id[self.NEVER_RISE]
+            self.assertEqual([code, check["status"], check["reason_code"]], [0, "passed", None])
+            self.assertEqual(check["facts"]["merge_base"], base)
+            self.assertEqual(
+                sorted(check["facts"]["findings"]),
+                sorted([f"B25 {self.STUB}:1 0->600",
+                        f"B26 docs/standards/README.md:41 0->{len(index.splitlines())}",
+                        f"B26 docs/standards/big.md:1 0->{len(shard.encode())}",
+                        f"B26 docs/standards/big.md:3 0->{len(heading)}",
+                        f"B26 docs/CONTEXT-MAP.md:151 0->{len(CLEAN_MAP.splitlines()) + 150}",
+                        f"B26 docs/fixture-CONTEXT.md:21 0->{len(area.splitlines())}",
+                        f"B26 .agents/knowledge/hints/{hint_phases.HINT_FILES[0]}:61 0->70"]))
+            self.assertEqual(check["facts"]["finding_count"], 7)
+            hot = sized("always-loaded", B["always-loaded"] + 100, CORPUS_FILES)
+            write_instruction_files(root, {path: data for path, data in hot.items()
+                                           if CORPUS_FILES.get(path) != data})
+            commit_all(root, "always-loaded over its budget")
+            code, by_id = self.ci(root)
+            check = by_id[self.NEVER_RISE]
+            self.assertEqual(
+                [code, check["status"], check["reason_code"], check["facts"]["rule"],
+                 check["facts"]["violations"]],
+                [1, "failed", "violation_count_rose", "B25",
+                 [f"B25 instruction-surface/always-loaded/demo/claude:{B['always-loaded'] + 100}"]])
+            self.assertEqual(check["facts"]["finding_count"], 7)

@@ -176,9 +176,13 @@ def find_record_form(snapshot: Snapshot) -> list[Violation]:
     return _record_violations_of(snapshot, RECORD_FORM_RULE)
 
 
+def record_bytes(snapshot: Snapshot, path: str) -> int:
+    return len(snapshot.blobs.get(path, b"")) if is_record_path(path) else 0
+
+
 RECORD_SIZE_ENFORCER = Enforcer(
     RECORD_SIZE_RULE, find_record_size, per_file=True, carries=is_record_migration,
-    exempts_carried=True,  # a move adds header and Formerly bytes the cap must not count
+    reports=True, size=record_bytes, exempts_carried=True,  # a move adds header and Formerly bytes the cap must not count
     carries_from=is_record_path, reads=is_record_path)
 RECORD_FORM_ENFORCER = Enforcer(
     RECORD_FORM_RULE, find_record_form, per_file=True, carries=is_record_migration,
