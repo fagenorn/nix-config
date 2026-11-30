@@ -745,6 +745,56 @@ class SizeRuleTest(unittest.TestCase):
                          (Finding("B17", "src/moved.py", 1601, 1600, 1601),))
 
 
+def bare_marker(rule):
+    """A bare suppression marker, assembled so this file holds no literal marker."""
+    return "suppress" + "-standard:" + rule
+
+
+class BareMarkerOnReportingRuleTest(unittest.TestCase):
+    """A bare marker is a rule about how suppressions are written: it gates even where the
+    rule it names only reports its size, length or count."""
+
+    def judge(self, enforcer, base_files, branch_files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            for path, text in base_files.items():
+                write(root, path, text)
+            commit_all(root)
+            mark_base(root)
+            for path, text in branch_files.items():
+                write(root, path, text)
+            commit_all(root)
+            return never_rise.judge(root, "main", [enforcer], timeout=60)
+
+    def test_a_bare_marker_for_a_reporting_per_file_rule_rises(self):
+        verdict = self.judge(
+            size_lint.ENFORCER, {"src/a.py": "x = 1\n"},
+            {"src/a.py": "x = 1\nx = 2  # " + bare_marker("B17") + "\n"})
+        self.assertEqual(verdict.rises, (Rise("B17", 0, 1, (Violation("B17", "src/a.py", 2),)),))
+        self.assertEqual(verdict.findings, ())
+
+    def test_a_bare_marker_for_a_reporting_count_rule_rises(self):
+        verdict = self.judge(
+            comment_lint.enforcers(None)[0], {"src/a.py": "x = 1\n"},
+            {"src/a.py": "x = 1\nx = 2  # " + bare_marker("B18") + "\n"})
+        self.assertEqual(verdict.rises, (Rise("B18", 0, 1, (Violation("B18", "src/a.py", 2),)),))
+        self.assertEqual(verdict.findings, ())
+
+    def test_a_bare_marker_beside_a_growing_size_rises_and_the_growth_reports(self):
+        verdict = self.judge(
+            size_lint.ENFORCER, {"src/big.py": numbered(1600)},
+            {"src/big.py": numbered(1601) + "x = 2  # " + bare_marker("B17") + "\n"})
+        self.assertEqual(verdict.rises, (Rise("B17", 0, 1, (Violation("B17", "src/big.py", 1602),)),))
+        self.assertEqual(verdict.findings, (Finding("B17", "src/big.py", 1602, 1600, 1602),))
+
+    def test_a_real_count_growth_of_a_reporting_rule_is_a_finding_and_no_rise(self):
+        verdict = self.judge(
+            comment_lint.enforcers(None)[0], {"src/a.py": "x = 1\n"},
+            {"src/a.py": "x = 1\n# see issue 12\n"})
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (Finding("B18", "src/a.py", 2, 0, 1),))
+
+
 class ConsolePageGzipTest(unittest.TestCase):
     """A console page over its gzip cap is a second B17 violation of the file, in compressed bytes."""
 

@@ -56,6 +56,25 @@ class SuppressionNeverRiseTest(ReportAssertions, unittest.TestCase):
                     "suppression_count": 1}])
             self.assert_validates(report)
 
+    def test_a_new_bare_suppression_of_a_reporting_rule_turns_ci_red(self):
+        with fixture() as tmp:
+            root = make_root(tmp)
+            base = git(root, "rev-parse", "HEAD").strip()
+            write_file(root, "src/new.py", "x = 1\n" * 1500 + "x = 1  # "
+                       + suppression("B17") + "\n")
+            commit_all(root, "bare")
+            code, report, by_id = self.ci(root)
+            self.assertEqual(code, 1)
+            self.assertEqual(
+                self.summary(by_id[self.CHECK_ID]),
+                ["failed", "violation_count_rose", "violations.never_rise.reduce", {
+                    "merge_base": base, "rule": "B17", "base_count": 0,
+                    "branch_count": 1, "finding_count": 1,
+                    "findings": ["B17 src/new.py:1501 0->1501"],
+                    "violations": ["B17 src/new.py:1501"],
+                    "rules": ["B17"]}])
+            self.assert_validates(report)
+
     def test_a_new_bare_suppression_turns_ci_red(self):
         with fixture() as tmp:
             root = make_root(tmp)

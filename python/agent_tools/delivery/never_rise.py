@@ -638,9 +638,8 @@ def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
     for enforcer in enforcers:
         kept_before, marked_before = counted(enforcer, base)
         kept_after, marked_after = counted(enforcer, branch)
-        before = len(kept_before) + len(marked_before)
-        after = len(kept_after) + len(marked_after)
-        new: list[Violation] = []
+        gating: list[Violation] = []
+        reported: list[Violation] = []
         trend: dict[Violation, tuple[int, int]] = {}
         if enforcer.per_file:
             base_measure = {(v.path, v.kind): v.magnitude() for v in kept_before}
@@ -650,22 +649,29 @@ def compare_all(base: Snapshot, branch: Snapshot, renamed: Mapping[str, str],
                            and _carried_source(enforcer, base, branch, moved, v.path) is not None)
                    and _base_measure(enforcer, base, branch, moved, base_measure, v)
                    < v.magnitude()]
+            reported = [v for v in new if enforcer.reporting(v)]
             trend = {v: (_per_file_base(enforcer, base, moved, kept_before, v), v.magnitude())
-                     for v in new if enforcer.reporting(v)}
+                     for v in reported}
+            gating = [v for v in new if not enforcer.reporting(v)]
             if len(marked_after) > len(marked_before):
-                added = _added(marked_after, marked_before)
-                new += added
-                trend.update({v: (len(marked_before), len(marked_after))
-                              for v in added if enforcer.reporting(v)})
-        elif after > before:
-            new = _added(kept_after + marked_after, kept_before + marked_before)
-            trend = {v: (before, after) for v in new if enforcer.reporting(v)}
-        found.extend(Finding(v.rule, v.path, v.line, *trend[v]) for v in new if enforcer.reporting(v))
-        gating = [v for v in new if not enforcer.reporting(v)]
+                gating += _added(marked_after, marked_before)
+        else:
+            sized_before = [v for v in kept_before if enforcer.reporting(v)]
+            sized_after = [v for v in kept_after if enforcer.reporting(v)]
+            if len(sized_after) > len(sized_before):
+                reported = _added(sized_after, sized_before)
+                trend = {v: (len(sized_before), len(sized_after)) for v in reported}
+            held_before = [v for v in kept_before if not enforcer.reporting(v)] + marked_before
+            held_after = [v for v in kept_after if not enforcer.reporting(v)] + marked_after
+            if len(held_after) > len(held_before):
+                gating = _added(held_after, held_before)
+        found.extend(Finding(v.rule, v.path, v.line, *trend[v]) for v in reported)
         if gating:
-            if enforcer.reports_kinds:
-                before = sum(1 for v in (*kept_before, *marked_before) if not enforcer.reporting(v))
-                after = sum(1 for v in (*kept_after, *marked_after) if not enforcer.reporting(v))
+            before = len(kept_before) + len(marked_before)
+            after = len(kept_after) + len(marked_after)
+            if enforcer.reports or enforcer.reports_kinds:
+                before = sum(1 for v in kept_before if not enforcer.reporting(v)) + len(marked_before)
+                after = sum(1 for v in kept_after if not enforcer.reporting(v)) + len(marked_after)
             rises.append(Rise(enforcer.rule, before, after, tuple(gating)))
     held = {enforcer.rule for enforcer in enforcers}
     for rule in sorted({s.rule for snapshot in (base, branch) for s in snapshot.suppressions
