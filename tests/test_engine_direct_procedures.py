@@ -443,7 +443,8 @@ class VerifyProcedureTest(unittest.TestCase):
                       "problems": [{"id": "test", "status": "fail", "summary": "s", "reran": False}]}
         fix = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": ["t"],
                "outside_diff": [], "unrelated": {"test": "", "evidence": ""}}
-        unread = {"start_head": SHA, "commit": "", "whitespace_only": False, "changed_paths": []}
+        unread = {"start_head": SHA, "commit": "", "whitespace_only": False, "changed_paths": [], "notes": "n",
+                  "outside_diff": []}
         events = (reported("preflight", "clear", PREFLIGHT) + reported("checks", "failed", round_read)
                   + reported("round", "fix", round_read) + reported("fix", "done", fix)
                   + reported("ws-check", "unread", unread))

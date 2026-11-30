@@ -3,7 +3,7 @@ contract and its worktree; nothing here writes.
 
     verify-rounds round --holder H --worktree-path P
     verify-rounds round-reviewed --holder H --worktree-path P
-    verify-rounds fix-range --worktree-path P --head S
+    verify-rounds fix-range --worktree-path P --head S [--holder H]
     verify-rounds retested --holder H --worktree-path P
 
 No engine module imports this module, so it is outside the engine package's line cap. A procedure cannot hold
@@ -63,16 +63,26 @@ non-blank `tests` in that fix and the `ws-check` commit blank or other than its 
 becomes the `ws-check` `start_head`: the verified head before the fix, never a sha the fix reply names. A fix
 entered whose `ws-check` recorded no result (the run stopped first, or the fix agent never replied) counts as
 recording no test, and its start is the latest verification head before it (a `ws-check` result with no
-`start_head` falls back to the same head). A `retested` transition with outcome `done` clears it.
+`start_head` falls back to the same head). A `retested` transition with outcome `done` clears it, and so does a `checks` result that passed at the head a
+`retested` transition with outcome `cut` was graded at.
 
 `fix-range` (`deliver-standard.js:2738-2744`): `commit` is the worktree's HEAD and the range is read by
-`verified_tree.fix_range`; a range or head git cannot read answers `unread`, which disables narrowing.
+`verified_tree.fix_range`; a range or head git cannot read answers `unread`, which disables narrowing. With
+`--holder` it also answers `notes` and `outside_diff`, read from the latest `fix` reply of the current verify run
+since its latest `round` result (a reply names them; a bound that fired stores `{bound}`, no reply). With no such reply,
+a worktree whose HEAD descends from `--head`, differs from it and is clean answers `read` with `notes` saying the
+session was cut by its wall bound after committing and `outside_diff` empty, so a committed fix cut by its bound
+goes on to the fix review and the checks; any other worktree with no reply answers `uncommitted`, which stops
+`verify-fix`. Nothing is stored: the reply, or its absence, is read from the ledger and the worktree each call.
 
 `retested` (`deliver-standard.js:2942-2944`): `untested` unless the latest `retest` reply is `done`, names the
 latest `round` result's head as its start and commit, the worktree's HEAD is that head and its `tests` hold a
 non-blank string; then `dirty` unless the reply says `clean` and `git status --porcelain --untracked-files=all`
 prints nothing (untracked files included whatever `status.showUntrackedFiles` says, so the reply's word is not
-taken); else `done`.
+taken); else `done`. A retest session cut by its wall bound stored no reply: with the worktree clean and its HEAD
+the round's head that is `cut` (the checks are rerun at that head), and with a clean HEAD that descends from the
+round's head and differs from it `committed` (the commit takes the fix review); any other such worktree is
+`untested`.
 
 `round` also answers `digest`, `verified_tree.results_digest` of the read's results: the narrowed `rerun` passes it
 back, so only the results this round graded can be carried.
@@ -105,6 +115,9 @@ NARROWINGS = ("narrowing", "narrowing-again")
 DIRTY = "the worktree has uncommitted changes, so the verified tree is not the pushed head"
 MOVED = "the head moved while the verification ran, so no result speaks for one commit"
 UNTESTED = "the fix report records no test command, so its commit is not pushed"
+CUT_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
+UNCOMMITTED = "the fix session was cut by its bound and left no commit on the verified head"
+CUT_RETEST = "the retest session was cut by its wall bound and returned no reply"
 RETEST_DIRTY = "the retest left the worktree changed, so the tested contents are not the commit and it is not pushed"
 
 
@@ -143,6 +156,7 @@ def untested_start(runs: Sequence[Path]) -> str | None:
     read from the latest verification head before it, and a reply-less fix counts as recording no test."""
     pending: str | None = None
     head: str | None = None
+    cut_head: str | None = None
     for run in runs:
         fix: dict | None = None
         anchor: str | None = None
@@ -153,9 +167,14 @@ def untested_start(runs: Sequence[Path]) -> str | None:
                 fix, anchor, unchecked = {}, head, True
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "done":
                 pending = None
+            elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "cut":
+                cut_head = head
             elif event["event"] == "outcome_graded" and step in VERIFICATION_STEPS:
-                seen = land_tally.stored(run, step, event["visit"]).get("head")
+                read = land_tally.stored(run, step, event["visit"])
+                seen = read.get("head")
                 head = seen if isinstance(seen, str) and seen else head
+                if step == "checks" and cut_head is not None and read.get("verdict") == "passed" and head == cut_head:
+                    pending, cut_head = None, None
             elif event["event"] == "outcome_graded" and step == FIX:
                 fix = land_tally.stored(run, FIX, event["visit"])
             elif event["event"] == "outcome_graded" and step == WS_CHECK and fix is not None:
@@ -317,25 +336,100 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
             "guards": guards, "repeated": repeated, "named": named}
 
 
-def fix_range(worktree: str, start_head: str) -> dict:
-    """The live head and the fix range `start_head`..HEAD; `unread` when git cannot read them."""
-    root = Path(worktree)
+def _reply(result: Mapping) -> dict | None:
+    """The reply a step's stored result holds; a bound that fired stores `{"bound": ...}` and so no reply."""
+    return dict(result) if result and "bound" not in result else None
+
+
+def _fix_reply(run: Path) -> dict | None:
+    """The latest `fix` reply of the run since its latest `round` result; None when that fix stored none."""
+    reply: dict | None = None
+    for event in _events(run):
+        if event["event"] == "outcome_graded" and event["step"] == ROUND:
+            reply = None
+        elif event["event"] == "step_entered" and event["step"] == FIX:
+            reply = None
+        elif event["event"] == "outcome_graded" and event["step"] == FIX:
+            reply = _reply(land_tally.stored(run, FIX, event["visit"]))
+    return reply
+
+
+def _committed_since(root: Path, start_head: str) -> bool:
+    """Whether the worktree's HEAD descends from `start_head`, differs from it and the tree is clean."""
     try:
-        commit = verified_tree._git(["rev-parse", "HEAD"], root)
-        read = verified_tree.fix_range(root, start_head, commit)
+        head = verified_tree._git(["rev-parse", "HEAD"], root)
+        if head == start_head:
+            return False
+        verified_tree._git(["merge-base", "--is-ancestor", start_head, head], root)
+        return not verified_tree._git(["status", "--porcelain", "--untracked-files=all"], root)
+    except verified_tree.VerifiedTreeError:
+        return False
+
+
+def fix_range(worktree: str, start_head: str, holder: str | None = None, root: Path | None = None) -> dict:
+    """The live head and the fix range `start_head`..HEAD; `unread` when git cannot read them.
+
+    With `holder` it adds the fix reply's `notes` and `outside_diff`, and a fix that stored no reply is `read` as
+    cut after committing when its commit is in the worktree, else `uncommitted`."""
+    tree = Path(worktree)
+    members: dict = {}
+    if holder is not None:
+        reply = _fix_reply(verify_runs(holder, root)[-1])
+        if reply is not None:
+            outside = reply.get("outside_diff")
+            members = {"notes": reply.get("notes") if isinstance(reply.get("notes"), str) else "",
+                       "outside_diff": [p for p in outside if isinstance(p, str)] if isinstance(outside, list) else []}
+        elif _committed_since(tree, start_head):
+            members = {"notes": CUT_NOTES, "outside_diff": []}
+        else:
+            return {"verdict": "uncommitted", "start_head": start_head, "commit": "", "whitespace_only": False,
+                    "changed_paths": [], "notes": "", "outside_diff": [], "detail": UNCOMMITTED}
+    try:
+        commit = verified_tree._git(["rev-parse", "HEAD"], tree)
+        read = verified_tree.fix_range(tree, start_head, commit)
     except verified_tree.VerifiedTreeError as error:
         return {"verdict": "unread", "start_head": start_head, "commit": "", "whitespace_only": False,
-                "changed_paths": [], "detail": str(error)}
+                "changed_paths": [], "detail": str(error), **members}
     return {"verdict": "read", "start_head": start_head, "commit": commit,
-            "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"]}
+            "whitespace_only": read["whitespace_only"], "changed_paths": read["changed_paths"], **members}
+
+
+def _retest_cut(run: Path) -> bool:
+    """Whether the run's latest `retest` visit ended with no reply: its stored result is a fired bound's."""
+    cut = False
+    for event in _events(run):
+        if event["event"] == "step_entered" and event["step"] == RETEST:
+            cut = False
+        elif event["event"] == "outcome_graded" and event["step"] == RETEST:
+            cut = _reply(land_tally.stored(run, RETEST, event["visit"])) is None
+    return cut
+
+
+def _cut(worktree: Path, head: object) -> str | None:
+    """`cut` or `committed` for a retest that stored no reply, by the worktree's HEAD against the round's `head`."""
+    if not (isinstance(head, str) and head):
+        return None
+    try:
+        live = verified_tree._git(["rev-parse", "HEAD"], worktree)
+        clean = not verified_tree._git(["status", "--porcelain", "--untracked-files=all"], worktree)
+    except verified_tree.VerifiedTreeError:
+        return None
+    if not clean:
+        return None
+    if live == head:
+        return "cut"
+    return "committed" if _committed_since(worktree, head) else None
 
 
 def retested(holder: str, worktree: str, root: Path | None = None) -> dict:
-    """`done`, `untested` or `dirty` for the latest retest against the latest round's head."""
+    """`done`, `untested`, `dirty`, `cut` or `committed` for the latest retest against the latest round's head."""
     current = verify_runs(holder, root)[-1]
     reply = land_tally.latest_result(current, (RETEST,))
     latest = land_tally.latest_result(current, (ROUND,))
     head = latest.get("head") if isinstance(latest, dict) else None
+    cut = _cut(Path(worktree), head) if _retest_cut(current) else None
+    if cut is not None:
+        return {"verdict": cut, "detail": CUT_RETEST}
     try:
         live = verified_tree._git(["rev-parse", "HEAD"], Path(worktree))
     except verified_tree.VerifiedTreeError:
@@ -377,6 +471,8 @@ def _parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name)
         for flag in flags:
             command.add_argument(f"--{flag}", required=True)
+        if name == "fix-range":
+            command.add_argument("--holder")
     return parser
 
 
@@ -384,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
         if args.command == "fix-range":
-            emit(fix_range(args.worktree_path, args.head))
+            emit(fix_range(args.worktree_path, args.head, args.holder))
         elif args.command in ("round", ROUND_REVIEWED):
             emit(answer(args.holder, args.worktree_path, reviewed=args.command == ROUND_REVIEWED))
         else:

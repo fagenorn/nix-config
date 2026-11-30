@@ -1251,7 +1251,8 @@ SHIPPED_MEMBERS = {
               {"head": "h", "clean": False, "problems": [], "start_head": "s", "guards": [], "digest": "d",
                "results": [{"id": "lint", "status": "pass"},
                            {"id": "test", "status": "fail", "named": ["a.json"]}]}),
-    "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"]},),
+    "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"],
+                  "notes": "n", "outside_diff": []},),
     "fix": ({}, {"unrelated": {"test": "", "evidence": ""}}),
     **{review: ({}, {"findings": []}, UNNAMED,
                 {"findings": [], "whitespace_insignificant": True, "whitespace_evidence": "e"})
@@ -1266,7 +1267,7 @@ UNREACHABLE_EXHAUSTED = {
                     for kind in ("tally", "settled") for route in ("lite", "escalated", "full")),
     "verify": tuple((name, "exhausted") for name in (
         "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
-        "narrowing-again", "rerun")),
+        "narrowing-again", "rerun", "retested")),
 }
 
 

@@ -591,6 +591,115 @@ class RetestedTest(RoundCase):
         self.assertEqual(self.reread(clean=True)["verdict"], "dirty")
 
 
+class CutSessionTest(RoundCase):
+    """A fix or retest session cut by its wall bound stores `{bound}`, no reply: the worktree says what it did."""
+
+    def setUp(self):
+        super().setUp()
+        self.head = self.git("rev-parse", "HEAD")
+
+    def run_tool(self, *args):
+        return subprocess.run([sys.executable, "-m", "agent_tools.delivery.verify_rounds", *args],
+                              cwd=self.repo, capture_output=True, text=True, check=False,
+                              env={**self.env, "PYTHONPATH": os.pathsep.join(sys.path)})
+
+    def commit_on_top(self) -> str:
+        (self.repo / "cut.txt").write_text("cut\n")
+        self.commit_all("the cut session's commit")
+        return self.git("rev-parse", "HEAD")
+
+    def fixed(self, **reply) -> Path:
+        """A verify run whose latest round is graded and whose fix stored `reply` (a fired bound's by default)."""
+        run = self.verify_run()
+        self.visit(run, "round", 1, "fix", {"verdict": "fix", "head": self.head, "results": [], "problems": []})
+        self.visit(run, "fix", 1, "out-of-bounds", reply or {"bound": "wall-time"})
+        return run
+
+    def range(self) -> dict:
+        return verify_rounds.fix_range(str(self.repo), self.head, self.holder)
+
+    def test_a_fix_that_replied_gives_its_notes_and_outside_diff(self):
+        self.fixed(status="done", notes="the notes", outside_diff=["a.txt"], tests=["t"])
+        commit = self.commit_on_top()
+        answer = self.range()
+        self.assertEqual((answer["verdict"], answer["commit"], answer["notes"], answer["outside_diff"]),
+                         ("read", commit, "the notes", ["a.txt"]))
+
+    def test_a_cut_fix_that_committed_on_the_verified_head_is_read_with_notes_saying_so(self):
+        self.fixed()
+        commit = self.commit_on_top()
+        answer = self.range()
+        self.assertEqual((answer["verdict"], answer["start_head"], answer["commit"], answer["changed_paths"],
+                          answer["outside_diff"], answer["notes"]),
+                         ("read", self.head, commit, ["cut.txt"], [], verify_rounds.CUT_NOTES))
+
+    def test_a_cut_fix_that_left_no_commit_or_a_dirty_tree_is_uncommitted(self):
+        self.fixed()
+        self.assertEqual(self.range()["verdict"], "uncommitted")
+        (self.repo / "cut.txt").write_text("cut\n")
+        self.assertEqual(self.range()["verdict"], "uncommitted")
+        self.commit_all("committed")
+        (self.repo / "more.txt").write_text("more\n")
+        self.assertEqual(self.range()["verdict"], "uncommitted")
+
+    def test_a_cut_fix_of_an_earlier_round_is_not_the_current_rounds_reply(self):
+        run = self.fixed(status="done", notes="earlier", outside_diff=[], tests=["t"])
+        self.visit(run, "round", 2, "fix", {"verdict": "fix", "head": self.head, "results": [], "problems": []})
+        self.enter(run, "fix", 2)
+        self.commit_on_top()
+        self.assertEqual(self.range()["notes"], verify_rounds.CUT_NOTES)
+
+    def test_the_fix_range_without_a_holder_reads_no_ledger(self):
+        answer = verify_rounds.fix_range(str(self.repo), self.head)
+        self.assertEqual((answer["verdict"], "notes" in answer), ("read", False))
+
+    def test_the_fix_range_command_takes_an_optional_holder(self):
+        self.fixed()
+        commit = self.commit_on_top()
+        done = self.run_tool("fix-range", "--worktree-path", str(self.repo), "--head", self.head,
+                             "--holder", self.holder)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual((answer["verdict"], answer["commit"], answer["notes"]),
+                         ("read", commit, verify_rounds.CUT_NOTES))
+
+    def cut_retest(self) -> str:
+        run = self.verify_run()
+        self.visit(run, "round", 1, "retest", {"verdict": "retest", "head": self.head})
+        self.visit(run, "retest", 1, "out-of-bounds", {"bound": "wall-time"})
+        return verify_rounds.retested(self.holder, str(self.repo))["verdict"]
+
+    def test_a_cut_retest_that_left_the_head_and_the_tree_alone_is_cut(self):
+        self.assertEqual(self.cut_retest(), "cut")
+
+    def test_a_cut_retest_that_committed_is_committed(self):
+        self.commit_on_top()
+        self.assertEqual(self.cut_retest(), "committed")
+
+    def test_a_cut_retest_that_left_the_tree_dirty_is_untested(self):
+        (self.repo / "scratch.txt").write_text("x\n")
+        self.assertEqual(self.cut_retest(), "untested")
+
+    def test_a_pass_after_a_cut_retest_at_the_same_head_clears_the_pending_start(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.assertEqual(self.round()["verdict"], "retest")
+        self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=C))
+        self.assertEqual(self.round()["verdict"], "passed")
+
+    def test_a_pass_at_another_head_after_a_cut_retest_leaves_the_start_pending(self):
+        run = self.verified(FAILED)
+        self.fix(run)
+        self.ws_check(run, S, C)
+        self.visit(run, "rerun", 1, "passed", document("passed", head=C))
+        self.visit(run, "retested", 1, "cut", {"verdict": "cut"})
+        self.visit(run, "checks", 2, "passed", document("passed", head=H))
+        self.assertEqual(verify_rounds.untested_start(verify_rounds.verify_runs(self.holder)), S)
+
+
 class PackageTest(unittest.TestCase):
     def test_no_engine_module_imports_verify_rounds(self):
         directory = Path(engine_ledger.__file__).parent

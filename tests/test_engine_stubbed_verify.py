@@ -215,6 +215,25 @@ class StubbedVerifyTest(Scenario):
         self.assertEqual(run.transitions(verify).count(("checks", "failed")), 1)
         self.assertEqual(run.pulls()[0]["state"], "MERGED")
 
+    def test_a_verify_fix_that_commits_and_is_cut_by_its_wall_bound_goes_on_to_the_checks(self):
+        cut = {**fixing("fixture/second.py", "SECOND = 1\n", tests=[]), "result": "max-turns"}
+        run = self.stubbed(extra_files={"checks/check_first.py": FAILS_IN_TURN["checks/check_first.py"]}, replies={
+            "fix": cut, "fix-review": PASS_PLAIN, "retest": RETESTED})
+
+        self.finish(run, "done")
+
+        verify = self.child(run, "verify", last=True)
+        walk = run.transitions(verify)
+        self.assertIn(("fix", "out-of-bounds"), walk)
+        self.assertEqual(walk[walk.index(("fix", "out-of-bounds")) + 1], ("ws-check", "read"))
+        self.assertIn(("fix-review", "pass"), walk)
+        self.assertIn(("rerun", "passed"), walk)
+        self.assertFalse([e for e in run.events(verify) if e["event"] == "stop_reached"])
+        rerun = self.stored(verify, "rerun")
+        self.assertEqual(rerun["head"], self.stored(verify, "ws-check")["commit"])
+        self.assertEqual(rerun["verdict"], "passed")
+        self.assertIn("cut by its wall bound", self.stored(verify, "ws-check")["notes"])
+
 
 if __name__ == "__main__":
     unittest.main()
