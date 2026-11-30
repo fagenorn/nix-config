@@ -1,120 +1,166 @@
-"""Scenario tests for the `look` procedure's recovery from a red check: the one fix and its review, a reviewed fix a verify
-stop kept from the push, a second red read, a stale red and a pull request closed between two pushes. Each run is a
-whole stubbed `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`) over a copy of the shipped
-procedures that sends a marked issue down the direct lane. The module checks the coverage of the `look` steps it
-judges (`JUDGED`) from its own runs, and its runs take their fixtures from its own `FIXTURES`."""
+"""Branch tests of the shipped `look` procedure's recovery from a red check: the one fix and its review, a reviewed fix a
+verify stop kept from the push, a fix cut by its wall bound, a second red read, a stale red and a pull request closed
+between two pushes. Each is replayed in this process.
+
+`engine_core.replay` walks the shipped `look` procedure over prepared `entered` and `outcome` events (`Replayed` in
+`tests/engine_look_support.py`): the action the core takes next, with the transitions it took, is what each test
+reads. The module's coverage judges the steps (`JUDGED`) from those transitions: a step it names is walked here and
+run at step level elsewhere. The verdicts the replays are given are the ones those step-level tests show each command
+answers over a ledger or a repository: `landing red` answers `fix` for the first red read of a look run, `stale` for
+a red read after a fix that changed nothing and `checks` for a second one (`TallyCommandTest`), `landing fixed` reads
+a fix, a fix cut by its wall bound included (`FixedHolderTest`), `landing looked` answers `first` for a reviewed
+commit a later stop kept from the push (`LookedTest`) and `landing pull` answers `closed` for a pull request that
+closed (`LookedTest`). The agent steps are walked and the step that reads their result (`ci-fixed`) is run; the review
+and the stale check have no reader, so the core's routing of their outcomes is what the replays judge."""
 
 from __future__ import annotations
 
 import sys
 import unittest
 
-from tests.engine_fixture import AdoptedFixtures
-from tests.engine_look_support import CI_FIXING, PASSING, LookRecovery
+from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery.landing import CUT_FIX_NOTES
+from tests.engine_look_support import (FIRST_READ, HEAD, PLACED, WORKTREE, Replayed, edges_of, ended)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import RED, Scenario, committing
-from tests.engine_stubbed_world import GREEN
-from tests.guard_policy_world import install_platform_manifest_in_environ
 
-TIER = "integration"  # every run case builds a repository and runs the engine as a child process
+TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-FIXTURES = AdoptedFixtures()
-
-JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
-          "required", "probe", "answer", "red", "stale", "ci-fix", "ci-fixed", "ci-review", "reverify")
+JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "red", "stale",
+          "ci-fix", "ci-fixed", "ci-review")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
 
-RERAN = {"reply": {"status": "done", "notes": "runner lost", "tests": [], "declines": []}, "same_head": {}}
-
-
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
+PR = 7
+FIXED_HEAD = "b" * 40
+FAILING = ["Fixture Checks"]
+RED = [("gate", "red", {"verdict": "red", "failing": FAILING}), ("red", "fix", {"verdict": "fix", "failing": FAILING})]
+CI_FIX = ("ci-fix", "done", {"status": "done", "start_head": HEAD, "commit": FIXED_HEAD,
+                             "tests": ["checks/check_greet.py"], "notes": "n"})
+COMMITTED = ("ci-fixed", "committed", {"verdict": "committed", "start_head": HEAD, "commit": FIXED_HEAD, "notes": "n"})
+PASSED = ("ci-review", "pass", {"verdict": "pass", "findings": []})
+REVIEWED = [CI_FIX, COMMITTED, PASSED]
+PUBLISHED = [("push", "ok"), ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
+             ("opened", "open", {"pr": PR})]
+# the steps of a look run from the reverify of a fix to its re-published head
+REPUBLISHED = [("prepare", "unverified"), ("reverify", "done", ended("done")), ("prepare", "ready", WORKTREE),
+               ("expect", "clean", {"head": FIXED_HEAD}), *PUBLISHED]
+GREEN = [("gate", "green"), ("required", "green"), ("probe", "clean")]
+ASKED_AT_FIX = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": FIXED_HEAD})
+# the first publication of a look run that opens its pull request
+OPENING = [("renew", "renewed"), ("looked", "first", PLACED), ("prepare", "ready", WORKTREE),
+           ("expect", "clean", {"head": HEAD}), ("push", "ok"), ("pushed", "pushed"), ("find-pull", "absent"),
+           ("create", "ok"), ("opened", "open", {"pr": PR})]
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], Replayed)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
-class LookRedCheckTest(LookRecovery):
+class LookRedCheckTest(Replayed):
+    steps = STEPS
+
+    def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
+        at = 0
+        for edge in edges:
+            self.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
+            at = walk.index(edge, at) + 1
+
     def test_one_red_check_in_the_look_gets_one_fix_its_review_and_a_reverified_head(self):
-        run, procedures = self.asked_run(rollups=[RED, GREEN], replies=CI_FIXING)
+        fixed = [*FIRST_READ, *RED, *REVIEWED, *REPUBLISHED, *GREEN]
 
-        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        result = self.walk("look", *fixed)
 
-        self.in_order(self.walk(run), ("gate", "red"), ("red", "fix"), ("ci-fixed", "committed"),
-                      ("ci-review", "pass"), ("prepare", "unverified"), ("reverify", "done"), ("gate", "green"),
-                      ("required", "green"))
-        self.assertEqual(self.count(run, "ci-fix"), 1)
-        self.assertEqual(self.stored(self.newest(run), "answer")["head"], run.origin_tip(run.branch))
-        self.assertEqual(run.lock_refs(), {})
+        self.assertEqual((result.action.step, dict(result.action.args)["expect.head"]), ("answer", FIXED_HEAD))
+        asked = self.walk("look", *fixed, ASKED_AT_FIX)
+        self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "renew"))
+        self.in_order(edges_of(asked), ("gate", "red"), ("red", "fix"), ("ci-fixed", "committed"), ("ci-review", "pass"),
+                      ("prepare", "unverified"), ("reverify", "done"), ("gate", "green"), ("required", "green"),
+                      ("answer", "needed"))
+        self.assertEqual(self.sessions("look", *fixed, ASKED_AT_FIX), [("ci-fix", 1), ("ci-review", 1)])
 
     def test_a_reviewed_ci_fix_kept_from_the_push_by_a_verify_stop_is_published_at_the_continue(self):
-        broken = committing("fixture/greet.py", "def greet(name: str) -> str:\n    return 'nope'\n",
-                            tests=["checks/check_greet.py"])
-        run, procedures = self.asked_run(rollups=[RED, GREEN, GREEN, GREEN],
-                                         replies={"ci-fix": broken, "ci-review": PASSING})
-        self.stopped(run, run.deliver(procedures), "verify-fix", "owner-decision")
-        self.in_order(self.walk(run), ("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified"),
+        stopped = [*FIRST_READ, *RED, *REVIEWED, ("prepare", "unverified"),
+                   ("reverify", "verify-fix", ended("verify-fix"))]
+
+        result = self.walk("look", *stopped)
+
+        self.assertEqual(result.action, Stop("verify-fix", "owner-decision", "renew"))
+        edges = edges_of(result)
+        self.in_order(edges, ("ci-fixed", "committed"), ("ci-review", "pass"), ("prepare", "unverified"),
                       ("reverify", "verify-fix"))
-        published = run.origin_tip(run.branch)
-        # the owner settles the verify stop: the fix is repaired by a commit of the worktree and retested
-        original = run.world.git(run.worktree_path, "show", f"{published}:fixture/greet.py")
-        (run.worktree_path / "fixture/greet.py").write_text(original, "utf-8")
-        run.world.git(run.worktree_path, "commit", "-qam", "owner repair")
-        repaired = run.world.git(run.worktree_path, "rev-parse", "HEAD").strip()
-        run.answer("retest", {"reply": {"status": "done", "notes": "n", "tests": ["checks/check_greet.py"],
-                                        "clean": True}, "same_head": {}})
+        self.assertNotIn("push", {step for step, _ in edges[edges.index(("ci-review", "pass")):]})
+        # the continue: `landing looked` answers `first` for the reviewed commit, so the new look run publishes it
+        republished = [("renew", "renewed"), ("looked", "first", PLACED), ("prepare", "ready", WORKTREE),
+                       ("expect", "clean", {"head": FIXED_HEAD}), *PUBLISHED, *GREEN]
 
-        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        again = self.walk("look", *republished)
 
-        self.assertEqual(run.origin_tip(run.branch), repaired)
-        self.assertNotEqual(repaired, published)
-        self.in_order(self.walk(run), ("looked", "first"), ("push", "ok"), ("answer", "needed"))
-        self.assertEqual(self.stored(self.newest(run), "answer")["head"], repaired)
+        self.assertEqual((again.action.step, dict(again.action.args)["expect.head"]), ("answer", FIXED_HEAD))
+        self.in_order(edges_of(again), ("looked", "first"), ("push", "ok"), ("pushed", "pushed"), ("gate", "green"))
+        self.assertEqual(self.walk("look", *republished, ASKED_AT_FIX).action,
+                         Stop("awaiting-look", "owner-look", "renew"))
 
     def test_a_ci_fix_that_commits_and_is_cut_by_its_wall_bound_goes_on_to_review_and_the_checks(self):
-        cut = {**committing("fixture/fix.py", "FIXED = 1\n", tests=[]), "result": "max-turns"}
-        run, procedures = self.asked_run(rollups=[RED, GREEN], replies={"ci-fix": cut, "ci-review": PASSING})
+        cut = [("ci-fix", "out-of-bounds", {"bound": "wall-time"}),
+               ("ci-fixed", "committed", {"verdict": "committed", "start_head": HEAD, "commit": FIXED_HEAD,
+                                          "notes": CUT_FIX_NOTES}),
+               PASSED]
+        read = [*FIRST_READ, *RED, *cut, *REPUBLISHED, ("gate", "green")]
 
-        self.stopped(run, run.deliver(procedures), "awaiting-look", "owner-look")
+        result = self.walk("look", *read)
 
-        self.in_order(self.walk(run), ("ci-fix", "out-of-bounds"), ("ci-fixed", "committed"), ("ci-review", "pass"),
+        self.assertEqual(result.action.step, "required")
+        edges = edges_of(result)
+        self.in_order(edges, ("ci-fix", "out-of-bounds"), ("ci-fixed", "committed"), ("ci-review", "pass"),
                       ("gate", "green"))
-        self.assertNotIn(("ci-fix", "checks-fix"), self.walk(run))
-        self.assertIn("cut by its wall bound", self.stored(self.newest(run), "ci-fixed")["notes"])
+        self.assertNotIn(("ci-fix", "checks-fix"), edges)
+        self.assertEqual(self.sessions("look", *read), [("ci-fix", 1), ("ci-review", 1)])
 
     def test_a_second_red_read_in_the_look_stops_checks_after_the_one_fix(self):
-        run, procedures = self.asked_run(rollups=[RED, RED], replies=CI_FIXING)
+        again = [*FIRST_READ, *RED, *REVIEWED, *REPUBLISHED, ("gate", "red", {"verdict": "red", "failing": FAILING}),
+                 ("red", "checks", {"verdict": "checks", "failing": FAILING})]
 
-        self.stopped(run, run.deliver(procedures), "checks", "owner-decision")
+        result = self.walk("look", *again)
 
-        self.assertIn(("red", "checks"), self.walk(run))
-        self.assertEqual(self.count(run, "ci-fix"), 1)
+        self.assertEqual(result.action, Stop("checks", "owner-decision", "renew"))
+        self.assertIn(("red", "checks"), edges_of(result))
+        self.assertEqual(self.sessions("look", *again), [("ci-fix", 1), ("ci-review", 1)])
 
     def test_a_stale_red_after_a_rerun_in_the_look_polls_once_more(self):
-        run, procedures = self.asked_run(rollups=[RED], replies={
-            "ci-fix": RERAN, "stale": {"verdict": "stale", "reran": [1], "notes": "n"}})
+        reran = ("ci-fix", "done", {"status": "done", "start_head": HEAD, "commit": HEAD, "tests": [],
+                                    "notes": "runner lost"})
+        unchanged = ("ci-fixed", "unchanged", {"verdict": "unchanged", "start_head": HEAD, "commit": HEAD,
+                                               "notes": "runner lost"})
+        red = ("gate", "red", {"verdict": "red", "failing": FAILING})
+        stale = [*FIRST_READ, *RED, reran, unchanged, red, ("red", "stale", {"verdict": "stale", "failing": FAILING}),
+                 ("stale", "stale", {"verdict": "stale", "reran": [1], "notes": "n"}), red,
+                 ("red", "checks", {"verdict": "checks", "failing": FAILING})]
 
-        self.stopped(run, run.deliver(procedures), "checks", "owner-decision")
+        result = self.walk("look", *stale)
 
-        self.in_order(self.walk(run), ("ci-fixed", "unchanged"), ("red", "stale"), ("stale", "stale"))
-        self.assertEqual(self.count(run, "stale"), 1)
+        self.assertEqual(result.action, Stop("checks", "owner-decision", "renew"))
+        self.in_order(edges_of(result), ("ci-fixed", "unchanged"), ("red", "stale"), ("stale", "stale"),
+                      ("gate", "red"), ("red", "checks"))
+        self.assertEqual(self.sessions("look", *stale), [("ci-fix", 1), ("stale", 1)])
 
     def test_a_pull_request_closed_between_two_pushes_stops_at_look_approve(self):
-        run, procedures = self.asked_run(rollups=[RED, GREEN], forge_events=("close-pull",), replies=CI_FIXING)
+        closed = [*OPENING, *RED, *REVIEWED, ("prepare", "unverified"), ("reverify", "done", ended("done")),
+                  ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": FIXED_HEAD}), ("push", "ok"),
+                  ("pushed", "pushed"), ("find-pull", "closed")]
 
-        self.stopped(run, run.deliver(procedures), "look-approve", "owner-decision")
+        result = self.walk("look", *closed)
 
-        self.assertIn(("find-pull", "closed"), self.walk(run))
-        self.assertEqual(len(run.pulls()), 1)
-        self.assertEqual(self.entered(run, self.newest(run)).count("create"), 1)
+        self.assertEqual(result.action, Stop("look-approve", "owner-decision", "renew"))
+        edges = edges_of(result)
+        self.assertEqual(edges[-1], ("find-pull", "closed"))
+        self.assertEqual(edges.count(("create", "ok")), 1)  # the first look opened the pull request, the second finds it closed
+        self.assertNotIn("refresh", {step for step, _ in edges})
+        self.assertEqual(edges.count(("opened", "open")), 1)
 
 
 if __name__ == "__main__":

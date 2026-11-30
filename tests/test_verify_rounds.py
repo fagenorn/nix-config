@@ -142,6 +142,37 @@ class RoundTest(LedgerCase):
         self.assertEqual(answer["repeated"], [["test"]])
         self.assertEqual(answer["named"], [{"finding": "test", "restates": "round 1"}])
 
+    def look_run(self, *entered: str) -> Path:
+        """A run of the `look` procedure the delivery called next, which entered the steps `entered`."""
+        look = self.run_of("look", parent=self.root)
+        self.calls += 1
+        self.call(self.root, look, self.calls)
+        for step in entered:
+            self.enter(look, step)
+        return look
+
+    def test_a_failure_fixed_before_the_look_is_no_repeat_for_the_verify_run_after_the_owners_look_fix(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        self.look_run("owner-fix")
+        self.verified(FAILED)
+
+        answer = self.round()
+
+        self.assertEqual((answer["verdict"], answer["repeated"], answer["named"]), ("fix", [], []))
+
+    def test_a_look_run_that_made_no_owner_fix_leaves_the_failure_its_earlier_fix_addressed_spent(self):
+        first = self.verify_run()
+        self.graded(first, 1, FAILED)
+        self.fix(first)
+        self.look_run("looked", "reread")
+        self.verified(FAILED)
+
+        answer = self.round()
+
+        self.assertEqual((answer["verdict"], answer["repeated"]), ("spent", [["test"]]))
+
     def test_one_fix_over_two_verify_runs_leaves_a_round(self):
         first = self.verify_run()
         self.fix(first)
