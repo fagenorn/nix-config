@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import sys
 import unittest
+from pathlib import Path
 
-from agent_tools.delivery import engine_core
+from agent_tools.delivery import engine_core, engine_rounds
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -102,6 +103,10 @@ class ReviewFixesTest(DirectWalk):
         edges = edges_of(replay)
         self.assertEqual([step for step, _ in edges].count("lite-fix"), 1)
         self.assertEqual(edges[-1], ("lite-settled", "restated"))
+        named = engine_rounds.stop_names(Path("."), [], replay.transitions[-1])
+        self.assertEqual([(entry["finding"], entry["restates"]) for entry in named],
+                         [("lite-rereview:1", "lite-review:1")])
+        self.assertEqual(engine_rounds.named_sentence(named), " lite-rereview:1 restates lite-review:1.")
 
     def test_an_ineligible_reply_stops_with_no_review_started(self):
         refused = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],

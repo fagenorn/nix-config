@@ -16,7 +16,6 @@ engine's shell takes between the steps."""
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 import tempfile
 import unittest
@@ -25,8 +24,8 @@ from pathlib import Path
 from agent_tools.delivery import engine_core, engine_session, engine_shell
 from agent_tools.delivery.review_findings import Round, dispositions
 from tests.engine_procedure_copies import PROCEDURES, unstructured_procedures
-from tests.engine_route_walk import (FINDING, FIXED_SHA, FULL_CLEAN, LITE_CLEAN, REREVIEW_CLEAN, SHA, DirectWalk,
-                                     edges_of, fixed, reported)
+from tests.engine_route_walk import (FINDING, FULL_CLEAN, LITE_CLEAN, REREVIEW_CLEAN, DirectWalk, edges_of, fixed,
+                                     reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject
@@ -60,14 +59,16 @@ BAR = "# The bar\n\n### B1. Defense in depth\n\nBody.\n"
 class RuleBlankingTest(DirectWalk):
     """The shell stores a lite review's reply with each rule no standards layer defines blanked."""
 
-    def reviewed(self, reply: dict, schema: dict | None = None) -> dict:
-        """The result the shell stored for a one-step `lite-review` the launcher stand-in answered with `reply`."""
+    def reviewed(self, reply: dict, schema: dict | None = None, bar: bool = True) -> dict:
+        """The result the shell stored for a one-step `lite-review` the launcher stand-in answered with `reply`, the
+        platform standards holding the bar (rule B1) unless `bar` is false."""
         project = EngineProject(self)
         project.env.pop("CLAUDE_ACCOUNT", None)
         copy_roles(project, "reviewer-lite")
-        bar = project.world.home / ".agents/standards/the-bar.md"
-        bar.parent.mkdir(parents=True, exist_ok=True)
-        bar.write_text(BAR, encoding="utf-8")
+        if bar:
+            path = project.world.home / ".agents/standards/the-bar.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(BAR, encoding="utf-8")
         schema = schema or json.loads((PROCEDURES / "direct-review-lite.reply.json").read_text("utf-8"))
         install_stub(project, canned_result(structured_output=reply))
         step = agent_step("lite-review", "reviewer-lite", {"pass": "done", "findings": "done"},
@@ -94,7 +95,7 @@ class RuleBlankingTest(DirectWalk):
         schema = json.loads((PROCEDURES / "direct-review-lite.reply.json").read_text("utf-8"))
         schema["properties"]["findings"]["items"]["properties"]["rule"] = {"enum": ["local"]}
 
-        stored = self.reviewed(dict(LITE_CLEAN, findings=[dict(MINOR, rule="local")]), schema)
+        stored = self.reviewed(dict(LITE_CLEAN, findings=[dict(MINOR, rule="local")]), schema, bar=False)
 
         self.assertEqual([f.get("rule") for f in stored["findings"]], ["local"])
 

@@ -97,7 +97,8 @@ class CloseOutCutTest(CloseOutWalk):
     def hold(self, step: str, exit: int = 0, **values) -> dict:
         """The shipped close-out `step` run through `closing.main` with the arguments its own `in` list names."""
         status, answer = call(self.env, *step_argv(CLOSE_OUT, step, {
-            "run.repo": SLUG, "run.issue": ISSUE, "run.repo_root": str(REPO_ROOT), "read.pr": 7, "read.merge_commit": MERGE,
+            "run.repo": SLUG, "run.issue": ISSUE, "run.repo_root": str(REPO_ROOT), "read.pr": 7,
+            "read.merge_commit": MERGE,
             "hold-facts.pr_head": HEAD, "hold-facts.pr_branch": BRANCH, "hold-facts.workflows": ["Fixture"],
             "hold-facts.blocks": [50], "hold-facts.criteria": CRITERIA, "hold-look.answered": [],
             "run.holder": "mac-studio/run-1", **values}))
