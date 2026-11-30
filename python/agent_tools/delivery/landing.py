@@ -345,6 +345,20 @@ def findings_text(repo_root: str, worktree: str) -> str:
     return "Size findings: " + "; ".join(shown)
 
 
+def fallback_text(holder: str | None) -> str:
+    """The body sentence naming an independent review that ran on Claude; empty with no holder, no run or no fallback."""
+    if not holder:
+        return ""
+    try:
+        found = land_tally.review_fallback(holder)
+    except land_tally.TallyError:
+        return ""
+    if found is None:
+        return ""
+    return ("Independent review: ran on Claude because Codex was unavailable: "
+            + guard_safe(found["reason"]) + ".")
+
+
 def prepare(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     issue = _forge(["api", f"repos/{args.repo}/issues/{args.issue}"])
@@ -374,6 +388,7 @@ def prepare(args: argparse.Namespace) -> dict:
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
             "body": " ".join(filter(None, (
                 f"{keyword} #{args.issue}. Delivered by the engine.",
+                fallback_text(getattr(args, "holder", None)),
                 findings_text(args.repo_root, path)))),
             "detail": detail}
 
@@ -956,6 +971,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
+    sub.add_argument("--holder")
     sub = commands.add_parser("pushed")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--branch", required=True)

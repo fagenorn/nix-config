@@ -123,6 +123,20 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land_tally.attempts("host-a/" + root.name), [a1, a2])
         self.assertEqual(land_tally.current("host-a/" + root.name), a2)
 
+    def test_the_review_fallback_is_the_newest_independent_results_fallback(self):
+        root = self.run_of("deliver")
+        direct = self.run_of("direct", parent=root)
+        self.call(root, direct)
+        fallback = {"reason": "runtime: usage limit", "reviewer": "claude", "role": "reviewer"}
+        clean = {"verdict": "pass", "findings": [], "detail": "no findings", "raw_summary": "scope: full"}
+        self.visit(direct, "lite-independent", 1, "pass", dict(clean, fallback=fallback))
+
+        self.assertEqual(land_tally.review_fallback("host-a/" + root.name), fallback)
+
+        self.visit(direct, "full-independent", 1, "pass", clean)
+
+        self.assertIsNone(land_tally.review_fallback("host-a/" + root.name))
+
     def test_looked_is_whether_the_delivery_has_a_look_run(self):
         root, _, _, _, _ = self.delivery()
         self.assertIs(land_tally.looked("host-a/" + root.name), False)

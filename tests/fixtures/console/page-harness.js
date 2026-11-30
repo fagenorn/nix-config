@@ -124,6 +124,8 @@ function loseFocus(removed) {
   }
 }
 
+const COLLECTION = { [Symbol.iterator]: Array.prototype[Symbol.iterator], item(i) { return this[i] || null; } };
+
 class Elem {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -139,13 +141,17 @@ class Elem {
     this.hidden = false;
     this.selectionStart = 0;
     this.selectionEnd = 0;
-    this.children = [];
+    this.kids = [];
     this.parentNode = null;
+  }
+  // The node's elements as an HTMLCollection holds them: indexed and iterable, no array methods, no text nodes.
+  get children() {
+    return Object.setPrototypeOf(this.kids.filter((c) => !c.isText), COLLECTION);
   }
   remove() {
     if (!this.parentNode) return;
     loseFocus(this);
-    this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode.kids = this.parentNode.kids.filter((c) => c !== this);
     this.parentNode = null;
   }
   addEventListener(name, fn) {
@@ -187,26 +193,26 @@ class Elem {
     return false;
   }
   get firstElementChild() {
-    return this.children.find((c) => !c.isText) || null;
+    return this.kids.find((c) => !c.isText) || null;
   }
   _adopt(node) {
     if (node.parentNode) {
       loseFocus(node);
-      node.parentNode.children = node.parentNode.children.filter((c) => c !== node);
+      node.parentNode.kids = node.parentNode.kids.filter((c) => c !== node);
     }
     node.parentNode = this;
   }
   appendChild(node) {
     this._adopt(node);
-    this.children.push(node);
+    this.kids.push(node);
     return node;
   }
   replaceChildren(...nodes) {
-    for (const old of this.children) {
+    for (const old of this.kids) {
       loseFocus(old);
       old.parentNode = null;
     }
-    this.children = [];
+    this.kids = [];
     for (const node of nodes) this.appendChild(node);
   }
   cloneNode(deep) {
@@ -216,14 +222,14 @@ class Elem {
     copy.dataset = Object.assign({}, this.dataset);
     copy.open = this.open;
     if (deep) {
-      for (const child of this.children) {
+      for (const child of this.kids) {
         copy.appendChild(child.isText ? new Text(child.text) : child.cloneNode(true));
       }
     }
     return copy;
   }
   get textContent() {
-    return this.children.map((c) => (c.isText ? c.text : c.textContent)).join("");
+    return this.kids.map((c) => (c.isText ? c.text : c.textContent)).join("");
   }
   set textContent(value) {
     this.replaceChildren(new Text(String(value)));
@@ -268,7 +274,7 @@ function matchesChain(node, chain, index) {
 function attached(root) {
   const out = [];
   const walk = (node) => {
-    for (const child of node.children) {
+    for (const child of node.kids) {
       if (child.isText) continue;
       out.push(child);
       walk(child);
@@ -464,12 +470,12 @@ function node(n) {
     aria_disabled: n.attributes["aria-disabled"] === undefined ? null : n.attributes["aria-disabled"],
     value: n.value === undefined ? null : n.value,
     disabled: n.disabled === true || "disabled" in n.attributes,
-    text: n.children.filter((c) => c.isText).map((c) => c.text).join(""),
+    text: n.kids.filter((c) => c.isText).map((c) => c.text).join(""),
     value: n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? n.value : null,
     selection: n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? [n.selectionStart, n.selectionEnd] : null,
     disabled: n.disabled === true,
     focused: n === document.activeElement,
-    children: n.children.filter((c) => !c.isText).map(node),
+    children: n.kids.filter((c) => !c.isText).map(node),
   };
 }
 
@@ -591,7 +597,7 @@ async function run() {
     } else if (step.pagehide) {
       fire("window", "pagehide");
     } else if (step.snapshot) {
-      const byId = (id) => root.children.find((n) => n.id === id) || null;
+      const byId = (id) => root.kids.find((n) => n.id === id) || null;
       const unmanaged = byId("unmanaged");
       const field = document.activeElement;
       snapshots.push({
@@ -617,7 +623,7 @@ async function run() {
         spend_link: byId("spend-link") ? node(byId("spend-link")) : null,
         top_who: byId("top-who") ? node(byId("top-who")) : null,
         page: step.snapshot === "page"
-          ? { tag: "page", cls: "", text: "", children: root.children.filter((c) => !c.isText).map(node) } : null,
+          ? { tag: "page", cls: "", text: "", children: root.kids.filter((c) => !c.isText).map(node) } : null,
         promoted: byId("promoted") ? node(byId("promoted")) : null,
         reading: byId("reading") ? node(byId("reading")) : null,
         viewer: byId("viewer") ? node(byId("viewer")) : null,

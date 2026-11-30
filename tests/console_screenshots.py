@@ -3,12 +3,12 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the sixty-four screens the sprint block, the finished list, the message life, the
+- `STATES` names the sixty-five screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -290,10 +290,10 @@ from agent_tools.console.service import ConsoleService
 from agent_tools.console.sprints import TELL_MINUTE_TEXT, Question, SprintState, create_secret
 from agent_tools.system.forge_api import ForgeError
 
-from . import console_screenshot_host_alerts as alert_shot, console_screenshot_held_check as held_shot
-from . import console_screenshot_stand_ins as stand_ins
-from . import console_screenshot_clock as shot_clock
+from . import console_screenshot_clock as shot_clock, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
+from . import console_screenshot_held_check as held_shot
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
+from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, control_report, open_end_fold
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
@@ -304,7 +304,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "owner-check-steps", "spend-page", "notices-fold",
+          "owner-check", "owner-check-steps", "coming-up", "spend-page", "notices-fold",
           "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
@@ -711,7 +711,7 @@ class StyleCheck:
 
 # The selectors clicked, in order, after a state's picture and before its style reading: the
 # look card opens its first picture in the viewer, so the viewer rows read what the owner sees.
-STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",)}
+STYLE_STEPS: dict[str, tuple[str, ...]] = {"look-card": ("button.pic-thumb",), COMING_UP_STATE: (COMING_UP_ROW,)}
 WANTS = frozenset({"equals", "in", "not", "starts", "min", "max", "same_as", "gt",
                    "none_peach", "palette", "tokens", "distinct", "sizes_shared", "fills",
                    "largest_type", "right_edge", "hugs", "track_max", "tracks", "alpha_max",
@@ -1628,7 +1628,7 @@ STYLE_CHECKS += (
          "inline-flex",
          probe='<button type="button" class="cap btn-quiet btn-bare" hidden data-style-probe></button>',
          host=".top-in"),
-)
+) + coming_up_style_checks(_row, _group)
 STYLE_PLACE = r"""((rows) => {
   let placed = 0;
   const put = (html, host, name) => {
@@ -2238,17 +2238,18 @@ class _Seed:
                 **base, **where, "outcome": "failed", "message": answered.seq,
                 "reason": FORGE_DOWN})
 
-    def check(self, project: str, issue: int, ago: float, held_check: list | None = None) -> None:
-        """One open `verify-ask` inbox item on `issue`, blocking no manager work; `held_check` is its lines."""
+    def check(self, project: str, issue: int, ago: float, held_check: list | None = None, **extra) -> None:
+        """One open `verify-ask` item on `issue`, blocking none of the manager's work; `held_check` is its lines and
+        `extra` overrides its members."""
         self.put(ago, "inbox.seen", project, {
             "key": f"{project}#{issue}/9001", "project_id": project, "repo": project,
             "issue": issue, "comment_id": 9001,
             "url": f"https://github.com/{project}/issues/{issue}#issuecomment-9001",
             "reason": "verify-ask", "kind": "manual-check",
-            "question": "Do the before and after pictures read well?", "detail": "",
-            "check_id": "", "questions": [], "items": [],
+            "question": "Do the before and after pictures read well?", "detail": "", "check_id": "", "questions": [], "items": [],
             "answers": ["passed", "failed", "note"], "paid": False, "confirm": "",
-            "answered": False, "held_work": 1, "blocking": [], "version": "v1", **({"held_check": held_check} if held_check else {})})
+            "answered": False, "held_work": 1, "blocking": [], "version": "v1",
+            **({"held_check": held_check} if held_check else {}), **extra})
 
     def approval(self, project: str, issue: int, ago: float) -> None:
         """One open release confirm of `issue`: a `verify-approve` card waiting on the owner."""
@@ -2517,6 +2518,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state in ("owner-check", "owner-check-steps"):
         seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE, held=True)
         seed.check(web, 11, 3 * MINUTE, held_shot.HELD_CHECK_PARTS if state == "owner-check-steps" else None)
+    elif state == COMING_UP_STATE:
+        seed_coming_up(seed, web)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)

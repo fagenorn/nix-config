@@ -26,7 +26,7 @@ class LedgerMaker:
         self.home = home
         self.procedures = home / "procedures"
         self.procedures.mkdir(exist_ok=True)
-        for name in ("deliver", "land", "land-attempt", "look", "verify"):
+        for name in ("deliver", "direct", "land", "land-attempt", "look", "verify"):
             (self.procedures / f"{name}.json").write_text("{}", encoding="utf-8")
         if outline:
             for name in OUTLINE_PROCEDURES:

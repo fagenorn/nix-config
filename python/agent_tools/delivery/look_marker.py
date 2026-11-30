@@ -181,7 +181,7 @@ CARRIED: tuple[str, ...] = ("approved", "fix")
 ROLES: tuple[str, ...] = ("before", "after")
 LOOK_FILES_PATH = ".github/look-files.json"
 PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_clock.py",
-                      "tests/console_screenshot_actions.py")
+                      "tests/console_screenshot_actions.py", "tests/console_screenshot_coming_up.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3
