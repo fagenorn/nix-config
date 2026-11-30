@@ -18,19 +18,19 @@ import os
 import tempfile
 import unittest
 from collections import Counter
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import land_tally, landing
+from agent_tools.delivery import engine_ledger, land_tally, landing
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.system import forge_api
+from agent_tools.system.siblings import sibling_argv
 
 from .engine_procedure_copies import PROCEDURES
 from .forge_world import ForgeWorld
 from .land_ledger_support import LedgerMaker
-from .test_landing import (CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, FakeClock,
+from .test_landing import (CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, FakeClock, lock_main,
                            register_lock)
 
 TIER = "fast"  # the forge is the fake gh answered in this process; no repository is built and no child runs
@@ -56,8 +56,9 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"HOME": tmp}))
         os.environ.pop("LANDING_BOUND_SECONDS", None)  # restored with the patched environment
         self.use_home(Path(tmp))
-        root, _, _, _, self.attempt = self.delivery()
-        self.holder = f"host-a/{root.name}"
+        self.root, _, _, self.land, self.attempt = self.delivery()
+        self.head = SHA
+        self.holder = f"host-a/{self.root.name}"
         self.forge = ForgeWorld(self)
         self.forge.answer_in_process(forge_api)
         register_lock(self.forge, None, {SHA: 7, OTHER: 8})
@@ -75,25 +76,18 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.visits: Counter = Counter()
         self.taken: list[tuple[str, str]] = []
 
-    def argv(self, subcommand: str, **extra: str) -> list[str]:
-        lock = ["--repo", SLUG, "--integration-branch", "main", "--head", SHA]
-        argv = {"lock": lock, "held": [*lock, "--holder", self.holder, "--issue", str(ISSUE), "--pr", "7"],
-                "checks": ["--repo-root", "unused", "--repo", SLUG, "--pr", "7", "--head", extra.get("head", SHA)],
-                "merged": ["--repo", SLUG, "--pr", "7", "--head", SHA],
-                "merge-state": ["--repo", SLUG, "--pr", "7"],
-                "pr-head": ["--repo", SLUG, "--pr", "7", "--head", SHA],
-                "lock-budget": ["--holder", self.holder], "forced-wait": ["--holder", self.holder],
-                "release": ["--repo-root", "unused", "--issue", str(ISSUE), "--repo", SLUG,
-                            "--holder", self.holder, "--items", extra.get("items", "[]")]}
-        return [subcommand, *argv[subcommand]]
+    def argv(self, spec: dict, **extra: str) -> list[str]:
+        """The `landing` arguments of a step: the engine's own resolver turns each path of the step's `in` list into its
+        `--flag value`, so a path the step drops (or adds) changes the arguments the command is run with."""
+        values = {"run.repo": SLUG, "run.issue": ISSUE, "run.holder": self.holder, "run.repo_root": "unused",
+                  "prepare.integration_branch": "main", "expect.head": self.head, "opened.pr": 7,
+                  "attempt.items": json.loads(extra.get("items", "[]"))}
+        table = CommandTable(PLATFORM_MODULES, {}, "unused")
+        argv = table.invocation(spec["command"], spec["subcommand"], [(path, values[path]) for path in spec["in"]]).argv
+        return list(argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
 
-    def run_command(self, subcommand: str, **extra: str) -> dict:
-        out = StringIO()
-        with redirect_stdout(out):
-            status = landing.main(self.argv(subcommand, **extra))
-        lines = out.getvalue().splitlines()
-        self.assertEqual(len(lines), 1, out.getvalue())
-        answer = json.loads(lines[0])
+    def run_command(self, spec: dict, **extra: str) -> dict:
+        status, answer = lock_main(self, *self.argv(spec, **extra))
         self.assertEqual(status, 0, answer)
         return answer
 
@@ -105,7 +99,7 @@ class Walk(LedgerMaker, unittest.TestCase):
         if self.visits[key] > spec.get("max_visits", 1):
             outcome, result = "exhausted", {}
         else:
-            result = self.run_command(spec["subcommand"], **extra)
+            result = self.run_command(spec, **extra)
             outcome = result["verdict"]
         return self.record(spec, procedure, step, outcome, result)
 
@@ -119,10 +113,13 @@ class Walk(LedgerMaker, unittest.TestCase):
         return self.record(spec, procedure, step, outcome, result or {"verdict": outcome})
 
     def record(self, spec: dict, procedure: str, step: str, outcome: str, result: dict) -> tuple[str, str]:
-        if outcome != "exhausted" and procedure == UNIT:
-            self.visit(self.attempt, step, self.visits[(procedure, step)], outcome, result)
+        if outcome != "exhausted":  # a `land` step's result is stored in the `land` run, an attempt's in its own
+            self.visit(self.attempt if procedure == UNIT else self.land, step, self.visits[(procedure, step)],
+                       outcome, result)
         if procedure == UNIT:
             self.taken.append((step, outcome))
+        if procedure == UNIT and step == "expect" and isinstance(result.get("head"), str):
+            self.head = result["head"]  # the head the later steps are bound to (`expect.head`)
         return outcome, spec["on"][outcome]
 
     def release(self, end: str) -> tuple[str, str]:
@@ -137,9 +134,9 @@ class Walk(LedgerMaker, unittest.TestCase):
         """The `lock` step takes the free land lock at the head and the `fresh` and `head` steps pass."""
         self.assertEqual(self.go("lock"), ("held", "fresh"))
         self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
-        self.forge.respond_json("gh", HEAD_VIEW, {"headRefOid": SHA})
+        self.forge.respond_json("gh", HEAD_VIEW, {"headRefOid": self.head})
         self.assertEqual(self.go("head"), ("pushed", "recheck"))
-        self.assertEqual(self.forge.refs()[LOCK_REF], SHA)
+        self.assertEqual(self.forge.refs()[LOCK_REF], self.head)
 
     def wait_out(self) -> list[str]:
         """The `lock-wait` step's answers, each `again` followed by the `lock` step, until the budget is spent."""
@@ -153,13 +150,26 @@ class Walk(LedgerMaker, unittest.TestCase):
             self.assertEqual(self.go("lock"), ("contended", "lock-wait"))
 
     def merge_lands(self) -> None:
-        """The merge lands: `merge-pr` merges, and the forge reads the pull request merged and closed."""
+        """The merge lands: `merge-pr` merges, and the forge reads the pull request merged and closed at the head."""
         self.assertEqual(self.stub("merge-pr", "ok"), ("ok", "merged"))
-        self.forge.respond_json("gh", PULL_VIEW, MERGED_VIEW)
+        self.forge.respond_json("gh", PULL_VIEW, {**MERGED_VIEW, "headRefOid": self.head})
         repo = {"full_name": SLUG}
-        self.forge.respond_json("gh", ["api", f"repos/{SLUG}/commits/{SHA}/pulls?per_page=100"], [
+        self.forge.respond_json("gh", ["api", f"repos/{SLUG}/commits/{self.head}/pulls?per_page=100"], [
             {"number": 7, "state": "closed", "merged_at": "2026-11-06T10:00:00Z", "base": {"ref": "main", "repo": repo},
-             "head": {"ref": "issue-7-add-a-greeting", "sha": SHA, "repo": repo}}])
+             "head": {"ref": "issue-7-add-a-greeting", "sha": self.head, "repo": repo}}])
+
+    def resynced_to(self, head: str) -> None:
+        """The resync pushed `head`: the forge reads pull request 7 open at it, for the old head (now an ancestor of it)
+        as for the new."""
+        repo = {"full_name": SLUG}
+        pull = {"number": 7, "state": "open", "merged_at": None, "base": {"ref": "main", "repo": repo},
+                "head": {"ref": "issue-7-add-a-greeting", "sha": head, "repo": repo}}
+        for sha in (self.head, head):
+            self.forge.respond_json("gh", ["api", f"repos/{SLUG}/commits/{sha}/pulls?per_page=100"], [pull])
+        # nothing is headed at the old head, so the listings that look for such a pull request are empty
+        for listing in ("state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1",
+                        "state=all&head=example:main&sort=updated&direction=desc&per_page=100"):
+            self.forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls?{listing}"], [])
 
     def finish(self) -> None:
         """The merge lands, `merged` reads it, no wait was forced and `release` frees the lock of the merged head."""
@@ -200,12 +210,19 @@ class MergeRefusalStepsTest(Walk):
         self.assertEqual(self.go("merge-state"), ("behind", "resync"))
         self.assertEqual(self.stub("resync", "done"), ("done", "merge-of"))
 
+        self.resynced_to(OTHER)
         self.assertEqual(self.stub("expect", "clean", result={"verdict": "clean", "head": OTHER}), ("clean", "push"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": OTHER, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("gate", head=OTHER), ("green", "lock"))
+        self.assertEqual(self.go("gate"), ("green", "lock"))
+        self.lock_held_at_head()  # the lock, the fresh and head steps and the re-check run at the resynced head
+        self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merge_lands()
         self.assertEqual(self.go("merged"), ("merged", "done"))
         self.assertEqual(self.go("waited", "land"), ("forced", "release"))
+        self.assertEqual(engine_ledger.reports(self.root, lambda path: json.loads(path.read_text("utf-8"))), [
+            f"Branch protection's up-to-date rule ({land_tally.FORCED_RULE}) made this landing wait 0.0 minutes for "
+            "a second green check after main moved; a merge queue would replace that wait, a decision for the "
+            "project lead and owner."])
         self.assertEqual([wait["rule"] for wait in land_tally.forced_waits(self.holder)], [land_tally.FORCED_RULE])
         self.assertEqual(self.release("done"), ("done", "done"))
         self.assertEqual(self.forge.refs(), {})
