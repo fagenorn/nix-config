@@ -11,8 +11,8 @@ from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
-from tests.engine_verify_fixtures import (ATTESTED, FORMAT, FOUR, PASS_ATTESTED, RETESTED, TWO_SPACES, fixing,
-                                          implementing)
+from tests.engine_verify_fixtures import (ATTESTED, FORMAT, FOUR, PASS_ATTESTED, PASS_PLAIN, RETESTED, TWO_SPACES,
+                                          fixing, implementing)
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -37,8 +37,14 @@ JUDGED = ("preflight", "checks", "round", "fix", "fixed", "ws-check", "fix-revie
           "narrowing-again", "rerun", "retest", "retested")
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
 
+MEMBER_A = "checks/check_member_a.py"
+# A check that fails and records itself the way the suite runner does: a line `suite-runner: failed <member>`.
+FAILS_ON_A = {MEMBER_A: (
+    "import sys\nimport unittest\n\n\nclass MemberATest(unittest.TestCase):\n    def test_a(self):\n"
+    f"        sys.stderr.write('\\nsuite-runner: failed {MEMBER_A}\\n')\n        self.fail('a')\n")}
 
-class VerifyTest(Scenario):
+
+class StubbedVerifyTest(Scenario):
     def test_a_failing_verification_id_with_no_fix_reply_stops_verify_fix(self):
         broken = implementing("fixture/greet.py", 'def greet(name: str) -> str:\n    return f"Hi, {name}."\n')
         run = self.stubbed(replies={"implement": broken})
@@ -88,6 +94,20 @@ class VerifyTest(Scenario):
         lint, test = results
         self.assertEqual((lint["status"], lint["reason"]), ("skipped", "no documentation changed"))
         self.assertEqual(test["status"], "pass")
+
+    def test_a_round_that_fails_on_the_member_the_previous_fix_addressed_stops_verify(self):
+        run = self.stubbed(extra_files=FAILS_ON_A, replies={
+            "fix.1": fixing("fixture/second.py", "SECOND = 1\n", tests=[MEMBER_A]),
+            "fix.2": fixing("fixture/third.py", "THIRD = 1\n", tests=[MEMBER_A]), "fix-review": PASS_PLAIN})
+
+        self.finish(run, "verify", "owner-decision")
+
+        verify = self.child(run, "verify", last=True)
+        self.assertEqual(sum(1 for e in run.events(verify) if e["event"] == "step_entered" and e["step"] == "fix"), 1)
+        spent = self.stored(verify, "round", 2)
+        self.assertEqual(spent["verdict"], "spent")
+        self.assertIn(["test", MEMBER_A], spent["repeated"])
+        self.assertEqual(spent["named"], [{"finding": f"test: {MEMBER_A}", "restates": "round 1"}])
 
 
 if __name__ == "__main__":

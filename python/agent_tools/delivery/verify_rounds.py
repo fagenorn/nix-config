@@ -28,18 +28,28 @@ run is the last. Each command prints one compact JSON line; a failure prints `{"
   never reaches a fix (`deliver-standard.js:2912`).
 - (`round-reviewed` only; `round` keeps the verdicts a run saved before this subcommand maps, so a continued
   older run still validates) a run whose latest narrowing graded `findings` (a fix review with a blocking finding)
-  and that no later fix review has graded, whatever transitions a continue added since, is
-  `fix` while fewer than `FIX_ROUNDS` `fix` entries are over the verify runs, with each blocking finding of the
-  latest fix review added to `problems` as `{id: review, status: finding, summary, file, failing_input, kind,
-  reran: false}`, else `review-spent`; this is answered before the unreviewed-head rule, because the fix moved
-  the head the verification read; the project lead's order is at most two fix rounds.
-- `FIX_ROUNDS` or more `fix` entries over the verify runs is `spent` (`deliver-standard.js:2912`, `vRounds < 2`).
-- otherwise `fix`; `problems` is one entry per `fail` result (`reran` its `reran is True`), then the `?`
-  problem when the tree is not `clean` (`DIRTY`) or the verdict is `dirty` on a clean tree (`MOVED`)
-  (`deliver-standard.js:2709-2719`).
+  and that no later fix review has graded, whatever transitions a continue added since, is `fix`, with each
+  blocking finding of the latest fix review added to `problems` as `{id: review, status: finding, summary, file,
+  failing_input, kind, reran: false}`, unless a finding repeats one an earlier fix addressed (below), which is
+  `review-spent`; this is answered before the unreviewed-head rule, because the fix moved the head the
+  verification read, and only the findings are compared: the read's check failures are the ones the fix
+  addressed and no rerun has graded.
+- otherwise `fix`, unless a problem repeats a failure an earlier fix addressed (below), which is `spent`;
+  `problems` is one entry per `fail` result (`reran` its `reran is True`), then the `?` problem when the tree is not
+  `clean` (`DIRTY`) or the verdict is `dirty` on a clean tree (`MOVED`) (`deliver-standard.js:2709-2719`).
+
 - `guards` are the declared ids whose `verification_conditions` entry sets `pre_commit: true`, else the ids
   `verified-tree run` runs, each `{id, argv, cwd}` of the contract resolved in the worktree, `cwd` absolute
   (`deliver-standard.js:1578-1587`, `PRE_COMMIT` and `PUSH_TESTS`).
+
+No count ends the fix rounds; a repeated failure does, as a review's restated finding does. A failure is keyed
+`(id, member)` for each member of its `fail` result's `failed` list, else `(id,)`; a review finding
+`(review, file, failing_input)`; a dirty or moved tree `(?, summary)`. The keys a `fix` addressed are those of the
+`round` result graded just before that `fix` was entered, read from the stored result of each verify run of the
+delivery, so the keys are re-derived on every call. A current problem whose key an earlier fix addressed is repeated.
+The answer adds `repeated`, the repeated keys, each a list, and `named`, one `{finding: <id[: member]>, restates:
+round <k>}` per repeated failure, `k` being the 1-based number of the earliest fix that addressed it over the verify
+runs; both are `[]` when nothing repeated, and both are stored in the `round` step result.
 
 `untested_start(runs)` (the program never marks a verify fix; `deliver-standard.js:922-934` marks the others): at
 each `ws-check` result of a verify run, with the latest `fix` result graded before it, no start pending, no
@@ -84,7 +94,6 @@ RETEST = "retest"
 RETESTED = "retested"
 REVIEWS = ("fix-review", "fix-review-again")
 NARROWINGS = ("narrowing", "narrowing-again")
-FIX_ROUNDS = 2
 DIRTY = "the worktree has uncommitted changes, so the verified tree is not the pushed head"
 MOVED = "the head moved while the verification ran, so no result speaks for one commit"
 UNTESTED = "the fix report records no test command, so its commit is not pushed"
@@ -192,6 +201,55 @@ def _findings(run: Path) -> list[dict] | None:
             for f in found if isinstance(f, dict) and f.get("severity") != "minor"] if isinstance(found, list) else []
 
 
+def _keys(results: Sequence, problems: Sequence) -> list[tuple[str, ...]]:
+    """The failure keys of `problems`; the members of a failed id are read from its entry of `results`."""
+    members = {r.get("id"): r.get("failed") for r in results if isinstance(r, dict) and r.get("status") == "fail"}
+    keys: list[tuple[str, ...]] = []
+    for problem in problems:
+        if problem.get("status") == "fail":
+            found = members.get(problem.get("id"))
+            named = [m for m in found if isinstance(m, str) and m] if isinstance(found, list) else []
+            keys += [(problem["id"], member) for member in named] or [(problem["id"],)]
+        elif problem.get("status") == "finding":
+            keys.append(("review", problem.get("file", ""), problem.get("failing_input", "")))
+        elif problem.get("status") == "dirty":
+            keys.append(("?", problem.get("summary", "")))
+    return keys
+
+
+def _addressed(runs: Sequence[Path]) -> list[list[tuple[str, ...]]]:
+    """For each `fix` entered over the runs, in order, the keys of the `round` result graded just before it."""
+    latest: list[tuple[str, ...]] = []
+    addressed: list[list[tuple[str, ...]]] = []
+    for run in runs:
+        for event in _events(run):
+            if event["event"] == "outcome_graded" and event["step"] == ROUND:
+                read = land_tally.stored(run, ROUND, event["visit"])
+                results, problems = read.get("results"), read.get("problems")
+                latest = _keys(results if isinstance(results, list) else [],
+                               [p for p in problems if isinstance(p, dict)] if isinstance(problems, list) else [])
+            elif event["event"] == "step_entered" and event["step"] == FIX:
+                addressed.append(latest)
+    return addressed
+
+
+def _named(key: Sequence[str]) -> str:
+    return f"{key[0]}: {key[1]}" if len(key) > 1 and key[1] and key[0] != "?" else key[0]
+
+
+def _repeats(runs: Sequence[Path], current: Sequence[tuple[str, ...]]) -> tuple[list[list[str]], list[dict]]:
+    """The keys of `current` an earlier fix addressed, and the `named` entries saying which round's fix did."""
+    addressed = _addressed(runs)
+    repeated: list[list[str]] = []
+    named: list[dict] = []
+    for key in current:
+        earlier = next((number for number, keys in enumerate(addressed, 1) if key in keys), None)
+        if earlier is not None and list(key) not in repeated:
+            repeated.append(list(key))
+            named.append({"finding": _named(key), "restates": f"round {earlier}"})
+    return repeated, named
+
+
 def _guards(worktree: str) -> list[dict]:
     root = Path(worktree)
     try:
@@ -208,7 +266,7 @@ def _guards(worktree: str) -> list[dict]:
 
 
 def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool = False) -> dict:
-    """The round's `{verdict, head, clean, results, problems, start_head, guards}`; `reviewed` (the
+    """The round's `{verdict, head, clean, results, problems, start_head, guards, repeated, named}`; `reviewed` (the
     `round-reviewed` subcommand) also reads a fix review's outstanding findings."""
     runs = verify_runs(holder, root)
     read = land_tally.latest_result(runs[-1], VERIFICATION_STEPS)
@@ -220,8 +278,11 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     start = ""
     verdict = read.get("verdict")
     findings = _findings(runs[-1]) if reviewed else None
+    repeated: list[list[str]] = []
+    named: list[dict] = []
     if findings is not None:
-        verdict = "review-spent" if land_tally.entered(runs, FIX) >= FIX_ROUNDS else "fix"
+        repeated, named = _repeats(runs, _keys(results, findings))
+        verdict = "review-spent" if repeated else "fix"
         problems += findings
     elif _unreviewed(runs[-1]):
         verdict = "verify"
@@ -231,13 +292,12 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     elif verdict not in ("failed", "dirty") or any(
             isinstance(r, dict) and r.get("status") == "fail" and r.get("no_slot") for r in results):
         verdict = "verify"
-    elif land_tally.entered(runs, FIX) >= FIX_ROUNDS:
-        verdict = "spent"
     else:
-        verdict = "fix"
+        repeated, named = _repeats(runs, _keys(results, problems))
+        verdict = "spent" if repeated else "fix"
     return {"verdict": verdict, "head": read.get("head", ""), "clean": read.get("clean"), "results": results,
             "digest": verified_tree.results_digest(results), "problems": problems, "start_head": start,
-            "guards": guards}
+            "guards": guards, "repeated": repeated, "named": named}
 
 
 def fix_range(worktree: str, start_head: str) -> dict:
