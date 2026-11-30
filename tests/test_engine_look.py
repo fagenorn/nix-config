@@ -22,8 +22,8 @@ TIER = "integration"  # every run case builds a repository and runs the engine a
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
-          "required", "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
+JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "refresh", "create", "opened",
+          "gate", "required", "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
           "owner-graded", "reverify")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)

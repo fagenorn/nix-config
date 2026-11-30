@@ -189,7 +189,9 @@ class Context:
     never-rise lints when `--lint-times` is given. `added_records` is every record
     the never-rise check found the branch adds, whole and unbounded, for the
     stderr listing the report's fact bounds cannot carry; `findings` is every finding of a
-    reporting never-rise rule, whole, for the `size finding` stderr lines.
+    reporting never-rise rule, whole, for the `size finding` stderr lines;
+    `engine_findings` is every size-cap breach (`size_caps.Breach`) of the shipped procedures, whole;
+    the `ci` run annotates every finding of both (`size_findings`).
     """
 
     root: Path
@@ -205,6 +207,7 @@ class Context:
     stopwatch: object | None = None
     added_records: list = dataclasses.field(default_factory=list)
     findings: tuple = ()
+    engine_findings: tuple = ()
 
 
 REPAIRS = {
@@ -449,7 +452,6 @@ REGISTRY: tuple[Check, ...] = (
     Check("verification.procedures.engine_check", "verification", "command", "required",
           ("repository.projection.fresh",),
           (("procedure_refused", "procedures.engine_check.repair"),
-           ("procedure_cap_exceeded", "procedures.engine_check.repair"),
            ("procedure_check_unusable", "procedures.engine_check.repair")),
           "check_shipped_procedures"),
     Check("repository.residue.nested_ledger", "repository", "residue", "optional",

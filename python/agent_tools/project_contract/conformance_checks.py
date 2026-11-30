@@ -26,7 +26,7 @@ from agent_tools.delivery import (
     host_admission, instruction_surface_lint, never_rise, node_lint, procedure_check,
     record_lint, ruff_lint, size_lint, skipped_test_lint, standards_lint,
 )
-from agent_tools.project_contract import agent_platform
+from agent_tools.project_contract import agent_platform, size_findings
 from agent_tools.release import release_adapter, release_profile
 from agent_tools.project_contract.conformance_registry import (
     CHILD_TIMEOUT_SECONDS, CODE_STAGES, Context, LIVE_OWNER, MAX_FACT_LIST,
@@ -859,7 +859,8 @@ def check_never_rise(context: "Context") -> "Outcome":
 def check_shipped_procedures(context: "Context") -> "Outcome":
     """Contract: every shipped procedure file passes `engine check`'s verdict against the project's commands.
 
-    The set is found by listing, so a new file needs no list edit; it starts no process and opens no socket.
+    Found by listing, it starts no process. A size-cap breach passes as a `findings` fact with `finding_count`; a
+    refusal fails with the breaches beside it.
     """
     repair = "procedures.engine_check.repair"
     try:
@@ -870,18 +871,17 @@ def check_shipped_procedures(context: "Context") -> "Outcome":
     except (procedure_check.DeclarationError, ValueError, OSError) as error:
         return Outcome("failed", "procedure_check_unusable", repair,
                        {"reason": bound_fact(" ".join(str(error).split()))})
-    found = {"breaches": bound_facts([f"{b.thing} {b.size} of {b.cap} {b.unit}"
-                                      for b in breaches]),
-             "breach_count": len(breaches)} if breaches else {}
+    texts = [size_findings.breach_text(b) for b in breaches]
+    context.engine_findings = tuple(breaches)
+    found = {"findings": bound_facts(texts), "finding_count": len(texts)} if texts else {}
     if result.refusals:
         lines = [" ".join(f"{r.defect} {r.procedure} {r.step if r.step is not None else '-'}: "
                           f"{r.detail}".split()) for r in result.refusals]
         return Outcome("failed", "procedure_refused", repair, {
             "procedures": bound_facts({r.procedure for r in result.refusals}),
-            "refusals": bound_facts(lines), "count": len(result.refusals), **found})
-    if breaches:
-        return Outcome("failed", "procedure_cap_exceeded", repair, found)
-    return Outcome("passed", facts={"procedure_count": len(result.procedures)})
+            "refusals": bound_facts(lines), "count": len(result.refusals),
+            **({"breaches": found["findings"], "breach_count": len(texts)} if texts else {})})
+    return Outcome("passed", facts={"procedure_count": len(result.procedures), **found})
 
 
 # --------------------------------------------------------------------------

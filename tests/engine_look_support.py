@@ -30,7 +30,8 @@ OPENED = ("opened", "open", {"pr": 7})
 # a look run's steps up to its first checks read
 FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
               ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
-              ("pushed", "pushed"), ("find-pull", "open"), OPENED]
+              ("pushed", "pushed"), ("find-pull", "open", {"pr": 7}),
+              ("refresh", "unchanged"), OPENED]
 
 
 def replayed(*steps: tuple) -> engine_core.Replay:

@@ -42,8 +42,37 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
-REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
+class Verdict(dict):
+    """A check verdict that equals any document with the same fields and a list of breaches.
+
+    The breach list is the shipped tree's own measure, which a valid change may grow past a cap (a breach is reported,
+    never refused), so a test over the shipped tree pins the verdict and the procedure names, and the list's presence.
+    A test that pins breach contents builds its own fixture."""
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, str):
+            try:
+                other = json.loads(other)
+            except ValueError:
+                return False
+        if not isinstance(other, dict) or not isinstance(other.get("breaches"), list):
+            return False
+        return {**self, "breaches": None} == {**other, "breaches": None}
+
+    __hash__ = None
+
+
+class VerdictText(str):
+    """The wire form of a `Verdict`: equal to any check output the `Verdict` equals."""
+
+    def __eq__(self, other: object) -> bool:
+        return Verdict(json.loads(self)) == other
+
+
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
+SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
+REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
 
 
 def load(directory: Path, name: str) -> dict:

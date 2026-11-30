@@ -21,10 +21,10 @@ TIER = "integration"  # every run case builds a repository and runs the engine a
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "create", "opened", "probe", "gate",
-          "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
-          "policy", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
-          "merge-fix", "merge-fixed")
+JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "create", "opened",
+          "probe", "gate", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake",
+          "merge-state", "policy", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review",
+          "merge-fixes", "merge-fix", "merge-fixed")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
 

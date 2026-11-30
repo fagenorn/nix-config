@@ -13,11 +13,14 @@ from pathlib import Path
 from agent_tools.delivery import engine_commands
 from agent_tools.delivery.procedure_terms import REFUSAL_MEMBERS
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_check import PROCEDURES, compact, run_check, step
+from tests.test_engine_check import PROCEDURES, VerdictText, compact, run_check, step
 
 TIER = "integration"
 
 setUpModule = install_platform_manifest_in_environ
+
+# the check lists the shipped size caps' breaches, which a change may grow: only the list's presence is pinned
+OK_VERDICT = VerdictText(compact({"breaches": [], "procedures": ["kid", "parent"], "verdict": "ok"}))
 
 KID = {
     "format": 1, "inputs": ["issue", "range"],
@@ -152,7 +155,7 @@ def refusals_of(kid: dict, parent: dict) -> tuple[int, str]:
 class ReturnsCheckTest(unittest.TestCase):
     def test_a_call_returning_a_member_its_child_stores_before_done_checks_ok(self):
         self.assertEqual(refusals_of(copy.deepcopy(KID), copy.deepcopy(PARENT)),
-                         (0, compact({"procedures": ["kid", "parent"], "verdict": "ok"})))
+                         (0, OK_VERDICT))
 
     def test_the_refusal_members_the_checker_allows_are_what_a_refused_command_stores(self):
         self.assertEqual(sorted(engine_commands._refused("why", 0.0).result), sorted(REFUSAL_MEMBERS))
@@ -163,7 +166,7 @@ class ReturnsCheckTest(unittest.TestCase):
                 kid, parent = copy.deepcopy(KID), copy.deepcopy(PARENT)
                 change(kid, parent)
                 self.assertEqual(refusals_of(kid, parent),
-                                 (0, compact({"procedures": ["kid", "parent"], "verdict": "ok"})))
+                                 (0, OK_VERDICT))
 
     def test_each_bad_returns_or_read_is_refused_by_step_and_defect(self):
         for name, change, expected in ROWS:

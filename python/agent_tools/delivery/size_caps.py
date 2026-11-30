@@ -3,8 +3,8 @@
 Caps: the core 600 lines; the engine package 12000 lines; 25 graders of at most 40 source lines each; 60 steps per
 procedure (group members included); 8192 bytes per prompt file. The engine package is every `engine.py` and `engine_*.py`
 module plus every module of the package they import, tests excluded, and the core is `engine_core.py`. Lines are physical
-lines, blank and comment lines included. Nothing changes a cap: no option, no environment variable, no argument. Raising a
-cap is a reviewed change of its number.
+lines, blank and comment lines included. A breach is reported, never refused: the check lists it and passes. Nothing
+changes a cap: no option, no environment variable, no argument. Raising a cap is a reviewed change of its number.
 """
 
 from __future__ import annotations

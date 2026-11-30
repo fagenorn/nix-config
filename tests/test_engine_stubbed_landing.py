@@ -5,17 +5,20 @@ the settled landing, each run as a whole stubbed `engine deliver` on the fixture
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import unittest
+from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Landing, Scenario
-from tests.engine_stubbed_world import StubbedRun
+from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
 FIXTURES = AdoptedFixtures()
@@ -47,16 +50,33 @@ class LandGuardTest(Landing):
         head = self.prepared_head(run)
         commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
         root = run.fixture.root
+        create = (f"gh pr create --repo example/fixture --base main --head {run.branch} "
+                  '--title "Add a greeting" --body "Closes #41. Delivered by the engine.')
         for text in (
                 f"git -C {root} push origin {run.branch}",
-                (f"gh pr create --repo example/fixture --base main --head {run.branch} "
-                 '--title "Add a greeting" --body "Closes #41. Delivered by the engine."'),
                 f"gh pr merge 1 --repo example/fixture --merge --match-head-commit {head} --delete-branch"):
             with self.subTest(text):
                 self.assertEqual(commands.count(text), 1, commands)
+        # The body goes on with the size findings, or says they are unavailable in a world with no standards.
+        created = [c for c in commands if c.startswith(create) and c.endswith('"')]
+        self.assertEqual(len(created), 1, commands)
         outcomes = dict(self.land_transitions(run))
         for step in ("push", "create", "merge-pr"):
             self.assertEqual(outcomes[step], "ok", step)
+
+    def test_a_size_finding_of_the_change_reaches_the_guarded_pull_request_command(self):
+        big = {"path": "fixture/$big.py", "text": "x = 1\n" * 1600}
+        run = self.stubbed(replies={"implement": {**IMPLEMENTED, "commit": big}})
+        standards = run.world.home / ".agents/standards"  # the rules the enforcers read, as an installed host has them
+        shutil.copytree(REPO_ROOT / "home/common/agent-skills/standards", standards)
+
+        self.finish(run, "done")
+
+        commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
+        # the guard refuses a dollar sign in a quoted word, so the path is encoded and reads back exactly
+        findings = "Size findings: B17 fixture/%24big.py:1600 0->1600"
+        created = [c for c in commands if c.startswith("gh pr create ") and f" {findings}\"" in c]
+        self.assertEqual(len(created), 1, commands)
 
     def test_without_declared_required_checks_the_merge_is_refused_and_nothing_merges(self):
         run = self.stubbed(required_checks=())
