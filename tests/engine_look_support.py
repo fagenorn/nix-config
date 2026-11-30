@@ -1,11 +1,14 @@
 """The shared base of the look scenario modules (`tests/test_engine_look*.py`): the `LookRun` case, which runs a marked
 delivery to its `awaiting-look` stop on a copy of the shipped procedures and reads the look runs it leaves, the
-`LookRecovery` case that adds the readers of the recovery steps, and the replies two or more of them use."""
+`LookRecovery` case that adds the readers of the recovery steps, the `Replayed` case of the modules that replay the
+shipped procedures in process (with `DELIVERED`, a marked delivery's steps up to its verification, and `ended`, what a
+`call` step reports), and the replies two or more of them use."""
 
 from __future__ import annotations
 
 import json
 import subprocess
+import unittest
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,6 +17,7 @@ from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import StartSession
 from agent_tools.system.siblings import sibling_argv
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
+from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT
@@ -22,8 +26,6 @@ ASKED = [("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("reask
 FIXED = committing("fixture/greet_fr.py", "GREETING = 'Bonjour'\n", tests=["checks/check_greet.py"])
 PASSING = {"verdict": "pass", "findings": []}
 FIXING = {"owner-fix": FIXED, "owner-review": PASSING}
-CI_FIXED = committing("fixture/fix.py", "FIXED = 1\n", tests=["checks/check_greet.py"])
-CI_FIXING = {"ci-fix": CI_FIXED, "ci-review": PASSING}
 
 
 LOOK = json.loads((PROCEDURES / "look.json").read_text("utf-8"))
@@ -39,6 +41,14 @@ FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
 
 
 HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
+
+
+def assert_in_order(test: unittest.TestCase, walk: list, *edges: tuple[str, str]) -> None:
+    """Assert `edges` occur in `walk` in the order given, each after the one before."""
+    at = 0
+    for edge in edges:
+        test.assertIn(edge, walk[at:], f"{edge} not after position {at} of {walk}")
+        at = walk.index(edge, at) + 1
 
 
 def events_of(steps: tuple) -> list[dict]:
@@ -72,6 +82,56 @@ def step_argv(document: dict, step: str, values: dict) -> list[str]:
 
 def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:
     return [(taken.step, taken.outcome) for taken in replay.transitions]
+
+
+def ended(end: str, **returned) -> dict:
+    """What a `call` step reports for one child that ended `end`."""
+    return {"items": [{"end": end}], **returned}
+
+
+MARKED = ("## Acceptance criteria\n\n- [ ] [human] before merge: the settings page at 390 px"
+          " \u2014 measured: the owner, on the console\n")
+# a delivery of a look-marked issue on the standard lane, replayed from its start to the end of its verification
+DELIVERED = [("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w")),
+             ("issue", "read", {"body": MARKED, "marked": True, "lane_paths": {}}),
+             ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": "b",
+                                          "integration_branch": "main", "routed": [], "route_detail": ""}),
+             ("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+             ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
+             ("direct-lane", "done", ended("done")), ("verification", "done", ended("done"))]
+
+
+class Replayed(unittest.TestCase):
+    """A case of a module that replays the shipped procedures in this process. The module sets `steps`, its
+    `StepCoverage`: the case selects each test it runs on it and records the `look` steps each replay reached."""
+
+    steps: StepCoverage
+
+    def run(self, result=None):
+        # the runner runs only the tests it selected: select on the coverage of this module
+        self.steps.select(self.id())
+        return super().run(result)
+
+    def document(self, procedure: str) -> dict:
+        """The shipped `procedure`'s document."""
+        return json.loads((PROCEDURES / f"{procedure}.json").read_text("utf-8"))
+
+    def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
+        assert_in_order(self, walk, *edges)
+
+    def walk(self, procedure: str, *steps: tuple, events: list[dict] | None = None) -> engine_core.Replay:
+        """The shipped `procedure` replayed over `(step, outcome[, result])` triples, each an entered and an outcome
+        event, or over the `events` given: the action the core takes next and the transitions it took. A decide step
+        is no triple, the core grades it itself."""
+        result = engine_core.replay(self.document(procedure), HOLDER, events_of(steps) if events is None else events)
+        if procedure == "look":
+            reached = {step for step, _ in edges_of(result)}
+            self.addCleanup(lambda: self.steps.record({("look", step) for step in reached}))
+        return result
+
+    def sessions(self, procedure: str, *steps: tuple) -> list[tuple[str, int]]:
+        """The `StartSession` actions the core takes along `steps`: the action after each prefix of them."""
+        return sessions_along(lambda *prefix: self.walk(procedure, *prefix), *steps)
 
 
 def in_order(walk: list, *edges: tuple[str, str]) -> None:
@@ -110,7 +170,7 @@ class LookRecovery(LookRun):
         return run.transitions(self.newest(run))
 
     def in_order(self, walk: list, *edges: tuple[str, str]) -> None:
-        in_order(walk, *edges)
+        assert_in_order(self, walk, *edges)
 
     def count(self, run: StubbedRun, step: str) -> int:
         return self.keys(run).count(step)
