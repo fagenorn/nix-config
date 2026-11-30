@@ -16,7 +16,8 @@ The prompts of the design reviews, the revision and the slice implementer are re
 `engine_session.render_prompt` is applied to the shipped `.md` prompt with the arguments of the `StartSession` action the
 replay reaches, the outline and slice texts being those `outline_record.render` gives prepared replies.
 
-The `outline-build` review half (the lite, full and escalated review, fix and re-review rounds) is replayed the same way."""
+The `outline-build` review half (the lite, full and escalated review, fix and re-review rounds) is replayed the same way,
+and its slice builds are tested through `outline-built` over a `LedgerMaker` run of the outline, its build and its slices."""
 
 from __future__ import annotations
 
@@ -30,9 +31,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_session, issue_setup, outline_record
+from agent_tools.delivery import engine_core, engine_ledger, engine_session, issue_setup, outline_record
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import RunCall, StartSession, Stop
+from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
 from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE,
@@ -41,7 +43,7 @@ from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
-from tests.land_ledger_support import LedgerMaker
+from tests.land_ledger_support import AT, NOW, LedgerMaker
 from tests.test_engine_check import load
 from tests.test_landing import SLUG
 
@@ -183,14 +185,17 @@ class OutlineRouteTest(Replayed):
         return sum(1 for name, _ in edges if name == step)
 
 
-def review(verdict: str, findings: list[dict], escalate: bool = False) -> dict:
-    return {"verdict": verdict, "findings": findings, "acceptance": GRADING, "escalate": escalate}
+def review(verdict: str, findings: list[dict], escalate: bool = False, acceptance: list[dict] = GRADING) -> dict:
+    return {"verdict": verdict, "findings": findings, "acceptance": acceptance, "escalate": escalate}
+
+
+def to_the_implement() -> list[dict]:
+    return (reported("preflight", "clear", BUILD_PREFLIGHT)
+            + reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}))
 
 
 def to_the_review(built: dict = BUILT) -> list[dict]:
-    return (reported("preflight", "clear", BUILD_PREFLIGHT)
-            + reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]})
-            + reported("implement", "built", built))
+    return to_the_implement() + reported("implement", "built", built)
 
 
 def group(*members: tuple[str, dict]) -> list[dict]:
@@ -305,9 +310,9 @@ class OutlinePromptTest(Replayed):
         self.assertIn("the doc says never start a run with nohup", prompt)
 
 
-class OutlineCommandStepTest(LedgerMaker, unittest.TestCase):
-    """The four command steps of the shipped `outline` procedure over an outline run of a `LedgerMaker`. The ledger, with
-    the procedure copies the run reads, lives under the test's temporary `HOME` and is removed with it at cleanup."""
+class OutlineRunTest(LedgerMaker, unittest.TestCase):
+    """An outline run of a `LedgerMaker` and the shipped command steps run in process over it. The ledger, with the
+    procedure copies the run reads, lives under the test's temporary `HOME` and is removed with it at cleanup."""
 
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -327,12 +332,12 @@ class OutlineCommandStepTest(LedgerMaker, unittest.TestCase):
     def revise(self) -> None:
         self.visit(self.run_dir, "outline-revise", 1, "planned", dict(OUTLINE, approach="REVISED APPROACH"))
 
-    def spec(self, step: str) -> dict:
-        return {s["id"]: s for s in json.loads((PROCEDURES / "outline.json").read_text("utf-8"))["steps"]}[step]
+    def spec(self, step: str, procedure: str = "outline") -> dict:
+        return {s["id"]: s for s in json.loads((PROCEDURES / f"{procedure}.json").read_text("utf-8"))["steps"]}[step]
 
-    def run_step(self, step: str, **values) -> tuple[int, dict]:
+    def run_step(self, step: str, procedure: str = "outline", **values) -> tuple[int, dict]:
         """The step's command through `issue_setup.main`, its arguments built from the shipped step's `in` list."""
-        spec = self.spec(step)
+        spec = self.spec(step, procedure)
         known = {"run.repo": SLUG, "run.issue": 7, "run.holder": self.holder, **values}
         table = CommandTable(PLATFORM_MODULES, {}, "unused")
         invocation = table.invocation(spec["command"], spec["subcommand"], [(path, known[path]) for path in spec["in"]])
@@ -344,6 +349,10 @@ class OutlineCommandStepTest(LedgerMaker, unittest.TestCase):
 
     def marked(self, digest: str, text: str) -> str:
         return f"<!-- engine-plan:{digest} run:{self.holder} -->\n\n{text}"
+
+
+class OutlineCommandStepTest(OutlineRunTest):
+    """The four command steps of the shipped `outline` procedure."""
 
     def test_the_read_and_the_reread_render_and_digest_the_latest_outline(self):
         first = self.run_step("outline-read")
@@ -384,6 +393,64 @@ class OutlineCommandStepTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "plan_changed"), answer)
         self.assertEqual(self.forge.stored(), [])
+
+
+class OutlineSliceStepTest(OutlineRunTest, Replayed):
+    """A slice build that returns no entry for its criterion: `outline-built` over a ledger of the slices' builds, and
+    the replay of what the `outline-build` procedure does with its error. (The slice built again when continued is
+    `tests/test_issue_setup.py`'s: `outline_slice`'s read branch runs `git diff` in a real worktree.)"""
+
+    def approve(self, outline: dict) -> Path:
+        """The posted outline note of `outline`, and the `outline-build` child the root calls for its build."""
+        self.visit(self.run_dir, "outline-note", 1, "posted", {"verdict": "posted", "digest": "d", "outline": outline})
+        build = self.run_of("outline-build", parent=self.run_dir)
+        self.call(self.run_dir, build)
+        return build
+
+    def built(self, build: Path, item: int, acceptance: list[dict]) -> None:
+        """A done `outline-slice` child of `build` for `item` that read the approved outline and built `acceptance`."""
+        child = engine_ledger.create_run(
+            project="example/project", issue=7, procedure="outline-slice", procedures_dir=self.procedures,
+            platform_revision="0" * 40, host="host-a", inputs={"holder": self.holder, "item": item}, now=NOW,
+            token=f"{next(self.token)}111", parent=build.name,
+            root=self.home / ".agents" / "state" / "engine" / "runs")
+        self.call(build, child)
+        self.visit(child, "slice", 1, "read", {"verdict": "read", "digest": "d"})
+        self.visit(child, "build", 1, "done", dict(BUILT, acceptance=acceptance))
+        engine_ledger.append_event(child, {"event": "run_done", "at": AT})
+
+    def test_a_slice_reply_without_its_criterion_is_refused_by_outline_built_and_stops_at_task(self):
+        self.built(self.approve(OUTLINE), 1, [])
+
+        status, answer = self.run_step("implement", "outline-build")
+        error = {"verdict": "error", "error": answer.get("error"), "detail": answer.get("detail")}
+        replay = self.replayed("outline-build", BUILD_PROCEDURE, BUILD_INPUTS,
+                               [to_the_implement(), reported("implement", "error", error)])
+
+        self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "acceptance_missing"), answer)
+        self.assertIn("AC1", answer["detail"])
+        self.assertEqual(replay.action.__class__, Stop)
+        self.assertEqual(replay.action.name, "task")
+        self.assertEqual(self.edges(replay)[-1], ("implement", "error"))
+        self.assertNotIn("implemented", [taken.step for taken in replay.transitions])
+
+    def test_an_issue_with_no_acceptance_criteria_is_mapped_built_with_an_empty_acceptance_and_reviewed_lite_to_done(self):
+        free = dict(OUTLINE, criteria=[])
+        grading = {"outline.slices": free["slices"], "outline.criteria": [],
+                   "plan-preflight.issue_text": "title\n\nAdd greet() to the fixture module.\n"}
+        self.built(self.approve(free), 1, [])
+
+        status, answer = self.run_step("implement", "outline-build")
+        replay = self.replayed(
+            "outline-build", BUILD_PROCEDURE, BUILD_INPUTS,
+            [to_the_review(dict(BUILT, acceptance=[])),
+             group(("lite-review", review("pass", [], acceptance=[])), ("lite-independent", INDEPENDENT))])
+
+        self.assertEqual(GRADERS["outline-mapped"].grade(grading), "mapped")
+        self.assertEqual((status, answer["verdict"], answer["acceptance"]), (0, "built", []), answer)
+        self.assertEqual(self.edges(replay)[-3:], [("implemented", "lite"), ("lite-group", "pass"),
+                                                   ("lite-tally", "clean")])
+        self.assertIsInstance(replay.action, engine_core.Done)
 
 
 class OutlineShapeTest(unittest.TestCase):
