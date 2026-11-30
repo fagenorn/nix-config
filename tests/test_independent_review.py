@@ -7,13 +7,18 @@ stand-in `codex-companion` (`tests/fixtures/engine-stubbed-run/codex_companion_s
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import independent_review
 from agent_tools.delivery.codex_review_effort import EFFORT
@@ -54,7 +59,9 @@ class ReviewCase(unittest.TestCase):
         self.launch_log = shims / "launches.log"
         (shims / "scenario.json").write_text(json.dumps(claude or {}), encoding="utf-8")
         launcher = shims / "claude-account"
-        launcher.write_text(f'#!/bin/sh\nexec {sys.executable} {CLAUDE_STUB} {shims}/scenario.json '
+        self.pid_log = shims / "pids.log"
+        launcher.write_text(f'#!/bin/sh\necho $$ >> {self.pid_log}\n'
+                            f'exec {sys.executable} {CLAUDE_STUB} {shims}/scenario.json '
                             f'{self.launch_log} "$@"\n', encoding="utf-8")
         launcher.chmod(0o755)
         roles = self.world.home / ".claude/agents"
@@ -94,6 +101,11 @@ class ReviewCase(unittest.TestCase):
         lines = done.stdout.splitlines()
         self.assertEqual(len(lines), 1, done.stdout + done.stderr)
         return done.returncode, json.loads(lines[0])
+
+    def command(self):
+        return [sys.executable, "-m", "agent_tools.delivery.independent_review", "code",
+                "--repo-root", str(self.root), "--issue", "7", "--worktree-path", str(self.root),
+                "--branch", "topic", "--integration-branch", "main", "--acceptance", ACCEPTANCE]
 
     def calls(self):
         if not self.log.exists():
@@ -199,6 +211,64 @@ class FallbackTest(ReviewCase):
         self.assertNotIn("fallback", reply)
         self.assertEqual(self.launches(), [])
         self.assertEqual(sorted(reply), ["detail", "findings", "raw_summary", "verdict"])
+
+    def test_the_session_does_not_outlive_a_sigkill_of_the_commands_group(self):
+        """The engine ends a command by SIGKILL to its group; the session, in a group of its own, must go too."""
+        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"reply": {"review": CLEAN}, "sleep": 60}})
+        command = subprocess.Popen(self.command(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   env=self.world.env, cwd=self.world.tmp, start_new_session=True)
+        pid = None
+        try:
+            deadline = time.monotonic() + 60
+            while pid is None and time.monotonic() < deadline:
+                if self.pid_log.exists() and self.pid_log.read_text(encoding="utf-8").strip():
+                    pid = int(self.pid_log.read_text(encoding="utf-8").split()[0])
+                time.sleep(0.1)
+            self.assertIsNotNone(pid, "the fallback session never started")
+            os.killpg(command.pid, signal.SIGKILL)
+            command.wait(timeout=30)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and self.alive(pid):
+                time.sleep(0.1)
+            self.assertFalse(self.alive(pid), "the fallback session outlived the kill of the command's group")
+        finally:
+            if command.poll() is None:
+                os.killpg(command.pid, signal.SIGKILL)
+            command.communicate()
+            if pid is not None and self.alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def test_the_fallback_gets_what_the_commands_wall_bound_leaves(self):
+        wall = independent_review.engine_session.bounds("reviewer").wall_seconds
+        reserve = independent_review.FALLBACK_RESERVE
+        command = independent_review.COMMAND_SECONDS
+        self.assertEqual(independent_review.fallback_seconds(0), wall)
+        self.assertEqual(independent_review.fallback_seconds(command - reserve - 250), 250)
+        self.assertLessEqual(independent_review.fallback_seconds(command - reserve), 0)
+        self.assertLessEqual(independent_review.fallback_seconds(2 * 1700 + 100) + 2 * 1700 + 100 + reserve, command)
+
+    def test_a_fallback_with_no_time_left_keeps_the_codex_answer_and_starts_no_session(self):
+        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"review": CLEAN}})
+        args = argparse.Namespace(repo_root=str(self.root), issue=7, worktree_path=str(self.root), branch="topic",
+                                  integration_branch="main", acceptance=json.loads(ACCEPTANCE))
+
+        with mock.patch.dict(os.environ, self.world.env), \
+                mock.patch.object(independent_review, "COMMAND_SECONDS", independent_review.FALLBACK_RESERVE):
+            reply = independent_review.run_review(args)
+
+        self.assertEqual(reply["verdict"], "unavailable", reply)
+        self.assertNotIn("fallback", reply)
+        self.assertEqual(reply["raw_summary"].splitlines()[2],
+                         "fallback failed: no time is left in the command's wall bound")
+        self.assertEqual(self.launches(), [])
 
     def test_a_cause_is_named_by_the_message(self):
         for message, cause in (("You've hit your usage limit.", "usage-limit"),
