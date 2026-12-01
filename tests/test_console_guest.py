@@ -1261,7 +1261,7 @@ class GuestWriteRuleTest(unittest.TestCase):
                               project=project):
                 self.assertEqual(guest.write_refusal(policy, actor, project), expected)
         for text in (guest.NOT_YOUR_PROJECT_TEXT, guest.NOT_YOUR_SPRINT_TEXT,
-                     guest.OWNER_LOOK_TEXT, guest.SHARING_OFF_TEXT, guest.NAME_UNREAD_TEXT,
+                     guest.SHARING_OFF_TEXT, guest.NAME_UNREAD_TEXT,
                      guest.HOST_TEXT, guest.NOT_SHARED_TEXT, guest.OWNER_ONLY_TEXT):
             with self.subTest(text=text):
                 self.assertNotIn("@", text)
@@ -1272,30 +1272,31 @@ class GuestWriteRuleTest(unittest.TestCase):
         self.assertEqual(guest.steer_refusal(COLLEAGUE, None), guest.NOT_YOUR_SPRINT_TEXT)
         self.assertEqual(guest.steer_refusal(COLLEAGUE, SECOND), guest.NOT_YOUR_SPRINT_TEXT)
 
-    def test_mark_steer_marks_only_the_login_s_sprints_and_cards(self):
+    def test_mark_steer_marks_the_login_s_sprints_and_every_question_of_them(self):
         c = COLLEAGUE
         sprint = lambda sid, by: {"type": "sprint", "sprint_id": sid, "started_by": by}  # noqa: E731
-        question = lambda **more: {"reason": "question", **more}  # noqa: E731
+        question = lambda **more: {"reason": "question", "sprint_id": "a", **more}  # noqa: E731
         view_in = {
             "projects": [
                 {"type": "project", "sprints": [sprint("a", c), sprint("b", None)]},
                 {"type": "quiet", "projects": [{"type": "project", "sprints": [sprint("q", c)]}]}],
             "inbox": {"open": [
-                {"reason": "brief", "started_by": c},
-                question(started_by=SECOND),
-                question(started_by=c, pictures=[{"id": "p1", "line": "one", "pair": None}]),
-                question(started_by=c, pictures=[{"id": "p1", "pair": "before"},
-                                                 {"id": "p2", "pair": "after"}]),
-                question(started_by=c, owner_only=True),
-                question(started_by=c, look={"issue": 7, "pr": 8, "head": "a" * 40,
-                                             "state": "open", "line": "x", "approve_index": 1}),
-                question(started_by=c, look=None),
+                {"reason": "brief", "sprint_id": "a", "started_by": c},
+                question(sprint_id="b", started_by=SECOND),
+                question(pictures=[{"id": "p1", "line": "one", "pair": None}]),
+                question(pictures=[{"id": "p1", "pair": "before"},
+                                   {"id": "p2", "pair": "after"}]),
+                question(owner_only=True),
+                question(look={"issue": 7, "pr": 8, "head": "a" * 40,
+                               "state": "open", "line": "x", "approve_index": 1}),
+                question(look=None),
+                question(sprint_id=None),
                 {"reason": "verify-approve", "kind": "approval", "confirm": "owner/p01#12",
                  "started_by": c},
                 {"reason": "verify-approve", "kind": "paid-approval", "paid": True}],
                 "answered": []}}
         before = copy.deepcopy(view_in)
-        result = guest.mark_steer(view_in, c)
+        result = guest.mark_steer(view_in, c, frozenset({"a", "q"}))
         found = {}
 
         def walk(node):
@@ -1311,7 +1312,7 @@ class GuestWriteRuleTest(unittest.TestCase):
         walk(result["projects"])
         self.assertEqual(found, {"a": True, "b": False, "q": True})
         self.assertEqual([item["steer"] for item in result["inbox"]["open"]],
-                         [True, False, True, False, False, False, True, False, False])
+                         [True, False, True, True, True, True, True, False, False, False])
         self.assertEqual(result["inbox"]["answered"], [])
         self.assertFalse(guest.is_look([None, None]))
         self.assertFalse(guest.is_look([None, "after"]))
@@ -1330,7 +1331,7 @@ class GuestWriteRuleTest(unittest.TestCase):
             sprint("a", COLLEAGUE, nudge), sprint("b", None, nudge), sprint("c", COLLEAGUE, turn),
             sprint("d", COLLEAGUE, None)]}], "inbox": {"open": [], "answered": []}}
         before = copy.deepcopy(view_in)
-        result = guest.mark_steer(view_in, COLLEAGUE)
+        result = guest.mark_steer(view_in, COLLEAGUE, frozenset())
         actions = [s["messages"][0]["action_text"] for s in result["projects"][0]["sprints"]]
         self.assertEqual(actions, ["Tell the manager again.", "Tell the manager again.", turn, None])
         self.assertEqual(view_in, before)

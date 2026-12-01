@@ -669,7 +669,8 @@ def steer_frame(*, tracker: bool = True, rounds: bool = False, asked: dict = ASK
         "sessions": [], "owner_notices": {}, "now_ms": 1_000,
     }
     scoped = guest.scoped(inputs, frozenset({"owner/p01"}))
-    return guest.mark_steer(guest.scrub(consoleview.derive_view(**scoped)), COLLEAGUE)
+    return guest.mark_steer(guest.scrub(consoleview.derive_view(**scoped)), COLLEAGUE,
+                            frozenset({COLLEAGUE_SID, ROUND_SID}))
 
 
 def owner_frame_with(sprints: list, **extra: object) -> dict:
@@ -727,18 +728,14 @@ class GuestSteerPageTest(unittest.TestCase):
         self.assertEqual(full(h1), "3 things wait on the owner")
         self.assertEqual([full(n) for n in named(snap["statement"], "sub")], ["1 thing waits on you"])
 
-    def test_a_production_question_the_manager_marked_owner_only_waits_with_no_control(self) -> None:
+    def test_a_question_the_manager_marked_owner_only_is_the_starter_s_to_answer(self) -> None:
         frame = steer_frame(tracker=False, rounds=True, asked={**ASKED, "owner_only": True})
         (asked,) = [item for item in frame["inbox"]["open"] if item["reason"] == "question"]
         self.assertIs(asked["owner_only"], True)
-        self.assertIs(asked["steer"], False)
+        self.assertIs(asked["steer"], True)
         snap = page_of(GUEST, [START, {"frame": frame}])
-        (row,) = named(snap["inbox"], "guest-item")
-        (wait,) = named(row, "guest-wait")
-        self.assertTrue(full(wait).startswith("Waiting on the owner"))
-        self.assertIn(ASKED["question"], full(row))
-        self.assertEqual(controls_of(row), [])
-        self.assertEqual(snap["posts"], [])
+        self.assertEqual(named(snap["inbox"], "guest-wait"), [])
+        self.assertEqual(len(named(snap["inbox"], "opt")), 2)
 
     def test_a_goal_never_goes_to_another_project_when_the_chosen_one_leaves_the_list(self) -> None:
         both = {**SCOPED, "recent_projects": ["owner/p01", "owner/p02"]}

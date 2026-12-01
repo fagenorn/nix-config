@@ -89,7 +89,7 @@ TABLE = {
     "/api/project-question-delete": "owner", "/api/activate": "owner", "/api/share-tailnet": "owner",
     "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/host-alerts-save": "owner",
     "/api/host-alerts-switch": "owner", "/api/host-alerts-chats": "owner", "/api/host-alerts-test": "owner",
-    "/api/look-retry": "owner", "/api/brief": "owner", "/api/report": "owner", "/api/close": "owner",
+    "/api/look-retry": "guest-write", "/api/brief": "owner", "/api/report": "owner", "/api/close": "owner",
     "/api/inbox": "owner", "/api/message-reply": "owner", "/api/recap": "owner", "/api/ask": "owner",
     "/api/withdraw-question": "owner", "/api/notice": "owner", "/api/notices": "owner",
     "/api/withdraw-notice": "owner", "/api/live-fault": "owner", "/api/picture": "owner", "/api/permit": "owner",

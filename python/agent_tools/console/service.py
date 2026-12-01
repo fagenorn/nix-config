@@ -164,17 +164,18 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Five page writes are open to a listed colleague on the guest door, the members of
-`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer` and `/api/message`.
+Guest writes (#1263). Six page writes are open to a listed colleague on the guest door, the members of
+`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message` and
+`/api/look-retry`.
 `GuestHandler._guest_write` takes them in this order after admission: a method other than POST is `405`
 `Allow: POST`; then `write_guard.refusal` with `https://<read name>` and the guest token (`403` `origin
 refused` or `token refused`, the body unread, the owner's page token refused as `token refused`); then
 the owner's body helper for the route with a `guest.GuestActor` (`411`, `415`, `413`, `400` `bad
 <name>`); then, under the ingest lock and before anything is appended, the write-time re-check of the
-sharing switch, the read tailnet name the request was admitted under, the access list, the project, the starter (`409`
-`guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint) and the look rule (`409`
-`guest.OWNER_LOOK_TEXT` for a question carrying a `look` or a before-and-after pair, `guest.OWNER_ONLY_TEXT` for a
-question marked `owner_only`); success is an empty `204`.
+sharing switch, the read tailnet name the request was admitted under, the access list, the project and the starter
+(`409` `guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint); success is an empty `204`. The starter
+answers every question of their sprint: a look before merge (a `look` or a before-and-after pair) and a question marked
+`owner_only` are theirs like any other, and their approval row carries `by`.
 A guest's row carries `"by": <login>`, an owner's carries none; no refusal body or stderr line names a login.
 
 Five more guest writes (#1343, #1345, ADR-console-087), the members of `GUEST_ACCOUNT_WRITES` (`POST /api/guest-account`,
@@ -306,7 +307,7 @@ stop_failed <Type>: <message>` and 500 `stop failed`; success is an empty `204`.
 `sprints.Refused` is one stderr line `console: round_answer_refused <reason>` and 409 with the
 reason, a `ForgeError` (the read of a look card's pull request, below) is 502 with
 `answer.tracker_words`, any other exception is `console: round_answer_failed <Type>: <message>` and 500 `round
-answer failed`; success is an empty `204`. `POST /api/look-retry` (#1260) runs the same checks with
+answer failed`; success is an empty `204`. `POST /api/look-retry` (#1260; a guest's too, when they started the sprint, and its `look.recorded` rows carry `by`) runs the same checks with
 `MAX_LOOK_RETRY_BYTES` (4096) and `sprints.parse_look_retry`: 400 `bad look retry`, `sprints.Refused` is one
 stderr line `console: look_retry_refused <reason>` and 409 with the reason, a `ForgeError` or `answer.Refused`
 from the post is 502 with the plain reason recorded for it (`tracker_words`, or the refusal's text), any other
@@ -2176,7 +2177,7 @@ WHOAMI_PATH = "/api/whoami"
 OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
-                                          MESSAGE_PATH})
+                                          MESSAGE_PATH, LOOK_RETRY_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -3417,8 +3418,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _look_retry_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out the owner's retry of a look approval; False when it was refused."""
+    def _look_retry_request(self, console: "ConsoleService",
+                            by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a retry of a look approval; False when it was refused."""
         body = self._json_body(MAX_LOOK_RETRY_BYTES)
         if body is None:
             return False
@@ -3428,7 +3430,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad look retry")
             return False
         try:
-            console.retry_look(*parsed)
+            console.retry_look(*parsed, by=by)
         except sprints.Refused as error:
             print(f"console: look_retry_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -4189,7 +4191,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the ten guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the eleven guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4211,6 +4213,8 @@ class GuestHandler(ConsoleHandler):
             done = self._decision_request(console, route, by)
         elif route == ROUND_ANSWER_PATH:
             done = self._round_answer_request(console, by)
+        elif route == LOOK_RETRY_PATH:
+            done = self._look_retry_request(console, by)
         else:
             done = self._message_request(console, by)
         if not done:
@@ -5236,7 +5240,8 @@ class ConsoleService(ActionPermit):
                 derived = guest.mark_steer(
                     guest.scrub(derive_view(**guest.scoped(inputs, projects)), pool, running,
                                 own_signin=own),
-                    login)
+                    login, frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                     if sprint.started_by == login))
                 views[login] = encode_view(derived)
                 seen_pictures[login] = guest.picture_ids(derived)
         with self._published:
@@ -9737,11 +9742,6 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
-            if by is not None and (asked.look is not None
-                                   or guest.is_look(p.pair for p in asked.pictures)):
-                raise sprints.Refused(guest.OWNER_LOOK_TEXT)
-            if by is not None and asked.owner_only:
-                raise sprints.Refused(guest.OWNER_ONLY_TEXT)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):
@@ -9774,13 +9774,15 @@ class ConsoleService(ActionPermit):
                 self._dispatch_nudge(sprint_id)
             return appended[-1].seq
         try:
-            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra)
+            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra,
+                                      by)
         finally:
             with self._ingest:
                 self._look_sending.discard(slot)
 
     def _approve_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                      look: sprints.QuestionLook, said: str, extra: dict) -> int:
+                      look: sprints.QuestionLook, said: str, extra: dict,
+                      by: "guest.GuestActor | None" = None) -> int:
         """Read the pull request head, record the answer when it is the head shown, then post it."""
         key = f"{sprint_id} {round_id} {index}"
         try:
@@ -9792,18 +9794,21 @@ class ConsoleService(ActionPermit):
                   file=sys.stderr)
             raise
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
             moved = state != "open" or head != look.head
             if moved:
                 appended = self.log.append([(LOOK_RECORDED, project_id, {
                     "sprint_id": sprint_id, "round": round_id, "index": index,
-                    "outcome": sprints.LOOK_MOVED, "found": head, "state": state})])
+                    "outcome": sprints.LOOK_MOVED, "found": head, "state": state, **_by(by)})])
                 self._apply(appended)
                 reserved = self._reserve_nudge(sprint_id)
             else:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, look.approve, said,
-                    look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug}, **extra)])
+                    look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug},
+                    **extra, **_by(by))])
                 self._apply(appended)
         if moved:
             # The manager is told the card is stale (an idle one would never ask), outside the lock.
@@ -9814,7 +9819,7 @@ class ConsoleService(ActionPermit):
                 else answer.LOOK_MOVED.format(found=head[:7], head=look.head[:7]))
         seq = appended[-1].seq
         try:
-            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked)
+            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked, by)
         except answer.LookMoved as error:
             raise sprints.Refused(str(error)) from None
         except (ForgeError, answer.Refused):
@@ -9822,7 +9827,8 @@ class ConsoleService(ActionPermit):
         return seq
 
     def _post_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                   look: sprints.QuestionLook, seq: int, asked: sprints.Question) -> None:
+                   look: sprints.QuestionLook, seq: int, asked: sprints.Question,
+                   by: "guest.GuestActor | None" = None) -> None:
         """Post the approval of the answer `seq` and record the outcome; a failure is raised after it is recorded.
 
         The marker names the digest of the ids of every picture on `asked`, the card the owner answered.
@@ -9869,7 +9875,7 @@ class ConsoleService(ActionPermit):
                     self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                         "sprint_id": sprint_id, "round": round_id, "index": index,
                         "outcome": sprints.LOOK_MOVED, "message": seq, "found": error.found,
-                        "state": error.state})]))
+                        "state": error.state, **_by(by)})]))
                     reserved = self._reserve_nudge(sprint_id)
             if reserved:
                 self._dispatch_nudge(sprint_id)
@@ -9886,22 +9892,27 @@ class ConsoleService(ActionPermit):
                 if not self._stop.is_set():
                     self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                         "sprint_id": sprint_id, "round": round_id, "index": index,
-                        "outcome": sprints.LOOK_FAILED, "message": seq, "reason": reason})]))
+                        "outcome": sprints.LOOK_FAILED, "message": seq, "reason": reason,
+                        **_by(by)})]))
             raise
         with self._ingest:
             if self._stop.is_set():
                 return
             self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                 "sprint_id": sprint_id, "round": round_id, "index": index,
-                "outcome": sprints.LOOK_POSTED, "message": seq, "comment_id": comment})]))
+                "outcome": sprints.LOOK_POSTED, "message": seq, "comment_id": comment,
+                **_by(by)})]))
             reserved = self._reserve_nudge(sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
 
-    def retry_look(self, project_id: str, sprint_id: str, round_id: int, index: int) -> int:
+    def retry_look(self, project_id: str, sprint_id: str, round_id: int, index: int, *,
+                   by: "guest.GuestActor | None" = None) -> int:
         """Post a look approval again; the id of the answer it records. See the module docstring."""
         slot = (sprint_id, round_id, index)
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
@@ -9922,7 +9933,7 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(answer.LOOK_NOT_PENDING)
             self._look_sending.add(slot)
         try:
-            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked)
+            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked, by)
         except answer.LookMoved as error:
             raise sprints.Refused(str(error)) from None
         finally:

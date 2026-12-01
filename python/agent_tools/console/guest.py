@@ -197,11 +197,13 @@ refused with `REVOKED_TEXT` even when sharing, the name, the login and the proje
 write admitted before a revocation never lands after the access came back. `Snapshot.epoch` carries the
 count the admitting snapshot was published with. `steer_refusal(login, started_by)` is None
 exactly when the sprint was started by that login (`NOT_YOUR_SPRINT_TEXT`; a sprint with no starter
-is the owner's). A question that carries a before-and-after pair or a `look` is a look before merge
-and stays the owner's (`is_look` for the pair, `OWNER_LOOK_TEXT`; ADR-console-074), as does a question the manager marked `owner_only`
-(`OWNER_ONLY_TEXT`); tracker items (release confirmations, paid approvals,
-production holds) are never steerable. The service answers a write refused on these merits as
-`409`. No text names a project or a login.
+is the owner's). The starter of a sprint answers every question of it: a `brief` or `question` item of a sprint the
+login started is steerable whatever it carries, a look before merge (a before-and-after pair or a `look`) and a question
+the manager marked `owner_only` included, and the answer's row carries `by`. `mark_steer(view, login, own_sprints,
+own_tracker)` marks the items whose `sprint_id` is in `own_sprints` (the ids of the sprints the login started, which the
+service computes for each colleague); `own_tracker` is the tracker item keys they may answer and is not read yet. Tracker items
+(release confirmations, paid approvals, production holds) are not steerable. The service answers a write refused on
+these merits as `409`. No text names a project or a login.
 
 Three more guest writes (#1343, ADR-console-087), `POST /api/guest-account`, `/api/guest-signin-code` and
 `/api/guest-signin-cancel`, let a listed colleague add his own account and sign it in. The first four checks of
@@ -219,10 +221,10 @@ host; `account_reason` names them `not_yours` and `unavailable`) (`account_text`
 other text, such as one that names a profile, to `ACCOUNT_BUSY_TEXT`). No answer names a profile, a login, a
 code or the client's output.
 
-`mark_steer(view, login)` returns a copy of a scrubbed guest view in which every sprint mapping
+`mark_steer(view, login, own_sprints)` returns a copy of a scrubbed guest view in which every sprint mapping
 gains `steer` (started by that login) and every `inbox.open` and `inbox.answered` item gains `steer`
-(a brief or a question started by that login that is neither a look (a before-and-after pair or a
-`look`, ADR-console-074) nor `owner_only`). The marks are the server's and
+(a brief or a question of a sprint in `own_sprints`, the ones that login started: a look and an `owner_only`
+question included). The marks are the server's and
 are applied to a scrubbed guest view only; it adds the login nowhere and never mutates its argument.
 A message's `action_text` that is `NUDGE_ACTION_TEXT` reads `NUDGE_ACTION_TEXT_GUEST` ("Tell the
 manager again.") in the copy: a colleague cannot drop a sprint, so the line offers no drop.
@@ -253,7 +255,7 @@ from agent_tools.console.capacity import EMPTY
 from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
-    NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)
+    NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.view import project_for
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -288,7 +290,6 @@ OWNER_ONLY_TEXT = "Only the console's owner can do that."
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."
 NOT_YOUR_SPRINT_TEXT = "You can steer only the sprints you started."
-OWNER_LOOK_TEXT = "Only the console's owner approves how a change looks before it merges."
 REVOKED_TEXT = "Your access changed while you were sending that. Reload the page and try again."
 CONSENT_TEXT = "Tick that you agree before you sign in."
 NO_OWN_SIGNIN_TEXT = "No sign-in of yours is running."
@@ -902,13 +903,13 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     return scrubbed
 
 
-def mark_steer(view: Mapping, login: str) -> dict:
+def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
+               own_tracker: frozenset[str] = frozenset()) -> dict:
+    """The view with `steer` set: true on the sprints `login` started and on every `brief` and `question` item of a sprint in `own_sprints`.
+
+    `own_tracker` (the tracker item keys the login may answer) is accepted for the tracker slice and not read yet."""
     def steers(item: Mapping) -> bool:
-        reason = item.get("reason")
-        return (reason in ("brief", "question") and item.get("started_by") == login
-                and not (reason == "question"
-                         and (item.get("owner_only") is True or item.get("look") is not None
-                              or is_look(picture.get("pair") for picture in item.get("pictures", [])))))
+        return item.get("reason") in ("brief", "question") and item.get("sprint_id") in own_sprints
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):
