@@ -98,7 +98,9 @@ lane whose first slice is `k`, in order; a `k` that starts no lane is `error` `l
 whose built commit is not yet an ancestor of the issue worktree's HEAD gets `git merge --no-ff <commit>`, with the
 message `Merge slice <k> of issue <n>`. Once every slice's commit is in HEAD it removes the lane worktrees and deletes
 the lane branches (`git branch -d`). It prints `{verdict: "merged", merged}`, `merged` the slices it merged now, none on a
-repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails is `error` `merge_failed`. A merge
+repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails without an unmerged path (the signing of
+its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed` with git's stderr, every
+lane kept: the build ends at the `task` stop, which re-enters `lanes`. A merge
 that leaves unmerged paths (`git diff --name-only --diff-filter=U`) is aborted (`git merge --abort`), so the issue worktree
 is clean at its pre-merge head, and prints `{verdict: "conflict", slice, lane, files}`: the slice, its lane's slices and the
 conflicting files. Every lane worktree and branch is kept; a later visit, after the owner's resolution, merges only the
@@ -814,6 +816,8 @@ def outline_merge(args: argparse.Namespace) -> dict:
                 _git(path, "merge", "--abort")
                 lane = next(found for found in lanes if any(s["n"] == item for s in found))
                 return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
+            if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+                _git(path, "merge", "--abort")  # a failure that is no conflict (a signing error) leaves no half-done merge
             raise Failure("merge_failed", (done.stderr or done.stdout).strip())
         merged.append(item)
     _remove_lanes(record, lanes)

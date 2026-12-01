@@ -136,6 +136,43 @@ class OutlineParallelTest(OutlineScenario):
             held = self.stored(slices[k], "build")["holds"]
             self.assertEqual(self.repo_git(run, "rev-parse", lane_branch), held)
 
+    def test_a_merge_that_fails_without_a_conflict_ends_at_task_with_the_lanes_kept(self):
+        run = self.in_lanes(TWO_SLICES, "fixture/one.txt", "fixture/two.txt")
+        root = run.fixture.root
+        for key, value in (("commit.gpgsign", "true"), ("gpg.format", "ssh"),
+                           ("user.signingkey", os.path.join(root, "missing-signing-key"))):
+            run.world.git(root, "config", key, value)
+
+        self.finish(run, "task", "owner-decision")
+
+        worktree = str(run.worktree_path)
+        build = self.named(run, "outline-build")[0]
+        self.assertIn(("merge", "error"), run.transitions(build))
+        self.assertNotIn(("merge", "conflict"), run.transitions(build))
+        self.assertEqual(run.world.git(worktree, "status", "--porcelain").strip(), "")
+        merge_head = run.world.git(worktree, "rev-parse", "--git-path", "MERGE_HEAD").strip()
+        self.assertFalse(os.path.exists(os.path.join(worktree, merge_head)), "a merge is left half-done")
+        self.assertNotIn(("outline-build", "implement"), {(name, step) for name, step in run.visited_steps()})
+        head = run.world.git(worktree, "rev-parse", "HEAD").strip()
+        slices = {int(self.stored(item, "slice")["slice"]["n"]): item for item in self.named(run, "outline-slice")}
+        for k in (1, 2):
+            lane_branch = run.branch + self.lane_suffix(run, TWO_SLICES, k)
+            self.assertTrue(os.path.isdir(self.lane_path(run, TWO_SLICES, k)))
+            held = self.stored(slices[k], "build")["holds"]
+            self.assertEqual(self.repo_git(run, "rev-parse", lane_branch), held)
+            self.assertEqual(self.repo_git(run, "rev-parse", f"{held}~1"), head)  # the issue branch is at its pre-merge head
+        sessions = len(self.launched(run, "build"))
+
+        for key in ("commit.gpgsign", "gpg.format", "user.signingkey"):
+            run.world.git(root, "config", "--unset", key)
+        self.finish(run, "done")
+
+        self.assertEqual(len(self.launched(run, "build")), sessions)
+        built = self.stored(self.named(run, "outline-build")[-1], "implement")  # the continue's build run
+        self.assertEqual(set(self.repo_git(run, "diff", "--name-only", built["start_head"], built["commit"]).split()),
+                         {"fixture/one.txt", "fixture/two.txt"})
+        self.assertEqual(self.repo_git(run, "branch", "--list", "*-lane-*"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

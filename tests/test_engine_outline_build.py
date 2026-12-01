@@ -147,6 +147,18 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertEqual(self.edges(merged)[-4:], [("build-lanes", "done"), ("merge", "merged"), ("implement", "built"),
                                                    ("implemented", "lite")])
 
+    def test_a_merge_that_errors_or_is_refused_stops_the_build_at_task_to_re_enter_the_lanes(self):
+        lanes = {"lanes": [1, 2]}
+        ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2)]
+        for outcome in ("error", "refused"):
+            with self.subTest(outcome):
+                stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
+                                     reported("build-lanes", "done", {"items": ends}), reported("merge", outcome))
+
+                self.assertEqual(stopped.action, Stop("task", "owner-decision", "lanes"))
+                self.assertEqual(self.edges(stopped)[-1], ("merge", outcome))
+                self.assertNotIn("implement", [step for step, _ in self.edges(stopped)])
+
     def test_each_slice_implementer_is_asked_in_its_own_run_given_the_outline_facts_and_planner_reads(self):
         first = self.slice_of(1, reported("slice", "read", slice_read(SLICE_ONE)))
         second = self.slice_of(2, reported("slice", "read", slice_read(SLICE_TWO, "diff --git a/fixture/one.txt b/fixture/one.txt")))
