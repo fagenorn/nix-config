@@ -21,6 +21,7 @@ Otherwise, with no approved plan, eligibility first: the direct lane takes an is
 
 Test first:
 - Write the criteria's tests, run them and see them fail, then implement.
+- Work in pieces: commit each piece of the work (staged by path) as soon as that piece's own test passes, so a cut loses at most the piece in hand.
 - Run any changed script or recipe once.
 - Once per criterion, remove the code that satisfies it and run only its filtered tests (an incremental build, never a clean one): they must fail, and a run of zero tests shows nothing. Restore the code and commit.
 - Before committing, read git status in the worktree you commit in and stage by path only the files the fix itself changed or created; never run git add -A, git commit -a or git add on a directory (the dot included); a lock file, a generated file or an untracked file the fix did not need is left unstaged and named in notes.
