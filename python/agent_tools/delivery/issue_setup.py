@@ -168,8 +168,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import (acceptance_criteria, issue_branch, lane_rule, look_marker, outline_lanes, outline_record,
-                                  planner_reads, router)
+from agent_tools.delivery import (acceptance_criteria, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
+                                  outline_record, planner_reads, router)
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -264,19 +264,8 @@ def _forge_failure(error: forge_api.ForgeError) -> Failure:
     return Failure(error.code, error.detail, error.transient)
 
 
-def _issue(slug: str, number: int) -> dict:
-    issue = forge_api.api_get(f"repos/{slug}/issues/{number}")
-    if not isinstance(issue, dict):
-        raise forge_api.ForgeError("payload_invalid", "issue is not an object")
-    return issue
-
-
-def _comments(slug: str, number: int) -> list[dict]:
-    comments = [c for page in forge_api.api_pages(f"repos/{slug}/issues/{number}/comments?per_page=100")
-                for c in page]
-    if not all(isinstance(c, dict) for c in comments):
-        raise forge_api.ForgeError("payload_invalid", "comment is not an object")
-    return comments
+_issue = issue_reads.issue
+_comments = issue_reads.comments
 
 
 def _resolve(repo_root: str) -> dict:

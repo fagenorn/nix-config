@@ -27,7 +27,7 @@ and whether it lives. It writes nothing and creates no directory:
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
   an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/default.json`,
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>] [--batch <dir>]` runs `<dir>/default.json`,
 `<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
 run records in its `run.json` (`--plan` absent is `default`; any other value is a usage error). With no --plan, a small
 issue runs the small route and a planned issue the outline route: the default entry's lane step sends a small issue to
@@ -71,6 +71,26 @@ PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures`
 it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the
 run at its current step with no stop.
 
+`--batch <dir>` (internal, the flag of a batch's child) makes every agent session of the run, child runs included, hold
+one of the declared engine slots in `<dir>/slots/` instead of the root run's directory, so the runs of one batch share
+the slots (ADR-delivery-031); the reload exec passes it on. A path that is not absolute is made absolute against the
+current directory.
+
+`engine batch <issue>... | --label <label> [--unattended]` runs the listed issues (or the open issues that carry the
+label, ascending) of the project as one batch (`engine_batch` is the contract). It refuses what `engine deliver`
+refuses before it writes anything (exit 2, one stderr line: the contract, the guard hook, the host declaration, an issue
+the forge fails to read, no issue or both ways to name them, an issue listed twice), then creates
+`~/.agents/state/engine/batches/<batch id>/` and runs each eligible issue as a child `engine deliver <n> --batch <dir>`,
+at most min(the declared engine slots, the contract's `max_parallel`) at once. An issue closed, blocked by an open
+blocker outside the batch or by a blocker cycle, or with no readable lane gets its final row at once; an issue waits for
+its blockers inside the batch and reads `blocked` when one does not end `done`. It prints one compact JSON line,
+`{"batch", "rows": [{"detail", "end", "issue", "need", "pr", "run"}, ...]}`, a row for each issue in the order given:
+A row whose child ended at the `sync` stop (a landing conflict) is handled as `engine_batch` says: `--unattended` posts
+one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`.
+- exit 0: every row is `done`;
+- exit 3: some row is not `done`;
+- exit 4: another batch process holds the batch's lock.
+
 `--answer <file>` continues a run stopped at `direct-review`, `direct-fix` or `plan-refused` with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps
 (a plan-refused run's `open-findings` then revise step) read it as `run.answers`. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
@@ -96,7 +116,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import engine_check, engine_ledger, engine_shell, procedure_terms
+from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, procedure_terms
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -150,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="the route of a new run. With no --plan, a small issue runs the small route and a planned issue "
              "the outline route; blueprint runs the blueprint route")
     deliver_parser.add_argument("--answer", type=Path)
+    deliver_parser.add_argument("--batch", type=Path)  # internal: the batch directory whose slots the run shares
+    batch_parser = commands.add_parser(
+        "batch", help="run several issues as child deliver runs that share the host's agent slots")
+    batch_parser.add_argument("issues", nargs="*", type=_issue_number)
+    batch_parser.add_argument("--label", help="the open issues that carry this label, instead of listed issues")
+    batch_parser.add_argument("--unattended", action="store_true")
     return parser
 
 
@@ -203,7 +229,8 @@ def _stop_run(issue: int, project: str | None) -> int:
     return 1
 
 
-def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None) -> int:
+def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None,
+             batch: Path | None = None) -> int:
     text = None
     if answer is not None:
         try:
@@ -212,9 +239,12 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
             return _usage(f"the answer file is not readable: {error}")
         if not text.strip():
             return _usage(f"the answer file {answer} is blank")
+    if batch is not None:
+        batch = batch.absolute()
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
-        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text)
+        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
+                                         batch=batch)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -224,20 +254,34 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
         sys.stderr.write("engine: " + " ".join(str(error).split()) + "\n")
         return engine_shell.EXIT_FAULT
     if line.get("end") == procedure_terms.ENGINE_UPDATED:
-        _reload(issue, procedures, plan)
+        _reload(issue, procedures, plan, batch)
     sys.stdout.write(compact(line))
     return code
 
 
-def _reload(issue: int, procedures: Path | None, plan: str | None) -> None:
-    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan` when given, the explicit `--procedures`, never
-    `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
+def _batch(issues: list[int], label: str | None, unattended: bool) -> int:
+    if bool(issues) == (label is not None):
+        return _usage("give the issues of the batch or --label, not both and not neither")
+    if len(set(issues)) != len(issues):
+        return _usage("an issue is listed twice")
+    try:
+        code, table = engine_batch.run(issues or None, label, unattended)
+    except engine_shell.Refused as error:
+        return _usage(str(error))
+    sys.stdout.write(compact(table))
+    return code
+
+
+def _reload(issue: int, procedures: Path | None, plan: str | None, batch: Path | None = None) -> None:
+    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan` when given, the explicit `--procedures`, `--batch`
+    when given (the slots stay the batch's), never `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
     target = shutil.which("engine")
     chosen = ["--plan", plan] if plan is not None else []
     explicit = ["--procedures", str(procedures)] if procedures is not None else []
+    shared = ["--batch", str(batch)] if batch is not None else []
     try:
         if target is not None:
-            os.execv(target, [target, "deliver", str(issue), *chosen, *explicit])
+            os.execv(target, [target, "deliver", str(issue), *chosen, *explicit, *shared])
     except OSError:
         pass  # none that can be run: the stop stands
 
@@ -252,7 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return _stop_run(args.issue, args.project)
     if args.command == "deliver":
-        return _deliver(args.issue, args.procedures, args.plan, args.answer)
+        return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch)
+    if args.command == "batch":
+        return _batch(args.issues, args.label, args.unattended)
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:

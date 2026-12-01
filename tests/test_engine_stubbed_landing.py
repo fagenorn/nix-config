@@ -84,7 +84,8 @@ class SizeFindingTest(unittest.TestCase):
 
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         # the guard refuses a dollar sign in a quoted word, so the path is encoded and reads back exactly
-        self.assertTrue(ready["body"].endswith("Size findings: B17 fixture/%24big.py:1600 0->1600"), ready["body"])
+        self.assertTrue(ready["body"].endswith(
+            f"Size findings: B17 fixture/%24big.py:1600 0->1600 Accepted head: {ready['head']}"), ready["body"])
         args = (("run.repo", SLUG), ("prepare.integration_branch", ready["integration_branch"]),
                 ("prepare.branch", ready["branch"]), ("prepare.title", ready["title"]), ("prepare.body", ready["body"]))
         for name in ("pr-create-draft", "pr-create"):
