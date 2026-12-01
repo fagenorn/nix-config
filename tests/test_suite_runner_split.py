@@ -27,7 +27,6 @@ from agent_tools.console.permit import _FAILED_MEMBER
 from agent_tools.delivery import suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.system.siblings import sibling_argv
-from tests.engine_step_coverage import COVERAGE_MODULES
 
 TIER = "fast"
 
@@ -578,7 +577,11 @@ class CommittedSplitTest(unittest.TestCase):
 
 class CommittedEngineTimingsTest(unittest.TestCase):
     CAP_SECONDS = 180.0
-    SPLIT_MEMBERS: tuple[str, ...] = tuple(sorted(name.replace(".", "/") + ".py" for name in COVERAGE_MODULES))
+
+    def engine_members(self) -> list[str]:
+        """The engine test members the `agent-workflow-tests` recipe lists, read raw from the justfile."""
+        members = suite_runner.suite_members((REPO_ROOT / "justfile").read_text("utf-8"), REPO_ROOT)
+        return [member for member in members if member.startswith("tests/test_engine_")]
 
     def recorded(self) -> dict:
         return json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
@@ -588,12 +591,13 @@ class CommittedEngineTimingsTest(unittest.TestCase):
         return (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not value > 0)
 
-    def test_every_split_engine_member_has_a_usable_recorded_time(self):
+    def test_every_engine_member_the_recipe_lists_has_a_usable_recorded_time(self):
         recorded = self.recorded()
+        members = self.engine_members()
 
-        unusable = {member: recorded.get(member) for member in self.SPLIT_MEMBERS
-                    if self.unusable(recorded.get(member))}
+        unusable = {member: recorded.get(member) for member in members if self.unusable(recorded.get(member))}
 
+        self.assertGreater(len(members), 70)
         self.assertEqual(unusable, {})
 
     def test_no_engine_test_module_is_recorded_over_the_cap_so_a_touched_run_is_not_held_by_one_member(self):
