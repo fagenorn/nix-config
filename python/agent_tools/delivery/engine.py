@@ -85,6 +85,8 @@ at most min(the declared engine slots, the contract's `max_parallel`) at once. A
 blocker outside the batch or by a blocker cycle, or with no readable lane gets its final row at once; an issue waits for
 its blockers inside the batch and reads `blocked` when one does not end `done`. It prints one compact JSON line,
 `{"batch", "rows": [{"detail", "end", "issue", "need", "pr", "run"}, ...]}`, a row for each issue in the order given:
+A row whose child ended at the `sync` stop (a landing conflict) is handled as `engine_batch` says: `--unattended` posts
+one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`.
 - exit 0: every row is `done`;
 - exit 3: some row is not `done`;
 - exit 4: another batch process holds the batch's lock.
