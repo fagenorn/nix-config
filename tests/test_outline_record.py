@@ -164,6 +164,20 @@ class OutlineRecordTest(unittest.TestCase):
         self.assertIn("### Slice 1: first\n- Files: a.py\n- Proving test: t1: a1\n\n## Acceptance criteria", text)
         self.assertNotIn("Carries", text)
 
+    def test_render_prints_a_needs_line_only_for_a_slice_with_a_non_empty_depends(self):
+        slices = [{**A["slices"][0], "depends": []}, {**A["slices"][1], "depends": [1]}]
+        outline = {**A, "slices": slices, "questions": [], "criteria": []}
+
+        text = outline_record.render(7, outline)
+
+        self.assertIn("### Slice 1: first\n- Files: a.py\n- Proving test: t1: a1\n- Carries: (empty)\n"
+                      "### Slice 2: second\n- Files: b.py, c.py\n- Proving test: t2: a2\n- Carries: a cache\n"
+                      "- Needs: slice 1\n\n## Acceptance criteria", text)
+        self.assertEqual(text.count("Needs:"), 1)
+        plain = {**A, "questions": [], "criteria": []}
+        self.assertEqual(outline_record.render(7, {**plain, "slices": [dict(s, depends=[]) for s in A["slices"]]}),
+                         outline_record.render(7, plain))
+
     def test_root_run_refuses_an_unknown_holder_or_issue(self):
         for holder, issue in (("h/nope", 7), ("nohost", 7), (f"h/{self.root.name}", 8)):
             with self.subTest(holder=holder, issue=issue):

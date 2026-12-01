@@ -395,7 +395,7 @@ class StubTest(unittest.TestCase):
                         "upstream": {"bare": run.bare, "path": "up/stream.txt", "text": "up\n"}})
         self.assertEqual(bare_git(run, "show", "main:up/stream.txt"), "up")
         self.assertEqual(bare_git(run, "rev-parse", "main^"), before)
-        self.assertEqual(bare_git(run, "log", "-1", "--format=%an"), "stub upstream")
+        self.assertEqual(bare_git(run, "log", "-1", "--format=%an|%cn"), "stub upstream|stub upstream")
 
     def test_answer_rewrites_one_reply_for_the_next_delivery(self):
         run = StubbedRun(self)

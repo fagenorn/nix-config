@@ -216,7 +216,7 @@ def review(verdict: str, findings: list[dict], escalate: bool = False, acceptanc
 
 
 def to_the_implement() -> list[dict]:
-    return (reported("preflight", "clear", BUILD_PREFLIGHT)
+    return (reported("preflight", "clear", BUILD_PREFLIGHT) + reported("lanes", "one")
             + reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}))
 
 
@@ -435,7 +435,9 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
     `tests/test_issue_setup.py`'s: `outline_slice`'s read branch runs `git diff` in a real worktree.)"""
 
     def approve(self, outline: dict) -> Path:
-        """The posted outline note of `outline`, and the `outline-build` child the root calls for its build."""
+        """The posted outline note of `outline`, and the `outline-build` child the root calls for its build. No worktree
+        exists here: the head `outline-built` answers is `SHA`."""
+        self.enterContext(mock.patch.object(issue_setup, "_issue_head", return_value=SHA))
         self.visit(self.run_dir, "outline-note", 1, "posted", {"verdict": "posted", "digest": "d", "outline": outline})
         build = self.run_of("outline-build", parent=self.run_dir)
         self.call(self.run_dir, build)
@@ -463,9 +465,9 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
 
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "acceptance_missing"), answer)
         self.assertIn("AC1", answer["detail"])
-        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["build-slices"]
+        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["lanes"]
         self.assertEqual(replay.action, Stop("task", "owner-decision", reenter["id"]))
-        self.assertEqual(reenter["kind"], "call")
+        self.assertEqual(reenter["kind"], "command")
         self.assertEqual(self.edges(replay)[-1], ("implement", "error"))
         self.assertNotIn("implemented", [taken.step for taken in replay.transitions])
 

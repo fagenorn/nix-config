@@ -10,11 +10,16 @@ SLICE_ONE = {"n": 1, "change": "Add greet() to the fixture module", "files": ["f
 SLICE_TWO = {"n": 2, "change": "SECOND SLICE CHANGE", "files": ["fixture/farewell.py"],
              "test": "checks/check_greet.py", "assertion": "farewell() returns the farewell",
              "carries": ""}
+SLICE_THREE = {"n": 3, "change": "THIRD SLICE CHANGE", "files": ["fixture/greet.py"],
+               "test": "checks/check_greet.py", "assertion": "greet() returns the greeting twice", "carries": ""}
 CRITERION = {"id": "AC1", "text": "greet() returns the greeting", "kind": "code", "slice": 1}
 OUTLINE = {"status": "planned", "approach": "Add greet() to the fixture module.",
            "rejected": "Rewrite the module around a class.", "slices": [SLICE_ONE], "criteria": [CRITERION],
            "risks": [], "questions": []}
 TWO_SLICES = dict(OUTLINE, slices=[SLICE_ONE, SLICE_TWO])
+SHARING_A_FILE = dict(OUTLINE, slices=[SLICE_ONE, dict(SLICE_TWO, files=["fixture/greet.py"])])
+NAMING_A_DEPENDENCY = dict(OUTLINE, slices=[SLICE_ONE, dict(SLICE_TWO, depends=[1])])
+TWO_LANES = dict(OUTLINE, slices=[SLICE_ONE, SLICE_TWO, SLICE_THREE])  # slice 3 shares slice 1's file: lanes {1, 3} and {2}
 UNMAPPED = dict(OUTLINE, criteria=[dict(CRITERION, slice=9)])
 UNPROVEN = dict(OUTLINE, slices=[dict(SLICE_ONE, test="")])
 STATEFUL_CHANGE = "Cache the last greeting in fixture/cache.json between runs"
@@ -45,6 +50,13 @@ def holding(entry: dict, holds: str = HOLDS) -> dict:
     shaped = copy.deepcopy(entry) if "reply" in entry else {"reply": copy.deepcopy(entry)}
     shaped["reply"]["holds"] = holds
     return shaped
+
+
+def lane_building(reply: dict, path: str, text: str, sleep: float = 0) -> dict:
+    """An implementer entry that commits `text` to `path` in the worktree its session runs in, and reports the commit
+    it made as the one that holds its change; `sleep` keeps the session open that many seconds first."""
+    entry = {"reply": {**reply, "holds": "@commit"}, "commit": {"path": path, "text": text, "worktree": "cwd"}}
+    return {**entry, "sleep": sleep} if sleep else entry
 
 
 def with_reads(entry: dict, worktree) -> dict:

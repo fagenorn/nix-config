@@ -708,8 +708,8 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
             and ((action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
         end_waits()
         return  # the interrupted visit resumes its own session: no rewind, no new visit
-    if (isinstance(action, engine_core.RunCall) and (action.step, action.visit) == (point.step, point.visit)
-            and engine_resume.named_children(ledger, action.step, action.visit)):
+    if (isinstance(action, engine_core.RunCall) and engine_resume.named_children(ledger, action.step, action.visit)
+            and ((action.step, action.visit) == (point.step, point.visit) or same_read(point.stale))):
         return  # the interrupted call walks its child runs again in place: no rewind, no new child run
     if (not isinstance(action, engine_core.Stop) and point.stale
             and (point.step, point.visit) != (action.step, action.visit) and same_read(point.stale)):

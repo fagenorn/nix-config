@@ -18,7 +18,7 @@ Merged pull requests that reference the issue, each {number, closes}: {{slice.me
 The routed set of the files the issue names (the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{slice.routed}} {{slice.route_detail}}
 The files the planner read while planning, as leads and not a list you must read: {{slice.reads}}
 The commits the branch already holds, each with its sha and subject: {{slice.commits}}
-The diff so far, the slices built before this one (git diff origin/{{slice.integration_branch}}...HEAD):
+The diff so far, that of the lane's earlier slices (the slices built before this one in this worktree; for a lane worktree, its diff from the issue branch):
 {{slice.diff}}
 
 Test first:

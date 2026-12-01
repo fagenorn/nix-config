@@ -790,7 +790,8 @@ OUTLINE_STEPS = [
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
 OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
-                  {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache"}]
+                  {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache",
+                   "depends": [1]}]  # one lane: the slices build in the issue worktree
 REPLY = {"approach": "Do it.", "rejected": "Not that.", "slices": OUTLINE_SLICES,
          "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"}],
          "risks": ["r1"], "questions": ["q1"]}
@@ -955,14 +956,14 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["error"]), (1, "plan_too_large"), report)
         self.assertEqual(self.forge.stored(), [])
 
-    def test_outline_preflight_prints_the_slice_numbers_and_the_adopted_location(self):
+    def test_outline_preflight_prints_the_slice_numbers_the_adopted_location_and_the_approved_digest(self):
         self.store_note()
 
         code, report = self.command("outline-preflight", *self.holder_issue())
 
         self.assertEqual((code, report), (0, {"verdict": "clear", "worktree_path": str(self.worktree),
                                               "branch": OUTLINE_BRANCH, "integration_branch": "main",
-                                              "slices": [1, 2]}))
+                                              "slices": [1, 2], "digest": "d"}))
 
     def test_outline_slice_of_a_slice_already_built_is_built_and_an_unknown_one_is_refused(self):
         self.store_note()

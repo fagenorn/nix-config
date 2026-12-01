@@ -414,7 +414,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         document = json.loads(result.stdout)
         self.assertEqual(document["verdict"], "ok")
-        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"])
+        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"])
         self.assertIsInstance(document["breaches"], list)
 
     def test_the_package_measure_leaves_out_the_check_process(self):

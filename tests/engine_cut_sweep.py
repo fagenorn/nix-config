@@ -21,6 +21,8 @@ from unittest import mock
 
 from agent_tools.claims import forge_markers
 from agent_tools.delivery import engine_stop
+from tests.engine_outline_fixtures import TWO_SLICES
+from tests.engine_outline_scenario import OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import StubbedRun
@@ -62,8 +64,12 @@ class CutPoint:
 BROKEN_CUT = CutPoint("direct#1", "session_answered", "implement", 1, 1)
 
 
-def deliver(run: StubbedRun, *, cut: CutPoint | None = None, log: Path | None = None,
-            broken: bool = False) -> subprocess.CompletedProcess:
+BLUEPRINT = "blueprint"  # the plan of the stubbed delivery the sweep walks first
+OUTLINE = "outline"  # the plan of the second one, whose two independent slices build in parallel lanes
+
+
+def deliver(run: StubbedRun, *, cut: CutPoint | None = None, log: Path | None = None, broken: bool = False,
+            plan: str = BLUEPRINT) -> subprocess.CompletedProcess:
     env = dict(run.env)
     if cut:
         env["ENGINE_CUT_AT"] = json.dumps(cut.to_json())
@@ -73,7 +79,7 @@ def deliver(run: StubbedRun, *, cut: CutPoint | None = None, log: Path | None = 
         env["ENGINE_BREAK_CONTINUE"] = "1"
     run.test.addCleanup(run.end_started)
     run.test.addCleanup(end_spawned, run)
-    argv = [sys.executable, str(CUT_ENGINE), "deliver", str(run.issue), "--plan", "blueprint"]
+    argv = [sys.executable, str(CUT_ENGINE), "deliver", str(run.issue), "--plan", plan]
     return subprocess.run(argv, cwd=run.fixture.root, env=env, start_new_session=True, capture_output=True,
                           text=True, timeout=600)
 
@@ -140,9 +146,9 @@ def settle(run: StubbedRun, wait: float = 60.0) -> None:
         raise AssertionError(f"cut run processes still alive after {wait} s: {pids}")
 
 
-def cut_at(run: StubbedRun, point: CutPoint) -> subprocess.CompletedProcess:
+def cut_at(run: StubbedRun, point: CutPoint, plan: str = BLUEPRINT) -> subprocess.CompletedProcess:
     log = run.tmp / CUT_LOG_NAME
-    done = deliver(run, cut=point, log=log)
+    done = deliver(run, cut=point, log=log, plan=plan)
     logged = _logged(log)
     if done.returncode != -signal.SIGKILL or not logged or logged[-1] != {**point.to_json(), "cut": True}:
         raise AssertionError(f"cut point {point.name()} never reached: exit {done.returncode}")
@@ -165,6 +171,8 @@ MUTATING = _mutating()
 NAMED = (CutPoint("direct#1", "session_starting", "implement", 1, 1),
          CutPoint("direct#1", RESULT_FILE, "implement", 1, 1))
 SAMPLE = (NAMED[0], BROKEN_CUT, NAMED[1], CutPoint("land-attempt#1", RESULT_FILE, "merge-pr", 1, 1))
+# one named cut inside the parallel `build-lanes` call: the first lane's slice session has started its process
+OUTLINE_SAMPLE = (CutPoint("outline-slice#1", "process_started", "build", 1, 1),)
 MAX_DELIVERIES = 3
 EFFECTS = ("comment posted", "issue created", "pull request created", "pull request merged")
 
@@ -173,6 +181,7 @@ STATE_KEYS = ("issue state", "issue labels", "issues created", "comments", "live
               "lock refs", "pull requests", "main change", "main subjects", "local main at origin",
               "branch on origin", "local branches", "worktree")
 RECORD = REPO_ROOT / "tests/fixtures/engine-stubbed-run/cut-reference.json"
+RECORD_OUTLINE = REPO_ROOT / "tests/fixtures/engine-stubbed-run/cut-reference-outline.json"
 RECIPE = "just engine-cut-reference"
 ADOPT_BRANCH = re.compile(r"refs/heads/adopt-[0-9a-f]{12}")
 RECORD_KEYS = ("end", "state", "effects", "fresh_steps")
@@ -242,7 +251,7 @@ def main_at_origin(run: StubbedRun) -> bool:
 
 
 def _root_events(run: StubbedRun) -> list[dict]:
-    roots = run.runs()
+    roots = [root for root in run.runs() if not root.name.startswith(".")]  # a cut can leave a root staged, never published
     return run.events(roots[0]) if roots and (roots[0] / "events.jsonl").exists() else []
 
 
@@ -349,12 +358,13 @@ def reading(done: subprocess.CompletedProcess) -> tuple[str | None, str | None]:
     return None, f"exited {done.returncode} with no result line: {errors[-1] if errors else ''}"
 
 
-def continue_to_end(run: StubbedRun, *, broken: bool = False) -> tuple[list[subprocess.CompletedProcess], list[str]]:
+def continue_to_end(run: StubbedRun, *, broken: bool = False,
+                    plan: str = BLUEPRINT) -> tuple[list[subprocess.CompletedProcess], list[str]]:
     deliveries: list[subprocess.CompletedProcess] = []
     notes: list[str] = []
     need = None
     while again(last_event(run), need, len(deliveries)):
-        deliveries.append(deliver(run, broken=broken))
+        deliveries.append(deliver(run, broken=broken, plan=plan))
         need, note = reading(deliveries[-1])
         if note:
             notes.append(f"delivery {len(deliveries)} {note}")
@@ -409,6 +419,7 @@ def diagnose(run: StubbedRun, deliveries) -> str:
 class CutSweep(Scenario):
     cuts_reached = 0
     RECORDED = False  # a member that compares against the committed record sets it and runs no reference run
+    PLAN = BLUEPRINT  # the plan the delivery runs under
 
     def world(self) -> tuple[StubbedRun, str]:
         run = self.stubbed()
@@ -422,7 +433,7 @@ class CutSweep(Scenario):
             started = time.monotonic()
             run, start = self.world()
             log = run.tmp / CUT_LOG_NAME
-            done = deliver(run, log=log)
+            done = deliver(run, log=log, plan=self.PLAN)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             result = outcome(run, start)
             self.assertEqual(result.end, "done")
@@ -451,9 +462,9 @@ class CutSweep(Scenario):
             seen["deliveries"] = []
             try:
                 for point in plan:
-                    cut_at(run, point)
+                    cut_at(run, point, self.PLAN)
                     self.cuts_reached += 1
-                deliveries, notes = continue_to_end(run, broken=broken)
+                deliveries, notes = continue_to_end(run, broken=broken, plan=self.PLAN)
                 seen["deliveries"] = deliveries
                 lines = judge(name, expected, outcome(run, start)) + [f"cut after {name}: {note}" for note in notes]
             except Exception:
@@ -467,3 +478,13 @@ class CutSweep(Scenario):
             return name, contained(name, action)
         finally:
             self.doCleanups()
+
+
+class OutlineCutSweep(CutSweep, OutlineScenario):
+    """The sweep over the stubbed delivery on the outline route: two independent slices build in parallel lanes, one
+    child run each, and merge back in slice order. It has its own committed record."""
+    PLAN = OUTLINE
+
+    def world(self) -> tuple[StubbedRun, str]:
+        run = self.in_lanes(TWO_SLICES, "fixture/one.txt", "fixture/two.txt")
+        return run, run.origin_tip("main")

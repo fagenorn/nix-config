@@ -20,7 +20,8 @@ left as before. An unchanged read (`unchanged`) re-enters in place: the pending 
 and only its own entered visit is rewound.
 
 A call visit with `call` events naming child runs and no recorded stop after its entry gets no `run_continued`,
-no new visit and no new child run. Each named child that is not done or at a stop of its own procedure is
+no new visit and no new child run, also when earlier stale steps are `read` commands that answer as they did
+(`unchanged`): a parallel build's lanes step is one, so a cut inside the lanes' child runs leaves no lane built twice. Each named child that is not done or at a stop of its own procedure is
 continued as a run of its own (with its own procedure copy) and walked again under the same name; one that
 ended keeps its end. A walked-again child owes the first-visit checks of a rewound call as its first walk did.
 A call visit whose result file a killed engine published before it appended `result_stored` records that file
