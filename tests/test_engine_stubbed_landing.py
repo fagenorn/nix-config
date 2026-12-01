@@ -7,10 +7,13 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import closing, engine_commands, engine_core, engine_shell, landing
@@ -19,8 +22,8 @@ from agent_tools.delivery.engine_core import Stop
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_land_replay import (BASE, H1, H2, H3, PR, UNDRAFTED, LandReplay, document, lock_held, merged,
-                                      published, pushed, read)
+from tests.engine_land_replay import (BASE, H1, H2, H3, PASS, PR, RED as GATE_RED, UNDRAFTED, LandReplay, document,
+                                      lock_held, merged, published, pushed, read, republished)
 from tests.engine_look_support import WORKTREE, edges_of, ended, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -234,26 +237,53 @@ class SettledTest(Replayed):
         self.assertNotIn(H2, argv)
 
 
-class CutCiFixTest(Landing):
-    PASS = {"verdict": "pass", "findings": []}
+class CutCiFixTest(Replayed):
+    def test_a_cut_ci_fix_that_committed_answers_committed_with_the_new_head(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        worktree = tmp / "worktree"
 
-    def test_a_ci_fix_that_commits_and_is_cut_goes_on_to_review_and_the_pull_request_checks(self):
-        cut = {**committing("fixture/fix.py", "FIXED = 1\n", tests=[]), "result": "max-turns"}
-        run = self.stubbed(rollups=[RED, GREEN], replies={"ci-fix": cut, "ci-review": self.PASS})
+        def git(*args: str) -> str:
+            identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+            return subprocess.run(["git", "-C", str(worktree), *identity, *args], check=True, text=True,
+                                  capture_output=True).stdout.strip()
 
-        self.finish(run, "done")
+        subprocess.run(["git", "init", "--quiet", str(worktree)], check=True)
+        (worktree / "base.txt").write_text("base\n", encoding="utf-8")
+        git("add", "base.txt")
+        git("commit", "--quiet", "-m", "base")
+        head = git("rev-parse", "HEAD")  # the prepared head
+        (worktree / "fix.py").write_text("FIXED = 1\n", encoding="utf-8")
+        git("add", "fix.py")
+        git("commit", "--quiet", "-m", "fix")  # the one commit the cut session left, the tree clean
+        commit = git("rev-parse", "HEAD")
+        red = ("red", "fix", {"verdict": "fix", "failing": ["Fixture Checks"], "behind": False})
+        cut = ("ci-fix", "out-of-bounds", {"bound": "wall-time"})
+        before = [*published(head), ("probe", "clean"), GATE_RED, red, ("fix-unlock", "released"), cut]
+        holder = self.ledger(before)
 
-        walk = self.land_transitions(run)
+        fixed = self.command("land-attempt", "ci-fixed", holder,
+                             **{"prepare.worktree_path": str(worktree), "expect.head": head})
+
+        self.assertEqual(fixed, {"verdict": "committed", "start_head": head, "commit": commit,
+                                 "notes": landing.CUT_FIX_NOTES})
+        self.assertIn("cut by its wall bound", fixed["notes"])
+        steps = [*before, ("ci-fixed", "committed", fixed), ("ci-review", "pass", PASS), *republished(commit),
+                 *read(commit), *merged()[:-2]]
+        walk = edges_of(self.attempt(*steps, ("merge-pr", "ok"), ("merged", "merged")))
         at = walk.index(("ci-fix", "out-of-bounds"))
         self.assertEqual(walk[at + 1], ("ci-fixed", "committed"))
-        self.assertIn(("ci-review", "pass"), walk[at:])
+        self.assert_in_order(walk, ("ci-fix", "out-of-bounds"), ("ci-fixed", "committed"), ("ci-review", "pass"),
+                             ("expect", "clean"), ("push", "ok"), ("gate", "green"), ("merge-pr", "ok"))
         self.assertEqual(walk.count(("gate", "red")), 1)
         self.assertEqual(walk[walk.index(("ci-review", "pass")):].count(("gate", "green")), 1)
-        fixed = self.stored(self.attempt(run), "ci-fixed")
-        self.assertEqual(fixed["start_head"], self.prepared_head(run))
-        self.assertIn("cut by its wall bound", fixed["notes"])
-        self.assertEqual(run.pulls()[0]["headRefOid"], fixed["commit"])
-        self.assertEqual(run.pulls()[0]["state"], "MERGED")
+        merging = self.attempt(*steps).action  # the step the walk stands at before it merges
+        self.assertEqual(merging.step, "merge-pr")
+        argv = CommandTable(PLATFORM_MODULES, {}, "/root").invocation(merging.command, None, merging.args).argv
+        self.assertEqual(argv[argv.index("--match-head-commit") + 1], commit)
+
+
+class UntestedCiFixTest(Landing):
+    PASS = {"verdict": "pass", "findings": []}
 
     def test_a_ci_fix_that_replies_done_with_a_commit_and_no_tests_still_stops_checks_fix(self):
         run = self.stubbed(rollups=[RED, GREEN], replies={
