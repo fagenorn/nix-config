@@ -3,7 +3,7 @@
 Every call prints exactly one compact JSON object on one stdout line with a `verdict`.
 Exit 0 carries any verdict but `error`; exit 1 is `error` (`{verdict, error, transient,
 detail}`, `error` the closed code, `transient` true for a failure worth retrying); a usage
-error is exit 2 with `error` `usage`. Nothing here forces, resets, stashes or deletes by force.
+error is exit 2 with `error` `usage`. Nothing here forces, resets or stashes, and a branch is deleted only once its tip is an ancestor of the branch that merged it.
 
 `read --repo-root <path> --issue <n> --repo <owner/name> [--head <sha>]` reads `gh pr list --head
 <branch> --state merged` and prints `merged` (`branch`, `worktree_path`, `integration_branch`,
@@ -15,7 +15,7 @@ request on the same branch at another head is `unmerged`.
 `--force`: `removed` (removed now, or `<w>` is no worktree of the repository) or `dirty` (git
 refused for changes: the worktree is kept). It first removes, the same way, each registered worktree
 whose path starts with `<w>-lane-` (the lanes an outline build leaves behind), so a dirty lane is `dirty`
-too and the issue worktree stays. After the issue worktree is removed it deletes (`git branch -d`) each
+too and the issue worktree stays. After the issue worktree is removed it deletes each
 `<branch>-lane-*` branch whose tip is an ancestor of the issue branch `<branch>` (the branch `<w>` was on),
 while that branch exists; any other lane branch is kept and `removed` names them in `kept_lanes`.
 
@@ -206,7 +206,9 @@ def _lane_branches(root: str, branch: str) -> list[str]:
         if not lane.startswith(f"{branch}-lane-"):
             continue
         if _run(root, "merge-base", "--is-ancestor", f"refs/heads/{lane}", f"refs/heads/{branch}").returncode == 0:
-            _git(root, "branch", "-d", lane)
+            # `branch -d` would compare a lane with no upstream against the root checkout's HEAD, which close-out has not
+            # yet forwarded to the merge; the ancestor check above is the merged test, so the delete is not a force.
+            _git(root, "branch", "-D", lane)
         else:
             kept.append(lane)
     return kept

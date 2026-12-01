@@ -159,6 +159,20 @@ class ClosingLaneCleanupTest(GitTest):
         self.assertNotIn(second_branch, remaining)
 
 
+    def test_a_lane_branch_with_a_commit_merged_into_the_issue_branch_is_deleted_though_the_root_checkout_lacks_it(self):
+        issue_path = self.landing.worktree()
+        path, lane_branch = self.lane(issue_path, 1, True)
+        self.git("merge", "--no-ff", "--no-edit", lane_branch, root=issue_path)
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertNotEqual(self.git("rev-parse", lane_branch), self.git("rev-parse", "main"))
+
+        status, answer = self.call("worktree", "--repo-root", str(self.root), "--worktree-path", str(issue_path))
+
+        self.assertEqual((status, answer), (0, {"verdict": "removed"}))
+        self.assertEqual(self.git("branch", "--list", "*-lane-*", "--format=%(refname:short)"), "")
+        self.assertFalse(Path(path).exists())
+
+
 class ForwardTest(GitTest):
     def forward(self) -> tuple[int, dict]:
         return self.call("forward", "--repo-root", str(self.root), "--integration-branch", "main")
