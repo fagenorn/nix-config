@@ -301,7 +301,16 @@ class BypassProofWakesTest(unittest.TestCase):
         child = world.stop_child()
         self.assertIsNotNone(child)
         self.assertFalse(world._running(child), "the stop's client child outlived teardown")
-        self.assertIs(teardown(report)["stop_manager"]["ok"], False)
+        steps = teardown(report)
+        self.assertIs(steps["stop_manager"]["ok"], False)
+        self.assertEqual(steps["stop_manager"]["detail"],
+                         f"the stop did not return within {manager.STOP_TIMEOUT} s; finish by hand: "
+                         "CLAUDE_ACCOUNT=work claude-account run stop m1aaaaaa")
+        # the handshake cut the stop on the hard deadline, so the removal that follows is out of time
+        self.assertIs(steps["remove_manager"]["ok"], False)
+        self.assertEqual(steps["remove_manager"]["detail"],
+                         "OutOfTime; finish by hand: CLAUDE_ACCOUNT=work claude-account run rm m1aaaaaa")
+        self.assertEqual(stops_and_removals(world), [["run", "stop", "m1aaaaaa"]])
         self.assertEqual(code, 1)
 
     def test_a_session_that_cannot_be_found_fails_teardown_with_the_recovery(self):
