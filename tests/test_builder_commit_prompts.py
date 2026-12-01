@@ -1,0 +1,35 @@
+"""Tests that the builder prompts tell a builder to commit each piece as its own test passes, and what an `unfinished:` commit is."""
+
+from __future__ import annotations
+
+import unittest
+
+from tests.engine_procedure_copies import PROCEDURES
+
+TIER = "fast"
+
+BUILDER_PROMPTS = ("outline-slice.md", "direct-implement.md", "direct-fix-lite.md", "direct-fix-escalated.md",
+                   "direct-fix-full.md")
+PROMPT_CAP_BYTES = 8192
+
+
+def prompt(name: str) -> str:
+    return " ".join((PROCEDURES / name).read_text("utf-8").split())
+
+
+class BuilderCommitPromptTest(unittest.TestCase):
+    def test_each_builder_prompt_says_to_commit_each_piece_once_its_test_passes(self):
+        for name in BUILDER_PROMPTS:
+            with self.subTest(prompt=name):
+                text = prompt(name)
+                self.assertIn("commit each piece of the work (staged by path) as soon as that piece's own test passes, "
+                              "so a cut loses at most the piece in hand", text)
+                self.assertLess((PROCEDURES / name).stat().st_size, PROMPT_CAP_BYTES)
+        text = prompt("outline-slice.md")
+        self.assertIn("A commit whose subject starts with `unfinished:` is the engine's save of a cut session", text)
+        self.assertIn("read git log to find it, inspect it, keep what matches, and finish on top of it", text)
+        self.assertIn("amending or squashing it into a finished commit is allowed", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
