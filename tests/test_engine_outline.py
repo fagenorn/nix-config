@@ -69,7 +69,7 @@ class OutlineWalkTest(OutlineScenario):
         self.assertLess(graded[1], transitions.index(("design-review", "pass")))
         build = self.named(run, "outline-build")
         self.assertEqual(len(build), 1)
-        self.assertEqual(self.entered(run, build[0])[:3], ["preflight", "build-slices", "implement"])
+        self.assertEqual(self.entered(run, build[0])[:3], ["preflight", "lanes", "build-slices"])
         self.assertIn(("implemented", "lite"), run.transitions(build[0]))
         self.assertEqual(len(self.named(run, "outline-slice")), 1)
         self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])

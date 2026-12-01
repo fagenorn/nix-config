@@ -154,13 +154,13 @@ class OutlineRefusalTest(OutlineScenario):
 
     def test_no_command_step_of_the_outline_route_is_given_outline_or_setup_text(self):
         seen = 0
-        for name in ("outline", "outline-build", "outline-slice"):
+        for name in ("outline", "outline-build", "outline-lane", "outline-slice"):
             for step in procedure_document(name)["steps"]:
                 if step["kind"] == "command" and str(step.get("subcommand", "")).startswith("outline-"):
                     seen += 1
                     for path in step["in"]:
                         self.assertTrue(path.startswith("run.") or path.endswith(".digest"), f"{name}.{step['id']}: {path}")
-        self.assertEqual(seen, 7)
+        self.assertEqual(seen, 10)
 
 
 if __name__ == "__main__":

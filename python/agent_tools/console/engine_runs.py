@@ -64,7 +64,8 @@ STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fa
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
              "verify-round": "another round of fixing a failed test", "verify-recheck": "testing the change again",
              "look-not-on-engine": "a check of the pictures it cannot run",
-             "standard-not-on-engine": "a task it cannot run"}
+             "standard-not-on-engine": "a task it cannot run",
+             "slice-conflict": "two parts of the work that overlap"}
 NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 EVENTS_NAME = "events.jsonl"
