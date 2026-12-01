@@ -21,11 +21,13 @@ committed, or aborted when `resolve` is absent); `"same_head": {"worktree"}` ans
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
 `"leave": {"worktree", "path", "text"}` writes that file in the worktree after every other effect
 and neither adds nor commits it (one untracked file, no head moved);
+`"loose": {"files": {<relative path>: <text>}, "config": {<key>: <value>}}` sets each git config key in the stub's working directory,
+then writes each file there and neither adds nor commits any (loose edits of a session that ends before it commits);
 `"install": {"path", "text"}` writes that file, `path` relative to `$HOME`, after every other effect (an installed file an update replaced);
 `"switch": {"worktree", "branch"}` checks out a new branch of that name in the worktree after the
 others, and `"miss": true` gives no structured answer after every effect. An entry of the `{"reply": ...}` form
 may carry `"sleep": <seconds>`: the first launch of that entry that is not a `--resume` waits that long before any
-effect, so a test can kill the engine while the session is open; no later launch waits. It appends `{"argv", "cwd", "key", "prompt"}` (`cwd` being its working directory) as one JSON line to `<log>`, `key` being the
+effect, so a test can kill the engine while the session is open; no later launch waits. It appends `{"argv", "cwd", "key", "prompt", "status", "head"}` (`cwd` being its working directory, `status` and `head` the output of `git status --porcelain` and `git rev-parse HEAD` there before any effect, `null` outside a repository) as one JSON line to `<log>`, `key` being the
 step id (never the visit), writes `{"account": "stub"}` to the file named by
 `CLAUDE_ACCOUNT_ANSWER` when that is set, and prints
 `tests/fixtures/engine-session/result-normal.json` with `structured_output` replaced by the
@@ -152,6 +154,22 @@ def leave_effect(effect: dict) -> None:
     target.write_text(effect["text"], encoding="utf-8")
 
 
+def loose_effect(effect: dict) -> None:
+    """Set the effect's git config and write its files in the working directory, committing none."""
+    for key, value in effect.get("config", {}).items():
+        git_in(os.getcwd(), "config", key, value)
+    for path, text in effect["files"].items():
+        target = Path(os.getcwd()) / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
+def git_reading(*args: str) -> str | None:
+    """The output of `git <args>` in the working directory, None outside a repository."""
+    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
 def switch_effect(effect: dict) -> None:
     """Create and check out the effect's branch in the worktree, as a session that moved its branch."""
     git_in(effect["worktree"], "checkout", "-q", "-b", effect["branch"])
@@ -211,6 +229,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                 reply["start_head"] = reply["commit"] = same_head_effect(entry["same_head"])
             if "leave" in entry:
                 leave_effect(entry["leave"])
+            if "loose" in entry:
+                loose_effect(entry["loose"])
             if "switch" in entry:
                 switch_effect(entry["switch"])
             if "install" in entry:
@@ -236,8 +256,9 @@ def main(argv: list[str]) -> int:
     step, visit = step_and_visit(words)
     session = word_after(words, "--session-id", "--resume")
     with open(log, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"argv": words, "cwd": os.getcwd(), "key": step, "prompt": prompt},
-                                sort_keys=True) + "\n")
+        handle.write(json.dumps({"argv": words, "cwd": os.getcwd(), "key": step, "prompt": prompt,
+                                 "status": git_reading("status", "--porcelain"),
+                                 "head": git_reading("rev-parse", "HEAD")}, sort_keys=True) + "\n")
     number = session_number(log, step, session)
     name = next((n for n in (f"{step}#{number}", f"{step}.{visit}", step) if n in scenario), None)
     answer = os.environ.get("CLAUDE_ACCOUNT_ANSWER")
