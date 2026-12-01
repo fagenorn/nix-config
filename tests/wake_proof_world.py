@@ -16,12 +16,12 @@ only when sender and receiver are both bypassing or both are not, runs `sprint i
 receiver and goes idle. The `FAKE_CLIENT_*` variables of a run's environment make it fail:
 `LAUNCH_FAILS`, `NOT_READY`, `NO_REGISTRY`, `STAYS_BUSY`, `LISTING_FAILS`, `RELAY_FAILS`,
 `RELAY_HANGS=N` (the Nth relay hangs), `FORCE_DEFAULT_SENDER`, `HOLD_AFTER=N`, `LATE_INBOX=now|after_relay` (the same turn
-calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `LATE_REGISTER=S` (the launch hangs like an account wrapper
+calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `SECOND_RELAY_SLOW=S` (the second delivered relay takes `S` real seconds more), `LATE_REGISTER=S` (the launch hangs like an account wrapper
 waiting for its client, which registers its session only after `S` seconds, in the wrapper's
 process group), `STOP_FAILS` and `STOP_HANGS` (a stop whose client child outlives the wrapper's
 wait; the child's pid is logged in `stop_child.pid`).
 
-The proof child runs under a test clock and an event-driven sleep (`LAUNCHER`). The fake `claude-account`
+The proof child runs under a test clock (which a `spend` stops at the leave point) and an event-driven sleep (`LAUNCHER`). The fake `claude-account`
 reports each status change, contract read, relay and inbox call on a notify fifo (`log/notify`) the moment
 it happens, and the child's `bypass_proof.time.sleep` returns as soon as one arrives. When the fake decides
 not to deliver (`HOLD_AFTER`, `FORCE_DEFAULT_SENDER`), not to register (`NO_REGISTRY`), not to get ready
@@ -58,6 +58,7 @@ from agent_tools.console import bypass_proof, manager
 
 real_time = bypass_proof.time
 offset = [0.0]
+frozen = []  # once a `spend` has set the phase's time left, the clock stands still: real latency spends none of it
 pending = [b""]
 sticky = []
 notify = os.open(os.environ["FAKE_WAKE_NOTIFY"], os.O_RDWR | os.O_NONBLOCK)
@@ -82,13 +83,14 @@ def absorb():
         event = json.loads(line)
         if event.get("event") == "spend":
             offset[0] += deadlines[1].left() - event["leave"]  # until the phase has `leave` seconds left
+            frozen[:] = [real_time.monotonic()]
         else:
             unread.append(event)
 
 
 def clock():
     absorb()
-    return real_time.monotonic() + offset[0]
+    return (frozen[0] if frozen else real_time.monotonic()) + offset[0]
 
 
 deadlines = []  # `wake_proof` makes the hard deadline first, then the phase's: the two a hang is cut at
@@ -107,7 +109,10 @@ def log_trigger(event):
 
 def cut(event):
     limit = sys._getframe(2).f_locals.get("limit")  # the wait of the `_poll` that is sleeping
-    if limit is None or limit.left() <= 0:
+    if limit is None:  # `_poll` changed: a cut that silently did nothing would run the waits out in real time
+        sys.stderr.write("wake proof launcher: the sleeping caller has no `limit` to cut\\n")
+        os._exit(70)
+    if limit.left() <= 0:
         return
     offset[0] += limit.left() + 0.001
     log_trigger(event)
@@ -412,6 +417,8 @@ if argv[:2] == ["run", "-p"]:
             save(state)
             env = {{**os.environ, **document["env"]}}
             set_status("busy")
+            if state["deliveries"] == 2 and os.environ.get("FAKE_CLIENT_SECOND_RELAY_SLOW"):
+                time.sleep(float(os.environ["FAKE_CLIENT_SECOND_RELAY_SLOW"]))  # real seconds, as a slow host spends
             sprint("sprint inbox", env)
             if state["deliveries"] == 1 and os.environ.get("FAKE_CLIENT_SPEND_AFTER_FIRST"):
                 report("spend", leave=float(os.environ["FAKE_CLIENT_SPEND_AFTER_FIRST"]))

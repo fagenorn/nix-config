@@ -31,6 +31,7 @@ from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
 
 from . import engine_fixture
+from .class_scope import ClassScope
 from .engine_fixture import AdoptedFixtures, FixtureProject
 from .forge_world import ForgeWorld
 from .guard_policy_world import GuardPolicyWorld
@@ -260,18 +261,6 @@ class LandingWorld:
         self.world.git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                        "commit", "--quiet", "-m", name)
         return self.world.git(root, "rev-parse", "HEAD").strip()
-
-
-class ClassScope(unittest.TestCase):
-    """The `test` of a world one class holds for its whole run: its cleanups are the class's, run once
-    after the class's last test, and nothing of it is reused by another run."""
-
-    def __init__(self, owner: type[unittest.TestCase]) -> None:
-        super().__init__("run")
-        self.owner = owner
-
-    def addCleanup(self, function, /, *args, **kwargs) -> None:
-        self.owner.addClassCleanup(function, *args, **kwargs)
 
 
 class SharedLandingWorld:

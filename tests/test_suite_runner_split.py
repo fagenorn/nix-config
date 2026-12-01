@@ -624,9 +624,9 @@ class CommittedSliceTimingsTest(unittest.TestCase):
     BOUNDED = ("tests/test_engine_check.py", "tests/test_closing.py",
                "home/common/agent-skills/tests/test_conformance.py")
     MAIN_SECONDS = {"tests/test_landing.py": 131.7, "tests/test_console_bypass_proof_wakes.py": 70.9}
-    # one timed run of both files together on this branch, on eleven-m5: `just test-files` printed 35.4 s and 14.2 s
-    # wall (the base recorded 114.1 and 32.2)
-    MEASURED_SECONDS = {"tests/test_landing.py": 35.4, "tests/test_console_bypass_proof_wakes.py": 14.2}
+    # what the rewrite is for (issue 2130): the landing file under 40 s and the wake file under 15 s; the times
+    # the timing runs measured on eleven-m5 are in suite_timings.json (35.4 s and 14.2 s; the base: 114.1 s and 32.2 s)
+    LIMIT_SECONDS = {"tests/test_landing.py": 40.0, "tests/test_console_bypass_proof_wakes.py": 15.0}
 
     def test_the_five_slow_files_and_the_slice_three_and_four_files_have_measured_times(self):
         recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
@@ -642,14 +642,14 @@ class CommittedSliceTimingsTest(unittest.TestCase):
                           if member in self.REWRITTEN and member.startswith("tests/test_engine_")
                           and seconds > CommittedEngineTimingsTest.CAP_SECONDS}, {})
 
-    def test_the_landing_and_wake_files_are_recorded_at_the_times_their_rewrite_measured(self):
+    def test_the_landing_and_wake_files_are_recorded_under_the_times_their_rewrite_is_for(self):
         recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
 
-        self.assertEqual({member: recorded.get(member) for member in self.MEASURED_SECONDS},
-                         self.MEASURED_SECONDS)
-        for member, seconds in self.MEASURED_SECONDS.items():
+        for member, limit in self.LIMIT_SECONDS.items():
             with self.subTest(member=member):
-                self.assertFalse(CommittedEngineTimingsTest.unusable(recorded.get(member)))
+                seconds = recorded.get(member)
+                self.assertFalse(CommittedEngineTimingsTest.unusable(seconds))
+                self.assertLess(seconds, limit)
                 units = suite_runner.plan_units([member], recorded, lambda _member: self.fail("split"))
                 self.assertEqual([(unit.label, unit.seconds) for unit in units], [(member, seconds)])
 
