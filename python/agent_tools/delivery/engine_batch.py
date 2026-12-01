@@ -12,7 +12,8 @@ retry. `_batch` is the body after that: it takes the project, the slug, the issu
 already read, and the `spawn` and `post` seams a test fakes (`_sleep`, the poll pause, is patched through the module).
 
 The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engine/`), a new directory for each run:
-- `batch.json`: `{"attended", "issues", "project"}`, the issues in the owner's order;
+- `batch.json`: `{"attended", "issues", "label"?, "project"}`, the issues in the owner's order, `label` present when the
+  batch was named by `--label`;
 - `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
   `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`, `run`, `pr`, `exit`) with an `at` instant;
 - `lock`: an `flock` held for the whole run, the pid of its holder written in it (a held lock is exit 4);
@@ -42,7 +43,9 @@ such open batch and continues it, with no read of the forge: it takes the batch'
 reads the ledger, starts no child that has an `ended` event with an `end`, runs `engine deliver <n> --batch <dir>` again
 for each child admitted but never ended (which continues the issue's open run; a new `admitted` event records it), admits the rest
 as before and prints the table an uncut run prints. A death the ledger holds (an `ended` event whose `exit` is 1 or
-negative) still ends admission. A batch whose rows are all final is finished: the next run creates a new batch.
+negative) still ends admission. A batch whose rows are all final is finished: the next run creates a new batch. A run named by `--label` first looks for the newest open batch of that
+label and project and continues it with the issues it holds (an issue whose pull request merged has left the open
+label list, so the list is read only when no batch of the label is open).
 
 The table is one compact sorted-key JSON line: `{"batch": <id>, "rows": [...]}`, one row for each issue in the owner's
 order with `issue`, `end`, `need`, `detail`, `run` and `pr`. The exit code is 0 when every row is `done` and 3 when any
@@ -124,6 +127,14 @@ def _list_label(slug: str, label: str) -> list[int]:
     if not numbers:
         raise Refused(f"no open issue carries the label {label}")
     return sorted(numbers)
+
+
+def _label_issues(project: str, slug: str, label: str) -> list[int]:
+    """The issues a `--label` run covers: those of the newest open batch of `label`, else the open issues the forge lists."""
+    found = _open_batch(project, None, label)
+    if found is not None:
+        return list(json.loads((found / "batch.json").read_text(encoding="utf-8"))["issues"])
+    return _list_label(slug, label)
 
 
 def _blocker(entry: object, slug: str) -> Blocker:
@@ -306,18 +317,24 @@ def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list
     return rows, pending, {int(n): blockers for n, blockers in intake["blockers"].items()}, resume, died
 
 
-def _open_batch(project: str, issues: list[int]) -> Path | None:
-    """The newest batch of `project` and of exactly these `issues` with a row that is not final, or None."""
+def _open_batch(project: str, issues: list[int] | None, label: str | None = None) -> Path | None:
+    """The newest batch of `project` with a row that is not final, or None: that of exactly these `issues`, or, when
+    `label` is given, that named by the label (`issues` is then None)."""
     root = batches_root()
     for directory in sorted((d for d in root.iterdir() if d.is_dir()) if root.is_dir() else [], reverse=True):
         try:
             identity = json.loads((directory / "batch.json").read_text(encoding="utf-8"))
-            if identity["project"] != project or sorted(identity["issues"]) != sorted(issues):
+            if identity["project"] != project:
+                continue
+            if label is not None:
+                if identity.get("label") != label:
+                    continue
+            elif sorted(identity["issues"]) != sorted(issues or []):
                 continue
             rows = _replay(directory)[0]
         except (OSError, ValueError, KeyError, StopIteration, TypeError):
             continue
-        return directory if any(n not in rows for n in issues) else None
+        return directory if any(n not in rows for n in identity["issues"]) else None
     return None
 
 
@@ -410,14 +427,15 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
         raise Refused("the contract declares no workflow.orchestration.max_parallel")
     project, slug = snapshot["project"]["id"], snapshot["bindings"]["tracker"].get("repo_slug")
     if issues is None:
-        issues = _list_label(slug, str(label))
+        issues = _label_issues(project, slug, str(label))
     facts = None if _open_batch(project, issues) is not None else read_facts(slug, issues)
-    return _batch(project, slug, issues, min(slots, parallel), unattended, facts)
+    return _batch(project, slug, issues, min(slots, parallel), unattended, facts, label=label)
 
 
 def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: bool,
            facts: dict[int, IssueFacts] | None, spawn: Callable[[int, Path], Child] = _spawn,
-           post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action) -> tuple[int, dict]:
+           post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action,
+           label: str | None = None) -> tuple[int, dict]:
     """The batch of `issues`: the open batch of the project and issue set continued (`facts` is None, nothing is read),
     else a new one from `facts`, the issues' facts already read."""
     found = _open_batch(project, issues)
@@ -446,7 +464,8 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
     try:
         (directory / "slots").mkdir(mode=0o700)
         (directory / "batch.json").write_text(
-            _compact({"attended": not unattended, "issues": issues, "project": project}), encoding="utf-8")
+            _compact({"attended": not unattended, "issues": issues, "project": project,
+                      **({"label": label} if label is not None else {})}), encoding="utf-8")
         ledger = Ledger(directory)
         rows = {r.issue: _row(r.issue, r.end, r.need, r.detail) for r in intake.rows}
         ledger.append("intake", rows=list(rows.values()), eligible=intake.eligible, blockers={

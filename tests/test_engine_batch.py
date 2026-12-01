@@ -160,14 +160,16 @@ class EngineBatchStepTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def batch(self, name: str, waits: dict[int, int] | None = None
+    def batch(self, name: str, waits: dict[int, int] | None = None, label: str | None = None
               ) -> tuple[Path, engine_batch.Ledger, engine_batch_intake.Intake]:
         """A new batch of the three issues (`waits` maps an issue to the open blocker it waits on), its identity and
         intake written as `run` writes them."""
         directory = engine_batch.batches_root() / name
         directory.mkdir(parents=True)
-        (directory / "batch.json").write_text(
-            json.dumps({"attended": True, "issues": self.ISSUES, "project": "example/fixture"}), encoding="utf-8")
+        identity = {"attended": True, "issues": self.ISSUES, "project": "example/fixture"}
+        if label is not None:
+            identity["label"] = label
+        (directory / "batch.json").write_text(json.dumps(identity), encoding="utf-8")
         intake = engine_batch_intake.intake(
             self.ISSUES, {n: engine_batch_intake.IssueFacts(
                 n, "open", [engine_batch_intake.Blocker(f"example/fixture#{waits[n]}", waits[n], "open")]
@@ -298,3 +300,19 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertIn(43, continued.started)
         self.assertEqual((rows[41]["end"], rows[43]["end"]), ("done", "done"))
         self.assertIsNone(engine_batch._open_batch("example/fixture", self.ISSUES))
+
+    def test_a_label_run_after_a_cut_continues_the_batch_though_its_finished_issues_left_the_open_label_list(
+            self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-label", label="ready")
+        with self.assertRaises(Cut):
+            self.drive(directory, ledger, FakeSpawner(cut_at=42), list(intake.eligible), {}, [])
+        # 41 ended done and its pull request closed it, so the open label list now holds only 42 and 43.
+        with mock.patch.object(engine_batch, "_list_label", return_value=[42, 43]) as listed:
+            issues = engine_batch._label_issues("example/fixture", "example/fixture", "ready")
+        listed.assert_not_called()
+        self.assertEqual(issues, self.ISSUES)
+        self.assertEqual(engine_batch._open_batch("example/fixture", issues), directory)
+
+        with mock.patch.object(engine_batch, "_list_label", return_value=[7]) as listed:
+            self.assertEqual(engine_batch._label_issues("example/fixture", "example/fixture", "other"), [7])
+        listed.assert_called_once()
