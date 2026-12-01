@@ -1,0 +1,113 @@
+"""Scenario tests of the parallel build of the outline route: slices that share no file and name no dependency build in
+lanes, one child run per lane, side by side, each lane in a worktree of its own; the lanes merge back into the issue
+branch one slice at a time, in slice order, before the review. Each case is a whole stubbed `engine deliver --plan
+outline` child process against a built fixture project, a fake tracker and a stubbed launcher
+(`tests/engine_stubbed_world.py`); a stubbed implementer commits in the worktree its own session runs in."""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+from agent_tools.delivery import issue_setup, outline_record
+from tests.engine_fixture import AdoptedFixtures
+from tests.engine_outline_fixtures import NAMING_A_DEPENDENCY, SHARING_A_FILE, TWO_LANES, TWO_SLICES
+from tests.engine_outline_scenario import OutlineScenario
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_world import StubbedRun
+from tests.guard_policy_world import install_platform_manifest_in_environ
+
+TIER = "integration"  # every case builds a repository and runs the engine as a child process
+
+FIXTURES = AdoptedFixtures()
+
+JUDGED = ("outline-build.lanes", "outline-build.build-lanes", "outline-build.merge", "outline-lane.outline-lane",
+          "outline-lane.build-slices")
+STEPS = StepCoverage(PROCEDURES, ("outline-build", "outline-lane"), only=JUDGED)
+
+SESSION_SECONDS = 3  # long enough that two sessions started side by side are both open at the one second the events record
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], OutlineScenario)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], OutlineScenario)
+
+
+class OutlineParallelTest(OutlineScenario):
+    def lane_path(self, run: StubbedRun, outline: dict, k: int) -> str:
+        """Where lane `k` of `outline` is built: a sibling of the issue worktree, named by the approved digest."""
+        digest = issue_setup.plan_digest(outline_record.render(run.issue, outline))
+        return os.path.realpath(f"{run.worktree_path}-lane-{digest[:8]}-{k}")
+
+    def built(self, run: StubbedRun) -> dict:
+        """The `implement` result of the one outline build: the head the review is given."""
+        return self.stored(self.named(run, "outline-build")[0], "implement")
+
+    def repo_git(self, run: StubbedRun, *words: str) -> str:
+        return run.world.git(run.fixture.root, *words).strip()
+
+    def test_two_independent_slices_build_in_parallel_child_runs_and_the_review_sees_both(self):
+        run = self.in_lanes(TWO_SLICES, "fixture/one.txt", "fixture/two.txt", sleep=SESSION_SECONDS)
+
+        self.finish(run, "done")
+
+        build = self.named(run, "outline-build")[0]
+        lanes, slices = self.named(run, "outline-lane"), self.named(run, "outline-slice")
+        self.assertEqual((len(lanes), len(slices)), (2, 2))
+        self.assertEqual({run._parent(lane) for lane in lanes}, {build.name})
+        self.assertEqual(sorted(run._parent(item) for item in slices), sorted(lane.name for lane in lanes))
+        launches = self.launched(run, "build")
+        self.assertEqual(sorted(os.path.realpath(launch["cwd"]) for launch in launches),
+                         [self.lane_path(run, TWO_SLICES, 1), self.lane_path(run, TWO_SLICES, 2)])
+        starts = [next(e["at"] for e in run.events(item) if e["event"] == "session_starting") for item in slices]
+        answers = [next(e["at"] for e in run.events(item) if e["event"] == "session_answered") for item in slices]
+        self.assertLess(max(starts), min(answers))  # both sessions were open at once
+        built = self.built(run)
+        self.assertEqual(set(self.repo_git(run, "diff", "--name-only", built["start_head"], built["commit"]).split()),
+                         {"fixture/one.txt", "fixture/two.txt"})
+        for item in slices:
+            held = self.stored(item, "build")["holds"]
+            self.repo_git(run, "merge-base", "--is-ancestor", held, built["commit"])
+        self.assertNotIn("-lane-", self.repo_git(run, "worktree", "list", "--porcelain"))
+        self.assertEqual(self.repo_git(run, "branch", "--list", "*-lane-*"), "")
+
+    def test_slices_sharing_a_file_or_declaring_a_dependency_build_in_order_in_one_lane(self):
+        for name, outline in (("shared file", SHARING_A_FILE), ("depends", NAMING_A_DEPENDENCY)):
+            with self.subTest(name):
+                run = self.in_lanes(outline, "fixture/one.txt", "fixture/two.txt")
+
+                self.finish(run, "done")
+
+                build = self.named(run, "outline-build")[0]
+                self.assertEqual(self.named(run, "outline-lane"), [])
+                self.assertEqual(len(self.named(run, "outline-slice")), 2)
+                self.assertIn(("lanes", "one"), run.transitions(build))
+                first, second = self.launched(run, "build")
+                self.assertEqual({os.path.realpath(launch["cwd"]) for launch in (first, second)},
+                                 {os.path.realpath(run.worktree_path)})
+                self.assertNotIn("diff --git a/fixture/one.txt", first["prompt"])
+                self.assertIn("diff --git a/fixture/one.txt", second["prompt"])
+
+    def test_lanes_merge_back_one_slice_at_a_time_in_slice_order(self):
+        run = self.in_lanes(TWO_LANES, "fixture/one.txt", "fixture/two.txt", "fixture/three.txt")
+
+        self.finish(run, "done")
+
+        self.assertEqual(len(self.named(run, "outline-lane")), 2)
+        built = self.built(run)
+        merges = self.repo_git(run, "log", "--first-parent", "--merges", "--reverse", "--format=%s", built["commit"])
+        self.assertEqual(merges.splitlines(), [f"Merge slice {k} of issue {run.issue}" for k in (1, 2, 3)])
+
+
+if __name__ == "__main__":
+    unittest.main()
