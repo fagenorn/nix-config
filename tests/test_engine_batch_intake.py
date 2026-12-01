@@ -6,6 +6,8 @@ import unittest
 
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts, intake
 
+TIER = "fast"  # the pure intake rules: no process, no repository
+
 
 def facts(issue: int, *blockers: Blocker, state: str = "open", lane: bool = True) -> IssueFacts:
     return IssueFacts(issue=issue, state=state, blockers=blockers, lane_read=lane)
