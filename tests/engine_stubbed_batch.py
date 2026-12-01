@@ -9,10 +9,8 @@ a call that names none (the refs and pull requests) is the first issue's. A clos
 run. The launcher stand-in answers each session from the scenario of the issue whose run directory its system prompt
 file lives in (`scenario-<n>.json`, logged to `launches-<n>.log`): the default replies, `implement` committing one new
 file of its own in the session's worktree. It appends `start <n>` and `end <n>` to `sessions.log`, so `live_peak()`
-is the most sessions that were open at once. The host declares `slots` engine slots. Any other `StubbedRun` option (`advance_main`, ...) is passed on to it and
-applies to the one pull-request forge every issue shares.
-
-`owner_actions(issue)` is the live owner-action markers on the tracker fake of `issue`.
+is the most sessions that were open at once. The host declares `slots` engine slots. Any other `StubbedRun` option is passed on to it and applies to the
+one pull-request forge every issue shares.
 
 `run_batch(*argv)` runs `engine batch <argv>` in the fixture checkout with no `engine` on PATH (a stop at
 `engine-updated` stands); `line(done)` is its one stdout line; `batch_dirs()` lists the batches' directories and
@@ -29,7 +27,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_tools.claims import forge_markers
 from agent_tools.delivery import issue_branch
 from tests.engine_stubbed_world import (
     CLEAN_LITE, DEFAULT_BODY, DEFAULT_REPLIES, IMPLEMENTED, STUB, StubbedRun)
@@ -191,10 +188,6 @@ class StubbedBatch(StubbedRun):
     def session_count(self) -> int:
         log = self.tmp / "sessions.log"
         return len(re.findall(r"^start ", log.read_text("utf-8"), re.MULTILINE)) if log.exists() else 0
-
-    def owner_actions(self, issue: int) -> list:
-        markers = [m for m in (forge_markers.parse(c) for c in self.worlds[issue].stored()) if m is not None]
-        return forge_markers.contest(markers, "owner-action", {})
 
     def issue_state(self, issue: int) -> str:
         return self.worlds[issue].issue()["state"]
