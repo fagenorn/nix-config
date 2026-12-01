@@ -70,6 +70,9 @@ class PromptCardTest(unittest.TestCase):
              "description": "Create the worktree"})
         self.assertEqual(prompt_card.answered_row(PROJECT, 7, "allow"),
                          ("prompt.answered", PROJECT, {"prompt": 7, "answer": "allow"}))
+        self.assertEqual(prompt_card.answered_row(PROJECT, 7, "refuse", "guest@x.org"),
+                         ("prompt.answered", PROJECT,
+                          {"prompt": 7, "answer": "refuse", "by": "guest@x.org"}))
         self.assertEqual(prompt_card.closed_row(PROJECT, 7, "expired"),
                          ("prompt.closed", PROJECT, {"prompt": 7, "reason": "expired"}))
 
@@ -96,7 +99,13 @@ class PromptCardTest(unittest.TestCase):
         self.assertEqual(folded[1], prompt_card.Prompt(
             1, PROJECT, SPRINT, "s-1", "git worktree add ../w", None, AT, prompt_card.ALLOWED))
         with_by = prompt_card.prompts([asked(1), answered(2, 1, "allow", by="guest@x.org")])
-        self.assertEqual(states(with_by), {1: prompt_card.OPEN})
+        self.assertEqual(states(with_by), {1: prompt_card.ALLOWED})
+        for by in ("Guest@x.org", "not a login", "", None, 7, "guest@x.org\n"):
+            with self.subTest(by=by):
+                refused = prompt_card.prompts([asked(1), answered(2, 1, "allow", by=by)])
+                self.assertEqual(states(refused), {1: prompt_card.OPEN})
+        extra = prompt_card.prompts([asked(1), answered(2, 1, "allow", by="guest@x.org", more=1)])
+        self.assertEqual(states(extra), {1: prompt_card.OPEN})
         superseded = prompt_card.prompts([asked(1), closed(2, 1, "superseded")])
         self.assertEqual(states(superseded), {1: prompt_card.OPEN})
         bad = prompt_card.prompts([

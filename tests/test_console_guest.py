@@ -560,6 +560,23 @@ class ScopeTest(unittest.TestCase):
         result = guest.scoped({"prompt_items": [{"sprint_id": "x"}]}, frozenset())
         self.assertEqual(result["prompt_items"], ())
 
+    def test_a_guest_view_carries_the_prompt_items_of_the_sprints_the_login_started(self):
+        mine, theirs, elsewhere = (
+            {"sprint_id": "a", "project_id": "p1"}, {"sprint_id": "b", "project_id": "p1"},
+            {"sprint_id": "a", "project_id": "p2"})
+        items = [mine, theirs, elsewhere]
+        self.assertEqual(guest.scoped({"prompt_items": items}, frozenset({"p1"}),
+                                      frozenset({"a"}))["prompt_items"], (mine,))
+        self.assertEqual(guest.scoped({"prompt_items": items}, frozenset({"p1"}))["prompt_items"], ())
+        marked = guest.mark_steer(
+            {"projects": [], "inbox": {"open": [{"reason": "permission", "sprint_id": "a",
+                                                 "key": "permission/1", "project_id": "p1"},
+                                                {"reason": "permission", "sprint_id": "b",
+                                                 "key": "permission/2", "project_id": "p1"}],
+                                       "answered": []}},
+            COLLEAGUE, frozenset({"a"}))
+        self.assertEqual([i["steer"] for i in marked["inbox"]["open"]], [True, False])
+
     def test_an_unclassified_input_is_refused(self):
         with self.assertRaisesRegex(ValueError, "new_member"):
             guest.scoped({"now_ms": 1, "new_member": 2}, frozenset())

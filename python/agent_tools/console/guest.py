@@ -82,7 +82,7 @@ Serve must never reach the owner's port, and a forged header gains a local proce
 whether Serve strips it): the `Host` and the forwarded host it saw (each only when exactly one
 arrived), how many of each arrived, and counts and flags only for the logins, never their values.
 
-A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects)`
+A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects, own_sprints)`
 takes the keyword inputs of `view.derive_view` and a guest's project ids and returns inputs that
 hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `sprints` and
 `pending` keep the members of a listed project; `sessions` keep only those whose repository is a
@@ -91,7 +91,8 @@ kept session; `prompted_sprints` (the ids of sprints with an open permission car
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
 card for; `engine_runs` keeps the runs of a listed project, and `engine_lines` is reset so a guest
 sees no engine run line while its sprint reads their movement. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
-empty value whether or not it was given. The input set is closed: a key of none of the three sets
+empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
+`sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
 cannot: the `sharing` and `host` members (a guest's view carries no `host` key; the page names the owner's
@@ -640,12 +641,17 @@ def whoami(hosts: Sequence[str], forwarded_hosts: Sequence[str], logins: Sequenc
             "probe_login_arrived": len(probes) == 1 and probes[0] in logins}
 
 
-def scoped(inputs: Mapping[str, object], projects: frozenset[str]) -> dict:
+def scoped(inputs: Mapping[str, object], projects: frozenset[str],
+           own_sprints: frozenset[str] = frozenset()) -> dict:
     for name in inputs:
         if name not in FILTERED_INPUTS | PASSED_INPUTS | OWNER_ONLY_INPUTS.keys():
             raise ValueError(f"unscoped view input {name}")
     result: dict = {name: inputs[name] for name in PASSED_INPUTS if name in inputs}
     result.update(OWNER_ONLY_INPUTS)
+    if "prompt_items" in inputs:
+        result["prompt_items"] = tuple(
+            item for item in inputs["prompt_items"] or ()
+            if item.get("sprint_id") in own_sprints and item.get("project_id") in projects)
     states = [state for state in inputs.get("states") or () if state.project_id in projects]
     kept = {state.project_id: state for state in states}
     sessions = [session for session in inputs.get("sessions") or ()
@@ -914,9 +920,9 @@ def tracker_sprint(sprints: Iterable[SprintState], project_id: str, issue: objec
 
 def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
                own_tracker: frozenset[tuple[str, str]] = frozenset()) -> dict:
-    """The view with `steer` set: true on the sprints `login` started, on every `brief` and `question` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
+    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question` and `permission` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
     def steers(item: Mapping) -> bool:
-        if item.get("reason") in ("brief", "question"):
+        if item.get("reason") in ("brief", "question", "permission"):
             return item.get("sprint_id") in own_sprints
         return (item.get("project_id"), item.get("key")) in own_tracker
 

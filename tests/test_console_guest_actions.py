@@ -34,8 +34,10 @@ UNSET = object()
 BAD = {"/api/goal": "bad goal", "/api/approve": "bad approve", "/api/reply": "bad reply",
        "/api/round-answer": "bad round answer", "/api/message": "bad message",
        "/api/look-retry": "bad look retry", "/api/answer": "bad answer",
-       "/api/check-answer": "bad answer"}
-TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer"})  # StarterTrackerTest answers these
+       "/api/check-answer": "bad answer", "/api/permission-answer": "bad permission answer"}
+# These answer an item that exists apart from any sprint (a tracker item, a held prompt): the
+# Starter tests (StarterTrackerTest, GuestPermissionTest) answer them.
+TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer", "/api/permission-answer"})
 QUESTION = {"question": "Which store keeps the checkpoints?", "blocks": "the resume slice",
             "options": ["sqlite", "files"], "recommended": "files"}
 CLOSED = object()  # the connection was closed under the client (broken pipe or reset)
@@ -192,6 +194,7 @@ class GuestWriteCase(GuestCase):
             "/api/answer": {"project_id": project_id, "key": "octo/p01#7", "choices": [0]},
             "/api/check-answer": {"project_id": project_id, "key": "octo/p01#7/ac1",
                                   "answer": "passed", "version": "v1"},
+            "/api/permission-answer": {"prompt": 1, "answer": "allow"},
         }
 
 
@@ -506,10 +509,10 @@ class StarterTrackerTest(GuestWriteCase):
 
 
 class GuestWriteTableTest(GuestWriteCase):
-    def test_the_guest_writes_are_exactly_eight(self):
+    def test_the_guest_writes_are_exactly_nine(self):
         self.assertEqual(service.GUEST_WRITES, {
             "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message",
-            "/api/look-retry", "/api/answer", "/api/check-answer"})
+            "/api/look-retry", "/api/answer", "/api/check-answer", "/api/permission-answer"})
         self.assertLessEqual(service.GUEST_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_WRITES & service.OWNER_ONLY)
 

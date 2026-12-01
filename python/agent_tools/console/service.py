@@ -164,9 +164,9 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Eight page writes are open to a listed colleague on the guest door, the members of
+Guest writes (#1263). Nine page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
-`/api/look-retry`, `/api/answer` and `/api/check-answer`.
+`/api/look-retry`, `/api/answer`, `/api/check-answer` and `/api/permission-answer`.
 `GuestHandler._guest_write` takes them in this order after admission: a method other than POST is `405`
 `Allow: POST`; then `write_guard.refusal` with `https://<read name>` and the guest token (`403` `origin
 refused` or `token refused`, the body unread, the owner's page token refused as `token refused`); then
@@ -1090,11 +1090,14 @@ refuses (`sprints.Refused`) a prompt that is unfolded or of another sprint or se
 `ended` and answers `closed`; any other folded state is returned as it is. `close_prompt` is the same check; an
 `open` prompt gets `prompt.closed` with reason `expired` and `closed`, any other state is returned as it is (an
 answer accepted before the close is what the hook gets) and the contact is dropped. `POST /api/permission-answer`
-(`{"prompt", "answer"}`, at most `MAX_PROMPT_ANSWER_BYTES` 1024) is a page write, owner-only (in `PAGE_WRITES`,
-in neither `GUEST_WRITES`, `GUEST_ACCOUNT_WRITES` nor `MANAGER_WRITES`): 400 `bad permission answer`; 409
+(`{"prompt", "answer"}`, at most `MAX_PROMPT_ANSWER_BYTES` 1024) is a page write the owner makes and the colleague who
+started the prompt's sprint makes on the guest door (in `PAGE_WRITES` and `GUEST_WRITES`, in neither
+`GUEST_ACCOUNT_WRITES` nor `MANAGER_WRITES`): 400 `bad permission answer`; 409
 `prompt_card.NOT_OPEN` unless the prompt is listed by `open_prompts` now (one whose hook stopped asking, or any
-prompt after a restart before its hook's next wait, takes no answer); 500 `permission answer failed`; otherwise
-`answer_prompt` appends one `prompt.answered` row and the shared 204 follows. The first answer wins. The prompts are folded
+prompt after a restart before its hook's next wait, takes no answer); for a guest, under the same lock, the
+write-time re-check of the access and the prompt's project and 409 `guest.NOT_YOUR_SPRINT_TEXT` unless they started
+its sprint, with nothing appended; 500 `permission answer failed`; otherwise
+`answer_prompt` appends one `prompt.answered` row (a guest's carries `by`, the hook's reply is the same) and the shared 204 follows. The first answer wins. The prompts are folded
 (`prompt_card.prompts`) at construction and on every append, and the view lists the open ones through
 `prompt_items`. `/api/hooks` and the lifecycle guard are not touched.
 
@@ -2182,7 +2185,8 @@ WHOAMI_PATH = "/api/whoami"
 OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
-                                          MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH})
+                                          MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
+                                          PROMPT_ANSWER_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2866,8 +2870,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _prompt_answer_request(self, console: "ConsoleService") -> bool:
-        """The owner's answer to a manager's held prompt; True when the shared 204 is to be sent."""
+    def _prompt_answer_request(self, console: "ConsoleService",
+                               by: "guest.GuestActor | None" = None) -> bool:
+        """An answer to a manager's held prompt; True when the shared 204 is to be sent."""
         body = self._json_body(MAX_PROMPT_ANSWER_BYTES)
         if body is None:
             return False
@@ -2877,8 +2882,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad permission answer")
             return False
         try:
-            console.answer_prompt(prompt, answer_word)
-        except prompt_card.Refused as error:
+            console.answer_prompt(prompt, answer_word, by=by)
+        except (prompt_card.Refused, sprints.Refused) as error:
             print(f"console: permission_answer_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
             return False
@@ -4197,7 +4202,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the thirteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the fourteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4223,6 +4228,8 @@ class GuestHandler(ConsoleHandler):
             done = self._look_retry_request(console, by)
         elif route in (ANSWER_PATH, CHECK_PATH):
             done = self._answer_request(console, route, by)
+        elif route == PROMPT_ANSWER_PATH:
+            done = self._prompt_answer_request(console, by)
         else:
             done = self._message_request(console, by)
         if not done:
@@ -5250,11 +5257,12 @@ class ConsoleService(ActionPermit):
                     self._sprints, guest.profile_labels(self._account_numbers, mine),
                     guest.retired_labels(self._retired_numbers, self._account_numbers, mine))
                 own = guest.own_signin(inputs["signin_runs"], owners, login)
+                started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                    if sprint.started_by == login)
                 derived = guest.mark_steer(
-                    guest.scrub(derive_view(**guest.scoped(inputs, projects)), pool, running,
+                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started)), pool, running,
                                 own_signin=own),
-                    login, frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
-                                     if sprint.started_by == login),
+                    login, started,
                     frozenset(slot for slot, started in tracker_starters.items() if started == login))
                 views[login] = encode_view(derived)
                 seen_pictures[login] = guest.picture_ids(derived)
@@ -5425,13 +5433,17 @@ class ConsoleService(ActionPermit):
             self._apply(self.log.append([prompt_card.closed_row(prompt.project_id, prompt_id, "expired")]))
             return prompt_card.CLOSED
 
-    def answer_prompt(self, prompt_id: int, answer: str) -> None:
-        """Record the owner's answer to a prompt that is open now; see the module docstring."""
+    def answer_prompt(self, prompt_id: int, answer: str, *,
+                      by: "guest.GuestActor | None" = None) -> None:
+        """Record the owner's, or the starter's, answer to a prompt that is open now; see the module docstring."""
         with self._ingest:
             found = next((open for open in self._open_prompts() if open.prompt_id == prompt_id), None)
             if found is None:
                 raise prompt_card.Refused(prompt_card.NOT_OPEN)
-            self._apply(self.log.append([prompt_card.answered_row(found.project_id, prompt_id, answer)]))
+            self._guest_refusal(by, found.project_id)
+            self._steered(by, found.project_id, found.sprint_id)
+            self._apply(self.log.append([prompt_card.answered_row(
+                found.project_id, prompt_id, answer, None if by is None else by.login)]))
 
     def defer_plan(self, plan_id: str) -> None:
         """Record `Not now` for the shown plan's apply card; see the module docstring."""
