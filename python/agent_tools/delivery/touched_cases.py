@@ -24,11 +24,19 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 - a change to the decorator of a class;
 - a file that is new at the base (added or untracked), read as changed in every line;
 - a file that does not parse on either side.
+
+A changed path that is not a test file maps to the suite members that the `steps` entries of
+`python/agent_tools/delivery/step_covers.json` select for it (`fnmatch`, members only, read through
+`touched_tests.parse_cover_table`; no table, no lookup), each as a whole file with the reason `step <name> of
+the step map names it for <path>`. A path that only the `catch_all` matches adds nothing: the checks step
+runs it. A member that also has case targets or other reasons is one whole entry, its reasons joined.
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
+import fnmatch
 import re
 import subprocess
 from collections.abc import Iterable
@@ -36,9 +44,11 @@ from pathlib import Path
 from typing import NamedTuple, TypedDict
 
 from agent_tools.delivery.suite_runner import suite_members
+from agent_tools.delivery.touched_tests import parse_cover_table
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
+STEP_MAP = "python/agent_tools/delivery/step_covers.json"
 DIFF = ("-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff")
 
 
@@ -106,9 +116,9 @@ def is_test_file(path: str, members: Iterable[str]) -> bool:
     return path.endswith(".py") and (Path(path).name.startswith("test_") or path in members)
 
 
-def suite_member_paths(root: Path, paths: list[str]) -> list[str]:
+def suite_member_paths(root: Path, where: Path | list[str]) -> list[str]:
     try:
-        return suite_members((root / "justfile").read_text(encoding="utf-8"), paths)
+        return suite_members((root / "justfile").read_text(encoding="utf-8"), where)
     except (OSError, ValueError):
         return []
 
@@ -218,17 +228,41 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> tuple
     return sorted(kept, key=lambda name: existing[name].first), reasons
 
 
+class _Refusing(argparse.ArgumentParser):
+    def error(self, message: str):
+        raise ValueError(message)
+
+
+def step_members(root: Path, path: str, members: list[str]) -> list[tuple[str, str]]:
+    """`(member, step name)` for each suite member that a `steps` entry of the step map selects for `path`."""
+    table_path = root / STEP_MAP
+    if not table_path.is_file():
+        return []
+    table = parse_cover_table(_Refusing(), str(table_path))
+    return [(member, name) for name, group in table["steps"].items()
+            if any(fnmatch.fnmatchcase(path, source) for source in group["sources"])
+            for member in members if any(fnmatch.fnmatchcase(member, glob) for glob in group["members"])]
+
+
 def cases(root: Path, base: str) -> list[Entry]:
-    """The suite runner targets of the changed test files: `<file>::<Class>.<method>` or `<file>::<Class>`
-    for a case, `{"target": <file>, "reason": <text>}` for a whole file."""
+    """The suite runner targets of the changed paths: `<file>::<Class>.<method>` or `<file>::<Class>` for a
+    case, `{"target": <file>, "reason": <text>}` for a whole file."""
     ranges = changed_ranges(root, base)
     for path in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         if path and path not in ranges:
             ranges[path] = Ranges([], [range(1, 1 + len((root / path).read_text(encoding="utf-8").splitlines()))])
     members = suite_member_paths(root, sorted(ranges))
-    targets: list[Entry] = []
+    all_members = suite_member_paths(root, root)
+    wholes: dict[str, list[str]] = {}
+    found: dict[str, list[str]] = {}
     for path in sorted(ranges):
-        if not is_test_file(path, members) or not (root / path).is_file():
+        if not is_test_file(path, members):
+            for member, name in step_members(root, path, all_members):
+                reason = f"step {name} of the step map names it for {path}"
+                if reason not in wholes.setdefault(member, []):
+                    wholes[member].append(reason)
+            continue
+        if not (root / path).is_file():
             continue
         try:
             base_text = _git(root, "show", f"{base}:{path}")
@@ -237,7 +271,13 @@ def cases(root: Path, base: str) -> list[Entry]:
         work_text = (root / path).read_text(encoding="utf-8")
         names, reasons = file_entries(base_text, work_text, ranges[path])
         if reasons:
-            targets.append({"target": path, "reason": "; ".join(reasons)})
+            wholes.setdefault(path, []).extend(reasons)
         else:
-            targets.extend(f"{path}::{name}" for name in names)
+            found[path] = names
+    targets: list[Entry] = []
+    for path in sorted({*wholes, *found}):
+        if path in wholes:
+            targets.append({"target": path, "reason": "; ".join(wholes[path])})
+        else:
+            targets.extend(f"{path}::{name}" for name in found[path])
     return targets

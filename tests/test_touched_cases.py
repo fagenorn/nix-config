@@ -14,6 +14,9 @@ TIER = "fast"
 
 REPO = Path(__file__).resolve().parents[1]
 STUBBED_RUN = "tests/test_engine_stubbed_run.py"
+STEP_MAP = "python/agent_tools/delivery/step_covers.json"
+VERIFY_SOURCE = "python/agent_tools/delivery/verify_rounds.py"
+ENGINE_SOURCE = "python/agent_tools/delivery/engine.py"
 CLAIM = "ClaimTest.test_a_claim_held_by_another_holder_stops_at_claimed"
 
 
@@ -153,6 +156,45 @@ class WholeFile(unittest.TestCase):
 
         self.assertEqual([entry["target"] for entry in entries], [STUBBED_RUN])
         self.assertRegex(entries[0]["reason"], r"does not parse")
+
+
+class StepMap(unittest.TestCase):
+    def step_repo(self, scratch: str) -> Path:
+        """A scratch repository with the real step map, a suite recipe over `tests/test_*.py`, one
+        empty member per test file of the real tests directory and one source file per step source."""
+        root = Path(scratch)
+        (root / "tests").mkdir()
+        (root / "python/agent_tools/delivery").mkdir(parents=True)
+        (root / STEP_MAP).write_text((REPO / STEP_MAP).read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "justfile").write_text(
+            "agent-workflow-tests *args:\n"
+            "  python3 -m agent_tools.delivery.suite_runner {{args}} \\\n"
+            "    'tests/test_*.py'\n", encoding="utf-8")
+        for member in (REPO / "tests").glob("test_engine_*.py"):
+            (root / "tests" / member.name).write_text("", encoding="utf-8")
+        for source in (VERIFY_SOURCE, ENGINE_SOURCE):
+            (root / source).write_text("VALUE = 1\n", encoding="utf-8")
+        git(root, "init", "--quiet")
+        git(root, "add", ".")
+        git(root, "commit", "--quiet", "-m", "base")
+        return root
+
+    def test_a_changed_step_source_names_that_steps_members_and_a_catch_all_source_names_none(self):
+        verify_members = [
+            "tests/test_engine_verify_continue.py", "tests/test_engine_verify_fix_review.py",
+            "tests/test_engine_verify_retest.py", "tests/test_engine_verify_rounds.py",
+            "tests/test_engine_verify_rounds_stops.py", "tests/test_engine_verify_selection.py"]
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.step_repo(scratch)
+            (root / VERIFY_SOURCE).write_text("VALUE = 2\n", encoding="utf-8")
+            verify = cases(root, "HEAD")
+            (root / VERIFY_SOURCE).write_text("VALUE = 1\n", encoding="utf-8")
+            (root / ENGINE_SOURCE).write_text("VALUE = 2\n", encoding="utf-8")
+            engine = cases(root, "HEAD")
+
+        reason = f"step verify of the step map names it for {VERIFY_SOURCE}"
+        self.assertEqual(verify, [{"target": member, "reason": reason} for member in verify_members])
+        self.assertEqual(engine, [])
 
 
 if __name__ == "__main__":
