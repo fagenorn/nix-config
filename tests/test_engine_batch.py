@@ -8,7 +8,13 @@ open at once.
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 import unittest
+from pathlib import Path
 
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
@@ -70,3 +76,71 @@ class EngineBatchTest(unittest.TestCase):
         self.assertTrue(any((directory / "slots").glob("slot-*.lock")))
         self.assertGreaterEqual(batch.session_count(), 4)
         self.assertLessEqual(batch.live_peak(), SLOTS)
+
+    def three_on_one_slot(self) -> StubbedBatch:
+        """Three free issues on one declared slot; the first one's `implement` session sleeps until it is stopped."""
+        batch = StubbedBatch(self, [BatchIssue(41, "Add a greeting"), BatchIssue(42, "Add a farewell"),
+                                    BatchIssue(43, "Add a salutation")], slots=1, fixtures=FIXTURES)
+        scenario = batch.tmp / "scenario-41.json"
+        replies = json.loads(scenario.read_text("utf-8"))
+        replies["implement"]["sleep"] = 600
+        scenario.write_text(json.dumps(replies), encoding="utf-8")
+        return batch
+
+    def started(self, batch: StubbedBatch) -> subprocess.Popen:
+        """`engine batch 41 42 43` started beside the test, once the first child's session is asleep."""
+        process = subprocess.Popen([sys.executable, "-m", "agent_tools.delivery.engine", "batch", "41", "42", "43"],
+                                   cwd=batch.fixture.root, env=batch._engine_env(None), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        self.addCleanup(batch.end_started)
+        deadline = time.monotonic() + 300
+        while not (batch.tmp / "launches-41.log.slept" / "implement").exists():
+            self.assertIsNone(process.poll(), "the batch ended before the first child's session started")
+            self.assertLess(time.monotonic(), deadline, "the first child's session never started")
+            time.sleep(0.05)
+        return process
+
+    def test_after_a_child_dies_no_further_issue_starts(self) -> None:
+        killed = self.three_on_one_slot()
+        process = self.started(killed)
+        (first,) = killed.runs()
+        os.kill(json.loads((first / "lock").read_text("utf-8"))["pid"], signal.SIGKILL)
+        stdout, stderr = process.communicate(timeout=300)
+
+        self.assertEqual(process.returncode, 3, stdout + stderr)
+        rows = {row["issue"]: row for row in json.loads(stdout)["rows"]}
+        self.assertEqual({n: row["end"] for n, row in rows.items()},
+                         {41: "failed", 42: "not-admitted", 43: "not-admitted"})
+        for number in (42, 43):
+            self.assertIn("#41", rows[number]["detail"])
+            self.assertIsNone(rows[number]["run"])
+            self.assertEqual(killed.issue_launches(number), [])
+        self.assertEqual([run.name.split("-")[0] for run in killed.runs()], ["41"])
+        (directory,) = killed.batch_dirs()
+        events = killed.batch_events(directory)
+        self.assertEqual([(e["event"], e.get("issue")) for e in events if e["event"] != "intake"],
+                         [("admitted", 41), ("ended", 41), ("ended", 42), ("ended", 43)])
+        ended = {e["issue"]: e for e in events if e["event"] == "ended"}
+        self.assertEqual(ended[41]["exit"], -signal.SIGKILL)
+        self.assertEqual({n: ended[n]["end"] for n in (42, 43)}, {42: "not-admitted", 43: "not-admitted"})
+
+        stopped = self.three_on_one_slot()
+        process = self.started(stopped)
+        asked = subprocess.run([sys.executable, "-m", "agent_tools.delivery.engine", "stop", "41"],
+                               cwd=stopped.fixture.root, env=stopped._engine_env(None), capture_output=True,
+                               text=True, timeout=60)
+        self.assertEqual(asked.returncode, 0, asked.stdout + asked.stderr)
+        stdout, stderr = process.communicate(timeout=600)
+
+        self.assertEqual(process.returncode, 3, stdout + stderr)
+        rows = {row["issue"]: row for row in json.loads(stdout)["rows"]}
+        self.assertEqual({n: row["end"] for n, row in rows.items()},
+                         {41: "stopped-by-request", 42: "done", 43: "done"})
+        self.assertEqual(sorted(run.name.split("-")[0] for run in stopped.runs()), ["41", "42", "43"])
+        (directory,) = stopped.batch_dirs()
+        self.assertEqual([(e["event"], e.get("issue")) for e in stopped.batch_events(directory)
+                          if e["event"] != "intake"],
+                         [("admitted", 41), ("ended", 41), ("admitted", 42), ("ended", 42),
+                          ("admitted", 43), ("ended", 43)])

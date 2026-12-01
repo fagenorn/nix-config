@@ -23,6 +23,12 @@ result line; one that exits 4 (its run is held by another process) ends open (`e
 `failed`, its stderr line as the detail. `pr` is the pull request number the last `landing pull` of the run's family
 recorded (`find-pull` or `opened`), null when none.
 
+A child dies when its process exits 1 or is killed by a signal (`exit` of its `ended` event is then 1 or the negated
+signal number). After a death the batch admits no further issue: the children already running finish, and every
+issue never admitted ends `not-admitted`, its detail naming the child whose death ended admission, with an `ended`
+event of its own (no run, `exit` null). A child that ends at a stop (`stopped-by-request` included), is held by
+another process (exit 4) or exits any other code has not died: admission goes on.
+
 The table is one compact sorted-key JSON line: `{"batch": <id>, "rows": [...]}`, one row for each issue in the owner's
 order with `issue`, `end`, `need`, `detail`, `run` and `pr`. The exit code is 0 when every row is `done` and 3 when any
 is not."""
@@ -55,8 +61,10 @@ POLL_SECONDS = 0.2
 EXIT_DONE = engine_shell.EXIT_DONE
 EXIT_STOP = engine_shell.EXIT_STOP
 EXIT_RUNNING = engine_shell.EXIT_RUNNING
+EXIT_FAULT = engine_shell.EXIT_FAULT
 DONE = "done"
 FAILED = "failed"
+NOT_ADMITTED = "not-admitted"
 PULL_STEPS = ("find-pull", "opened")
 
 
@@ -276,6 +284,7 @@ def _drive(directory: Path, ledger: Ledger, intake: engine_batch_intake.Intake, 
     """Admit the eligible issues in order and wait for every child; `rows` gains each issue's final row."""
     pending = list(intake.eligible)
     running: dict[int, Child] = {}
+    died: int | None = None  # the first child that died: no issue is admitted after it
     while pending or running:
         for issue, child in list(running.items()):
             if child.process.poll() is not None:
@@ -283,10 +292,17 @@ def _drive(directory: Path, ledger: Ledger, intake: engine_batch_intake.Intake, 
                 rows[issue] = row
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
+                if died is None and (code < 0 or code == EXIT_FAULT):
+                    died = issue
         for issue in list(pending):
             blockers = intake.blockers[issue]
             failed = [b for b in blockers if b in rows and rows[b]["end"] != DONE]
-            if failed:
+            if died is not None:
+                rows[issue] = _row(issue, NOT_ADMITTED, None,
+                                   f"not admitted: the child of #{died} died, which ended admission")
+                ledger.append("ended", exit=None, **rows[issue])
+                pending.remove(issue)
+            elif failed:
                 rows[issue] = _row(issue, engine_batch_intake.BLOCKED, None,
                                    f"blocked by #{failed[0]}, which ended {rows[failed[0]]['end']}")
                 ledger.append("ended", exit=None, **rows[issue])
