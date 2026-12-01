@@ -98,7 +98,11 @@ lane whose first slice is `k`, in order; a `k` that starts no lane is `error` `l
 whose built commit is not yet an ancestor of the issue worktree's HEAD gets `git merge --no-ff <commit>`, with the
 message `Merge slice <k> of issue <n>`. Once every slice's commit is in HEAD it removes the lane worktrees and deletes
 the lane branches (`git branch -d`). It prints `{verdict: "merged", merged}`, `merged` the slices it merged now, none on a
-repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails is `error` `merge_failed`.
+repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails is `error` `merge_failed`. A merge
+that leaves unmerged paths (`git diff --name-only --diff-filter=U`) is aborted (`git merge --abort`), so the issue worktree
+is clean at its pre-merge head, and prints `{verdict: "conflict", slice, lane, files}`: the slice, its lane's slices and the
+conflicting files. Every lane worktree and branch is kept; a later visit, after the owner's resolution, merges only the
+slices not yet in HEAD and removes them.
 
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
@@ -796,6 +800,7 @@ def outline_merge(args: argparse.Namespace) -> dict:
     record = outline_record.approved(run)
     built = outline_record.built(run, record["digest"])
     path, merged = record["worktree_path"], []
+    lanes = outline_lanes.lanes(record["outline"]["slices"])
     for item in sorted(s["n"] for s in record["outline"]["slices"]):
         if item not in built:
             raise Failure("slice_unbuilt", f"no built slice {item}")
@@ -804,9 +809,14 @@ def outline_merge(args: argparse.Namespace) -> dict:
             continue
         done = _git(path, "merge", "--no-ff", "-m", f"Merge slice {item} of issue {args.issue}", commit, check=False)
         if done.returncode != 0:
+            conflicting = _git(path, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+            if conflicting:  # a textual conflict: the issue worktree goes back to its pre-merge head, every lane stays
+                _git(path, "merge", "--abort")
+                lane = next(found for found in lanes if any(s["n"] == item for s in found))
+                return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
             raise Failure("merge_failed", (done.stderr or done.stdout).strip())
         merged.append(item)
-    _remove_lanes(record, outline_lanes.lanes(record["outline"]["slices"]))
+    _remove_lanes(record, lanes)
     return {"verdict": "merged", "merged": merged}
 
 

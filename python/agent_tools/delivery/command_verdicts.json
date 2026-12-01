@@ -121,6 +121,7 @@
       ],
       "outline-merge": [
         "merged",
+        "conflict",
         "error"
       ],
       "outline-note": [

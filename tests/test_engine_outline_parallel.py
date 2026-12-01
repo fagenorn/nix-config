@@ -12,7 +12,8 @@ import unittest
 
 from agent_tools.delivery import issue_setup, outline_record
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import NAMING_A_DEPENDENCY, SHARING_A_FILE, TWO_LANES, TWO_SLICES
+from tests.engine_outline_fixtures import (NAMING_A_DEPENDENCY, SHARING_A_FILE, TWO_LANES, TWO_SLICES, lane_building)
+from tests.engine_stubbed_world import IMPLEMENTED
 from tests.engine_outline_scenario import OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -46,8 +47,11 @@ def part_finished() -> None:
 class OutlineParallelTest(OutlineScenario):
     def lane_path(self, run: StubbedRun, outline: dict, k: int) -> str:
         """Where lane `k` of `outline` is built: a sibling of the issue worktree, named by the approved digest."""
+        return os.path.realpath(f"{run.worktree_path}{self.lane_suffix(run, outline, k)}")
+
+    def lane_suffix(self, run: StubbedRun, outline: dict, k: int) -> str:
         digest = issue_setup.plan_digest(outline_record.render(run.issue, outline))
-        return os.path.realpath(f"{run.worktree_path}-lane-{digest[:8]}-{k}")
+        return f"-lane-{digest[:8]}-{k}"
 
     def built(self, run: StubbedRun) -> dict:
         """The `implement` result of the one outline build: the head the review is given."""
@@ -107,6 +111,30 @@ class OutlineParallelTest(OutlineScenario):
         built = self.built(run)
         merges = self.repo_git(run, "log", "--first-parent", "--merges", "--reverse", "--format=%s", built["commit"])
         self.assertEqual(merges.splitlines(), [f"Merge slice {k} of issue {run.issue}" for k in (1, 2, 3)])
+
+    def test_a_merge_conflict_between_slices_stops_at_slice_conflict_with_the_slices_kept(self):
+        undeclared = "fixture/greet.py"  # neither slice names it, so the lanes split and meet only at the merge
+        entries = {f"build#{k}": lane_building(IMPLEMENTED["reply"], undeclared, f"SLICE {k} EDITS THE SAME LINE\n")
+                   for k in (1, 2)}
+        run = self.outlined({"outline": TWO_SLICES, **entries}, reads=True)
+
+        line = self.finish(run, "slice-conflict", "owner-decision")
+
+        self.assertEqual(line["need"], "owner-decision")
+        worktree = str(run.worktree_path)
+        self.assertEqual(run.world.git(worktree, "status", "--porcelain").strip(), "")
+        merge_head = run.world.git(worktree, "rev-parse", "--git-path", "MERGE_HEAD").strip()
+        self.assertFalse(os.path.exists(os.path.join(worktree, merge_head)), "a merge is left half-done")
+        self.assertEqual(run.world.git(worktree, "log", "-1", "--format=%s").strip(), f"Merge slice 1 of issue {run.issue}")
+        build = self.named(run, "outline-build")[0]
+        self.assertIn(("merge", "conflict"), run.transitions(build))
+        self.assertNotIn(("outline-build", "implement"), {(name, step) for name, step in run.visited_steps()})
+        slices = {int(self.stored(item, "slice")["slice"]["n"]): item for item in self.named(run, "outline-slice")}
+        for k in (1, 2):
+            lane_branch = run.branch + self.lane_suffix(run, TWO_SLICES, k)
+            self.assertTrue(os.path.isdir(self.lane_path(run, TWO_SLICES, k)))
+            held = self.stored(slices[k], "build")["holds"]
+            self.assertEqual(self.repo_git(run, "rev-parse", lane_branch), held)
 
 
 if __name__ == "__main__":
