@@ -1,6 +1,8 @@
-"""Scenario tests for the landing of the shipped `deliver` procedure: the guard on the push and the merge, the wait and
-the settled landing, each run as a whole stubbed `engine deliver` on the fixture project
-(`tests/engine_stubbed_world.py`). The module checks the coverage of the `land` steps it judges (`JUDGED`)."""
+"""The landing of the shipped `deliver` procedure, one branch per case and none a whole stubbed `engine deliver`: the
+refused merge, the size finding, the undraft, the wait, the settled landing and the cut or untested ci-fix. The shipped
+`land-attempt` and `land` procedures are replayed in process over a ledger and a fake forge, and each `landing` or
+`closing` step runs as its procedure names it. The module checks the coverage of the `land` steps it judges
+(`JUDGED`)."""
 
 from __future__ import annotations
 
@@ -27,13 +29,11 @@ from tests.engine_land_replay import (BASE, H1, H2, H3, PASS, PR, RED as GATE_RE
 from tests.engine_look_support import WORKTREE, edges_of, ended, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
-from tests.engine_stubbed_world import GREEN
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject, step
 from tests.test_landing import SLUG, LandingWorld
 
-TIER = "integration"  # every case builds a repository and runs the engine as a child process
+TIER = "integration"  # cases build git worktrees and a repository of their own (EngineProject, LandingWorld)
 
 FIXTURES = AdoptedFixtures()
 
@@ -44,11 +44,11 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], (Scenario, Replayed))
+    STEPS.finish(sys.modules[__name__], Replayed)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
+    STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
 JUDGED = ("attempt", "waited", "release")
@@ -282,17 +282,22 @@ class CutCiFixTest(Replayed):
         self.assertEqual(argv[argv.index("--match-head-commit") + 1], commit)
 
 
-class UntestedCiFixTest(Landing):
-    PASS = {"verdict": "pass", "findings": []}
+    def test_a_ci_fix_that_replies_done_with_a_commit_and_no_tests_stops_at_checks_fix(self):
+        red = ("red", "fix", {"verdict": "fix", "failing": ["Fixture Checks"], "behind": False})
+        reply = {"status": "done", "start_head": H1, "commit": H2, "notes": "fixed it", "tests": []}
+        before = [*published(H1), ("probe", "clean"), GATE_RED, red, ("fix-unlock", "released"),
+                  ("ci-fix", "done", reply)]
+        holder = self.ledger(before)
 
-    def test_a_ci_fix_that_replies_done_with_a_commit_and_no_tests_still_stops_checks_fix(self):
-        run = self.stubbed(rollups=[RED, GREEN], replies={
-            "ci-fix": committing("fixture/fix.py", "FIXED = 1\n", tests=[]), "ci-review": self.PASS})
+        fixed = self.command("land-attempt", "ci-fixed", holder,
+                             **{"prepare.worktree_path": "/w", "expect.head": H1})
 
-        self.finish(run, "checks-fix", "owner-decision")
-
-        self.assertIn(("ci-fixed", "untested"), self.land_transitions(run))
-        self.assertNotIn("ci-review", self.entered(run))
+        self.assertEqual(fixed, {"verdict": "untested", "start_head": H1, "commit": H2, "notes": "fixed it"})
+        result = self.attempt(*before, ("ci-fixed", "untested", fixed))
+        self.assertEqual(result.action, Stop("checks-fix", "owner-decision", "renew"))
+        walk = edges_of(result)
+        self.assertEqual(walk[-2:], [("ci-fix", "done"), ("ci-fixed", "untested")])
+        self.assertNotIn("ci-review", {step for step, _ in walk})  # the fix is never reviewed
 
 
 if __name__ == "__main__":
