@@ -200,6 +200,7 @@
       "merge-state": ["behind", "blocked", "other", "error"],
       "pr-head": ["pushed", "head-moved", "error"],
       "body": ["refreshed", "unchanged", "error"],
+      "ready": ["ready", "already", "error"],
       "free": ["released", "unreleased"],
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
@@ -231,6 +232,9 @@
   "owner-actions": null,
   "plan-amend": null,
   "pr-create": {
+    "verdicts": []
+  },
+  "pr-create-draft": {
     "verdicts": []
   },
   "pr-green": null,
@@ -265,7 +269,8 @@
       "round": ["passed", "retest", "fix", "spent", "verify", "error"],
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
       "fix-range": ["read", "unread", "uncommitted", "error"],
-      "retested": ["done", "untested", "dirty", "cut", "committed", "error"]
+      "retested": ["done", "untested", "dirty", "cut", "committed", "error"],
+      "early": ["current", "moved", "none", "error"]
     }
   },
   "verify-slot": null

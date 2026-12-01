@@ -106,7 +106,7 @@ class NonCodeFindingTest(Scenario):
 
         self.assertEqual(run.transitions(self.child(run, "direct"))[-1], ("full-settled", "restated"))
         self.assertNotIn("dropped", self.settled_event(run))
-        self.assertEqual(run.pulls(), [])
+        self.assertEqual([(p["state"], p["isDraft"]) for p in run.pulls()], [("OPEN", True)])  # the draft the publish opened
 
 
 if __name__ == "__main__":

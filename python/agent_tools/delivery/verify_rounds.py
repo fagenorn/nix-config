@@ -5,6 +5,7 @@ contract and its worktree; nothing here writes.
     verify-rounds round-reviewed --holder H --worktree-path P
     verify-rounds fix-range --worktree-path P --head S [--holder H]
     verify-rounds retested --holder H --worktree-path P
+    verify-rounds early --holder H --worktree-path P
 
 No engine module imports this module, so it is outside the engine package's line cap. A procedure cannot hold
 a count a continue resets, so each is read here from the ledger, as `deliver-standard.js` held it in memory.
@@ -87,6 +88,23 @@ the round's head that is `cut` (the checks are rerun at that head), and with a c
 round's head and differs from it `committed` (the commit takes the fix review); any other such worktree is
 `untested`.
 
+`early` (issue 2022) says whether the checks that ran beside the final review speak for the worktree now. It reads the
+latest stored result of `lite-checks` or `full-checks` across the delivery's runs of the `direct` and `outline-build`
+procedures (`EARLY_RUNS`), the one of the latest run that has any, and answers one of three verdicts; a result whose verdict is
+not `passed` or `failed`, a head or results that are not well formed, and a delivery whose ledger holds no such result (a
+run begun before the early checks existed) are `none`:
+- `current`: that result's head is the worktree's HEAD, the tree is clean and the last verification file holds that
+  head and the digest of that result's results. It copies the reading as its own (`head`, `clean`, `results`, `tree`)
+  and adds `reading`, the early checks' verdict, because its own verdict is `current`; `round` grades that reading.
+- `moved`: that result passed, HEAD descends from that head, differs from it and the tree is clean. It answers `head`
+  (the early one), `commit` (HEAD) and `digest` (of the early results) for the narrowed run, which carries a pass only
+  when its id is conditional and no path the fix changed matches its globs, and reruns every other check. An early
+  result that failed is never `moved`, so its fix gets the plain checks.
+- `none`: anything else, so the plain checks run.
+Nothing is stored: the ledger and the worktree are read on every call. `round`, `untested_start` and the
+unreviewed-head rule read an `early` result that is `current` as a verification (its `reading` as the verdict), and
+read a `moved` or `none` one as no verification.
+
 `round` also answers `digest`, `verified_tree.results_digest` of the read's results: the narrowed `rerun` passes it
 back, so only the results this round graded can be carried.
 """
@@ -95,6 +113,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -106,7 +125,11 @@ from agent_tools.verification import verified_tree
 VERIFY = "verify"
 LOOK = "look"
 OWNER_FIX = "owner-fix"
-VERIFICATION_STEPS = ("checks", "rerun")
+VERIFICATION_STEPS = ("checks", "rerun", "early", "narrowed")
+EARLY = "early"
+EARLY_RUNS = ("direct", "outline-build")
+EARLY_CHECKS = ("lite-checks", "full-checks")
+CURRENT, MOVED_HEAD, NONE = "current", "moved", "none"
 ROUND = "round"
 ROUND_REVIEWED = "round-reviewed"
 FIX = "fix"
@@ -159,6 +182,21 @@ def _ran(read: Mapping) -> bool:
             and any(isinstance(r, dict) and r.get("status") == "pass" for r in results))
 
 
+def _reading(read: Mapping) -> dict | None:
+    """A verification step's stored result read as a verification: an `early` answer of `moved` or `none` reused
+    nothing, so it is None, and one that is `current` carries the early checks' verdict as `reading`."""
+    verdict = read.get("verdict")
+    if verdict in (MOVED_HEAD, NONE):
+        return None
+    return {**read, "verdict": read.get("reading")} if verdict == CURRENT else dict(read)
+
+
+def _latest_reading(run: Path) -> dict | None:
+    """The latest verification of the run, as `_reading` reads it; None when there is none."""
+    found = land_tally.latest_result(run, VERIFICATION_STEPS, keep=lambda read: _reading(read) is not None)
+    return None if found is None else _reading(found)
+
+
 def untested_start(runs: Sequence[Path]) -> str | None:
     """The verified head before the earliest fix no `retested` done has covered and that recorded no test.
 
@@ -183,7 +221,9 @@ def untested_start(runs: Sequence[Path]) -> str | None:
             elif event["event"] == "transition_taken" and step == RETESTED and event["outcome"] == "committed":
                 cut_head, committed_from = None, head
             elif event["event"] == "outcome_graded" and step in VERIFICATION_STEPS:
-                read = land_tally.stored(run, step, event["visit"])
+                read = _reading(land_tally.stored(run, step, event["visit"]))
+                if read is None:
+                    continue
                 seen = read.get("head")
                 head = seen if isinstance(seen, str) and seen else head
                 if _ran(read) and ((step == "checks" and cut_head is not None and head == cut_head)
@@ -215,8 +255,10 @@ def _unreviewed(run: Path) -> bool:
             commit = land_tally.stored(run, WS_CHECK, event["visit"]).get("commit")
             reviewed = commit if isinstance(commit, str) and commit else None
         elif step in VERIFICATION_STEPS and reviewed is not None:
-            head = land_tally.stored(run, step, event["visit"]).get("head")
-            moved = isinstance(head, str) and head != reviewed
+            read = _reading(land_tally.stored(run, step, event["visit"]))
+            if read is not None:
+                head = read.get("head")
+                moved = isinstance(head, str) and head != reviewed
     return moved
 
 
@@ -319,7 +361,7 @@ def answer(holder: str, worktree: str, root: Path | None = None, reviewed: bool 
     `round-reviewed` subcommand) also reads a fix review's outstanding findings."""
     runs = verify_runs(holder, root)
     window = _window(holder, root)
-    read = land_tally.latest_result(runs[-1], VERIFICATION_STEPS)
+    read = _latest_reading(runs[-1])
     if read is None:
         raise TallyError("no_verification", "the current verify run has no verification result")
     guards = _guards(worktree)
@@ -469,6 +511,42 @@ def retested(holder: str, worktree: str, root: Path | None = None) -> dict:
     return {"verdict": "done", "detail": ""}
 
 
+def _early_checks(holder: str, root: Path | None) -> dict | None:
+    """The latest result of the early checks of the delivery's direct and outline-build runs; None when it has none."""
+    for run in reversed(land_tally.delivery_runs(holder, root)):
+        if land_tally._procedure(run) in EARLY_RUNS:
+            found = land_tally.latest_result(run, EARLY_CHECKS)
+            if found is not None:
+                return found
+    return None
+
+
+def early(holder: str, worktree: str, root: Path | None = None) -> dict:
+    """`current`, `moved` or `none` for the delivery's early checks against the worktree's HEAD."""
+    checks = _early_checks(holder, root)
+    head, results = (checks or {}).get("head"), (checks or {}).get("results")
+    verdicts = ("passed", "failed")
+    if (checks is None or checks.get("verdict") not in verdicts or not isinstance(head, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", head) or not isinstance(results, list)):
+        return {"verdict": NONE}
+    tree = Path(worktree)
+    digest = verified_tree.results_digest(results)
+    try:
+        live = verified_tree._git(["rev-parse", "HEAD"], tree)
+        if live == head:
+            last = verified_tree._read_last(tree)
+            if (verified_tree._clean(tree) and last is not None and last["head"] == head
+                    and verified_tree.results_digest(last["results"]) == digest):
+                return {"verdict": CURRENT, "reading": checks["verdict"], "head": head, "clean": True,
+                        "results": results, "tree": checks.get("tree", "")}
+            return {"verdict": NONE}
+    except verified_tree.VerifiedTreeError:
+        return {"verdict": NONE}
+    if checks["verdict"] == "passed" and _committed_since(tree, head):
+        return {"verdict": MOVED_HEAD, "head": head, "commit": live, "digest": digest}
+    return {"verdict": NONE}
+
+
 def emit(value: Mapping) -> None:
     sys.stdout.write(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
 
@@ -489,7 +567,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
     for name, flags in (("round", ("holder", "worktree-path")), (ROUND_REVIEWED, ("holder", "worktree-path")),
                         ("fix-range", ("worktree-path", "head")),
-                        (RETESTED, ("holder", "worktree-path"))):
+                        (RETESTED, ("holder", "worktree-path")), (EARLY, ("holder", "worktree-path"))):
         command = commands.add_parser(name)
         for flag in flags:
             command.add_argument(f"--{flag}", required=True)
@@ -505,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             emit(fix_range(args.worktree_path, args.head, args.holder))
         elif args.command in ("round", ROUND_REVIEWED):
             emit(answer(args.holder, args.worktree_path, reviewed=args.command == ROUND_REVIEWED))
+        elif args.command == EARLY:
+            emit(early(args.holder, args.worktree_path))
         else:
             emit(retested(args.holder, args.worktree_path))
     except TallyError as error:

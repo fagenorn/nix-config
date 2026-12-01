@@ -222,7 +222,8 @@ class MigrateTest(unittest.TestCase):
                        "sensitive": False, "tests": []}
         for step, stage, outcome, to, result in (
                 ("preflight", "building", "clear", "implement", planned),
-                ("implement", "building", "done", "implemented", implemented)):  # `implemented` is the core's
+                ("implement", "building", "done", "implemented", implemented),  # `implemented` is the core's
+                ("lite-publish", "final review", "done", "lite-group", {"items": [{"end": "done"}]})):
             (run / "results" / f"{step}.1.json").write_text(json.dumps(result), encoding="utf-8")
             for event in ({"event": "step_entered", "step": step, "visit": 1, "stage": stage},
                           {"event": "result_stored", "step": step, "visit": 1, "result": f"results/{step}.1.json",

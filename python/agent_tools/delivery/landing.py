@@ -35,6 +35,11 @@ head: when the pull request's body begins with the engine's own lead (the part o
 `Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
 body someone else wrote, or one already equal, is `unchanged`.
 
+`ready --repo <o/n> --pr <n>` marks an open draft pull request ready for review with `gh pr ready`, through the forge runner:
+`ready` when the pull request was a draft (the call is made), `already` when it is not one (nothing is called). The
+draft state is the forge's, read on every call and stored nowhere; a pull request that is not open, or a read or a
+call that fails, is `error`.
+
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
 sha, the `remote` member) or `absent` (origin has no such branch).
@@ -959,6 +964,22 @@ def body(args: argparse.Namespace) -> dict:
     return {"verdict": "refreshed"}
 
 
+def ready(args: argparse.Namespace) -> dict:
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "state,isDraft"])
+    draft = view.get("isDraft") if isinstance(view, dict) else None
+    if not isinstance(draft, bool) or not isinstance(view.get("state"), str):
+        raise Failure("payload_invalid", "the pull request has no state or draft flag")
+    if view["state"] != "OPEN":
+        raise Failure("not_open", view["state"])
+    if not draft:
+        return {"verdict": "already"}
+    try:
+        forge_api.run_gh(["pr", "ready", str(args.pr), "--repo", args.repo])
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    return {"verdict": "ready"}
+
+
 def pr_head(args: argparse.Namespace) -> dict:
     view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "headRefOid"])
     remote = view.get("headRefOid") if isinstance(view, dict) else None
@@ -1051,6 +1072,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("ready")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
     sub = commands.add_parser("body")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -1072,7 +1096,7 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head, "body": body}
+            "pr-head": pr_head, "body": body, "ready": ready}
 
 
 def _apply_bound() -> None:

@@ -21,7 +21,7 @@ TIER = "integration"  # the run builds a repository and runs the engine as a chi
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "create", "opened", "probe", "gate",
+JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "opened", "probe", "gate",
           "lock", "lock-wait")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)

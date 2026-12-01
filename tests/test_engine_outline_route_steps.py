@@ -57,7 +57,8 @@ JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-map
           "outline-build.lite-fix", "outline-build.escalated-fix", "outline-build.full-fix",
           "outline-build.lite-fixed", "outline-build.escalated-fixed", "outline-build.full-fixed",
           "outline-build.lite-rereview", "outline-build.escalated-rereview", "outline-build.full-rereview",
-          "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled")
+          "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled",
+          "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
@@ -224,14 +225,20 @@ def to_the_review(built: dict = BUILT) -> list[dict]:
 
 
 def group(*members: tuple[str, dict]) -> list[dict]:
-    """A review group's entry and its members' replies, each reported under its own verdict."""
+    """A review group's entry and its members' replies, each reported under its own verdict; a group of both the
+    review and the independent review is the first visit, which follows the publish call and holds the early checks."""
     (first, _), *_ = members
-    return [{"type": "entered", "step": first.rsplit("-", 1)[0] + "-group"}] + [
-        event for step, reply in members for event in reported(step, reply["verdict"], reply)]
+    lane = first.rsplit("-", 1)[0]
+    first_visit = len(members) > 1
+    return ((called(f"{lane}-publish", "done") if first_visit else [])
+            + [{"type": "entered", "step": f"{lane}-group"}]
+            + [event for step, reply in members for event in reported(step, reply["verdict"], reply)]
+            + (reported(f"{lane}-checks", "passed", {"verdict": "passed"}) if first_visit else []))
 
 
 def fixed_and_rereviewed(route: str, rereview: dict = CLEAN_REREVIEW) -> list[dict]:
-    return reported(f"{route}-fix", "done", FIXED) + reported(f"{route}-rereview", rereview["verdict"], rereview)
+    return (reported(f"{route}-fix", "done", FIXED) + called(f"{route}-repush", "done")
+            + reported(f"{route}-rereview", rereview["verdict"], rereview))
 
 
 class OutlineBuildRouteTest(Replayed):
@@ -243,9 +250,9 @@ class OutlineBuildRouteTest(Replayed):
                                                    ("lite-independent", INDEPENDENT)),
                             fixed_and_rereviewed("lite"))
 
-        self.assertEqual(self.edges(replay)[-5:], [("lite-tally", "findings"), ("lite-fix", "done"),
-                                                   ("lite-fixed", "done"), ("lite-rereview", "pass"),
-                                                   ("lite-settled", "clean")])
+        self.assertEqual(self.edges(replay)[-6:], [("lite-tally", "findings"), ("lite-fix", "done"),
+                                                   ("lite-fixed", "done"), ("lite-repush", "done"),
+                                                   ("lite-rereview", "pass"), ("lite-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_findings_of_the_full_review_of_a_sensitive_change_are_fixed_once_and_settle_clean(self):
@@ -253,9 +260,10 @@ class OutlineBuildRouteTest(Replayed):
                             group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
                             fixed_and_rereviewed("full"))
 
-        self.assertEqual(self.edges(replay)[-7:], [
-            ("implemented", "full"), ("full-group", "pass"), ("full-tally", "findings"), ("full-fix", "done"),
-            ("full-fixed", "done"), ("full-rereview", "pass"), ("full-settled", "clean")])
+        self.assertEqual(self.edges(replay)[-9:], [
+            ("implemented", "full"), ("full-publish", "done"), ("full-group", "pass"), ("full-tally", "findings"),
+            ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"), ("full-rereview", "pass"),
+            ("full-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_findings_of_the_escalated_review_are_fixed_once_and_settle_clean(self):
@@ -475,8 +483,8 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
 
         self.assertEqual(GRADERS["outline-mapped"].grade(grading), "mapped")
         self.assertEqual((status, answer["verdict"], answer["acceptance"]), (0, "built", []), answer)
-        self.assertEqual(self.edges(replay)[-3:], [("implemented", "lite"), ("lite-group", "pass"),
-                                                   ("lite-tally", "clean")])
+        self.assertEqual(self.edges(replay)[-4:], [("implemented", "lite"), ("lite-publish", "done"),
+                                                   ("lite-group", "pass"), ("lite-tally", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_the_parent_of_an_issue_with_no_criteria_lands_the_built_change_and_stops_at_hold_for_the_owner(self):

@@ -138,6 +138,14 @@ class LifecycleTest(unittest.TestCase):
           "Closes #7. Delivered by the engine."),
          'gh pr create --repo example/fixture --base main --head issue-7-topic '
          '--title "Add a greeting" --body "Closes #7. Delivered by the engine."'),
+        ("pr-create-draft", (("run.repo", "example/fixture"), ("prepare.integration_branch", "main"),
+                             ("prepare.branch", "issue-7-topic"), ("prepare.title", "Add a greeting"),
+                             ("prepare.body", "Closes #7. Delivered by the engine.")),
+         ("gh", "pr", "create", "--repo", "example/fixture", "--draft", "--base", "main", "--head",
+          "issue-7-topic", "--title", "Add a greeting", "--body",
+          "Closes #7. Delivered by the engine."),
+         'gh pr create --repo example/fixture --draft --base main --head issue-7-topic '
+         '--title "Add a greeting" --body "Closes #7. Delivered by the engine."'),
         ("pr-merge", (("opened.pr", 7), ("run.repo", "example/fixture"),
                       ("prepare.head", "a" * 40)),
          ("gh", "pr", "merge", "7", "--repo", "example/fixture", "--merge",
@@ -170,7 +178,8 @@ class InjectedResultTest(unittest.TestCase):
     ARGS = {
         "git-push": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
         "pr-create": LifecycleTest.CASES[1][1],
-        "pr-merge": LifecycleTest.CASES[2][1],
+        "pr-create-draft": LifecycleTest.CASES[2][1],
+        "pr-merge": LifecycleTest.CASES[3][1],
         "branch-delete": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
     }
 

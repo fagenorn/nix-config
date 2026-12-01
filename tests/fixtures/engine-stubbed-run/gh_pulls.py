@@ -4,10 +4,12 @@ Run as `python gh_pulls.py <state.json> <forge gh> <args...>`. It answers the pu
 a landing makes from the state file, against the bare `origin` the state names, and execs
 `<forge gh>` (the tracker fake) for every other argv:
 
-  pr create --repo S --base B --head H --title T --body Y
+  pr create --repo S --base B --head H --title T --body Y [--draft]
+  pr ready N --repo S    a draft becomes ready; a pull request that is not a draft is answered with gh's notice, exit 0
   pr list --repo S --head H --state open|merged|all --json <fields>
   pr view N --repo S --json <fields>
-  pr merge N --repo S --merge --match-head-commit SHA --delete-branch
+  pr merge N --repo S --merge --match-head-commit SHA --delete-branch   refused while the pull request is a draft
+  api -X PATCH repos/S/pulls/N -f body=T   the pull request's body becomes T
   api repos/S/commits/<sha>/pulls?per_page=100   the pull requests headed at <sha>, and open ones containing it
   api --paginate --slurp repos/S/pulls/N/commits?per_page=100   one page: each commit's `commit.message`
   api repos/S/pulls?state=<open|closed|all>&base=...&head=...
@@ -178,7 +180,7 @@ def rollup_at(state: dict, head: str, fields: str) -> list:
 
 def view(state: dict, pull: dict, fields: str = "") -> dict:
     head = head_of(state, pull)
-    return {**pull, "headRefOid": head, "mergeStateStatus": "BEHIND" if behind(state, pull, head) else "CLEAN",
+    return {**pull, "isDraft": pull.get("isDraft", False), "headRefOid": head, "mergeStateStatus": "BEHIND" if behind(state, pull, head) else "CLEAN",
             "statusCheckRollup": rollup_at(state, head, fields), "commits": commits_of(state, pull),
             "closingIssuesReferences": [], "mergeCommit": pull.get("mergeCommit")}
 
@@ -196,7 +198,7 @@ def rest(state: dict, pull: dict) -> dict:
 def rest_pull(state: dict, pull: dict) -> dict:
     """The REST pull request `api repos/S/pulls/N` answers: `rest` with its merge state."""
     merged = pull["state"] == "MERGED"
-    return {**rest(state, pull), "merged": merged,
+    return {**rest(state, pull), "merged": merged, "body": pull.get("body", ""),
             "merge_commit_sha": pull["mergeCommit"]["oid"] if merged else None}
 
 
@@ -322,7 +324,7 @@ def create(state: dict, flags: dict) -> None:
     state["next"] += 1
     url = f"https://github.com/{state['slug']}/pull/{number}"
     state["pulls"].append({"number": number, "state": "OPEN", "baseRefName": flags["--base"],
-                           "headRefName": flags["--head"], "headRefOid": head,
+                           "headRefName": flags["--head"], "headRefOid": head, "isDraft": "--draft" in flags,
                            "title": flags["--title"], "body": flags.get("--body", ""), "url": url})
     print(url)
 
@@ -332,6 +334,8 @@ def merge(state: dict, number: str, flags: dict) -> None:
     head = head_of(state, pull)
     if pull["state"] != "OPEN":
         fail(f"pull request {number} is not open")
+    if pull.get("isDraft"):
+        fail(f"Pull request #{number} is still a draft")
     if "--delete-branch" not in flags:
         fail("this fake lands only with --delete-branch")
     if flags.get("--match-head-commit") != head:
@@ -351,6 +355,17 @@ def merge(state: dict, number: str, flags: dict) -> None:
     git(state, "-C", state["bare"], "update-ref", "-d", f"refs/heads/{pull['headRefName']}")
     pull.update(state="MERGED", headRefOid=head,
                 mergeCommit={"oid": tip(state, pull["baseRefName"])})
+
+
+def ready(state: dict, number: str) -> None:
+    pull = find(state, number)
+    if pull["state"] != "OPEN":
+        fail(f"pull request {number} is not open")
+    if not pull.get("isDraft"):
+        sys.stderr.write(f'! Pull request #{number} is already "ready for review"\n')
+        return
+    pull["isDraft"] = False
+    sys.stderr.write(f"✓ Pull request #{number} is marked as \"ready for review\"\n")
 
 
 def listing(state: dict, flags: dict) -> list[dict]:
@@ -439,8 +454,19 @@ def handle(state: dict, argv: list[str]) -> bool:
             fire(state, pull)
             advance(state)
         return True
+    if argv[:2] == ["pr", "ready"] and len(argv) > 2 and flags.get("--repo") == state["slug"]:
+        ready(state, argv[2])
+        return True
     if argv[:2] == ["pr", "merge"] and len(argv) > 2 and flags.get("--repo") == state["slug"]:
         merge(state, argv[2], flags)
+        return True
+    patched = None
+    if argv[:3] == ["api", "-X", "PATCH"] and len(argv) > 3:
+        patched = re.fullmatch(rf"repos/{re.escape(state['slug'])}/pulls/(\d+)", argv[3])
+    if patched is not None:
+        pull = find(state, patched.group(1))
+        pull["body"] = next((a[len("body="):] for a in argv if a.startswith("body=")), pull["body"])
+        print(json.dumps(rest_pull(state, pull)))
         return True
     if argv[:2] == ["api", "graphql"] and "closingIssuesReferences" in " ".join(argv):
         number = next((a[len("number="):] for a in argv if a.startswith("number=")), "")

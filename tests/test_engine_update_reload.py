@@ -253,9 +253,9 @@ class EngineReloadTest(Scenario):
         self.assertEqual(self.implementer_launches(run), 1)
         self.assertEqual(sum(e["event"] == "engine_reloading" for d in run.run_dirs() for e in run.events(d)), 1)
         verify = self.child(run, "verify")
-        event = next(e for e in run.events(verify) if e["event"] == "result_stored" and e["step"] == "checks")
-        checks = json.loads((verify / event["result"]).read_text("utf-8"))
-        self.assertEqual(checks["verdict"], "passed")
+        event = next(e for e in run.events(verify) if e["event"] == "result_stored" and e["step"] == "early")
+        early = json.loads((verify / event["result"]).read_text("utf-8"))  # the checks beside the final review stood
+        self.assertEqual((early["verdict"], early["reading"]), ("current", "passed"))
         history = run.slot_history()
         self.assertEqual(len(history), 2)
         self.assertNotIn("declaration", json.dumps(history))

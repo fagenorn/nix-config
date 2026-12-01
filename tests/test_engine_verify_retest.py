@@ -70,11 +70,11 @@ class RoundsTest(RoundsCase):
         self.assertIn(("retested", "done"), walk[walk.index(("round", "retest")):])
         verify = self.verify(run)
         prompt = self.launch(run, "retest")["prompt"]
-        self.assertIn(self.stored(verify, "checks")["head"], prompt)
+        self.assertIn(self.stored(verify, "early")["head"], prompt)
         self.assertIn(self.stored(verify, "rerun")["head"], prompt)
         rerun = {r["id"]: r for r in self.stored(verify, "rerun")["results"]}
         self.assertEqual(rerun["test"]["status"], "pass")
-        self.assertEqual(rerun["lint"]["carried_from"], self.stored(verify, "checks")["head"])
+        self.assertEqual(rerun["lint"]["carried_from"], self.stored(verify, "early")["head"])
         self.merged(run)
 
 

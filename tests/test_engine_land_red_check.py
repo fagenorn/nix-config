@@ -32,7 +32,7 @@ TIER = "integration"  # the whole delivery builds a repository and runs the engi
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "create", "opened", "probe", "gate",
+JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "opened", "probe", "gate",
           "lock", "fresh", "head", "recheck", "merge-pr", "merged", "red", "stale", "fix-unlock", "ci-fix",
           "ci-fixed", "ci-review")
 

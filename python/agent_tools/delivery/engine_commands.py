@@ -23,8 +23,9 @@ returns with the run. `Ran.timed_out` says the timeout fired. A run given `stop`
 the process starts, polls it while the process runs (`engine_stop.communicate`) and raises `Stopped` once it is true,
 also when the process has already ended. `Ran.stdout`/`stderr` are what it printed (stderr is empty untimed).
 
-Four lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
+Five lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
 values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
+`pr-create-draft` is `pr-create` with `--draft` right after `--repo <slug>`, the form the guard accepts for a draft.
 
 A test may supply a lifecycle id's result by name (`INJECTED`, issue 2090): `run` then returns that exit status and stdout
 graded as a run one, with no guard and no process, and `on_start` is not called; a `stop` already true still
@@ -74,6 +75,8 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "git-push": ("git", "-C", "{0}", "push", "origin", "{1}"),
     "pr-create": ("gh", "pr", "create", "--repo", "{0}", "--base", "{1}", "--head", "{2}",
                   "--title", "{3}", "--body", "{4}"),
+    "pr-create-draft": ("gh", "pr", "create", "--repo", "{0}", "--draft", "--base", "{1}", "--head", "{2}",
+                        "--title", "{3}", "--body", "{4}"),
     "pr-merge": ("gh", "pr", "merge", "{0}", "--repo", "{1}", "--merge", "--match-head-commit",
                  "{2}", "--delete-branch"),
     "branch-delete": ("git", "-C", "{0}", "branch", "-d", "{1}"),

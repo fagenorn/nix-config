@@ -115,7 +115,8 @@ class ReviewRouteTest(DirectWalk):
         untouched = unstructured_procedures(Path(self.enterContext(tempfile.TemporaryDirectory())))
 
         def route(review: dict, fix: dict, procedures: Path) -> tuple:
-            to_the_fix = [self.built(), self.lite_group(review), reported("lite-fix", "done", fix)]
+            to_the_fix = [self.built(), self.lite_group(review), reported("lite-fix", "done", fix),
+                         self.repushed("lite")]
             at_the_rereview = self.direct(*to_the_fix, procedures=procedures)
             landed = self.direct(*to_the_fix, reported("lite-rereview", "pass", REREVIEW_CLEAN),
                                  procedures=procedures)
@@ -145,7 +146,7 @@ class ReviewRouteTest(DirectWalk):
     def test_a_change_marked_sensitive_is_reviewed_under_the_full_reviewer(self):
         built = self.built(sensitive=True)
 
-        at_the_group = self.direct(built)
+        at_the_group = self.direct(built, self.published("full"))
         replay = self.direct(built, self.full_group(FULL_CLEAN))
 
         self.assertEqual(self.sessions(at_the_group), ["full-review"])

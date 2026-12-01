@@ -128,7 +128,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertEqual((asked.action.step, asked.action.procedure, asked.action.items, asked.action.parallel),
                          ("build-slices", "outline-slice", (1, 2), 1))
         self.assertIs(steps["build-slices"]["sequential"], True)
-        self.assertEqual(self.edges(built)[-4:], [("implement", "built"), ("implemented", "lite"),
+        self.assertEqual(self.edges(built)[-4:], [("implemented", "lite"), ("lite-publish", "done"),
                                                   ("lite-group", "pass"), ("lite-tally", "clean")])
         self.assertEqual(built.action, Done())
 
@@ -192,12 +192,13 @@ class OutlineSlicesTest(OutlineBuildWalk):
         built = self.build(reported("preflight", "clear", SLICES_PREFLIGHT),
                            reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"},
                                                                       {"end": "done", "item": 2, "run": "/r"}]}),
-                           reported("implement", "built", dict(BUILT, start_head=ADOPTED, commit=ADOPTED)))
+                           reported("implement", "built", dict(BUILT, start_head=ADOPTED, commit=ADOPTED)),
+                           called("lite-publish", "done"))
 
         for replay in replays:
             self.assertEqual(self.edges(replay)[-1], ("slice-built", "done"))
             self.assertEqual(replay.action, Done())
-        self.assertEqual(self.edges(built)[-2:], [("implement", "built"), ("implemented", "lite")])
+        self.assertEqual(self.edges(built)[-3:], [("implement", "built"), ("implemented", "lite"), ("lite-publish", "done")])
         self.assertEqual(self.sessions(built), ["lite-review"])
 
     @staticmethod

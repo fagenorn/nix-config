@@ -70,7 +70,7 @@ class VerifyTest(Verification, Replayed):
         self.assertEqual([r["status"] for r in answer["results"]], ["skipped", "skipped"])
         result = self.replay(*self.walked)
         self.assertEqual(result.action, Done())
-        self.assertEqual(edges_of(result), [("preflight", "clear"), ("checks", "passed"), ("round", "passed")])
+        self.assertEqual(edges_of(result), [("preflight", "clear"), ("early", "none"), ("checks", "passed"), ("round", "passed")])
         self.assertEqual(self.sessions(*self.walked), [])
 
     def test_a_continued_run_that_skips_verification_after_a_clean_sync_still_lands(self):

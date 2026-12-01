@@ -50,7 +50,7 @@ ENTRIES = ("deliver", "default", "outline")
 COVERAGE_MODULES = (
     "tests.test_engine_stubbed_run", "tests.test_engine_stubbed_planned", "tests.test_engine_stubbed_planned_stops",
     "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes",
-    "tests.test_engine_stubbed_review_stops", "tests.test_engine_verify",
+    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_review_early", "tests.test_engine_verify",
     "tests.test_engine_verify_selection", "tests.test_engine_verify_continue",
     "tests.test_engine_stubbed_landing", "tests.test_engine_stubbed_landing_stops",
     "tests.test_engine_stubbed_close_out", "tests.test_engine_stubbed_close_out_checks",
