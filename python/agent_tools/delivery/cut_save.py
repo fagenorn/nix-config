@@ -1,18 +1,21 @@
 """The engine's save of a session cut at its bound (ADR-delivery-032).
 
-`save(worktree, ...)` reads `git status --porcelain` in a worktree the engine has confirmed. When the tree is dirty in
-paths that are not ignored, it stages everything that is not ignored and commits it with `--no-verify` on the worktree's
-own branch, under the subject `unfinished: <step> visit <n> cut at <bound> (run <id>)`, and returns the new commit's sha.
-A clean tree, or one that changed only ignored paths, has nothing to stage: it returns None and makes no commit. A git
-step that fails raises `SaveFailed`, whose message names the worktree and git's own error; the edits stay where they are,
-with no reset, no stash and no checkout. The commit uses the host's git configuration, signing included.
+`save(worktree, ...)` reads `git status --porcelain --untracked-files=all --ignore-submodules=none` in a worktree the
+engine has confirmed (whatever the repository's own status configuration hides). When the tree is dirty in paths that are
+not ignored, it stages everything that is not ignored and commits it with `--no-verify` on the worktree's own branch, under
+the subject `unfinished: <step> visit <n> cut at <bound> (run <id>)`, and returns the new commit's sha. A clean tree, or one
+that changed only ignored paths, has nothing to stage: it returns None and makes no commit. A git step that fails raises
+`SaveFailed`, whose message names the worktree and git's own error; the edits stay where they are, with no reset, no stash
+and no checkout. So does a tree that is still dirty once the save is done (an edit inside a submodule, which `git add`
+cannot stage in the parent): the message names the worktree and the paths left. The commit uses the host's git
+configuration, signing included.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from agent_tools.delivery import engine_session
 
@@ -41,13 +44,42 @@ def _git(worktree: str, environ: Mapping[str, str], *args: str) -> str:
     return done.stdout
 
 
+STATUS = ("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+
+
+def _residue(worktree: str, environ: Mapping[str, str]) -> None:
+    left = _git(worktree, environ, *STATUS).strip()
+    if left:
+        raise SaveFailed(f"saving the cut session's work in the worktree {worktree!r} left edits git cannot commit "
+                         f"there (an edit inside a submodule, for example), which stay as they are:\n{left}")
+
+
 def save(worktree: str, *, step: str, visit: int, bound: str, run: str) -> str | None:
     """Commit the worktree's loose, not ignored edits as an `unfinished:` commit; its sha, or None when none."""
     environ = {key: value for key, value in os.environ.items() if key not in engine_session.REPOSITORY_ENV}
-    if not _git(worktree, environ, "status", "--porcelain").strip():
+    if not _git(worktree, environ, *STATUS).strip():
         return None
     _git(worktree, environ, "add", "--all")
     if not _git(worktree, environ, "diff", "--cached", "--name-only").strip():
+        _residue(worktree, environ)
         return None
     _git(worktree, environ, "commit", "--quiet", "--no-verify", "-m", subject(step, visit, bound, run))
+    _residue(worktree, environ)
     return _git(worktree, environ, "rev-parse", "HEAD").strip()
+
+
+def record(step: Mapping, worktree: Callable[[], str] | None, cut: tuple[str, int, str, str],
+           fault: type[Exception]) -> dict[str, str]:
+    """The `{"saved": <sha>}` member of a cut step's stored result, `{}` when nothing was saved.
+
+    A step is saved only when it `mutates` and names a worktree: `worktree` is then the callable that confirms and
+    returns the worktree's path (called here and no sooner), else None. `cut` is the step's (name, visit, bound, run
+    id). A failed save raises `fault(message)`."""
+    if worktree is None or step.get("mutates") is not True:
+        return {}
+    name, visit, bound, run = cut
+    try:
+        sha = save(worktree(), step=name, visit=visit, bound=bound, run=run)
+    except SaveFailed as error:
+        raise fault(str(error)) from error
+    return {"saved": sha} if sha else {}

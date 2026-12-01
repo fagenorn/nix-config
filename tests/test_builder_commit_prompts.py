@@ -24,6 +24,8 @@ class BuilderCommitPromptTest(unittest.TestCase):
                 text = prompt(name)
                 self.assertIn("commit each piece of the work (staged by path) as soon as that piece's own test passes, "
                               "so a cut loses at most the piece in hand", text)
+                self.assertIn("once for each piece, after that piece's last edit and before its commit", text)
+                self.assertNotIn("once, after your last edit", text)
                 self.assertLess((PROCEDURES / name).stat().st_size, PROMPT_CAP_BYTES)
         text = prompt("outline-slice.md")
         self.assertIn("A commit whose subject starts with `unfinished:` is the engine's save of a cut session", text)

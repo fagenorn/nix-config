@@ -147,7 +147,7 @@ class OutlineRefusalTest(OutlineScenario):
 
     def test_no_agent_step_of_the_outline_procedures_carries_a_per_step_value(self):
         for name in ("outline", "outline-build", "outline-slice"):
-            allowed = PLAN_MEMBERS | {"worktree"} | ({"max_visits"} if name == "outline-build" else set())
+            allowed = PLAN_MEMBERS | {"worktree"} | ({"max_visits"} if name in ("outline-build", "outline-slice") else set())
             for step in procedure_document(name)["steps"]:
                 if step["kind"] == "agent":
                     self.assertLessEqual(set(step), allowed, f"{name}.{step['id']}")

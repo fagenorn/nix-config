@@ -48,18 +48,6 @@ is gone is a `Fault`. A session ended by a bound is graded `out-of-bounds` befor
 are a turn or spend cap (`engine_session.CAP_SUBTYPES`) and the wall bound, the engine's own clock per role
 (`engine_session.bounds`), past which `engine_session.launch` ends the session's group. Its stored result names the
 bound (`wall-time` for the wall bound), its measurements are recorded, and the engine never resumes or retries the step.
-Before that result is stored, a `mutates: true` step that names a `worktree` has its loose edits saved
-(`cut_save.save`, ADR-delivery-032): in the confirmed worktree, a tree dirty in paths that are not ignored is staged whole
-(not ignored) and committed with `--no-verify` on the worktree's own branch as `unfinished: <step> visit <n> cut at
-<bound> (run <id>)`, and the result is `{"bound": <bound>, "saved": <sha>}`. A clean tree, or one that changed only
-ignored paths, makes no commit and the result is `{"bound": <bound>}`. A save whose git step fails is a `Fault` naming the
-worktree and git's error, with the edits left in the tree and no result stored; `saved` is an audit record no engine code
-reads back. The next session of the step starts from the clean tree.
-A launch that printed no result document (a session killed at the wall bound) takes its tokens and spend from its
-transcript (`session_spend.read`): when the transcript of its session id is found and holds assistant usage, that total
-replaces the visit's summed reading (the earlier launches and this one), because a `--resume` launch appends to the same
-transcript, so it already records every launch. It is never added to the summed reading and the larger of the two is never
-taken. A transcript that is absent or holds no usage leaves the summed reading as it is, with no error.
 
 A command step runs within its command's wall bound (`CommandTable.wall_seconds`), counted from the spawn: past it the
 step's group is killed, its stored result is `{"bound": "wall-time"}` and it is graded `out-of-bounds`. A command's
@@ -228,7 +216,7 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_migrate, host_admission, planner_reads, procedure_terms, rule_reader, session_spend,
+    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -1432,11 +1420,9 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                                    spend_usd=reading.spend_usd, outcome=outcome,
                                    startup_seconds=engine_session.startup_seconds(launched, reading))
 
-    bound = (engine_session.WALL_TIME if launched.timed_out
-             else engine_session.CAP_SUBTYPES.get(reading.subtype))
+    bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
     if bound is not None:
-        saved = _save_cut(run_dir, step, name, visit, bound, session_dir) if w is not None and step.get("mutates") is True else None
-        store({"bound": bound, **({"saved": saved} if saved else {})}, procedure_terms.OUT_OF_BOUNDS)
+        store({"bound": bound, **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
         _graded(run_dir, step, visit, procedure_terms.OUT_OF_BOUNDS, bound=True, member=member)
         return None
     if no_reply:
@@ -1462,16 +1448,6 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     _graded(run_dir, step, visit, outcome, member=member)
     return None
-
-
-def _save_cut(run_dir: Path, step: dict, name: str, visit: int, bound: str,
-              session_dir: Callable[[], str]) -> str | None:
-    """The sha of the `unfinished:` commit that saves a cut mutating session's loose edits in its confirmed worktree
-    (`cut_save`), None when it left nothing to save; a save that fails is a `Fault` and leaves the edits in place."""
-    try:
-        return cut_save.save(session_dir(), step=name, visit=visit, bound=bound, run=run_dir.name)
-    except cut_save.SaveFailed as error:
-        raise Fault(str(error)) from error
 
 
 def _launch_until_answered(
@@ -1607,15 +1583,4 @@ def _launch_until_answered(
         event("wait_ended", wait=engine_session.USAGE_LIMIT)
     record(launched, reading)
     launched, reading = engine_session.summed(launched, reading, earlier)
-    return launched, _from_transcript(session, reading), None, no_reply
-
-
-def _from_transcript(session: str, reading: engine_session.Reading) -> engine_session.Reading:
-    """The reading of a launch that printed no result document (a session killed at the wall bound) with the tokens
-    and spend its transcript holds in place of the visit's summed ones: the transcript of the shared session id
-    already records every launch, so its total replaces them and is never added to them. A transcript that is absent or
-    holds no usage leaves the reading as it is."""
-    if reading.is_result:
-        return reading
-    spent = session_spend.read(session, planner_reads.projects_roots(os.environ, Path.home()))
-    return reading if spent is None else replace(reading, tokens=spent.tokens, spend_usd=spent.spend_usd)
+    return launched, session_spend.applied(session, reading), None, no_reply

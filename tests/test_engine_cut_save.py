@@ -72,6 +72,22 @@ class CutSaveTest(OutlineScenario):
         self.assertEqual(self.git(run, tree, "rev-parse", f"refs/heads/{self.git(run, tree, 'branch', '--show-current')}"),
                          head)
 
+    def test_a_cut_session_that_only_created_files_is_saved_when_git_hides_untracked_files_from_status(self):
+        run = self.outlined({"build#1": cut({"fixture/new.txt": "NEW\n"}, **{"status.showUntrackedFiles": "no"}),
+                             "build#2": CUT}, reads=True)
+
+        self.finish(run, "split-slice", "owner-decision")
+
+        first, second = self.launched(run, "build")
+        tree = first["cwd"]
+        head = self.git(run, tree, "rev-parse", "HEAD")
+        self.assertNotEqual(head, first["head"])
+        self.assertEqual(self.git(run, tree, "show", "--name-only", "--format=", "HEAD").splitlines(),
+                         ["fixture/new.txt"])
+        self.assertEqual(second["head"], head)
+        self.assertEqual(self.git(run, tree, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual(self.results(run)["build.1.json"], {"bound": "spend", "saved": head})
+
     def test_a_cut_session_that_changed_only_ignored_paths_saves_nothing_and_stores_no_saved(self):
         run = self.outlined({"build#1": cut({"fixture/__pycache__/junk.pyc": "x"}), "build#2": CUT}, reads=True)
 
@@ -100,10 +116,10 @@ class CutSaveTest(OutlineScenario):
         self.assertIn(tree, done.stderr)
         self.assertEqual(self.git(run, tree, "rev-parse", "HEAD"), launches[0]["head"])
         self.assertEqual(Path(tree, "README.md").read_text("utf-8"), EDITED)
-        self.assertNotIn("saved", json.dumps(self.results(run)))
+        self.assertEqual(self.results(run), {})
         stored = [event for slice_run in self.named(run, "outline-slice") for event in run.events(slice_run)
                   if event["event"] == "result_stored" and event["step"] == "build"]
-        self.assertTrue(all("saved" not in event for event in stored))
+        self.assertEqual(stored, [])
 
 
 if __name__ == "__main__":
