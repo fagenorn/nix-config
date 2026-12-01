@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, size_caps, verify_rounds
+from agent_tools.verification import verified_tree
 from tests.land_ledger_support import LedgerMaker
 from tests.test_verified_tree import HERMETIC_GIT, ProjectCase
 
@@ -626,6 +627,45 @@ class RetestedTest(RoundCase):
     def test_an_untracked_file_is_dirty_whatever_the_reply_says(self):
         (self.repo / "scratch.txt").write_text("x\n")
         self.assertEqual(self.reread(clean=True)["verdict"], "dirty")
+
+
+class EarlyTest(RoundCase):
+    """`early`: the checks that ran beside the final review, read against the worktree after a review fix."""
+
+    def setUp(self):
+        super().setUp()
+        (self.procedures / "direct.json").write_text("{}", encoding="utf-8")
+        self.head = self.git("rev-parse", "HEAD")
+
+    def checked(self, verdict: str) -> dict:
+        """A direct run whose `lite-checks` ended `verdict` at the current head; returns the stored results."""
+        results = [LINT_PASS] if verdict == "passed" else [LINT_PASS, failing("s")]
+        run = self.run_of("direct", parent=self.root)
+        self.call(self.root, run, 1)
+        self.visit(run, "lite-checks", 1, verdict, {"verdict": verdict, "head": self.head, "clean": True,
+                                                    "results": results, "tree": "t"})
+        return {"results": results}
+
+    def fixed(self) -> str:
+        (self.repo / "fix.txt").write_text("a fix\n")
+        self.git("add", "fix.txt")
+        self.commit_all("a review fix")
+        return self.git("rev-parse", "HEAD")
+
+    def test_a_passed_early_result_and_a_review_fix_commit_answer_moved_with_the_fix_head(self):
+        stored = self.checked("passed")
+        fix = self.fixed()
+
+        answer = verify_rounds.early(self.holder, str(self.repo))
+
+        self.assertEqual(answer, {"verdict": "moved", "head": self.head, "commit": fix,
+                                  "digest": verified_tree.results_digest(stored["results"])})
+
+    def test_a_failed_early_result_and_a_review_fix_commit_answer_none_so_the_plain_checks_run(self):
+        self.checked("failed")
+        self.fixed()
+
+        self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
 
 
 class CutSessionTest(RoundCase):

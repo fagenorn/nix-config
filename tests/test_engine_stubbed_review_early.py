@@ -104,15 +104,17 @@ class EarlyPublishTest(Landing):
         self.assertEqual([(p["state"], p["isDraft"], p["headRefOid"]) for p in run.pulls()],
                          [("MERGED", False, reviewed)])
 
-    def test_a_review_fix_reruns_only_the_affected_checks_and_the_gate_waits_for_the_fix_heads_ci(self):
-        fix = committing("fixture/second.py", "SECOND = 2\n")
-        run = self.stubbed(replies={"lite-review": lite_findings(), "lite-fix": fix,
-                                    "lite-rereview": CLEAN_REREVIEW})
+    def narrowed_run(self, fix_path: str):
+        """A delivery whose `test` id covers `fixture/farewell.py` (the implementation's file) and whose `lint` id
+        is unconditional, with a review fix that commits `fix_path`; returns the run and its pre-review and fix heads."""
+        covers = {"test": {"when_changed": ["fixture/farewell.py"], "skip_reason": "farewell.py is unchanged"}}
+        run = self.stubbed(conditions=covers, replies={
+            "lite-review": lite_findings(), "lite-fix": committing(fix_path, "SECOND = 2\n"),
+            "lite-rereview": CLEAN_REREVIEW})
 
         self.finish(run, "done")
 
-        direct = self.child(run, "direct")
-        verify = self.child(run, "verify")
+        direct, verify = self.child(run, "direct"), self.child(run, "verify")
         pre_review = self.stored(direct, "implement")["commit"]
         reviewed = self.stored(direct, "lite-fix")["commit"]
         self.assertNotEqual(pre_review, reviewed)
@@ -125,13 +127,27 @@ class EarlyPublishTest(Landing):
         narrowed = self.stored(verify, "narrowed")
         self.assertEqual((narrowed["verdict"], narrowed["head"]), ("passed", reviewed))
         self.assertEqual([r["id"] for r in narrowed["results"]], FixtureProject.VERIFICATION)
-        for result in narrowed["results"]:
-            self.assertEqual(result["status"], "pass", result)
-            self.assertTrue(result.get("narrowed") is True or result.get("carried_from") == pre_review, result)
+        self.assertEqual([r["status"] for r in narrowed["results"]], ["pass", "pass"])
         self.assertEqual(self.stored(verify, "round")["head"], reviewed)
         gate = self.stored(self.attempt(run), "gate")
         self.assertEqual((gate["verdict"], gate["head"]), ("green", reviewed))
         self.assertEqual([p["headRefOid"] for p in run.pulls()], [reviewed])
+        return {result["id"]: result for result in narrowed["results"]}, pre_review
+
+    def test_a_review_fix_reruns_only_the_affected_checks_and_the_gate_waits_for_the_fix_heads_ci(self):
+        results, pre_review = self.narrowed_run("fixture/second.py")
+
+        self.assertEqual((results["lint"].get("narrowed"), results["lint"].get("base")), (True, pre_review))
+        self.assertNotIn("carried_from", results["lint"])
+        self.assertEqual(results["test"]["carried_from"], pre_review)
+        self.assertNotIn("narrowed", results["test"])
+
+    def test_a_review_fix_that_touches_what_a_check_covers_reruns_that_check_too(self):
+        results, pre_review = self.narrowed_run("fixture/farewell.py")
+
+        for result in results.values():
+            self.assertEqual((result.get("narrowed"), result.get("base")), (True, pre_review), result)
+            self.assertNotIn("carried_from", result)
 
     def test_no_merge_happens_on_a_head_the_review_did_not_pass(self):
         fix = committing("fixture/second.py", "SECOND = 2\n")

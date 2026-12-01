@@ -96,8 +96,10 @@ run begun before the early checks existed) are `none`:
 - `current`: that result's head is the worktree's HEAD, the tree is clean and the last verification file holds that
   head and the digest of that result's results. It copies the reading as its own (`head`, `clean`, `results`, `tree`)
   and adds `reading`, the early checks' verdict, because its own verdict is `current`; `round` grades that reading.
-- `moved`: HEAD descends from that head, differs from it and the tree is clean. It answers `head` (the early one),
-  `commit` (HEAD) and `digest` (of the early results) for the narrowed run, which reruns what the fix can affect.
+- `moved`: that result passed, HEAD descends from that head, differs from it and the tree is clean. It answers `head`
+  (the early one), `commit` (HEAD) and `digest` (of the early results) for the narrowed run, which carries a pass only
+  when its id is conditional and no path the fix changed matches its globs, and reruns every other check. An early
+  result that failed is never `moved`, so its fix gets the plain checks.
 - `none`: anything else, so the plain checks run.
 Nothing is stored: the ledger and the worktree are read on every call. `round`, `untested_start` and the
 unreviewed-head rule read an `early` result that is `current` as a verification (its `reading` as the verdict), and
@@ -523,7 +525,8 @@ def early(holder: str, worktree: str, root: Path | None = None) -> dict:
     """`current`, `moved` or `none` for the delivery's early checks against the worktree's HEAD."""
     checks = _early_checks(holder, root)
     head, results = (checks or {}).get("head"), (checks or {}).get("results")
-    if (checks is None or checks.get("verdict") not in ("passed", "failed") or not isinstance(head, str)
+    verdicts = ("passed", "failed")
+    if (checks is None or checks.get("verdict") not in verdicts or not isinstance(head, str)
             or not re.fullmatch(r"[0-9a-f]{40}", head) or not isinstance(results, list)):
         return {"verdict": NONE}
     tree = Path(worktree)
@@ -539,7 +542,7 @@ def early(holder: str, worktree: str, root: Path | None = None) -> dict:
             return {"verdict": NONE}
     except verified_tree.VerifiedTreeError:
         return {"verdict": NONE}
-    if _committed_since(tree, head):
+    if checks["verdict"] == "passed" and _committed_since(tree, head):
         return {"verdict": MOVED_HEAD, "head": head, "commit": live, "digest": digest}
     return {"verdict": NONE}
 
