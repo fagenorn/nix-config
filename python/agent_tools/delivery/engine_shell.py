@@ -27,7 +27,8 @@ one with no value in the project is refused.
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
-(`engine_slots`) from before `session_starting` to the end of its last launch, waiting with `wait_started` and
+(`engine_slots`; the slots of the root run's directory, or of the batch directory `deliver` was given, ADR-delivery-031)
+from before `session_starting` to the end of its last launch, waiting with `wait_started` and
 `wait_ended` (`host-slot`; a command step's declared `wait` brackets its process the same way) when none is free,
 `session_starting` is on disk before the process is spawned, and a session that ends normally is graded only by the
 `outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
@@ -420,7 +421,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             clock: Callable[[], datetime] | None = None,
             tracker: engine_housekeeping.Tracker | None = None,
             answer: str | None = None, reader: Callable[[int], engine_housekeeping.IssueReading] | None = None,
-            ) -> tuple[int, dict]:
+            batch: Path | None = None) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
     installed = installed_fingerprint()  # before anything is read: a file replaced later is a change the walk sees
     snapshot, table = _resolve()
@@ -559,8 +560,9 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
                                       tracker=tracker_factory, identity=identity)
         return _parked(table, guard, run_dir, supplied["repo"], issue,
-                       _walk_recorded(run_dir, table, _Scope(run_dir, holder, slots, installed), clock,
-                                      renew_first=continued and parked))
+                       _walk_recorded(run_dir, table,
+                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch)),
+                                      clock, renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
@@ -749,6 +751,7 @@ class _Scope:
     holder: Mapping[str, object]
     slots: int
     installed: Mapping[str, str | None]
+    slot_root: Path  # whose `slots/` the sessions hold: the root run's directory, or a batch's directory
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -1397,7 +1400,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(),
                                              "wait": engine_slots.WAIT})
 
-    with engine_slots.hold(scope.root, scope.slots, on_wait=waiting, on_waited=waited):
+    with engine_slots.hold(scope.slot_root, scope.slots, on_wait=waiting, on_waited=waited):
         if resumed is None:
             engine_ledger.append_event(run_dir, {
                 "event": "session_starting", "at": _now(), "step": name, "visit": visit,
