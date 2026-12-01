@@ -14,10 +14,11 @@ from unittest import mock
 from agent_tools.delivery import engine_commands, engine_core
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import Stop
+from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_land_replay import H1, PR, LandReplay, lock_held, published, read
-from tests.engine_look_support import edges_of
+from tests.engine_land_replay import H1, PR, LandReplay, lock_held, merged, published, read
+from tests.engine_look_support import edges_of, ended
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
@@ -112,21 +113,52 @@ class MergeRefusedTest(Replayed):
         self.assertEqual(forge.refs(), {})  # the lock the landing took is free again
 
 
-class UndraftTest(Landing):
-    def test_a_landing_marks_an_open_draft_pull_request_ready_before_it_merges(self):
-        run = self.stubbed(draft_pull=True)
+class UndraftTest(Replayed):
+    def test_landing_ready_marks_an_open_draft_ready_at_the_same_head(self):
+        forge = self.forge(None)
+        pull = {"number": PR, "state": "OPEN", "isDraft": True, "headRefOid": H1}
+        view = ["pr", "view", str(PR), "--repo", SLUG, "--json"]
 
-        self.finish(run, "done")
+        def serve() -> None:  # the pull request as the forge holds it now
+            forge.respond_json("gh", [*view, "state,isDraft"], {k: pull[k] for k in ("state", "isDraft")})
+            forge.respond_json("gh", [*view, "headRefOid"], {"headRefOid": pull["headRefOid"]})
 
-        head = self.prepared_head(run)
-        walk = self.land_transitions(run)
-        self.assertEqual(self.stored(self.attempt(run), "undraft")["verdict"], "ready")
-        self.assertLess(walk.index(("undraft", "ready")), walk.index(("merge-pr", "ok")))
+        def marks_ready(command, **kwargs):
+            done = answers(command, **kwargs)
+            if command[1:3] == ["pr", "ready"] and not done.returncode:
+                pull["isDraft"] = False
+                serve()
+            return done
+
+        answers = forge_api.subprocess.run
+        self.enterContext(mock.patch.object(forge_api.subprocess, "run", side_effect=marks_ready))
+        forge.respond("gh", ["pr", "ready", str(PR), "--repo", SLUG])
+        serve()
+
+        ready = self.command("land-attempt", "undraft", "host-a/delivery")
+
+        self.assertEqual(ready, {"verdict": "ready"})
+        self.assertEqual([argv[:3] for argv in forge.argvs("gh") if argv[:2] == ["pr", "ready"]],
+                         [["pr", "ready", str(PR)]])
+        self.assertEqual((pull["isDraft"], pull["headRefOid"]), (False, H1))
+        again = self.command("land-attempt", "undraft", "host-a/delivery")  # the forge now holds it as not a draft
+        self.assertEqual(again, {"verdict": "already"})
+        self.assertEqual(len([argv for argv in forge.argvs("gh") if argv[:2] == ["pr", "ready"]]), 1)
+
+    def test_a_landing_marks_the_draft_ready_before_it_probes_and_merges(self):
+        opened = [*published()[:-1], ("undraft", "ready")]
+
+        result = self.attempt(*opened, *read(), *merged())
+
+        walk = edges_of(result)
         self.assertEqual(walk[walk.index(("opened", "open")) + 1], ("undraft", "ready"))
         self.assertEqual(walk[walk.index(("undraft", "ready")) + 1][0], "probe")
-        landed = run.pulls()
-        self.assertEqual([(p["number"], p["state"], p["isDraft"], p["headRefOid"]) for p in landed],
-                         [(1, "MERGED", False, head)])
+        self.assertLess(walk.index(("undraft", "ready")), walk.index(("merge-pr", "ok")))
+
+    def test_a_land_that_waited_after_its_attempt_records_the_waited_step(self):
+        result = self.landed(("attempt", "done", ended("done")), ("waited", "none"), ("release", "done"))
+
+        self.assertEqual([step for step, _ in edges_of(result)], ["attempt", "waited", "release"])
 
 
 class LandWaitTest(Landing):
