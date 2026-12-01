@@ -547,6 +547,46 @@ class ScopedReadTest(GuestCase):
         status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
         self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
+    def test_a_guest_reads_the_pictures_of_a_card_they_may_not_answer(self):
+        self.seed()
+        svc = self.start()
+        mine = {"Origin": f"http://127.0.0.1:{svc.address[1]}",
+                "X-Console-Token": self.owner_token(), **JSON}
+        sid = svc.state_goal("owner/p01", GOAL)
+        status, _, answer = support.post_page(svc.address, "/api/brief", JSON, json.dumps(
+            {"sprint_id": sid, "secret": self.secret(sid), "brief": PARTS}).encode())
+        self.assertEqual(status, 200, answer)
+        status, _, answer = support.post_page(svc.address, "/api/approve", mine, json.dumps(
+            {"project_id": "owner/p01", "sprint_id": sid, "version": 1}).encode())
+        self.assertEqual(status, 204, answer)
+        before = svc.store_picture(sid, self.secret(sid), PIXEL)
+        after = svc.store_picture(sid, self.secret(sid), WIDE)
+        question = {"question": "Does the settings page look right?",
+                    "blocks": "the merge of the settings change",
+                    "options": ["Approve this head", "Ask for changes"],
+                    "recommended": "Approve this head", "pictures": [
+                        {"picture": before, "line": "The settings page before", "pair": "before"},
+                        {"picture": after, "line": "The settings page now", "pair": "after"}]}
+        status, _, answer = support.post_page(svc.address, "/api/ask", JSON, json.dumps(
+            {"sprint_id": sid, "secret": self.secret(sid), "round": {"questions": [question]}}
+        ).encode())
+        self.assertEqual(status, 200, answer)
+        # A picture is kept under its bytes' digest: p00's own bytes must differ from the look's.
+        elsewhere = self.brief_with_picture(svc, "owner/p00", "other-goal-zq7", PIXEL + b"zq9")
+        self.assertNotIn(elsewhere, (before, after))
+        status, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(status, 200)
+        items = [item for item in json.loads(state)["inbox"]["open"]
+                 if any(picture["id"] in (before, after) for picture in item.get("pictures", []))]
+        self.assertEqual([item["steer"] for item in items], [False])
+        headers = {"X-Console-Token": self.guest_token(), "Origin": "https://" + TAILNET}
+        for picture_id, data in ((before, PIXEL), (after, WIDE)):
+            with self.subTest(picture=picture_id):
+                status, _, body = self.guest(
+                    svc, "GET", "/api/picture/" + picture_id, headers=headers)
+                self.assertEqual((status, body), (200, data))
+        status, _, body = self.guest(svc, "GET", "/api/picture/" + elsewhere, headers=headers)
+        self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
     def labels(self, svc):
         status, _, body = self.guest(svc, "GET", "/api/state")
