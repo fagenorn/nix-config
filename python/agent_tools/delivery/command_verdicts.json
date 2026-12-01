@@ -234,6 +234,9 @@
   "pr-create": {
     "verdicts": []
   },
+  "pr-create-draft": {
+    "verdicts": []
+  },
   "pr-green": null,
   "pr-merge": {
     "verdicts": []

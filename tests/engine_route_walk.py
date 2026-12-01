@@ -102,11 +102,14 @@ class DirectWalk(Replayed):
 
     @staticmethod
     def group(name: str, review: dict, independent: dict | None) -> list[dict]:
-        """One visit of the review group `name` (`lite` or `full`): the review and the independent review of the same
-        change. A revisit after an unusable review asks the review alone, so it passes no `independent`."""
-        events = [{"type": "entered", "step": f"{name}-group"}] + reported(f"{name}-review", review["verdict"], review)
+        """One visit of the review group `name` (`lite` or `full`): the review, the independent review and the early
+        checks of the same change, after the publish call that precedes the group. A revisit after an unusable review
+        asks the review alone (the publish and the checks do not run again), so it passes no `independent`."""
+        events = [] if independent is None else reported(f"{name}-publish", "done", Replayed.ended("done"))
+        events += [{"type": "entered", "step": f"{name}-group"}] + reported(f"{name}-review", review["verdict"], review)
         if independent is not None:
-            events += reported(f"{name}-independent", independent["verdict"], independent)
+            events += (reported(f"{name}-independent", independent["verdict"], independent)
+                       + reported(f"{name}-checks", "passed", {"verdict": "passed"}))
         return events
 
     @classmethod

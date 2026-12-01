@@ -37,6 +37,7 @@
     "review": {
       "sources": [
         "python/agent_tools/delivery/procedures/direct*",
+        "python/agent_tools/delivery/procedures/publish*",
         "python/agent_tools/delivery/independent_review.py"
       ],
       "members": [
