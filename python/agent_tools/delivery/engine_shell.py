@@ -214,9 +214,9 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
+    cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader,
+    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -1420,10 +1420,9 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                                    spend_usd=reading.spend_usd, outcome=outcome,
                                    startup_seconds=engine_session.startup_seconds(launched, reading))
 
-    bound = (engine_session.WALL_TIME if launched.timed_out
-             else engine_session.CAP_SUBTYPES.get(reading.subtype))
+    bound = engine_session.WALL_TIME if launched.timed_out else engine_session.CAP_SUBTYPES.get(reading.subtype)
     if bound is not None:
-        store({"bound": bound}, procedure_terms.OUT_OF_BOUNDS)
+        store({"bound": bound, **cut_save.record(step, w and session_dir, (name, visit, bound, run_dir.name), Fault)}, procedure_terms.OUT_OF_BOUNDS)
         _graded(run_dir, step, visit, procedure_terms.OUT_OF_BOUNDS, bound=True, member=member)
         return None
     if no_reply:
@@ -1578,9 +1577,10 @@ def _launch_until_answered(
         limited.add(account)
         if not waiting:
             wait(None)
+        earlier.append((launched, reading))  # the limited launch's own use stays in the visit
         released, attempt = True, attempt + 1
     if waiting:
         event("wait_ended", wait=engine_session.USAGE_LIMIT)
     record(launched, reading)
     launched, reading = engine_session.summed(launched, reading, earlier)
-    return launched, reading, None, no_reply
+    return launched, session_spend.applied(session, reading), None, no_reply
