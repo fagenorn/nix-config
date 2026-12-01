@@ -108,6 +108,31 @@ class NarrowedRunTest(verified.RunTest):
         stored = json.loads(verified_tree.last_path(self.worktree).read_text())
         self.assertEqual(stored["results"], answer["results"])
 
+    def test_a_narrowed_run_from_an_all_pass_head_carries_the_passes_the_fix_cannot_affect(self):
+        self.declare({"lint": self.JSON_CHECK, "touched": self.touched_code(), "guard": "", "other": ""},
+                     conditions=GUARD)
+        self.branch_change({"data.json": self.indented(2)})
+        first = self.answer(self.run_verified())
+        self.assertEqual([r["status"] for r in first["results"]], ["pass", "pass", "pass", "pass"])
+        where = str(self.worktree.resolve())
+        logged = self.logged()
+        self.branch_change({"other.txt": "a fix\n"})
+        fix = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.narrowed(first))
+        lint, touched, guard, other = answer["results"]
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertEqual(answer["head"], fix)
+        self.assertEqual(self.logged(), logged + [f"{where} touched", f"base={first['head']} members=-",
+                                                  f"{where} guard"])
+        for ran in (touched, guard):
+            self.assertEqual((ran["status"], ran["narrowed"], ran["base"]), ("pass", True, first["head"]))
+        for carried, stored in ((lint, first["results"][0]), (other, first["results"][3])):
+            self.assertEqual(carried, {**stored, "carried_from": first["head"]})
+        stored = json.loads(verified_tree.last_path(self.worktree).read_text())
+        self.assertEqual((stored["head"], stored["results"]), (fix, answer["results"]))
+        self.assertEqual(stored["tree"], answer["tree"])
+        self.assertEqual(json.loads(self.recorded())["verification"], ["lint", "touched", "guard", "other"])
+
     def test_a_passing_touched_tests_id_runs_from_the_pre_fix_head_with_no_members_and_a_failure_stays_failed(self):
         self.declare({"lint": self.JSON_CHECK, "touched": self.touched_code(), "other": ""})
         self.branch_change({"data.json": self.indented(4)})
@@ -183,12 +208,8 @@ class NarrowedRunTest(verified.RunTest):
             self.branch_change({"data.json": self.indented(2)})
             self.rewritten(lambda document: document["results"][0].update(no_slot=True))
 
-        def no_failure():
-            self.branch_change({"data.json": self.indented(2)})
-            self.rewritten(lambda document: document["results"][1].update(status="pass"))
-
         cases = {"another head": other_head, "no last verification file": no_file,
-                 "a no_slot result": a_no_slot_result, "no stored failure": no_failure}
+                 "a no_slot result": a_no_slot_result}
         for name, arrange in cases.items():
             with self.subTest(name):
                 self.git("reset", "-q", "--hard", first["head"], cwd=self.worktree)

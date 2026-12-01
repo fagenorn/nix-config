@@ -145,9 +145,10 @@ is `error` with detail `the narrowed verification would run at <HEAD>, not at th
 no result was carried` and nothing runs. The run binds only when all of these hold of the last
 verification file, never of the caller: it parses (that schema, a 40-hex `head`, a list `results`); its
 `head` equals `--head` and the `results_digest` of its `results` equals `--digest`; `--head` differs
-from `--commit`; some stored result is `fail`; and no stored result is `no_slot`. When it binds, every
-planned id runs or is carried, with no fallback to the whole touched set and no rerun of a failure outside
-the diff:
+from `--commit`; and no stored result is `no_slot`. The stored results need not hold a `fail`: a run
+from an all-pass head reruns only the selection ids (base `--head`), the `pre_commit` ids and the ids the
+change activated, and carries every other pass. When it binds, every planned id runs or is carried, with
+no fallback to the whole touched set and no rerun of a failure outside the diff:
 - each stored `fail` runs with its declared argv, except a failed id that carries a `selection` (the
   touched-tests command), which runs with `VERIFIED_TREE_BASE` set to `--head` (the pre-fix head) and
   `VERIFIED_TREE_MEMBERS` set to the JSON list of its stored `failed`, so it selects the tests the fix
@@ -873,12 +874,13 @@ def _bound(root: Path, head: str, commit: str, digest: str) -> list[dict] | None
     """The stored results a narrowed run starts from, or None when the stored evidence does not bind.
 
     They bind only when the last verification file is at `head`, holds the results graded (`digest`),
-    `head` differs from `commit`, some stored result failed and none is `no_slot`."""
+    `head` differs from `commit` and no stored result is `no_slot`; a failure among them is not required, so a
+    run from an all-pass head reruns the selection, the `pre_commit` and the activated ids and carries the rest."""
     last = _read_last(root)
     if last is None or last["head"] != head or head == commit or results_digest(last["results"]) != digest:
         return None
     results = last["results"]
-    if not any(entry["status"] == "fail" for entry in results) or any(entry.get("no_slot") for entry in results):
+    if any(entry.get("no_slot") for entry in results):
         return None
     return results
 
