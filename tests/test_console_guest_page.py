@@ -22,8 +22,9 @@ from .test_console_guest import at, guest_inputs
 from .test_console_inbox import C1, approve, comment_node, decision, issue_node
 from .test_console_inbox import page as tracker_page, read as tracker_read
 from .test_console_page import (
-    ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAULT_ENTRY, HANDOFF_W, HARNESS,
-    HEADSUP_W, NOW_S, OWNER_W, PAGE, RELEASE_ITEM, REPORTED, SENT_TEXT, SPRINT, START, UNDATED_WAIT,
+    ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
+    HANDOFF_W, HARNESS, HEADSUP_W, NOW_S, OWNER_W, PAGE, PERMISSION_ITEM, PROGRESS, RELEASE_ITEM, REPORTED, SENT_TEXT,
+    SPRINT, STALL, START, UNDATED_WAIT,
     box_open, check_item, frame as open_frame, full, has_class, message_entry, nodes, posted, project, question,
     real_capacity, role, view, with_check, with_notices, with_sprints)
 
@@ -779,6 +780,90 @@ class GuestReadOnlyCardTest(unittest.TestCase):
                     self.assertIn(option, full(card))
                 self.assertEqual(named(card, "opt"), [])
                 self.assertEqual([n["cls"] for n in controls_of(card) if not has_class(n, "pic-thumb")], [])
+
+
+class StarterPageTest(unittest.TestCase):
+    """The page of the colleague who started a sprint (#2157): every card of it with its controls, and who answered."""
+
+    MINE = {"project_id": "owner/p01", "steer": True}
+    SPRINT_ID = "a" * 16
+
+    def cards(self) -> dict:
+        look = question(0, "Does the new card read better?", ["approve", "ask for changes"], "approve",
+                        **self.MINE, look={"issue": 12, "pr": 34, "head": "a" * 40, "state": "open",
+                                           "line": "The card was reworked.", "approve_index": 0},
+                        pictures=[{"id": PIC_BEFORE, "line": "the card before", "pair": "before"},
+                                  {"id": PIC_AFTER, "line": "the card after", "pair": "after"}])
+        return {
+            "look": look, "release": check_item("owner/p01#12/9", "approval", **self.MINE),
+            "permission": {**PERMISSION_ITEM, **self.MINE}, "stall": {**STALL, **self.MINE},
+            "start": {**FAILED_START, **self.MINE}, "progress": {**PROGRESS, **self.MINE},
+            "other": check_item("owner/p01#30/1", "manual-check", project_id="owner/p01", steer=False)}
+
+    def frame(self) -> dict:
+        return open_frame(list(self.cards().values()))
+
+    def test_a_guest_page_draws_every_card_of_their_sprint_with_its_controls_and_no_drop(self) -> None:
+        snap = harness([START, {"frame": self.frame()}, SNAP], GUEST)[-1]
+        inbox = snap["inbox"]
+        self.assertNotIn("Drop the sprint", full(inbox))
+        for name, again, away in (("stall", "try-again", "stall-withdraw"),
+                                  ("failed-start", "start-retry", "start-withdraw"),
+                                  ("progress", "continue", "progress-withdraw")):
+            with self.subTest(card=name):
+                (card,) = [n for n in nodes(inbox) if n["tag"] == "article" and has_class(n, name)]
+                self.assertEqual(len(named(card, again)), 1)
+                self.assertEqual(named(card, away), [])
+                self.assertEqual(named(card, "guest-wait"), [])
+        (permission,) = named(inbox, "permission")
+        self.assertEqual(len(named(permission, "permission-allow")), 1)
+        self.assertEqual(len(named(permission, "permission-refuse")), 1)
+        self.assertEqual(named(permission, "guest-wait"), [])
+        self.assertEqual(len(named(inbox, "opt")), 2)
+        self.assertEqual(len(named(inbox, "confirm-text")), 1)
+        self.assertEqual(len(named(inbox, "ans-approve")), 1)
+        (wait,) = named(inbox, "guest-wait")
+        self.assertTrue(full(wait).startswith("Waiting on the owner"))
+        (read_only,) = [n for n in named(inbox, "row") if n["tag"] == "li" and "owner/p01#30" in full(n)]
+        self.assertEqual([n["cls"] for n in controls_of(read_only) if not has_class(n, "pic-thumb")], [])
+
+    def test_each_steerable_card_posts_to_its_route_with_the_guest_token(self) -> None:
+        sprint = {"project_id": "owner/p01", "sprint_id": self.SPRINT_ID}
+        confirm = {"type": {"class": "confirm-text", "text": "octo/widgets#12"}}
+        for name, steps, url, body in (
+                ("permission", [{"click": "permission-allow"}], "/api/permission-answer",
+                 {"prompt": 7, "answer": "allow"}),
+                ("stall", [{"click": "try-again"}], "/api/retry-manager", sprint),
+                ("failed start", [{"click": "start-retry"}], "/api/retry-manager", sprint),
+                ("no progress", [{"click": "continue"}], "/api/continue", sprint),
+                ("release", [confirm, {"click": "ans-approve"}, {"clock": 5000}], "/api/check-answer",
+                 {"project_id": "owner/p01", "key": "owner/p01#12/9", "answer": "approve",
+                  "version": "v1-owner/p01#12/9", "confirm": "octo/widgets#12"}),
+                ("look", [{"click": "opt", "nth": 1}, {"click": "send"}, {"clock": 5000}],
+                 "/api/round-answer", {"project_id": "owner/p01", "sprint_id": "a" * 16, "round": 41,
+                                       "question": 0, "choice": 1})):
+            with self.subTest(card=name):
+                snap = harness([START, {"frame": self.frame()}, *steps, SNAP], GUEST)[-1]
+                (post,) = posts_to(snap, url)
+                self.assertEqual((post["method"], post["headers"]), ("POST", HEADERS))
+                self.assertEqual(json.loads(post["body"]), body)
+                self.assertEqual([p for p in snap["posts"] if p["method"] != "GET"], [post])
+
+    def test_an_answered_card_names_who_answered_it_and_the_owner_s_answer_reads_as_before(self) -> None:
+        look = {**self.cards()["look"], "answered": True,
+                "look": {**self.cards()["look"]["look"], "state": "posting"}}
+        by_starter = {**PERMISSION_ITEM, **self.MINE, "answered": True, "answered_by": COLLEAGUE}
+        by_owner = {**PERMISSION_ITEM, **self.MINE, "answered": True, "answered_by": None,
+                    "key": "permission/8", "prompt": 8}
+        for page, name in ((GUEST, "guest"), (PAGE.read_bytes(), "owner")):
+            with self.subTest(page=name):
+                frame = open_frame([{**look, "answered_by": COLLEAGUE}], [by_starter, by_owner])
+                inbox = page_of(page, [START, {"frame": frame}])["inbox"]
+                (card,) = named(inbox, "look-card")
+                self.assertIn("Answered by " + COLLEAGUE, full(card))
+                lines = [n for n in named(inbox, "done-item") if PERMISSION_ITEM["headline"] in full(n)]
+                self.assertEqual(["Answered by " + COLLEAGUE in full(n) for n in lines], [True, False])
+                self.assertEqual(full(inbox).count("Answered by"), 2)
 
 
 class GuestSteerPageTest(unittest.TestCase):

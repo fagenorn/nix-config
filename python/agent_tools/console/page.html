@@ -1446,7 +1446,7 @@ function stallCard(item) {
     () => stallPost(item, "withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
   return card;
 }
 function isFailedStart(item) {
@@ -1466,7 +1466,7 @@ function failedStartCard(item) {
     () => stallPost(item, "start-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
   return card;
 }
 function isProgress(item) {
@@ -1666,7 +1666,7 @@ function progressCard(item) {
     () => stallPost(item, "progress-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[onward, going], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
   return card;
 }
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
@@ -3989,6 +3989,8 @@ function lookCard(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
   lookLine(card, item);
+  const who = answeredBy(item);
+  if (who !== null) card.appendChild(who);
   if (readOnly(item)) {
     if (typeof item.context === "string") card.appendChild(el("p", "context", item.context));
     const gallery = pictureGallery(itemId(item), item.pictures);
@@ -5196,12 +5198,21 @@ function itemLine(item) {
   if (readOnly(item)) line.appendChild(guestWait(item));
   return line;
 }
+// Who answered an answered card (#2157): the colleague who started its sprint, named; the owner's own answer reads as before.
+function answeredBy(item) {
+  return typeof item.answered_by === "string" ? el("span", "answered-by", "Answered by " + item.answered_by) : null;
+}
 function answeredLine(item) {
+  // A permission card holds no tracker issue, and a colleague gets no tracker link.
+  const plain = isPermission(item) || guestDoor;
   const fold = phrase("details", "done-item", phrase("summary", "", checkLabel(item), el("b", "", item.headline), moreWords(item),
-    phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent")), metaLine(item, "p", "meta"));
+    phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"), answeredBy(item)),
+    plain ? null : metaLine(item, "p", "meta"));
   fold.dataset.key = "answered:" + itemId(item);
-  appendDetail(fold, item);
-  fold.appendChild(answerLink(item));
+  if (!plain) {
+    appendDetail(fold, item);
+    fold.appendChild(answerLink(item));
+  }
   return phrase("li", "", fold);
 }
 // A card not ready (#1805) is one quiet line: its reason and answers show once it opens; a guest gets no tracker link.
@@ -5408,6 +5419,7 @@ function drawInbox(view, guest = null) {
   for (const item of briefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
   const seat = (item, card) => {
     if (readOnly(item)) card.appendChild(guestWait(item));
+    else if (guest !== null) card.dataset.steer = "1";
     section.appendChild(card);
   };
   for (const item of stalls) seat(item, stallCard(item));
@@ -5461,7 +5473,8 @@ function drawInbox(view, guest = null) {
       else delete card.dataset.steer;
     }
   }
-  const answered = guest === null ? view.inbox.answered : [];
+  // A colleague sees the answered cards of their own sprints, each naming who answered it.
+  const answered = guest === null ? view.inbox.answered : view.inbox.answered.filter((item) => item.steer === true);
   if (answered.length > 0) {
     const done = el("ul", "done");
     for (const item of answered) done.appendChild(answeredLine(item));
