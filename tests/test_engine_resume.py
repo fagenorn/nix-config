@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_resume, engine_session, engine_stop
+from tests.outline_runs import RunTree
 from tests.process_liveness import process_alive
 from tests.test_engine_continue import gated
 from tests.test_engine_deliver import EngineProject, run_continued, shape, start_deliver, step
@@ -991,6 +993,32 @@ class UnchangedReadTest(unittest.TestCase):
         (self.run / "results" / "r.1.json").write_text("{", encoding="utf-8")
 
         self.assertFalse(self.read_again(dict(self.STORED)))
+
+
+class EndedTest(unittest.TestCase):
+    """`engine_resume.ended` over child runs a `RunTree` stops or ends by hand."""
+
+    STEPS = [{"id": "look", "kind": "command", "command": "issue-setup", "subcommand": "look"}]
+
+    def test_ended_answers_the_procedure_stop_name_none_for_an_engine_stop_and_done_for_a_done_child(self):
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        tree = RunTree(self, scratch / "runs")
+        root = tree.run("deliver", self.STEPS, issue=1512, inputs={})
+
+        def child() -> Path:
+            return tree.run("deliver", self.STEPS, issue=1512, inputs={}, parent=root.name)
+
+        at_stop, denied, finished = child(), child(), child()
+        tree.stopped(at_stop, "look", "awaiting-look")
+        self.assertNotIn("awaiting-look", engine_resume.ENGINE_STOPS)
+        tree.stopped(denied, "look", "tool-denied")
+        self.assertIn("tool-denied", engine_resume.ENGINE_STOPS)
+        tree.done(finished)
+
+        answers = [engine_resume.ended(run) for run in (at_stop, denied, finished)]
+        self.assertEqual(answers, ["awaiting-look", None, "done"])
+        self.assertEqual(len(set(answers)), 3)
 
 
 class DeniedRecordTest(unittest.TestCase):

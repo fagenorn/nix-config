@@ -218,6 +218,23 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], report["head"]), (0, "adopted", advanced))
         self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
 
+    def test_worktree_checks_out_an_existing_local_branch_at_its_own_commit(self):
+        base = self.git("rev-parse", "origin/main").strip()
+        own = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "the branch's own commit").strip()
+        self.git("branch", BRANCH, own)
+        self.assertNotEqual(own, base)
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{BRANCH}")
+
+        code, report = self.call("worktree")
+
+        self.assertEqual((code, report["verdict"], report["detail"]),
+                         (0, "adopted", "the existing branch was checked out"), report)
+        self.assertEqual(report["head"], own)
+        self.assertEqual(self.git("rev-parse", "HEAD", root=self.path).strip(), own)
+        self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
+
     def test_worktree_reattaches_a_clean_detached_head_at_the_branch_tip(self):
         self.make()
         self.git("checkout", "--detach", root=self.path)
@@ -1013,20 +1030,38 @@ class OutlineCommandsTest(unittest.TestCase):
     def test_outline_built_sums_the_slices_up(self):
         self.store_note()
         self.built_parents = []
-        self.build_slice(1, {"status": "done", "start_head": "a", "commit": "b", "acceptance": [],
+        git = self.world.git
+        base = git(self.worktree, "rev-parse", "origin/main").strip()
+        first = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.build_slice(1, {"status": "done", "start_head": base, "commit": first, "acceptance": [],
                              "sensitive": False, "notes": "n1", "tests": ["t1", "t2"]})
 
         code, report = self.command("outline-built", *self.holder_issue())
         self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
 
+        (self.worktree / "fixture" / "two.txt").write_text("two\n", encoding="utf-8")
+        git(self.worktree, "add", "fixture/two.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "two")
+        second = git(self.worktree, "rev-parse", "HEAD").strip()
         entry = {"id": "AC1", "text": "one", "kind": "code", "result": "from slice one"}
-        self.build_both([entry], [{**entry, "result": "slice two only repeats it"}])
+        common = {"status": "done", "sensitive": False}
+        self.build_slice(1, {**common, "start_head": base, "commit": first, "notes": "n1", "tests": ["t1", "t2"],
+                             "acceptance": [entry], "holds": "h1"})
+        self.build_slice(2, {**common, "start_head": first, "commit": second, "notes": "n2", "tests": ["t2", "t3"],
+                             "sensitive": True, "acceptance": [{**entry, "result": "slice two only repeats it"}],
+                             "holds": "h2"})
         code, report = self.command("outline-built", *self.holder_issue())
-        head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()
         self.assertEqual((code, report), (0, {
-            "verdict": "built", "status": "done", "start_head": "a", "commit": head, "acceptance": [entry],
+            "verdict": "built", "status": "done", "start_head": base, "commit": second, "acceptance": [entry],
             "sensitive": True, "ineligible": False, "notes": "n1\nHolds: h1\n\nn2\nHolds: h2",
             "tests": ["t1", "t2", "t3"]}))
+
+        def count(start, end):
+            return git(self.worktree, "rev-list", "--count", f"{start}..{end}").strip()
+
+        self.assertEqual([count(base, first), count(first, second)], ["1", "1"])
+        self.assertEqual(count(report["start_head"], report["commit"]), "2")
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), second)
 
     def test_outline_built_keeps_the_evidence_of_the_slice_each_criterion_is_assigned_to(self):
         two = {**REPLY, "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"},
