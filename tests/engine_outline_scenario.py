@@ -9,7 +9,7 @@ import unittest
 from collections.abc import Iterator
 from pathlib import Path
 
-from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, TWO_SLICES, holding, with_reads
+from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, TWO_SLICES, holding, lane_building, with_reads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_stubbed_scenario import SHA, Scenario
 from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
@@ -54,6 +54,13 @@ class OutlineScenario(Scenario):
     def two_slices(self, **replies) -> StubbedRun:
         return self.outlined({"outline": TWO_SLICES, "build#1": building("fixture/one.txt", "ONE\n"),
                               "build#2": building("fixture/two.txt", "TWO\n"), **replies}, reads=True)
+
+    def in_lanes(self, outline: dict, *written: str, sleep: float = 0) -> StubbedRun:
+        """A run of `outline` whose k-th implementer session (in launch order) commits the file `written[k - 1]`, in the
+        worktree its own session runs in; each session stays open `sleep` seconds first."""
+        entries = {f"build#{k}": lane_building(IMPLEMENTED["reply"], path, f"{path}\n", sleep)
+                   for k, path in enumerate(written, 1)}
+        return self.outlined({"outline": outline, **entries}, reads=True)
 
     def finish(self, run: StubbedRun, end: str, need: str | None = None) -> dict:
         done = run.deliver(plan="outline")

@@ -143,6 +143,10 @@ DEFAULT_BODY = ("Add a greet() function to the fixture module.\n\n"
 PULL_FIELDS = "number,state,headRefName,closingIssuesReferences"
 DROPPED_ENV = ("AGENT_PLATFORM_ROOT", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_ACCOUNT",
                "CLAUDE_CODE_SESSION_ID")
+# The git configuration of a runner that guesses no author: `GIT_CONFIG_COUNT` entries still apply beside the suite's own.
+NO_GUESSED_AUTHOR = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true"}
+RUNNER_IDENTITY = {**NO_GUESSED_AUTHOR, "GIT_AUTHOR_NAME": "engine", "GIT_AUTHOR_EMAIL": "engine@example.invalid",
+                   "GIT_COMMITTER_NAME": "engine", "GIT_COMMITTER_EMAIL": "engine@example.invalid"}
 
 
 class StubbedRun:
@@ -201,6 +205,9 @@ class StubbedRun:
         self.env = {key: value for key, value in self.world.env.items() if key not in DROPPED_ENV}
         forge_gh = gh_only(self.forge, self.tmp / "gh") / "gh"
         self.env["LANDING_BOUND_SECONDS"] = "0"
+        # A CI runner guesses no author from its account: the engine's own commits (the lane merges) name one in the
+        # environment, and `user.useConfigOnly` makes every host refuse a guess, so a missing name fails here too.
+        self.env.update(RUNNER_IDENTITY)
         self.stolen_sha: str | None = (hashlib.sha1(b"steal-lock").hexdigest() if any(
             name in forge_events for name in ("steal-lock", "steal-lock-at-head")) else None)
         pulls_bin = self._install_pulls(

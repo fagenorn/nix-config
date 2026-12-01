@@ -110,6 +110,20 @@
         "built",
         "error"
       ],
+      "outline-lane": [
+        "read",
+        "error"
+      ],
+      "outline-lanes": [
+        "one",
+        "several",
+        "error"
+      ],
+      "outline-merge": [
+        "merged",
+        "conflict",
+        "error"
+      ],
       "outline-note": [
         "posted",
         "error"

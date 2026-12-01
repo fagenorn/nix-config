@@ -35,7 +35,7 @@ JUDGED = ("outline.start", "outline.issue", "outline.look-gate", "outline.lookin
           "outline.outline", "outline.outline-mapped", "outline.outline-proven", "outline.outline-read",
           "outline.design-review", "outline.design-graded", "outline.outline-note", "outline.build",
           "outline.verification", "outline.landing", "outline.closing", "outline-build.preflight",
-          "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",
+          "outline-build.lanes", "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",
           "outline-build.lite-group", "outline-build.lite-review", "outline-build.lite-independent",
           "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build", "outline-slice.slice-built")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice"), only=JUDGED)
@@ -116,11 +116,11 @@ class OutlineLookTest(OutlineBuildWalk):
 
 class OutlineSlicesTest(OutlineBuildWalk):
     def test_the_build_runs_the_slice_procedure_once_per_slice_in_order_and_reviews_the_built_change(self):
-        asked = self.build(reported("preflight", "clear", SLICES_PREFLIGHT))
+        asked = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "one"))
         steps = {step["id"]: step for step in load(PROCEDURES, "outline-build")["steps"]}
         ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2)]
 
-        built = self.build(reported("preflight", "clear", SLICES_PREFLIGHT),
+        built = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "one"),
                            reported("build-slices", "done", {"items": ends}), reported("implement", "built", BUILT),
                            group(("lite-review", review("pass", [])), ("lite-independent", INDEPENDENT)))
 
@@ -131,6 +131,33 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertEqual(self.edges(built)[-4:], [("implemented", "lite"), ("lite-publish", "done"),
                                                   ("lite-group", "pass"), ("lite-tally", "clean")])
         self.assertEqual(built.action, Done())
+
+    def test_several_lanes_build_in_parallel_at_most_three_at_once_and_merge_before_the_review(self):
+        lanes = {"lanes": [1, 2, 3, 4]}
+        asked = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes))
+        ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2, 3, 4)]
+
+        merged = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
+                            reported("build-lanes", "done", {"items": ends}), reported("merge", "merged", {"merged": [1, 2]}),
+                            reported("implement", "built", BUILT))
+
+        self.assertIsInstance(asked.action, RunCall)
+        self.assertEqual((asked.action.step, asked.action.procedure, asked.action.items, asked.action.parallel),
+                         ("build-lanes", "outline-lane", (1, 2, 3, 4), 3))
+        self.assertEqual(self.edges(merged)[-4:], [("build-lanes", "done"), ("merge", "merged"), ("implement", "built"),
+                                                   ("implemented", "lite")])
+
+    def test_a_merge_that_errors_or_is_refused_stops_the_build_at_task_to_re_enter_the_lanes(self):
+        lanes = {"lanes": [1, 2]}
+        ends = [{"end": "done", "item": item, "run": "/r"} for item in (1, 2)]
+        for outcome in ("error", "refused"):
+            with self.subTest(outcome):
+                stopped = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
+                                     reported("build-lanes", "done", {"items": ends}), reported("merge", outcome))
+
+                self.assertEqual(stopped.action, Stop("task", "owner-decision", "lanes"))
+                self.assertEqual(self.edges(stopped)[-1], ("merge", outcome))
+                self.assertNotIn("implement", [step for step, _ in self.edges(stopped)])
 
     def test_each_slice_implementer_is_asked_in_its_own_run_given_the_outline_facts_and_planner_reads(self):
         first = self.slice_of(1, reported("slice", "read", slice_read(SLICE_ONE)))
@@ -156,11 +183,12 @@ class OutlineSlicesTest(OutlineBuildWalk):
 
     def test_a_blocked_slice_stops_its_run_and_the_build_at_task_before_the_next_slice_is_asked(self):
         slice_ = self.slice_of(1, reported("slice", "read", slice_read(SLICE_ONE)), reported("build", "blocked", slice_reply(status="blocked")))
-        build = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), called("build-slices", "task"))
+        build = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "one"),
+                           called("build-slices", "task"))
         root = self.outline(designed(marked=False), called("build", "task"))
 
         self.assertEqual(slice_.action, Stop("task", "owner-decision", "slice"))
-        self.assertEqual(build.action, Stop("task", "owner-decision", "build-slices"))
+        self.assertEqual(build.action, Stop("task", "owner-decision", "lanes"))
         self.assertNotIn("implement", [step for step, _ in self.edges(build)])
         self.assertEqual(root.action, Stop("task", "owner-decision", "build"))
 
@@ -174,7 +202,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertIsInstance(stopped.action, StartSession)
         self.assertEqual(stopped.action.step, "build")
         self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "slice")
-        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "build-slices")
+        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "lanes")
 
     def test_a_slice_reply_with_no_commit_or_no_holding_commit_is_not_built_and_stops_at_task(self):
         for blank in ({"commit": ""}, {"holds": ""}, {"start_head": ""}):
@@ -189,7 +217,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         replays = [self.slice_of(item, reported("slice", "read", slice_read(slice_)),
                                  reported("build", "done", slice_reply(commit=ADOPTED, holds=held)))
                    for item, slice_, held in ((1, SLICE_ONE, HELD[0]), (2, SLICE_TWO, HELD[1]))]
-        built = self.build(reported("preflight", "clear", SLICES_PREFLIGHT),
+        built = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "one"),
                            reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"},
                                                                       {"end": "done", "item": 2, "run": "/r"}]}),
                            reported("implement", "built", dict(BUILT, start_head=ADOPTED, commit=ADOPTED)),
