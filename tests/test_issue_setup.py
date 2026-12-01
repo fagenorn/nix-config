@@ -823,9 +823,9 @@ class OutlineCommandsTest(unittest.TestCase):
         return self.command("outline-note", "--repo", SLUG, *self.holder_issue(),
                             "--digest", digest or self.read_digest())
 
-    def build_slice(self, item, build, digest="d"):
+    def build_slice(self, item, build, digest="d", stopped=False):
         """A done `outline-slice` child for `item` holding `build` made under `digest`, under an `outline-build`
-        child of the root."""
+        child of the root; with `stopped` the child ended at its `task` stop instead."""
         parents = [c for c in self.built_parents if c]
         if not parents:
             parent = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7},
@@ -837,7 +837,10 @@ class OutlineCommandsTest(unittest.TestCase):
                               inputs={"issue": 7, "item": item})
         self.tree.result(child, "slice", 1, {"verdict": "read", "digest": digest})
         self.tree.result(child, "build", 1, build)
-        self.tree.done(child)
+        if stopped:
+            self.tree.stopped(child, "build", "task")
+        else:
+            self.tree.done(child)
         self.tree.call(parent, "slices", 1, child, item - 1, 2)
 
     built_parents: list
@@ -950,6 +953,18 @@ class OutlineCommandsTest(unittest.TestCase):
         code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
 
         self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
+
+    def test_outline_slice_of_a_slice_whose_run_stopped_is_built_again_and_a_done_run_of_it_is_built(self):
+        self.store_note()
+        self.built_parents = []
+        self.build_slice(1, {"status": "done", "commit": "", "acceptance": [{"id": "AC1"}]}, stopped=True)
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
+
+        self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
+        self.build_slice(1, {"status": "done", "commit": "b", "acceptance": [{"id": "AC1"}]})
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "1"),
+                         (0, {"verdict": "built"}))
 
     def test_outline_slice_of_a_slice_built_under_an_earlier_approved_outline_is_built_again(self):
         self.store_note()
