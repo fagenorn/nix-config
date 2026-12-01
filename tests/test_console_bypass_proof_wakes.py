@@ -344,6 +344,18 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(report["wakes"], [])
         self.assertEqual(len(world.daemons()), 1, "the launch's client child never started")
         self.assertEqual(world.live_daemons(), [])
+        # teardown looked the session up, once, after the cut launch, and found nothing
+        argvs = [argv[1:] for argv in world.argv_log()]
+        launch = argvs.index(next(argv for argv in argvs if argv[:2] == ["run", "--bg"]))
+        self.assertEqual([argv for argv in argvs[launch + 1:] if argv[:2] == ["run", "agents"]],
+                         [["run", "agents", "--json", "--all"]])
+        steps = teardown(report)
+        for step in ("stop_manager", "remove_manager"):
+            self.assertIs(steps[step]["ok"], False)
+            self.assertTrue(steps[step]["detail"].startswith(bypass_proof.NOT_FOUND))
+            self.assertIn("finish by hand: CLAUDE_ACCOUNT=work claude-account run agents "
+                          "--json --all", steps[step]["detail"])
+            self.assertIn(report["session_name"], steps[step]["detail"])
         self.assertEqual(code, 1)
 
     def test_a_profile_named_default_is_refused_before_anything_starts(self):
