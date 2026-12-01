@@ -1,102 +1,120 @@
-"""Scenario tests for the default entry of `engine deliver` that continue a stopped run with an owner answer and that send a
-planned issue through the outline fix and the design revise and rereview. Each case runs the engine as a child process
-against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`) and reads the
-transitions the run's ledger recorded. The cases of the entry's own routes are `tests/test_engine_default_entry.py`."""
+"""Branch tests of the default entry of `engine deliver` that continue a stopped run with an owner answer and that send a
+planned issue through the outline fix and the design revise and rereview, each replayed in this process.
+
+`engine_core.replay` walks the shipped `default` procedure over prepared `entered` and `outcome` events
+(`tests/engine_route_walk.py`), the core grading the lane, the route and the outline's mapping and proof with the real
+`GRADERS` itself, and a continue is the `continued` event the stop's own `reenter` names. The answer a continued review
+round is given, with the findings the stop named, is rendered into the fix and re-review prompts by
+`tests/test_engine_direct_procedures.py`, and the answer's record on the continue is `tests/test_engine_rounds.py`'s.
+The cases of the entry's own routes, and its one whole delivery, are `tests/test_engine_default_entry.py`."""
 
 from __future__ import annotations
 
 import sys
 import unittest
 
-from tests.engine_fixture import AdoptedFixtures
+from agent_tools.delivery import engine_core
+from agent_tools.delivery.engine_core import Done, RunCall, Stop
 from tests.engine_outline_fixtures import CARRIES_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNMAPPED, UNSTATED
-from tests.engine_outline_scenario import OutlineScenario
+from tests.engine_outline_scenario import STANDARD
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import CLEAN_REREVIEW, FINDING, Scenario, committing, lite_findings
-from tests.engine_stubbed_world import IMPLEMENTED, StubbedRun
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.engine_stubbed_world import DEFAULT_BODY
+from tests.test_engine_default_entry import read_issue
+from tests.test_engine_outline_route_steps import (FIRST_READ, INPUTS, PREFLIGHT, called, opened, planned, reviewed,
+                                                   revised, rereviewed)
 
-TIER = "integration"  # every case builds a repository and runs the engine as a child process
+TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-FIXTURES = AdoptedFixtures()
-
-JUDGED = ("default.open-findings", "default.outline-fix", "default.fix-mapped", "default.fix-proven", "default.outline-revise",
-          "default.revise-mapped", "default.revise-proven", "default.outline-reread", "default.design-rereview",
-          "default.design-regraded", "default.outline-revised-note")
+JUDGED = ("default.open-findings", "default.outline-fix", "default.fix-mapped", "default.fix-proven",
+          "default.outline-revise", "default.revise-mapped", "default.revise-proven", "default.outline-reread",
+          "default.design-rereview", "default.design-regraded", "default.outline-revised-note")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
-
-NEW = dict(FINDING, file="fixture/second.py:1", summary="new defect")
-ROUNDS = {"lite-review": lite_findings(),
-          "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
-          "lite-fix.2": committing("fixture/third.py", "THIRD = 3\n"),
-          "lite-rereview.1": {"verdict": "findings", "findings": [NEW]},
-          "lite-rereview.2": {"verdict": "findings", "findings": [dict(NEW, restates="round-1:1")]}}
-
-
-def setUpModule() -> None:
-    install_platform_manifest_in_environ()
-    unittest.addModuleCleanup(FIXTURES.close)
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], Replayed)
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], Replayed)
 
 
-class DefaultEntryTest(OutlineScenario):
-    def answered(self, run: StubbedRun) -> None:
-        """Stop `run` at `direct-review` on a restating re-review, continue it with an answer and read its end."""
-        self.stopped(run, run.deliver(plan=None), "direct-review", "owner-decision")
-        text = "Decline round-1:1: the contract requires the shell call."
-        answer = run.tmp / "answer.txt"
-        answer.write_text(text, encoding="utf-8")
-        before = len(run.launches())
-        # the continue starts a new child run, which runs its steps again: its sessions answer from these entries
-        run.answer("implement#2", {"reply": IMPLEMENTED["reply"], "same_head": {}})
-        run.answer("lite-fix#3", {"reply": {"status": "done", "notes": "n", "tests": [], "declines": []},
-                                  "same_head": {}})
-        run.answer("lite-rereview#3", CLEAN_REREVIEW)
+def preflighted(outline: dict, *after: list[dict]) -> list[dict]:
+    """A planned issue's outline run from its preflight, then the events `after` the outline."""
+    return reported("plan-preflight", "clear", PREFLIGHT) + planned(outline) + [e for part in after for e in part]
 
-        done = run.deliver(plan=None, answer=answer)
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(run.line(done)["end"], "done")
-        continued = [e for e in run.events(run.runs()[0]) if e["event"] == "run_continued"]
-        self.assertEqual([e.get("answer") for e in continued], [text])
-        fix = next(launch for launch in run.launches()[before:] if launch["key"] == "lite-fix")
-        for word in (text, "round-1:1", NEW["summary"]):
-            self.assertIn(word, fix["prompt"])
+class DefaultEntryContinue(Replayed):
+    def default(self, *events: list[dict]) -> engine_core.Replay:
+        return self.replay("default", INPUTS, *events)
 
+    def edges(self, replay: engine_core.Replay) -> list[tuple[str, str]]:
+        return [(taken.step, taken.outcome) for taken in replay.transitions]
+
+    def continued(self, replay: engine_core.Replay) -> list[dict]:
+        """The `continued` event of a continue that re-enters the stop `replay` ended at, at its step's first visit."""
+        return [{"type": "continued", "step": replay.action.reenter, "visit": 1}]
+
+
+class OwnerAnswerTest(DefaultEntryContinue):
     def test_an_owner_answer_continues_a_small_issue_stopped_at_direct_review(self):
-        self.answered(self.stubbed(replies=ROUNDS))
+        stopped = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "direct-review"))
 
-    def test_an_owner_answer_continues_a_planned_issue_stopped_at_direct_review(self):
-        self.answered(self.outlined(ROUNDS, reads=True))
+        continued = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "direct-review"),
+                                 self.continued(stopped))
+        landed = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "direct-review"), self.continued(stopped),
+                              called("direct-lane", "done"), called("verification", "done"), called("landing", "done"),
+                              called("closing", "done"))
 
+        self.assertEqual(stopped.action, Stop("direct-review", "owner-decision", "route"))
+        self.assertIsInstance(continued.action, RunCall)
+        self.assertEqual((continued.action.step, continued.action.procedure), ("direct-lane", "direct"))
+        self.assertEqual(self.edges(continued)[-2:], [("lane", "direct"), ("route", "direct")])
+        self.assertEqual(landed.action, Done())
+
+    def test_an_owner_answer_continues_a_planned_issue_stopped_at_direct_review_without_planning_again(self):
+        issue = read_issue(STANDARD)
+        built = preflighted(OUTLINE, reported("outline-read", "read", FIRST_READ),
+                            reported("design-review", "pass", DESIGN_PASS), reported("outline-note", "posted"))
+        stopped = self.default(issue, built, called("build", "direct-review"))
+
+        continued = self.default(issue, built, called("build", "direct-review"), self.continued(stopped))
+
+        self.assertEqual(stopped.action, Stop("direct-review", "owner-decision", "route"))
+        self.assertEqual((continued.action.step, continued.action.procedure), ("build", "outline-build"))
+        self.assertEqual(self.edges(continued).count(("outline", "planned")), 1)
+        self.assertEqual(self.edges(continued)[-1], ("route", "standard"))
+
+
+class OutlineFixTest(DefaultEntryContinue):
     def test_an_outline_the_engine_refuses_is_fixed_once_and_the_planned_issue_goes_on(self):
-        run = self.outlined({"outline": UNMAPPED, "outline-fix": OUTLINE}, reads=True)
+        replay = self.default(read_issue(STANDARD), preflighted(
+            UNMAPPED, reported("outline-fix", "planned", OUTLINE), reported("outline-read", "read", FIRST_READ),
+            reported("design-review", "pass", DESIGN_PASS), reported("outline-note", "posted")))
 
-        done = run.deliver(plan=None)
-
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        edges = run.transitions(run.runs()[0])
+        edges = self.edges(replay)
         self.assertIn(("outline-mapped", "unmapped"), edges)
         self.assertIn(("fix-proven", "proven"), edges)
+        self.assertEqual((replay.action.step, replay.action.procedure), ("build", "outline-build"))
+
+    def test_a_fixed_outline_the_engine_refuses_again_ends_at_plan_refused(self):
+        replay = self.default(read_issue(STANDARD), preflighted(UNMAPPED, reported("outline-fix", "planned", UNMAPPED)))
+
+        self.assertEqual(self.edges(replay)[-2:], [("outline-fix", "planned"), ("fix-mapped", "unmapped")])
+        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "open-findings"))
 
     def test_a_design_review_with_findings_sends_the_outline_to_its_revise_and_rereview(self):
-        run = self.outlined({"outline": UNSTATED, "design-review": CARRIES_FINDINGS, "outline-revise": STATED,
-                             "design-rereview": DESIGN_PASS})
+        replay = self.default(read_issue(STANDARD), preflighted(
+            UNSTATED, reported("outline-read", "read", FIRST_READ), reviewed(CARRIES_FINDINGS),
+            opened(CARRIES_FINDINGS, UNSTATED), revised(STATED), rereviewed(DESIGN_PASS),
+            reported("outline-revised-note", "posted")))
 
-        done = run.deliver(plan=None)
-
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        edges = run.transitions(run.runs()[0])
+        edges = self.edges(replay)
         self.assertIn(("design-review", "findings"), edges)
         self.assertIn(("outline-revised-note", "posted"), edges)
+        self.assertEqual((replay.action.step, replay.action.procedure), ("build", "outline-build"))
 
 
 if __name__ == "__main__":
