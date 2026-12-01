@@ -86,10 +86,12 @@ class LandingWorld:
         shutil.copytree(REPO_ROOT / "home/common/agent-skills/standards", self.world.home / ".agents/standards")
         tmp = self.world.tmp / "landing"
         tmp.mkdir()
+        gh_dir = gh_only(self.forge, tmp / "gh")
+        # the copy of the fake gh on PATH is answered in this process too, as the one in `forge.bin` is
+        self.forge.answer_in_process(forge_api, also=[gh_dir])
         self.env = {**self.world.env, "FORGE_WORLD": str(self.forge.state),
                     "VERIFY_SLOT_DIR": str(tmp / "slots"),
-                    "PATH": os.pathsep.join([str(gh_only(self.forge, tmp / "gh")),
-                                             self.world.env["PATH"]])}
+                    "PATH": os.pathsep.join([str(gh_dir), self.world.env["PATH"]])}
 
     def call(self, *args: str) -> tuple[int, dict]:
         """`main(args)` under this world's environment: (exit status, the one JSON line printed)."""
@@ -121,6 +123,23 @@ class LandingWorld:
 
 
 class LandingWorldTest(unittest.TestCase):
+    def test_a_landing_forge_read_is_answered_in_process_without_a_gh_child(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        view = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
+        land.forge.respond_json("gh", view, {"mergeStateStatus": "BEHIND"})
+        real, started = subprocess.run, []
+
+        def spy(argv, *args, **kwargs):
+            started.append(list(argv))
+            return real(argv, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", spy):
+            status, answer = land.call("merge-state", "--repo", SLUG, "--pr", "7")
+
+        self.assertEqual((status, answer), (0, {"verdict": "behind", "state": "BEHIND"}))
+        self.assertEqual(land.forge.argvs("gh"), [view])
+        self.assertEqual([argv for argv in started if Path(argv[0]).name == "gh"], [])
+
     def test_two_worlds_of_one_variant_adopt_the_fixture_once_and_keep_separate_checkouts(self):
         fixtures = AdoptedFixtures()
         self.addCleanup(fixtures.close)
@@ -725,6 +744,7 @@ class PushedTest(unittest.TestCase):
 class PullTest(unittest.TestCase):
     def test_pull_finds_the_one_open_pull_request_into_the_integration_branch(self):
         forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
         entry = {"number": 7, "headRefOid": SHA, "baseRefName": "main", "url": "https://x/pull/7"}
         args = ("pull", "--repo", SLUG, "--branch", "issue-41-x", "--integration-branch", "main")
         for name, listing, want in (
@@ -747,6 +767,7 @@ class PullTest(unittest.TestCase):
 class MergedTest(unittest.TestCase):
     def test_merged_reads_the_merge_commit(self):
         forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
         args = ("merged", "--repo", SLUG, "--pr", "7", "--head", SHA)
         for name, view, want in (
                 ("merged", {"state": "MERGED", "headRefOid": SHA, "mergeCommit": {"oid": OTHER}},
@@ -1479,6 +1500,7 @@ class FixedOneCommitTest(unittest.TestCase):
 class MergeStateTest(unittest.TestCase):
     def test_behind_blocked_and_any_other_state_read_their_verdicts(self):
         forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
         view = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
         for state, want in (("BEHIND", "behind"), ("BLOCKED", "blocked"), ("CLEAN", "other"), ("UNKNOWN", "other")):
             with self.subTest(state):
@@ -1501,6 +1523,7 @@ class BodyRefreshTest(unittest.TestCase):
 
     def refresh(self, current: str, fresh: str) -> tuple[int, dict, list[list[str]]]:
         forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
         forge.respond_json("gh", self.VIEW, {"body": current})
         forge.respond_json("gh", [*self.PATCH, "-f", f"body={fresh}"], {})
         status, answer = lock_main(self, "body", "--repo", SLUG, "--pr", "7", "--body", fresh)
@@ -1557,6 +1580,7 @@ class FindingsTextTest(unittest.TestCase):
 class PrHeadTest(unittest.TestCase):
     def test_pr_head_compares_the_pull_requests_head_with_the_expected_one(self):
         forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
         view = ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid"]
         args = ("pr-head", "--repo", SLUG, "--pr", "7", "--head", SHA)
         forge.respond_json("gh", view, {"headRefOid": SHA})
@@ -1591,7 +1615,6 @@ class LockClockTest(LedgerMaker, unittest.TestCase):
     def arrange(self, on_sleep=None):
         land = LandingWorld(self, fixtures=FIXTURES)
         self.use_home(Path(land.env["HOME"]))
-        land.forge.answer_in_process(forge_api)
         register_lock(land.forge, OTHER, {SHA: 7, OTHER: 8})
         land.forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/8"], {"state": "open"})
         land.env.pop("LANDING_BOUND_SECONDS", None)

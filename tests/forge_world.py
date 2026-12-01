@@ -98,7 +98,7 @@ import tempfile
 import time
 import types
 import unittest
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -564,15 +564,16 @@ def _find_tool(name: str, env: Mapping[str, str] | None) -> str:
 class _InProcessSubprocess:
     """Stands in for a module's `subprocess`: this world's tools answer in process, all else is real."""
 
-    def __init__(self, world: "ForgeWorld") -> None:
+    def __init__(self, world: "ForgeWorld", also: tuple[Path, ...] = ()) -> None:
         self.world = world
+        self.also = also
 
     def run(self, command, **kwargs):
         env = kwargs.get("env")
         found = _find_tool(command[0], env)
-        if Path(found).parent != self.world.bin:
+        if Path(found).parent not in (self.world.bin, *self.also):
             return subprocess.run(command, **kwargs)
-        done = self.world.answer(command, env=env, input=kwargs.get("input"))
+        done = self.world.answer(command, env=env, input=kwargs.get("input"), also=self.also)
         if kwargs.get("check") and done.returncode:
             raise subprocess.CalledProcessError(done.returncode, command, done.stdout, done.stderr)
         return done
@@ -719,10 +720,11 @@ class ForgeWorld:
         return [call["argv"] for call in self.calls() if call["tool"] == tool]
 
     def answer(self, command: list[str], *, env: Mapping[str, str] | None = None,
-               input: str | None = None) -> subprocess.CompletedProcess:
-        """Answer one call of a fake tool in this process, as `bin/<tool>` would as a child."""
+               input: str | None = None, also: Sequence[Path] = ()) -> subprocess.CompletedProcess:
+        """Answer one call of a fake tool in this process, as `bin/<tool>` would as a child. `also` names
+        further directories holding a copy of a tool (the caller's `gh` only directory) answered the same."""
         found = _find_tool(command[0], env)
-        if Path(found).parent != self.bin:
+        if Path(found).parent not in (self.bin, *also):
             raise ValueError(f"{found} is not a tool of this world")
         out, err = io.StringIO(), io.StringIO()
 
@@ -742,10 +744,13 @@ class ForgeWorld:
         return subprocess.CompletedProcess(command, code, _universal_newlines(out.getvalue()),
                                            _universal_newlines(err.getvalue()))
 
-    def answer_in_process(self, *modules: types.ModuleType) -> None:
-        """Make each module's `subprocess.run` answer this world's tools in process until cleanup."""
+    def answer_in_process(self, *modules: types.ModuleType, also: Sequence[Path] = ()) -> None:
+        """Make each module's `subprocess.run` answer this world's tools in process until cleanup.
+        A tool found in a directory of `also` (a copy of a fake tool, as `gh_only` makes) is answered the
+        same way as one found in `bin`."""
         for module in modules:
-            patch = mock.patch.object(module, "subprocess", _InProcessSubprocess(self))
+            standin = _InProcessSubprocess(self, tuple(Path(d) for d in also))
+            patch = mock.patch.object(module, "subprocess", standin)
             patch.start()
             self._test_case.addCleanup(patch.stop)
 
