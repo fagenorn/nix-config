@@ -113,6 +113,8 @@ class OutlineParallelTest(OutlineScenario):
         built = self.built(run)
         merges = self.repo_git(run, "log", "--first-parent", "--merges", "--reverse", "--format=%s", built["commit"])
         self.assertEqual(merges.splitlines(), [f"Merge slice {k} of issue {run.issue}" for k in (1, 2, 3)])
+        identities = self.repo_git(run, "log", "--first-parent", "--merges", "--reverse", "--format=%an|%cn", built["commit"])
+        self.assertEqual(identities.splitlines(), ["engine|engine"] * 3)
 
     def test_a_merge_conflict_between_slices_stops_at_slice_conflict_with_the_slices_kept(self):
         undeclared = "fixture/greet.py"  # neither slice names it, so the lanes split and meet only at the merge

@@ -14,7 +14,8 @@ carry more effects beside `commit`, each answered with the entry's `reply`:
 `"commit_again": {"worktree", "path", "text"}` makes a second commit after the first and answers `commit` as
 the new HEAD (`start_head` stays the first commit's start);
 `"upstream": {"bare", "path", "text"}` commits that file to the `main` of the bare repository
-(as `stub upstream`) after any `commit`; `"merge": {"worktree", "resolve": {path: text}}` fetches
+(as `stub upstream`: author and committer are both named in the effect's own environment, so an inherited
+git identity does not apply to it) after any `commit`; `"merge": {"worktree", "resolve": {path: text}}` fetches
 origin and merges `origin/main` into the worktree (a conflict is resolved with the given files and
 committed, or aborted when `resolve` is absent); `"same_head": {"worktree"}` answers
 `start_head` and `commit` both as the worktree's HEAD and commits nothing;
@@ -41,6 +42,7 @@ with one assistant `Read` tool_use line per path, and `"result": "<name>"`, whic
 
 import json
 import os
+from collections.abc import Mapping
 import shutil
 import subprocess
 import tempfile
@@ -89,8 +91,19 @@ def commit_effect(effect: dict) -> tuple[str, str]:
 IDENTITY = ("-c", "user.name=stub", "-c", "user.email=stub@example.invalid", "-c", "commit.gpgsign=false")
 
 
-def git_in(tree: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", tree, *IDENTITY, *args], capture_output=True, text=True, check=check)
+UPSTREAM_IDENTITY = {
+    "GIT_AUTHOR_NAME": "stub upstream",
+    "GIT_AUTHOR_EMAIL": "stub@example.invalid",
+    "GIT_COMMITTER_NAME": "stub upstream",
+    "GIT_COMMITTER_EMAIL": "stub@example.invalid",
+}
+
+
+def git_in(tree: str, *args: str, check: bool = True,
+           env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run git in `tree`; `env` overlays the inherited environment, `None` inherits it unchanged."""
+    return subprocess.run(["git", "-C", tree, *IDENTITY, *args], capture_output=True, text=True, check=check,
+                          **({} if env is None else {"env": {**os.environ, **env}}))
 
 
 def upstream_effect(effect: dict) -> None:
@@ -103,7 +116,7 @@ def upstream_effect(effect: dict) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(effect["text"], encoding="utf-8")
         git_in(clone, "add", effect["path"])
-        git_in(clone, "-c", "user.name=stub upstream", "commit", "-q", "-m", "stub upstream")
+        git_in(clone, "commit", "-q", "-m", "stub upstream", env=UPSTREAM_IDENTITY)
         git_in(clone, "push", "-q", effect["bare"], "HEAD:refs/heads/main")
     finally:
         shutil.rmtree(clone, ignore_errors=True)
