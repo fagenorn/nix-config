@@ -11,7 +11,7 @@ import sys
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import engine_commands, engine_core
+from agent_tools.delivery import engine_commands, engine_core, engine_shell
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import Stop
 from agent_tools.system import forge_api
@@ -24,6 +24,7 @@ from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
 from tests.engine_stubbed_world import GREEN, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_deliver import EngineProject, step
 from tests.test_landing import SLUG, LandingWorld
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -161,26 +162,37 @@ class UndraftTest(Replayed):
         self.assertEqual([step for step, _ in edges_of(result)], ["attempt", "waited", "release"])
 
 
-class LandWaitTest(Landing):
-    def test_the_land_run_records_a_started_and_ended_wait_for_the_lock_and_the_checks(self):
-        run = self.stubbed()
+class LandWaitTest(unittest.TestCase):
+    def test_each_waiting_command_step_brackets_its_process_with_a_started_and_ended_wait(self):
+        project = EngineProject(self)
+        procedures = project.procedures([
+            {**step("gate", "standin-record", "lock"), "wait": "checks"},
+            {**step("lock", "standin-record", "done"), "wait": "lock"}])
 
-        self.finish(run, "done")
+        with project.inside():
+            engine_shell.deliver(1512, procedures)
 
-        events = run.events(self.attempt(run))
+        (run,) = project.runs()
+        events = project.events(run)
 
         def at(kind: str, **match) -> list[int]:
             return [i for i, e in enumerate(events)
                     if e["event"] == kind and all(e.get(k) == v for k, v in match.items())]
 
         spans = {}
-        for step, wait in (("gate", "checks"), ("lock", "lock")):
+        for name, wait in (("gate", "checks"), ("lock", "lock")):
             started, ended = at("wait_started", wait=wait), at("wait_ended", wait=wait)
-            self.assertEqual((len(started), len(ended)), (1, 1), step)
-            entered, stored = at("step_entered", step=step)[0], at("result_stored", step=step)[0]
-            self.assertTrue(entered < started[0] < ended[0] < stored, step)
-            spans[step] = (started[0], ended[0])
+            self.assertEqual((len(started), len(ended)), (1, 1), name)
+            entered, stored = at("step_entered", step=name)[0], at("result_stored", step=name)[0]
+            self.assertTrue(entered < started[0] < ended[0] < stored, name)
+            spans[name] = (started[0], ended[0])
         self.assertLess(spans["gate"][1], spans["lock"][0])
+
+    def test_the_shipped_land_attempt_declares_the_checks_wait_on_gate_and_the_lock_wait_on_lock(self):
+        steps = {s["id"]: s for s in json.loads((PROCEDURES / "land-attempt.json").read_text("utf-8"))["steps"]}
+
+        self.assertEqual((steps["gate"]["wait"], steps["lock"]["wait"]), ("checks", "lock"))
+        self.assertEqual(steps["gate"]["on"]["green"], "lock")
 
 
 class SettledTest(Landing):
