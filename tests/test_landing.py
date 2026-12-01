@@ -543,7 +543,7 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         self.assertEqual(ready["head"], land.world.git(worktree, "rev-parse", "HEAD").strip())
         self.assertIs(ready["closes"], True)
-        self.assertEqual(ready["body"], "Closes #41. Delivered by the engine.")
+        self.assertEqual(ready["body"], f"Closes #41. Delivered by the engine. Accepted head: {ready['head']}")
         self.assertEqual((ready["integration_branch"], ready["title"]), ("main", "Add a greeting"))
         land.commit(worktree, "more.txt")
         code, moved = land.prepare()
@@ -583,7 +583,7 @@ class PrepareTest(unittest.TestCase):
         code, answer = land.prepare()
         self.assertEqual(code, 0, answer)
         self.assertIs(answer["closes"], True)
-        self.assertEqual(answer["body"], "Refs #41. Delivered by the engine.")
+        self.assertEqual(answer["body"], f"Refs #41. Delivered by the engine. Accepted head: {answer['head']}")
 
     def test_prepare_with_a_holder_naming_no_run_keeps_the_body(self):
         land = LandingWorld(self, fixtures=FIXTURES)
@@ -685,7 +685,8 @@ class PrepareFindingsTest(unittest.TestCase):
                                                       for line in range(2, 19, 2)]
         self.assertEqual(
             ready["body"],
-            "Closes #41. Delivered by the engine. Size findings: " + "; ".join(findings))
+            "Closes #41. Delivered by the engine. Size findings: " + "; ".join(findings)
+            + f" Accepted head: {ready['head']}")
         argv = ["gh", "pr", "create", "--repo", SLUG, "--base", "main", "--head", ready["branch"],
                 "--title", ready["title"], "--body", ready["body"]]
         self.assertEqual(shlex.split(engine_commands.command_text(argv)), argv)
@@ -1521,6 +1522,46 @@ class BodyRefreshTest(unittest.TestCase):
     def test_a_body_someone_else_wrote_is_left(self):
         status, answer, writes = self.refresh("A reviewer's own words.", f"{self.LEAD} Size findings: B17 a.py:1 0->1")
         self.assertEqual((status, answer, writes), (0, {"verdict": "unchanged"}, []))
+
+
+class LandingBodyTest(unittest.TestCase):
+    """The body of a land attempt's pull request ends in the head the attempt pushed."""
+
+    LEAD = "Closes #41. Delivered by the engine."
+    VIEW = ["api", f"repos/{SLUG}/pulls/7"]
+    PATCH = ["api", "-X", "PATCH", f"repos/{SLUG}/pulls/7"]
+    OLD, NEW = "a" * 40, "b" * 40
+
+    def test_a_landing_body_ends_in_the_accepted_head(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        worktree = land.worktree()
+        with mock.patch.dict(os.environ, land.env):
+            verified_tree.run(worktree)
+        code, ready = land.prepare()
+        self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
+        self.assertEqual(ready["body"], f"{self.LEAD} Accepted head: {ready['head']}")
+
+        findings = f"{self.LEAD} Size findings: B17 big.py:1600 0->1600"
+        forge = ForgeWorld(self)
+        forge.respond_json("gh", self.VIEW, {"body": f"{findings} Accepted head: {self.OLD}"})
+        fresh = f"{findings} Accepted head: {self.NEW}"
+        forge.respond_json("gh", [*self.PATCH, "-f", f"body={fresh}"], {})
+        status, answer = lock_main(self, "body", "--repo", SLUG, "--pr", "7", "--head", self.NEW,
+                                   "--body", f"{findings} Accepted head: {self.OLD}")
+        self.assertEqual((status, answer), (0, {"verdict": "refreshed"}))
+        writes = [a for a in forge.argvs("gh") if a[:3] == self.PATCH[:3]]
+        self.assertEqual(writes, [[*self.PATCH, "-f", f"body={fresh}"]])
+
+    def test_a_refresh_at_the_head_the_body_names_is_unchanged_and_a_foreign_body_is_left(self):
+        for current, head, name in ((f"{self.LEAD} Accepted head: {self.NEW}", self.NEW, "equal"),
+                                    ("A reviewer's own words.", self.NEW, "foreign")):
+            with self.subTest(name):
+                forge = ForgeWorld(self)
+                forge.respond_json("gh", self.VIEW, {"body": current})
+                status, answer = lock_main(self, "body", "--repo", SLUG, "--pr", "7", "--head", head,
+                                           "--body", f"{self.LEAD} Accepted head: {self.OLD}")
+                self.assertEqual((status, answer), (0, {"verdict": "unchanged"}))
+                self.assertEqual([a for a in forge.argvs("gh") if a[:3] == self.PATCH[:3]], [])
 
 
 class FindingsTextTest(unittest.TestCase):
