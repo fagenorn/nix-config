@@ -301,7 +301,16 @@ class BypassProofWakesTest(unittest.TestCase):
         child = world.stop_child()
         self.assertIsNotNone(child)
         self.assertFalse(world._running(child), "the stop's client child outlived teardown")
-        self.assertIs(teardown(report)["stop_manager"]["ok"], False)
+        steps = teardown(report)
+        self.assertIs(steps["stop_manager"]["ok"], False)
+        self.assertEqual(steps["stop_manager"]["detail"],
+                         f"the stop did not return within {manager.STOP_TIMEOUT} s; finish by hand: "
+                         "CLAUDE_ACCOUNT=work claude-account run stop m1aaaaaa")
+        # the handshake cut the stop on the hard deadline, so the removal that follows is out of time
+        self.assertIs(steps["remove_manager"]["ok"], False)
+        self.assertEqual(steps["remove_manager"]["detail"],
+                         "OutOfTime; finish by hand: CLAUDE_ACCOUNT=work claude-account run rm m1aaaaaa")
+        self.assertEqual(stops_and_removals(world), [["run", "stop", "m1aaaaaa"]])
         self.assertEqual(code, 1)
 
     def test_a_session_that_cannot_be_found_fails_teardown_with_the_recovery(self):
@@ -330,6 +339,36 @@ class BypassProofWakesTest(unittest.TestCase):
         code, report, _, _ = world.run("--time-limit", "4", "--teardown-reserve", "2",
                                        env={"FAKE_CLIENT_LATE_REGISTER": "1", "FAKE_HANG_DELAY": "2.5"})
 
+        self.assertEqual(world.triggers(), [{"reason": "late_register", "relay": 0}])
+        self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
+        self.assertEqual(report["wakes"], [])
+        self.assertEqual(len(world.daemons()), 1, "the launch's client child never started")
+        self.assertEqual(world.live_daemons(), [])
+        # teardown looked the session up, once, after the cut launch, and found nothing
+        argvs = [argv[1:] for argv in world.argv_log()]
+        launch = next(index for index, argv in enumerate(argvs) if argv[:2] == ["run", "--bg"])
+        self.assertEqual([argv for argv in argvs[launch + 1:] if argv[:2] == ["run", "agents"]],
+                         [["run", "agents", "--json", "--all"]])
+        steps = teardown(report)
+        for step in ("stop_manager", "remove_manager"):
+            self.assertIs(steps[step]["ok"], False)
+            self.assertTrue(steps[step]["detail"].startswith(bypass_proof.NOT_FOUND))
+            self.assertIn("finish by hand: CLAUDE_ACCOUNT=work claude-account run agents "
+                          "--json --all", steps[step]["detail"])
+            self.assertIn(report["session_name"], steps[step]["detail"])
+        self.assertEqual(code, 1)
+
+    def test_a_cut_request_made_while_the_proof_child_is_outside_its_wait_is_still_taken(self):
+        world = WakeProofWorld(self)
+
+        # the launcher holds the proof child 2 real s outside `communicate` once the request is written, a fixed delay
+        # ordered after the request: the request must persist until the held child takes it. The late-register window
+        # ("1" s, the old SIGUSR1 fake's signalling window) must stay shorter than the 2 s hold, so that the old
+        # mechanism's signal falls inside the hold and is lost
+        code, report, _, _ = world.run("--time-limit", "4", "--teardown-reserve", "2",
+                                       env={"FAKE_CLIENT_LATE_REGISTER": "1", "FAKE_CUT_HOLD": "--bg:2"})
+
+        self.assertEqual(world.holds(), [{"token": "--bg", "seconds": 2.0}], "the hold never ran")
         self.assertEqual(world.triggers(), [{"reason": "late_register", "relay": 0}])
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertEqual(report["wakes"], [])
