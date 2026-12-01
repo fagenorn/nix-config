@@ -8,6 +8,8 @@ behaves as `python -m agent_tools.delivery.engine`.
 - `ENGINE_CUT_LOG`: a file that receives one JSON line per point written, `{run, event, step, visit, occurrence, cut}`.
   With it set, `<log>.spawned` also receives one `{pid, started}` line per process the engine spawns, written under
   the same lock as the spawn, so the harness can find a process the ledger never recorded.
+- A run's creation holds the same lock, so a cut never lands while another thread (a parallel call's child) has
+  staged a run and not published it.
 - `ENGINE_BREAK_CONTINUE=1`: a continue never resumes an interrupted session, so it launches the step afresh.
 
 A point is `run` (`<procedure>#<n>`, the n-th run of that procedure among the run directories beside the run, by
@@ -96,6 +98,15 @@ def wrap_result(original):
     return write_result
 
 
+def wrap_create(original):
+    """Make a run's creation one step under the lock that guards the writes, so no cut lands while a child run created
+    beside the cutting thread is staged and not yet published: the kill leaves a run whole or not at all."""
+    def create_run(*args, **kwargs):
+        with LOCK:
+            return original(*args, **kwargs)
+    return create_run
+
+
 def wrap_resumed(original):
     def resumed(*args, **kwargs):
         found = original(*args, **kwargs)
@@ -125,6 +136,7 @@ def wrap_popen(original):
 def install() -> None:
     engine_ledger._append_line = wrap_append(engine_ledger._append_line)
     engine_ledger._write_result = wrap_result(engine_ledger._write_result)
+    engine_ledger.create_run = wrap_create(engine_ledger.create_run)
     subprocess.Popen.__init__ = wrap_popen(subprocess.Popen.__init__)
     if os.environ.get("ENGINE_BREAK_CONTINUE") == "1":
         engine_resume.resumed = wrap_resumed(engine_resume.resumed)

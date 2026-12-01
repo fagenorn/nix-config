@@ -9,8 +9,9 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from pathlib import Path
 
-from agent_tools.delivery import issue_setup, outline_record
+from agent_tools.delivery import engine_resume, issue_setup, outline_record
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import (NAMING_A_DEPENDENCY, SHARING_A_FILE, TWO_LANES, TWO_SLICES, lane_building)
 from tests.engine_stubbed_world import IMPLEMENTED
@@ -28,6 +29,7 @@ JUDGED = ("outline-build.lanes", "outline-build.build-lanes", "outline-build.mer
           "outline-lane.build-slices")
 STEPS = StepCoverage(PROCEDURES, ("outline-build", "outline-lane"), only=JUDGED)
 
+FOREVER = 600  # a slice session the cut leaves open: nothing waits for it to end
 SESSION_SECONDS = 3  # long enough that two sessions started side by side are both open at the one second the events record
 
 
@@ -171,6 +173,49 @@ class OutlineParallelTest(OutlineScenario):
         built = self.stored(self.named(run, "outline-build")[-1], "implement")  # the continue's build run
         self.assertEqual(set(self.repo_git(run, "diff", "--name-only", built["start_head"], built["commit"]).split()),
                          {"fixture/one.txt", "fixture/two.txt"})
+        self.assertEqual(self.repo_git(run, "branch", "--list", "*-lane-*"), "")
+
+    def slice_runs(self, run: StubbedRun) -> list[Path]:
+        try:
+            return self.named(run, "outline-slice")
+        except (FileNotFoundError, ValueError, IndexError):
+            return []  # a run directory was being published or an event line was being written
+
+    def one_slice_done_one_open(self, run: StubbedRun) -> bool:
+        """Whether the second slice session has reached its wait while the first slice's run has ended `done`."""
+        if not run.asleep("build#2"):
+            return False
+        try:
+            return any(engine_resume.ended(item) == engine_resume.DONE for item in self.slice_runs(run))
+        except (FileNotFoundError, ValueError, IndexError):
+            return False
+
+    def test_a_cut_during_a_parallel_build_continues_each_unfinished_slice_once(self):
+        entries = {"build#1": lane_building(IMPLEMENTED["reply"], "fixture/one.txt", "fixture/one.txt\n"),
+                   "build#2": lane_building(IMPLEMENTED["reply"], "fixture/two.txt", "fixture/two.txt\n", FOREVER)}
+        run = self.outlined({"outline": TWO_SLICES, **entries}, reads=True)
+        run.deliver_until(lambda: self.one_slice_done_one_open(run), plan="outline")
+        self.assertTrue(self.one_slice_done_one_open(run))
+        first = {launch["cwd"]: launch for launch in self.launched(run, "build")}
+        self.assertEqual(len(first), 2)
+        done = next(item for item in self.slice_runs(run) if engine_resume.ended(item) == engine_resume.DONE)
+        open_ = next(item for item in self.slice_runs(run) if item != done)
+        session = next(e["session"] for e in run.events(open_) if e["event"] == "session_starting" and e["step"] == "build")
+
+        self.finish(run, "done")
+
+        launches = self.launched(run, "build")
+        fresh = [launch for launch in launches if "--session-id" in launch["argv"]]
+        self.assertEqual(len(fresh), 2)  # the finished slice is not asked again, nor the open one afresh
+        self.assertEqual(len(launches), 3)
+        resumed = [launch for launch in launches if "--resume" in launch["argv"]]
+        self.assertEqual([launch["argv"][launch["argv"].index("--resume") + 1] for launch in resumed], [session])
+        self.assertEqual(len(self.named(run, "outline-slice")), 2)
+        built = self.built(run)
+        self.assertEqual(set(self.repo_git(run, "diff", "--name-only", built["start_head"], built["commit"]).split()),
+                         {"fixture/one.txt", "fixture/two.txt"})
+        merges = self.repo_git(run, "log", "--first-parent", "--merges", "--reverse", "--format=%s", built["commit"])
+        self.assertEqual(merges.splitlines(), [f"Merge slice {k} of issue {run.issue}" for k in (1, 2)])
         self.assertEqual(self.repo_git(run, "branch", "--list", "*-lane-*"), "")
 
 

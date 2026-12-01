@@ -179,7 +179,7 @@ console-screenshots out="":
 engine-cut-sweep:
   tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py
 
-# Rewrite the committed record of the uninterrupted stubbed delivery that the cut sweeps compare against.
+# Rewrite the committed records of the uninterrupted stubbed deliveries (the direct one and the outline one) that the cut sweeps compare against.
 engine-cut-reference:
   tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" ENGINE_CUT_RECORD=write PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v tests/test_engine_cut_sweep_daily.py -k test_the_uninterrupted_run_matches_the_committed_record
 

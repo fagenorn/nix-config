@@ -18,9 +18,9 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from tests.engine_cut_sweep import (BROKEN_CUT, RECIPE, SAMPLE, STATE_KEYS, CutPoint, CutSweep, Outcome, again,
-                                    contained, judge, outcome, read_record, reading, record_problems, select,
-                                    write_record)
+from tests.engine_cut_sweep import (BROKEN_CUT, OUTLINE_SAMPLE, RECIPE, RECORD_OUTLINE, SAMPLE, STATE_KEYS, CutPoint,
+                                    CutSweep, Outcome, OutlineCutSweep, again, contained, judge, outcome, read_record,
+                                    reading, record_problems, select, write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -112,6 +112,25 @@ class CutSweepTest(CutSweep):
         for needle in ("ENGINE_CUT_RECORD=write", "tests/test_engine_cut_sweep_daily.py",
                        "-k test_the_uninterrupted_run_matches_the_committed_record"):
             self.assertIn(needle, text)
+
+
+class OutlineCutSweepTest(OutlineCutSweep):
+    RECORDED = True
+
+    def test_the_sampled_outline_cut_inside_the_parallel_build_continued_ends_where_the_committed_record_ends(self):
+        expected = read_record(RECORD_OUTLINE)
+
+        with self.subTest(cut=", ".join(p.name() for p in OUTLINE_SAMPLE)):
+            name, failures = self.cut_and_continue(OUTLINE_SAMPLE, expected)
+
+            self.assertEqual(failures, [],
+                             f"if the uninterrupted run changed on purpose, rewrite the record with {RECIPE}")
+
+    def test_the_committed_outline_record_reads_back_with_both_slices_built_once(self):
+        recorded = read_record(RECORD_OUTLINE)
+
+        self.assertEqual(recorded.end, "done")
+        self.assertEqual(recorded.fresh_steps["build"], 2)
 
 
 def outcome_of(**changes) -> Outcome:
