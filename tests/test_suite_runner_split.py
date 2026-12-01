@@ -605,5 +605,36 @@ class CommittedEngineTimingsTest(unittest.TestCase):
                           if self.unusable(seconds) or seconds > self.CAP_SECONDS}, {})
 
 
+class CommittedSliceTimingsTest(unittest.TestCase):
+    """The files issue 2121 cut or rewrote carry a time measured on eleven-m5 after the rewrite."""
+
+    FIVE = ("tests/test_engine_check.py", "tests/test_closing.py",
+            "home/common/agent-skills/tests/test_conformance.py",
+            "tests/test_landing.py", "tests/test_console_bypass_proof_wakes.py")
+    REWRITTEN = ("tests/test_land_attempt_lock_steps.py", "tests/test_engine_land_lock.py",
+                 "tests/test_engine_land_lock_wait.py", "tests/test_land_tally.py",
+                 "tests/test_landing_fresh.py", "tests/test_verify_rounds.py",
+                 "tests/test_engine_default_entry.py", "tests/test_engine_outline.py",
+                 "tests/test_engine_outline_route_steps.py", "tests/test_outline_prompts.py")
+    BOUND_SECONDS = 30.0
+    BOUNDED = ("tests/test_engine_check.py", "tests/test_closing.py",
+               "home/common/agent-skills/tests/test_conformance.py")
+    MAIN_SECONDS = {"tests/test_landing.py": 131.7, "tests/test_console_bypass_proof_wakes.py": 70.9}
+
+    def test_the_five_slow_files_and_the_slice_three_and_four_files_have_measured_times(self):
+        recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
+        unusable = CommittedEngineTimingsTest.unusable
+
+        self.assertEqual({member: recorded.get(member) for member in self.FIVE + self.REWRITTEN
+                          if unusable(recorded.get(member))}, {})
+        self.assertEqual({member: recorded[member] for member in self.BOUNDED
+                          if recorded[member] > self.BOUND_SECONDS}, {})
+        self.assertEqual({member: recorded[member] for member, main in self.MAIN_SECONDS.items()
+                          if recorded[member] >= main}, {})
+        self.assertEqual({member: seconds for member, seconds in recorded.items()
+                          if member in self.REWRITTEN and member.startswith("tests/test_engine_")
+                          and seconds > CommittedEngineTimingsTest.CAP_SECONDS}, {})
+
+
 if __name__ == "__main__":
     unittest.main()
