@@ -44,11 +44,12 @@ class PlannedWalk(DirectWalk):
         return self.prompt_of(self.direct(reported("preflight", "clear", {**PREFLIGHT, "plan": plan})), "implement")
 
 
-def planning_setup(marked: bool = False) -> list[dict]:
-    """The events of a standard-lane issue's setup, up to the preflight the planner is started after."""
+def planning_setup(marked: bool = False, body: str = "t", lane_paths: dict | None = None) -> list[dict]:
+    """The events of a standard-lane issue's setup, up to the preflight the planner is started after; the issue reads
+    `body` and the project's `lane_paths` (none by default)."""
     return (reported("start", "done", {"items": [{"end": "done"}], "details": "d", "merged_refs": [],
                                        "branch": BRANCH, "worktree_path": "/w"})
-            + reported("issue", "read", {"body": "t", "marked": marked, "lane_paths": {}})
+            + reported("issue", "read", {"body": body, "marked": marked, "lane_paths": lane_paths or {}})
             + reported("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
                                                    "integration_branch": "main", "routed": [], "route_detail": ""}))
 

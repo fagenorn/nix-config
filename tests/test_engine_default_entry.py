@@ -123,7 +123,8 @@ class DefaultEntryRouteTest(DefaultEntryWalk):
                              reported("issue", "read", {"body": DEFAULT_BODY, "marked": False, "lane_paths": None}))
 
         self.assertEqual(stopped.action, Stop("ineligible", "owner-decision", "issue"))
-        self.assertEqual(self.edges(again), [("issue", "read"), ("lane", "standard")])  # a decide step is no entered step
+        # a decide step is no entered step
+        self.assertEqual(self.edges(again), [("issue", "read"), ("lane", "standard")])
         self.assertEqual(again.action.step, "plan-preflight")
 
     def test_with_no_plan_a_marked_issue_stops_at_awaiting_look_with_the_look_gate_marked(self):
