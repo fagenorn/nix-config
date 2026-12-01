@@ -16,7 +16,7 @@ only when sender and receiver are both bypassing or both are not, runs `sprint i
 receiver and goes idle. The `FAKE_CLIENT_*` variables of a run's environment make it fail:
 `LAUNCH_FAILS`, `NOT_READY`, `NO_REGISTRY`, `STAYS_BUSY`, `LISTING_FAILS`, `RELAY_FAILS`,
 `RELAY_HANGS=N` (the Nth relay hangs), `FORCE_DEFAULT_SENDER`, `HOLD_AFTER=N`, `LATE_INBOX=now|after_relay` (the same turn
-calls `sprint inbox` again at once, or once the relay has returned), `LATE_REGISTER=S` (the launch hangs like an account wrapper
+calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `LATE_REGISTER=S` (the launch hangs like an account wrapper
 waiting for its client, which registers its session only after `S` seconds, in the wrapper's
 process group), `STOP_FAILS` and `STOP_HANGS` (a stop whose client child outlives the wrapper's
 wait; the child's pid is logged in `stop_child.pid`).
@@ -63,7 +63,31 @@ sticky = []
 notify = os.open(os.environ["FAKE_WAKE_NOTIFY"], os.O_RDWR | os.O_NONBLOCK)
 
 
+unread = []  # what the fakes reported that no sleep has acted on yet
+
+
+def absorb():
+    # read the notify fifo: a `spend` moves the test clock on until the phase has `leave` s left; every other
+    # report waits in `unread`
+    while True:
+        try:
+            data = os.read(notify, 65536)
+        except BlockingIOError:
+            break
+        pending[0] += data
+    *lines, pending[0] = pending[0].split(b"\\n")
+    for line in lines:
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get("event") == "spend":
+            offset[0] += deadlines[1].left() - event["leave"]  # until the phase has `leave` seconds left
+        else:
+            unread.append(event)
+
+
 def clock():
+    absorb()
     return real_time.monotonic() + offset[0]
 
 
@@ -74,17 +98,6 @@ class TestClockDeadline(bypass_proof.Deadline):
     def __init__(self, seconds, clock=clock):
         super().__init__(seconds, clock)
         deadlines.append(self)
-
-
-def drain():
-    while True:
-        try:
-            data = os.read(notify, 65536)
-        except BlockingIOError:
-            break
-        pending[0] += data
-    *lines, pending[0] = pending[0].split(b"\\n")
-    return [json.loads(line) for line in lines if line.strip()]
 
 
 def log_trigger(event):
@@ -127,10 +140,12 @@ def hung(signum, frame):
 
 
 def sleep(seconds):
-    events = drain()
-    if not events and not sticky:
+    absorb()
+    if not unread and not sticky:
         if select.select([notify], [], [], seconds)[0]:
-            events = drain()
+            absorb()
+    events = unread[:]
+    del unread[:]
     cuts = [event for event in events if event.get("event") == "trigger"]
     for event in cuts:
         if event.get("sticky"):
@@ -398,6 +413,8 @@ if argv[:2] == ["run", "-p"]:
             env = {{**os.environ, **document["env"]}}
             set_status("busy")
             sprint("sprint inbox", env)
+            if state["deliveries"] == 1 and os.environ.get("FAKE_CLIENT_SPEND_AFTER_FIRST"):
+                report("spend", leave=float(os.environ["FAKE_CLIENT_SPEND_AFTER_FIRST"]))
             late = os.environ.get("FAKE_CLIENT_LATE_INBOX")
             if late:
                 reader, writer = os.pipe()  # `writer` closes when this relay exits: that is the event

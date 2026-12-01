@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import unittest
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from email.utils import format_datetime
@@ -24,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_land_lock, forge_markers
-from agent_tools.delivery import engine_commands, landing
+from agent_tools.delivery import engine_commands, issue_branch, landing
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
@@ -56,8 +57,55 @@ LOCK_REF = "refs/agent-locks/land/main"
 FORGE_NOW = ["api", "--include", "rate_limit"]
 
 
+# A fixture whose contract declares no required check (the member is absent, never `[]`).
+NO_DECLARED_CHECKS = {"required_checks": []}
+# The variants whose adoption (about 2.5 s each) the module needs: adopted at once, one thread each, and no later
+# world adopts again. A fixture that only differs by files on `main` (`extra_files`) is no variant: a world
+# commits them itself on the base one.
+ADOPTED = ({}, NO_DECLARED_CHECKS, {"before_pull_request": True})
+ADOPTIONS: list = []  # the working directory of each adoption this module's cache ran, in the order they ran
+
+
+class Scratch:
+    """The `test` of a world that lives for one adoption: its cleanups run when the adoption is done."""
+
+    def __init__(self) -> None:
+        self.cleanups: list = []
+
+    def addCleanup(self, function, /, *args, **kwargs) -> None:
+        self.cleanups.append((function, args, kwargs))
+
+    def close(self) -> None:
+        while self.cleanups:
+            function, args, kwargs = self.cleanups.pop()
+            function(*args, **kwargs)
+
+
+def adopt(options: dict) -> None:
+    scratch = Scratch()
+    try:
+        FIXTURES.project(scratch, GuardPolicyWorld(scratch), slug=SLUG, **options)
+    finally:
+        scratch.close()
+
+
+def adoptions_counted(into: list):
+    """Patch `engine_fixture`'s `subprocess.run` so that each adoption (`adopt-project apply`) is listed in `into`."""
+    real = engine_fixture.subprocess.run
+
+    def counting(argv, *args, **kwargs):
+        if "apply" in argv and argv[: len(engine_fixture.ADOPT)] == engine_fixture.ADOPT:
+            into.append(kwargs.get("cwd"))
+        return real(argv, *args, **kwargs)
+
+    return mock.patch.object(engine_fixture.subprocess, "run", counting)
+
+
 def setUpModule() -> None:
     unittest.addModuleCleanup(FIXTURES.close)
+    with adoptions_counted(ADOPTIONS), ThreadPoolExecutor(max_workers=len(ADOPTED)) as pool:
+        for future in [pool.submit(adopt, options) for options in ADOPTED]:
+            future.result()
 
 
 def criteria(*lines: str) -> str:
@@ -73,10 +121,15 @@ class LandingWorld:
         every later world. With none, the project is adopted afresh (the modules that own no cache)."""
         self.test = test
         self.world = GuardPolicyWorld(test)
+        extra_files = options.pop("extra_files", None)
         if fixtures is None:
             self.fixture = FixtureProject(test, self.world, slug=SLUG, **options)
         else:
             self.fixture = fixtures.project(test, self.world, slug=SLUG, **options)
+        if extra_files:
+            self.commit_files(self.fixture.root, extra_files, "fixture extra files")
+            self.world.git(self.fixture.root, "push", "--quiet", "origin", "main")
+            self.fixture.extra_files = dict(extra_files)
         self.forge = ForgeWorld(test)
         self.title = title
         self.answer_defaults()
@@ -111,13 +164,18 @@ class LandingWorld:
         return self.call("prepare", "--repo-root", str(self.fixture.root), "--issue", str(ISSUE),
                          "--repo", SLUG)
 
+    def placement(self) -> tuple[str, Path]:
+        """The branch and worktree path of the issue, as `landing.placement` derives them from the contract's
+        patterns and the issue's title, without the fetch and the forge reads that command makes."""
+        fixture = self.fixture
+        branch = issue_branch.render(fixture.branch_pattern, ISSUE, issue_branch.title_slug(self.title))
+        return branch, fixture.worktree_root / (fixture.worktree_prefix + branch)
+
     def worktree(self) -> Path:
         """Add the issue's worktree on its branch from `origin/main`."""
-        with mock.patch.dict(os.environ, self.env):
-            place = landing.placement(str(self.fixture.root), ISSUE)
-        self.world.git(self.fixture.root, "worktree", "add", "--no-track", "-b", place["branch"],
-                       place["worktree_path"], "origin/main")
-        self.issue_branch, self.issue_worktree = place["branch"], Path(place["worktree_path"])
+        branch, path = self.placement()
+        self.world.git(self.fixture.root, "worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
+        self.issue_branch, self.issue_worktree = branch, path
         return self.issue_worktree
 
     def seal(self) -> None:
@@ -125,26 +183,61 @@ class LandingWorld:
         git, root = self.world.git, self.fixture.root
         self.base = git(root, "rev-parse", "origin/main").strip()
         self.origin = self.origin_path()
+        self.git_dir = root / ".git"
+        worktree = getattr(self, "issue_worktree", None)
+        if worktree is not None:
+            self.worktree_git_dir = Path(git(worktree, "rev-parse", "--absolute-git-dir").strip())
         self.pristine_home = self.world.tmp / "pristine-home"
         shutil.copytree(self.world.home, self.pristine_home, symlinks=True)
 
+    @staticmethod
+    def ref_file(path: Path) -> str | None:
+        """What the loose ref or HEAD file at `path` holds, None when it is no file (a packed ref, say)."""
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+
+    def at_seal(self, checkout: Path, git_dir: Path, branch: str, *, ignored: bool) -> bool:
+        """True when `checkout` is on `branch` at the seal's commit with nothing changed, staged or untracked
+        (nor ignored, when `ignored`): read from its HEAD and the branch's ref file, then one `status`. False
+        whenever those files cannot say so, and the caller does the work."""
+        if self.ref_file(git_dir / "HEAD") != f"ref: refs/heads/{branch}":
+            return False
+        if self.ref_file(self.git_dir / "refs/heads" / branch) != self.base:
+            return False
+        status = self.world.git(checkout, "status", "--porcelain", *(["--ignored"] if ignored else []))
+        return status == ""
+
+    def local_branches(self) -> list[str]:
+        """The checkout's local branches, listed from the loose ref files unless refs are packed."""
+        heads = self.git_dir / "refs/heads"
+        if (self.git_dir / "packed-refs").exists():
+            return self.world.git(self.fixture.root, "for-each-ref", "--format=%(refname:short)",
+                                  "refs/heads").split()
+        return [path.relative_to(heads).as_posix() for path in heads.rglob("*") if path.is_file()]
+
     def reset(self) -> None:
         """Return a sealed world to its start: origin and the checkout at `origin/main`, the issue worktree
-        on its branch there with nothing dirty, no other branch, the forge's own answers only, a fresh HOME."""
+        on its branch there with nothing dirty, no other branch, the forge's own answers only, a fresh HOME.
+        Git is only run where the ref files and `status` say the seal was left."""
         git, root = self.world.git, self.fixture.root
-        git(self.origin, "update-ref", "refs/heads/main", self.base)
-        git(root, "update-ref", "refs/remotes/origin/main", self.base)
-        git(root, "checkout", "--force", "--quiet", "main")
-        git(root, "reset", "--hard", "--quiet", self.base)
-        git(root, "clean", "--force", "-d", "--quiet")
+        if self.ref_file(self.origin / "refs/heads/main") != self.base:
+            git(self.origin, "update-ref", "refs/heads/main", self.base)
+        if self.ref_file(self.git_dir / "refs/remotes/origin/main") != self.base:
+            git(root, "update-ref", "refs/remotes/origin/main", self.base)
         worktree = getattr(self, "issue_worktree", None)
+        if worktree is not None and not self.at_seal(worktree, self.worktree_git_dir, self.issue_branch,
+                                                      ignored=True):
+            git(worktree, "checkout", "--force", "--quiet", "--no-track", "-B", self.issue_branch, "origin/main")
+            git(worktree, "clean", "--force", "-d", "-x", "--quiet")
+        if not self.at_seal(root, self.git_dir, "main", ignored=False):
+            git(root, "checkout", "--force", "--quiet", "-B", "main", self.base)
+            git(root, "clean", "--force", "-d", "--quiet")
         keep = {"main", getattr(self, "issue_branch", None)}
-        for branch in git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split():
+        for branch in self.local_branches():
             if branch not in keep:
                 git(root, "branch", "-D", "--quiet", branch)
-        if worktree is not None:
-            git(worktree, "checkout", "--force", "--quiet", "-B", self.issue_branch, "origin/main")
-            git(worktree, "clean", "--force", "-d", "-x", "--quiet")
         self.forge.reset()
         self.answer_defaults()
         shutil.rmtree(self.world.home)
@@ -153,6 +246,13 @@ class LandingWorld:
 
     def origin_path(self) -> Path:
         return Path(self.world.git(self.fixture.root, "remote", "get-url", "origin").strip())
+
+    def commit_files(self, root: Path, files: dict[str, str], message: str) -> None:
+        for relative, text in files.items():
+            (root / relative).write_text(text, encoding="utf-8")
+        self.world.git(root, "add", "-A")
+        self.world.git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                       "commit", "--quiet", "-m", message)
 
     def commit(self, root: Path, name: str) -> str:
         (root / name).write_text(f"{name}\n", encoding="utf-8")
@@ -179,10 +279,12 @@ class SharedLandingWorld:
     `setUp` returns it to the seal (`LandingWorld.reset`), so a test starts as it would in a world of its own
     and never reads what an earlier one committed, dirtied or recorded. The class cleanup removes it."""
 
+    world_options: dict = {}  # the fixture variant the class's world is made of
+
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls.shared = LandingWorld(ClassScope(cls), fixtures=FIXTURES)
+        cls.shared = LandingWorld(ClassScope(cls), fixtures=FIXTURES, **cls.world_options)
         cls.shared_worktree = cls.shared.worktree()
         cls.shared.seal()
 
@@ -228,6 +330,35 @@ class LandingWorldTest(unittest.TestCase):
             status, answer = land.call("merge-state", "--repo", SLUG, "--pr", "7")
             self.assertEqual(status, 1, answer)  # no response is registered for it: nothing of an earlier test answers
 
+    def test_a_reset_returns_a_worktree_a_test_left_on_another_branch_and_tracking_nothing(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        worktree = land.worktree()
+        land.seal()
+        git = land.world.git
+        git(worktree, "checkout", "--quiet", "-b", "side")  # the branch a test of a fix leaves its worktree on
+        land.commit(worktree, "on-side.txt")
+        git(worktree, "branch", "--set-upstream-to=origin/main", "--quiet")
+
+        land.reset()
+
+        self.assertEqual(git(worktree, "rev-parse", "--abbrev-ref", "HEAD").strip(), land.issue_branch)
+        self.assertEqual(git(worktree, "rev-parse", "HEAD").strip(), land.base)
+        self.assertNotIn("side", git(land.fixture.root, "branch", "--list"))
+        with self.assertRaises(subprocess.CalledProcessError):  # the issue branch tracks nothing, as in a new world
+            git(worktree, "rev-parse", "--abbrev-ref", f"{land.issue_branch}@{{upstream}}")
+
+    def test_a_worlds_placement_is_what_the_placement_command_derives(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        with mock.patch.dict(os.environ, land.env):
+            derived = landing.placement(str(land.fixture.root), ISSUE)
+        branch, path = land.placement()
+        self.assertEqual(branch, "issue-41-add-a-greeting")
+        self.assertEqual(path, land.fixture.root / ".worktrees" / "worktree-issue-41-add-a-greeting")
+        self.assertEqual({"branch": derived["branch"], "worktree_path": derived["worktree_path"]},
+                         {"branch": branch, "worktree_path": str(path)})
+        self.assertEqual(derived["integration_branch"], "main")
+        self.assertEqual(derived["slug"], SLUG)
+
     def test_a_landing_forge_read_is_answered_in_process_without_a_gh_child(self):
         land = LandingWorld(self, fixtures=FIXTURES)
         view = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
@@ -246,22 +377,13 @@ class LandingWorldTest(unittest.TestCase):
         self.assertEqual([argv for argv in started if Path(argv[0]).name == "gh"], [])
 
     def test_two_worlds_of_one_variant_adopt_the_fixture_once_and_keep_separate_checkouts(self):
-        fixtures = AdoptedFixtures()
-        self.addCleanup(fixtures.close)
+        self.assertEqual(len(ADOPTIONS), len(ADOPTED), ADOPTIONS)  # each variant of the module, adopted once
         adopted = []
-        real = engine_fixture.subprocess.run
-
-        def counting(argv, *args, **kwargs):
-            if "apply" in argv and argv[: len(engine_fixture.ADOPT)] == engine_fixture.ADOPT:
-                adopted.append(kwargs.get("cwd"))
-            return real(argv, *args, **kwargs)
-
-        with mock.patch.object(engine_fixture.subprocess, "run", counting):
-            first = LandingWorld(self, fixtures=fixtures)
-            second = LandingWorld(self, fixtures=fixtures)
-            self.assertEqual(len(adopted), 1, adopted)
-            other = LandingWorld(self, fixtures=fixtures, required_checks=[])
-            self.assertEqual(len(adopted), 2, adopted)
+        with adoptions_counted(adopted):
+            first = LandingWorld(self, fixtures=FIXTURES)
+            second = LandingWorld(self, fixtures=FIXTURES)
+            other = LandingWorld(self, fixtures=FIXTURES, **NO_DECLARED_CHECKS)
+        self.assertEqual(adopted, [], "a world of an adopted variant adopted it again")
         pushed = first.commit(first.fixture.root, "only-in-first.txt")
         first.world.git(first.fixture.root, "push", "--quiet", "origin", "main")
         self.assertEqual(first.world.git(first.fixture.root, "rev-parse", "origin/main").strip(), pushed)
@@ -659,16 +781,15 @@ class RequiredTest(unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
 
 
-class PrepareTest(unittest.TestCase):
+class PrepareTest(SharedLandingWorld, unittest.TestCase):
     ISSUE_READ = ["api", f"repos/{SLUG}/issues/{ISSUE}"]
     ISSUE = {"number": ISSUE, "title": "Add a greeting", "state": "open", "labels": [], "body": BODY}
 
     @classmethod
     def setUpClass(cls) -> None:
-        """One verified worktree for the tests that only read it; `shared_runs` lists each `run` of it."""
-        scope = ClassScope(cls)
-        cls.shared = LandingWorld(scope, fixtures=FIXTURES)
-        cls.shared_worktree = cls.shared.worktree()
+        """One verified worktree for the tests that only read it, each back to it by `setUp`; `shared_runs`
+        lists each `run` of it. Its record lives in the worktree's git directory, which a reset leaves."""
+        super().setUpClass()
         cls.shared_runs = []
         real = verified_tree.run
 
@@ -687,16 +808,10 @@ class PrepareTest(unittest.TestCase):
 
     def read_issue(self, **fields) -> None:
         """The shared forge answers the issue read with `fields` changed, for this test only."""
-        forge = self.shared.forge
-        forge.respond_json("gh", self.ISSUE_READ, {**self.ISSUE, **fields})
-        self.addCleanup(forge.respond_json, "gh", self.ISSUE_READ, self.ISSUE)
+        self.shared.forge.respond_json("gh", self.ISSUE_READ, {**self.ISSUE, **fields})
 
     def test_prepare_answers_ready_with_the_verified_head_only_for_the_recorded_tree(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
-        with mock.patch.dict(os.environ, land.env):
-            status, verified = verified_tree.run(worktree)
-        self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
+        land, worktree = self.shared, self.shared_worktree
         code, ready = land.prepare()
         self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         self.assertEqual(ready["head"], land.world.git(worktree, "rev-parse", "HEAD").strip())
@@ -749,10 +864,7 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(held["body"], plain["body"])
 
     def test_prepare_is_unverified_for_a_dirty_worktree_of_the_recorded_tree(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
-        with mock.patch.dict(os.environ, land.env):
-            verified_tree.run(worktree)
+        land, worktree = self.shared, self.shared_worktree
         tracked = next(iter(land.world.git(worktree, "ls-files").split()))
         with (worktree / tracked).open("a", encoding="utf-8") as handle:
             handle.write("edit\n")
@@ -761,7 +873,6 @@ class PrepareTest(unittest.TestCase):
     def test_prepare_is_ready_with_an_untracked_file_the_verified_tree_leaves_out(self):
         land = self.shared
         stray = self.shared_worktree / "stray.txt"
-        self.addCleanup(stray.unlink, missing_ok=True)  # the shared tree is left as it was built
         stray.write_text("x\n", encoding="utf-8")
         code, answer = land.prepare()
         self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
@@ -810,14 +921,13 @@ class PrepareTest(unittest.TestCase):
 
 # The fixture whose `origin/main` already holds a file just under the size line.
 BIG_BASE = {"extra_files": {"big.py": "x = 1\n" * 1490}}
-# A fixture whose contract declares no required check (the member is absent, never `[]`).
-NO_DECLARED_CHECKS = {"required_checks": []}
 
 
-class PrepareFindingsTest(unittest.TestCase):
+class PrepareFindingsTest(SharedLandingWorld, unittest.TestCase):
+    world_options = BIG_BASE
+
     def test_prepare_lists_every_size_finding_in_the_body(self):
-        land = LandingWorld(self, fixtures=FIXTURES, **BIG_BASE)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         (worktree / "big.py").write_text("x = 1\n" * 1530, encoding="utf-8")
         wide = "# " + "w" * 130
         (worktree / "notes.py").write_text(
@@ -840,8 +950,7 @@ class PrepareFindingsTest(unittest.TestCase):
         self.assertEqual(shlex.split(engine_commands.command_text(argv)), argv)
 
     def test_the_engine_breaches_are_the_worktrees_not_the_running_installations(self):
-        land = LandingWorld(self, fixtures=FIXTURES, **BIG_BASE)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         engine = shutil.copytree(REPO_ROOT / "python/agent_tools", worktree / "python/agent_tools",
                                  ignore=shutil.ignore_patterns("__pycache__"))
         (engine / "delivery/procedures/oversize.md").write_bytes(b"x" * 8193)

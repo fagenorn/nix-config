@@ -37,12 +37,25 @@ def stops_and_removals(world):
     return [argv[1:] for argv in world.argv_log() if argv[1:3] in (["run", "stop"], ["run", "rm"])]
 
 
+class ClassScope:
+    """The `test_case` of a world that lives for a whole class: its cleanups run after the class's last test."""
+
+    def __init__(self, owner):
+        self.addCleanup = owner.addClassCleanup
+
+
 @MANAGER_HOST
 class BypassProofWakesTest(unittest.TestCase):
-    def test_two_wakes_reach_the_bypass_manager_and_each_reads_its_inbox(self):
-        world = WakeProofWorld(self)
+    @classmethod
+    def setUpClass(cls):
+        """The default run (no option, no fault) once for the three tests that only read what it left."""
+        super().setUpClass()
+        cls.default_world = WakeProofWorld(ClassScope(cls))
+        cls.default_run = cls.default_world.run()
 
-        code, report, stderr, _ = world.run()
+    def test_two_wakes_reach_the_bypass_manager_and_each_reads_its_inbox(self):
+        world = self.default_world
+        code, report, stderr, _ = self.default_run
 
         self.assertEqual(code, 0, stderr)
         self.assertEqual(report["outcome"], "passed")
@@ -61,8 +74,8 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(world.live_daemons(), [])
 
     def test_each_wake_is_the_consoles_own_relay_and_the_manager_runs_under_manager_settings(self):
-        world = WakeProofWorld(self)
-        code, report, stderr, _ = world.run()
+        world = self.default_world
+        code, report, stderr, _ = self.default_run
         self.assertEqual(code, 0, stderr)
 
         relays = world.relay_argvs()
@@ -145,9 +158,8 @@ class BypassProofWakesTest(unittest.TestCase):
             self.assertIs(steps[step]["ok"], True, steps[step])
 
     def test_the_checkout_is_trusted_during_the_step_and_untrusted_after(self):
-        world = WakeProofWorld(self)
-
-        code, _, stderr, _ = world.run()
+        world = self.default_world
+        code, _, stderr, _ = self.default_run
 
         self.assertEqual(code, 0, stderr)
         self.assertEqual([entry["trusted"] for entry in world.launch_log()], [True])
@@ -235,6 +247,18 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertEqual(code, 1)
+
+    def test_a_phase_with_under_a_second_left_after_a_wake_still_sends_the_next_wake(self):
+        world = WakeProofWorld(self)
+
+        # the first wake leaves 0.5 s of the phase's 3 s: the run is not out of time while any is left
+        code, report, stderr, _ = world.run("--time-limit", "5", "--teardown-reserve", "2",
+                                            env={"FAKE_CLIENT_SPEND_AFTER_FIRST": "0.5"})
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(verdicts(report), ["delivered", "delivered"])
+        self.assertEqual(report["outcome"], "passed")
+        self.assertEqual(world.triggers(), [])
 
     def test_a_session_the_listing_cannot_name_is_found_in_the_registry(self):
         world = WakeProofWorld(self)

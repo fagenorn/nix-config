@@ -624,8 +624,9 @@ class CommittedSliceTimingsTest(unittest.TestCase):
     BOUNDED = ("tests/test_engine_check.py", "tests/test_closing.py",
                "home/common/agent-skills/tests/test_conformance.py")
     MAIN_SECONDS = {"tests/test_landing.py": 131.7, "tests/test_console_bypass_proof_wakes.py": 70.9}
-    # one timed run of each file on this branch, on eleven-m5 (the base recorded 114.1 and 32.2)
-    MEASURED_SECONDS = {"tests/test_landing.py": 73.9, "tests/test_console_bypass_proof_wakes.py": 22.8}
+    # one timed run of both files together on this branch, on eleven-m5: `just test-files` printed 35.4 s and 14.2 s
+    # wall (the base recorded 114.1 and 32.2)
+    MEASURED_SECONDS = {"tests/test_landing.py": 35.4, "tests/test_console_bypass_proof_wakes.py": 14.2}
 
     def test_the_five_slow_files_and_the_slice_three_and_four_files_have_measured_times(self):
         recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
