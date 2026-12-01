@@ -358,6 +358,21 @@ class BypassProofWakesTest(unittest.TestCase):
             self.assertIn(report["session_name"], steps[step]["detail"])
         self.assertEqual(code, 1)
 
+    def test_a_cut_request_made_while_the_proof_child_is_outside_its_wait_is_still_taken(self):
+        world = WakeProofWorld(self)
+
+        # the launcher holds the proof child 2 real s outside `communicate` once the request is written, a fixed delay
+        # ordered after the request: the request must persist until the held child takes it
+        code, report, _, _ = world.run("--time-limit", "4", "--teardown-reserve", "2",
+                                       env={"FAKE_CLIENT_LATE_REGISTER": "1", "FAKE_CUT_HOLD": "--bg:2"})
+
+        self.assertEqual(world.triggers(), [{"reason": "late_register", "relay": 0}])
+        self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
+        self.assertEqual(report["wakes"], [])
+        self.assertEqual(len(world.daemons()), 1, "the launch's client child never started")
+        self.assertEqual(world.live_daemons(), [])
+        self.assertEqual(code, 1)
+
     def test_a_profile_named_default_is_refused_before_anything_starts(self):
         world = WakeProofWorld(self)
 
