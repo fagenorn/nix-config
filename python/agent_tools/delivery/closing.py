@@ -13,7 +13,11 @@ request on the same branch at another head is `unmerged`.
 
 `worktree --repo-root <path> --worktree-path <w>` runs `git worktree remove <w>` with no
 `--force`: `removed` (removed now, or `<w>` is no worktree of the repository) or `dirty` (git
-refused for changes: the worktree is kept).
+refused for changes: the worktree is kept). It first removes, the same way, each registered worktree
+whose path starts with `<w>-lane-` (the lanes an outline build leaves behind), so a dirty lane is `dirty`
+too and the issue worktree stays. After the issue worktree is removed it deletes (`git branch -d`) each
+`<branch>-lane-*` branch whose tip is an ancestor of the issue branch `<branch>` (the branch `<w>` was on),
+while that branch exists; any other lane branch is kept and `removed` names them in `kept_lanes`.
 
 `forward --repo-root <path> --integration-branch <i>` fetches origin, then fast-forwards the
 checkout to `origin/<i>`: `forwarded` (also when already up to date) or `skipped` (the checkout is
@@ -170,22 +174,56 @@ def read(args: argparse.Namespace) -> dict:
             "pr": pull["number"], "merge_commit": oid}
 
 
-def _is_worktree(root: str, path: str) -> bool:
-    wanted = os.path.realpath(path)
-    return any(os.path.realpath(line[len("worktree "):]) == wanted
-               for line in _git(root, "worktree", "list", "--porcelain").splitlines()
-               if line.startswith("worktree "))
+def _worktrees(root: str) -> list[dict]:
+    """The registered worktrees of the repository: `{path, real, branch}` each, `branch` the full ref or None."""
+    found: list[dict] = []
+    for line in _git(root, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+            found.append({"path": path, "real": os.path.realpath(path), "branch": None})
+        elif line.startswith("branch ") and found:
+            found[-1]["branch"] = line[len("branch "):]
+    return found
+
+
+def _remove(root: str, path: str) -> bool:
+    """Remove the worktree at `path` without force; False when git refused for changes."""
+    done = _run(root, "worktree", "remove", path)
+    if done.returncode == 0:
+        return True
+    if DIRTY in done.stderr:
+        return False
+    raise Failure("git_failed", done.stderr.strip())
+
+
+def _lane_branches(root: str, branch: str) -> list[str]:
+    """The `<branch>-lane-*` branches of the repository that are not yet merged into `branch`, after deleting those that
+    are; empty when `branch` no longer exists."""
+    if _run(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0:
+        return []
+    kept = []
+    for lane in _git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split():
+        if not lane.startswith(f"{branch}-lane-"):
+            continue
+        if _run(root, "merge-base", "--is-ancestor", f"refs/heads/{lane}", f"refs/heads/{branch}").returncode == 0:
+            _git(root, "branch", "-d", lane)
+        else:
+            kept.append(lane)
+    return kept
 
 
 def worktree(args: argparse.Namespace) -> dict:
-    if not _is_worktree(args.repo_root, args.worktree_path):
-        return {"verdict": "removed"}
-    done = _run(args.repo_root, "worktree", "remove", args.worktree_path)
-    if done.returncode == 0:
-        return {"verdict": "removed"}
-    if DIRTY in done.stderr:
+    root, wanted = args.repo_root, os.path.realpath(args.worktree_path)
+    registered = _worktrees(root)
+    issue = next((entry for entry in registered if entry["real"] == wanted), None)
+    branch = issue["branch"].removeprefix("refs/heads/") if issue and issue["branch"] else None
+    for entry in registered:  # the lanes an outline build left behind, named as the build names them
+        if entry["real"].startswith(f"{wanted}-lane-") and not _remove(root, entry["path"]):
+            return {"verdict": "dirty"}
+    if issue is not None and not _remove(root, args.worktree_path):
         return {"verdict": "dirty"}
-    raise Failure("git_failed", done.stderr.strip())
+    kept = _lane_branches(root, branch) if branch else []
+    return {"verdict": "removed", "kept_lanes": kept} if kept else {"verdict": "removed"}
 
 
 def forward(args: argparse.Namespace) -> dict:
