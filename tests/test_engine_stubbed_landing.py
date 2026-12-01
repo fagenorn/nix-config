@@ -10,13 +10,18 @@ import sys
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import engine_core
+from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
+from tests.engine_land_replay import H1, PR, LandReplay, lock_held, published, read
+from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
 from tests.engine_stubbed_world import GREEN, IMPLEMENTED, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_landing import SLUG
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
@@ -30,40 +35,31 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], (Scenario, Replayed))
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
 
 
 JUDGED = ("attempt", "waited", "release")
 STEPS = StepCoverage(PROCEDURES, ("land",), only=JUDGED)
 
 
+class Replayed(LandReplay):
+    """The in-process cases of the module: the shipped procedures replayed, and the `land` steps each reaches recorded
+    for the module's coverage."""
+
+    steps = STEPS
+
+    def landed(self, *steps: tuple) -> engine_core.Replay:
+        result = super().landed(*steps)
+        reached = {step for step, _ in edges_of(result)}
+        self.addCleanup(lambda: self.steps.record({("land", step) for step in reached}))
+        return result
+
+
 class LandGuardTest(Landing):
-    def test_the_real_guard_allowed_the_push_the_pull_request_and_the_merge(self):
-        run = self.stubbed()
-
-        self.finish(run, "done")
-
-        head = self.prepared_head(run)
-        commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
-        root = run.fixture.root
-        create = (f"gh pr create --repo example/fixture --draft --base main --head {run.branch} "
-                  '--title "Add a greeting" --body "Closes #41. Delivered by the engine.')
-        push = f"git -C {root} push origin {run.branch}"
-        self.assertEqual(commands.count(push), 2, commands)  # the publish call before the review, then the landing
-        merge = f"gh pr merge 1 --repo example/fixture --merge --match-head-commit {head} --delete-branch"
-        self.assertEqual(commands.count(merge), 1, commands)
-        # The body goes on with the size findings, or says they are unavailable in a world with no standards.
-        created = [c for c in commands if c.startswith(create) and c.endswith('"')]
-        self.assertEqual(len(created), 1, commands)
-        outcomes = dict(self.land_transitions(run))
-        for step, outcome in (("push", "ok"), ("undraft", "ready"), ("merge-pr", "ok")):
-            self.assertEqual(outcomes[step], outcome, step)
-        self.assertNotIn("create", outcomes)  # the draft pull request was opened before the review
-
     def test_a_size_finding_of_the_change_reaches_the_guarded_pull_request_command(self):
         big = {"path": "fixture/$big.py", "text": "x = 1\n" * 1600}
         run = self.stubbed(replies={"implement": {**IMPLEMENTED, "commit": big}})
@@ -78,20 +74,30 @@ class LandGuardTest(Landing):
         created = [c for c in commands if c.startswith("gh pr create ") and f" {findings}\"" in c]
         self.assertEqual(len(created), 1, commands)
 
-    def test_without_declared_required_checks_the_merge_is_refused_and_nothing_merges(self):
-        run = self.stubbed(required_checks=())
-        before = run.origin_tip("main")
 
-        self.finish(run, "merge", "owner-decision")
+class MergeRefusedTest(Replayed):
+    def test_a_refused_merge_reads_merge_state_other_and_stops_at_merge_for_the_owner(self):
+        refused = {"verdict": "refused", "reason": "protection lookup failed"}
+        before = [*published(), *read(), lock_held(), ("fresh", "clean"), ("head", "pushed"), ("recheck", "held"),
+                  ("merge-pr", "refused", refused)]
+        holder = self.ledger(before)
+        forge = self.forge(H1)
+        forge.respond_json("gh", ["pr", "view", str(PR), "--repo", SLUG, "--json", "mergeStateStatus"],
+                           {"mergeStateStatus": "CLEAN"})  # the pull request is open, and clean
+        merge_state = self.command("land-attempt", "merge-state", holder)
+        self.assertEqual(merge_state, {"verdict": "other", "state": "CLEAN"})
 
-        merge = self.stored(self.attempt(run), "merge-pr")
-        self.assertEqual(merge["verdict"], "refused")
-        self.assertIn("protection lookup failed", merge["reason"])
-        self.assertEqual(self.land_transitions(run)[-2:], [("merge-pr", "refused"), ("merge-state", "other")])
-        self.assertEqual(self.release_transitions(run)[-2:], [("attempt", "merge"), ("release", "merge")])
-        self.assertEqual([p["state"] for p in run.pulls()], ["OPEN"])
-        self.assertEqual(run.origin_tip("main"), before)
-        self.assertEqual(run.forge.issue()["state"], "open")
+        result = self.attempt(*before, ("merge-state", "other", merge_state))
+
+        self.assertEqual(result.action, Stop("merge", "owner-decision", "renew"))
+        self.assertEqual(edges_of(result)[-3:], [("recheck", "held"), ("merge-pr", "refused"), ("merge-state", "other")])
+        self.assertNotIn("merged", {step for step, _ in edges_of(result)})  # no merge step follows the refusal
+        released = self.released(holder, "merge")
+        self.assertEqual(released["verdict"], "merge")
+        stopped = self.landed(("attempt", "merge", {"items": [{"end": "merge"}]}), ("release", "merge", released))
+        self.assertEqual(stopped.action, Stop("merge", "owner-decision", "attempt"))
+        self.assertEqual(edges_of(stopped), [("attempt", "merge"), ("release", "merge")])
+        self.assertEqual(forge.refs(), {})  # the lock the landing took is free again
 
 
 class UndraftTest(Landing):

@@ -297,6 +297,7 @@ SCENARIO_SUPPORT: tuple[str, ...] = ("tests/engine_stubbed_scenario.py", "tests/
 NOT_SCENARIO_MODULES: frozenset[str] = frozenset({
     "test_engine_stubbed_world",  # the world's own tests build runs directly
     "test_engine_stubbed_landing_stops",  # replays the landing stops in process: no stubbed run, no Scenario
+    "test_engine_stubbed_landing",  # its in-process classes build no stubbed run; the slices to come drop the rest
 })
 
 
