@@ -5,7 +5,8 @@ project, refuses what `engine deliver` refuses before it writes anything (`engin
 a host whose settings load no lifecycle guard hook, a host declaration that does not admit the engine route), reads
 each issue's facts, and sorts the batch with the pure intake (`engine_batch_intake`). An issue's facts are its tracker
 state and its native blockers with their states (`dependencies/blocked_by`, a blocker of another repository never a
-member of the batch) and whether `issue-setup read` read it. A read the forge fails is a refusal.
+member of the batch) and whether the forge reads `issue-setup read` makes (`issue_reads`, the seam holding them: the
+issue and its comments) succeeded. A read the forge fails is a refusal.
 
 The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engine/`), a new directory for each run:
 - `batch.json`: `{"attended", "issues", "project"}`, the issues in the owner's order;
@@ -51,7 +52,6 @@ that fails adds its error to the row's detail. Without the flag nothing is poste
 
 from __future__ import annotations
 
-import argparse
 import fcntl
 import json
 import os
@@ -68,7 +68,7 @@ from typing import IO
 from urllib.parse import quote
 
 from agent_tools.delivery import (
-    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_shell, issue_setup)
+    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_shell, issue_reads)
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
 from agent_tools.delivery.engine_runs import Refused
 from agent_tools.system import forge_api
@@ -133,7 +133,7 @@ def _blocker(entry: object, slug: str) -> Blocker:
     return Blocker(ref, entry["number"] if repository.casefold() == slug.casefold() else None, entry["state"])
 
 
-def read_facts(slug: str, repo_root: str, issues: list[int]) -> dict[int, IssueFacts]:
+def read_facts(slug: str, issues: list[int]) -> dict[int, IssueFacts]:
     """The facts of each issue; a read the forge fails is a `Refused`, with nothing written."""
     facts: dict[int, IssueFacts] = {}
     for number in issues:
@@ -146,9 +146,9 @@ def read_facts(slug: str, repo_root: str, issues: list[int]) -> dict[int, IssueF
         except forge_api.ForgeError as error:
             raise Refused(f"issue {number} could not be read: {error.code}: {error.detail}") from error
         try:
-            issue_setup.read(argparse.Namespace(repo=slug, issue=number, repo_root=repo_root))
+            issue_reads.comments(slug, number)
             lane_read = True
-        except issue_setup.Failure:
+        except forge_api.ForgeError:
             lane_read = False
         facts[number] = IssueFacts(number, issue["state"], blockers, lane_read)
     return facts
@@ -292,7 +292,7 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
         finally:
             os.close(lock)
         return _table(directory.name, issues, rows)
-    intake = engine_batch_intake.intake(issues, read_facts(slug, root, issues))
+    intake = engine_batch_intake.intake(issues, read_facts(slug, issues))
     batch_id = "{}-{}".format(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
                               "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4)))
     directory = batches_root() / batch_id
