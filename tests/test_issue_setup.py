@@ -218,6 +218,23 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], report["head"]), (0, "adopted", advanced))
         self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
 
+    def test_worktree_checks_out_an_existing_local_branch_at_its_own_commit(self):
+        base = self.git("rev-parse", "origin/main").strip()
+        own = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "the branch's own commit").strip()
+        self.git("branch", BRANCH, own)
+        self.assertNotEqual(own, base)
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{BRANCH}")
+
+        code, report = self.call("worktree")
+
+        self.assertEqual((code, report["verdict"], report["detail"]),
+                         (0, "adopted", "the existing branch was checked out"), report)
+        self.assertEqual(report["head"], own)
+        self.assertEqual(self.git("rev-parse", "HEAD", root=self.path).strip(), own)
+        self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
+
     def test_worktree_reattaches_a_clean_detached_head_at_the_branch_tip(self):
         self.make()
         self.git("checkout", "--detach", root=self.path)
