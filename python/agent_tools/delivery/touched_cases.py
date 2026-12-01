@@ -9,8 +9,10 @@ A changed file is a test file when it is a `.py` member of the `agent-workflow-t
 and working texts are parsed with `ast`, and each changed line range of either side maps, line
 by line, to the narrowest enclosing item of that side's module-level classes:
 
-- a line inside a `test*` method gives the case string `<file>::<Class>.<method>`;
-- any other line inside a class gives `<file>::<Class>`, a decorator of a method belonging to
+- a line inside a `test*` method of a class that can be a case target (it holds a `test*` method, or
+  has a base named `*TestCase` or a base that is such a class of the file) gives the case string
+  `<file>::<Class>.<method>`;
+- any other line inside such a class gives `<file>::<Class>`, a decorator of a method belonging to
   the method, and a blank line between a class's methods none;
 - a method present only on the base side gives nothing, and a class target absorbs the method
   targets of its own class.
@@ -20,12 +22,14 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 
 - a changed line outside every class: a module-level helper, constant or import, a fixture
   (`setUpModule`, `tearDownModule`, `part_finished`) or other module text;
+- a change in a helper class, one that is no such case class (it would run no test);
 - a change in a class that another class of the same file subclasses, a method of it included;
 - a change to the decorator of a class;
 - a file that is new at the base (added or untracked), read as changed in every line;
-- a file that does not parse on either side.
+- a file that does not parse on either side, or cannot be read.
 
-A changed path that is not a test file maps to the suite members that the `steps` entries of
+Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
+is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
 `python/agent_tools/delivery/step_covers.json` select for it (`fnmatch`, members only, read through
 `touched_tests.parse_cover_table`; no table, no lookup), each as a whole file with the reason `step <name> of
 the step map names it for <path>`. A path that only the `catch_all` matches adds nothing: the checks step
@@ -132,6 +136,24 @@ def _span(node: ast.stmt) -> range:
                  (node.end_lineno or node.lineno) + 1)
 
 
+def _base_name(base: ast.expr) -> str:
+    return base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ""
+
+
+def case_class_names(tree: ast.Module) -> set[str]:
+    """The module-level classes that can be a case target: one holding a `test*` method, one with a base
+    named `*TestCase`, and one with a base that is such a class of the module."""
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    found = {node.name for node in classes
+             if any(isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name.startswith("test")
+                    for member in node.body)
+             or any(_base_name(base).endswith("TestCase") for base in node.bases)}
+    while grown := {node.name for node in classes
+                    if any(_base_name(base) in found for base in node.bases)} - found:
+        found |= grown
+    return found
+
+
 def parse_side(text: str) -> Side | None:
     """The module-level classes of `text` with their methods, and its other module-level statements, or None when it does not parse."""
     try:
@@ -140,12 +162,13 @@ def parse_side(text: str) -> Side | None:
         return None
     found: list[Item] = []
     subclassed: dict[str, str] = {}
+    case_classes = case_class_names(tree)
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
             continue
         decorators = [decorator.lineno for decorator in node.decorator_list]
-        found.append(Item(node.name, _first(node), node.end_lineno or node.lineno, False,
-                          range(min(decorators), node.lineno) if decorators else range(0)))
+        found.append(Item(node.name, _first(node), node.end_lineno or node.lineno,
+                          node.name in case_classes, range(min(decorators), node.lineno) if decorators else range(0)))
         for base in node.bases:
             if isinstance(base, ast.Name):
                 subclassed.setdefault(base.id, node.name)
@@ -195,6 +218,8 @@ def line_touch(side: Side, number: int) -> Touch | None:
         return None if blank else Touch(None, None, f"module-level text at line {number} changed")
     if number in owner.decorators:
         return Touch(None, owner.name, f"decorator of class `{owner.name}` changed")
+    if not owner.is_test and not blank:
+        return Touch(None, owner.name, f"helper class `{owner.name}` changed, it holds no test")
     if method is not None:
         return Touch(method.name if method.is_test else owner.name, owner.name, None)
     return None if blank else Touch(owner.name, owner.name, None)
@@ -216,7 +241,7 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> tuple
     names: set[str] = set()
     for touch in [*touches(work, ranges.work), *touches(base, ranges.base)]:
         reason = touch.reason
-        if reason is None and touch.owner in subclassed:
+        if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
         if reason is None:
             names.add(touch.name)
@@ -248,9 +273,11 @@ def cases(root: Path, base: str) -> list[Entry]:
     """The suite runner targets of the changed paths: `<file>::<Class>.<method>` or `<file>::<Class>` for a
     case, `{"target": <file>, "reason": <text>}` for a whole file."""
     ranges = changed_ranges(root, base)
+    untracked: set[str] = set()
     for path in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         if path and path not in ranges:
-            ranges[path] = Ranges([], [range(1, 1 + len((root / path).read_text(encoding="utf-8").splitlines()))])
+            ranges[path] = Ranges([], [])
+            untracked.add(path)
     members = suite_member_paths(root, sorted(ranges))
     all_members = suite_member_paths(root, root)
     wholes: dict[str, list[str]] = {}
@@ -268,7 +295,13 @@ def cases(root: Path, base: str) -> list[Entry]:
             base_text = _git(root, "show", f"{base}:{path}")
         except subprocess.CalledProcessError:
             base_text = None
-        work_text = (root / path).read_text(encoding="utf-8")
+        try:
+            work_text = (root / path).read_text(encoding="utf-8")
+        except (OSError, ValueError) as error:
+            wholes.setdefault(path, []).append(f"cannot be read: {error}")
+            continue
+        if path in untracked:
+            ranges[path].work.append(range(1, 1 + len(work_text.splitlines())))
         names, reasons = file_entries(base_text, work_text, ranges[path])
         if reasons:
             wholes.setdefault(path, []).extend(reasons)

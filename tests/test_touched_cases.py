@@ -197,5 +197,68 @@ class StepMap(unittest.TestCase):
         self.assertEqual(engine, [])
 
 
+class ClassGrain(unittest.TestCase):
+    def repo(self, scratch: str, text: str) -> Path:
+        root = Path(scratch)
+        (root / "test_h.py").write_text(text, encoding="utf-8")
+        git(root, "init", "--quiet")
+        git(root, "add", "test_h.py")
+        git(root, "commit", "--quiet", "-m", "base")
+        return root
+
+    HELPER = ("import unittest\n\n\nclass Fake:\n    def value(self):\n        return 1\n\n\n"
+              "class T(unittest.TestCase):\n    def setUp(self):\n        self.n = 1\n\n"
+              "    def test_a(self):\n        self.assertEqual(Fake().value(), 1)\n")
+
+    def test_a_changed_helper_class_gives_the_whole_file_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch, self.HELPER)
+            (root / "test_h.py").write_text(self.HELPER.replace("return 1", "return 2"), encoding="utf-8")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["target"], "test_h.py")
+        self.assertRegex(entries[0]["reason"], r"helper class `Fake`")
+
+    def test_a_changed_class_level_line_outside_a_method_gives_that_class(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch, self.HELPER)
+            (root / "test_h.py").write_text(self.HELPER.replace("self.n = 1", "self.n = 2"), encoding="utf-8")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual(entries, ["test_h.py::T"])
+
+    def test_a_change_that_only_deletes_a_test_method_line_names_that_method(self):
+        text = self.HELPER.replace("        self.assertEqual(Fake().value(), 1)\n",
+                                   "        self.assertEqual(Fake().value(), 1)\n        self.assertTrue(True)\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch, text)
+            (root / "test_h.py").write_text(self.HELPER, encoding="utf-8")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual(entries, ["test_h.py::T.test_a"])
+
+
+class UntrackedFiles(unittest.TestCase):
+    def test_an_untracked_binary_file_and_directory_symlink_do_not_stop_the_mapping(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            text = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+            (root / "test_h.py").write_text(text, encoding="utf-8")
+            git(root, "init", "--quiet")
+            git(root, "add", "test_h.py")
+            git(root, "commit", "--quiet", "-m", "base")
+            (root / "test_h.py").write_text(text.replace("pass", "self.assertTrue(True)"), encoding="utf-8")
+            (root / "diagram.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00")
+            (root / "linked").symlink_to(root / ".git", target_is_directory=True)
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual(entries, ["test_h.py::T.test_a"])
+
+
 if __name__ == "__main__":
     unittest.main()
