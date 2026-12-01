@@ -710,6 +710,9 @@ class GuestReadOnlyCardTest(unittest.TestCase):
                               "line": "The look is for the owner to judge.", "approve_index": 0},
                         pictures=[{"id": PIC_BEFORE, "line": "the card before", "pair": "before"},
                                   {"id": PIC_AFTER, "line": "the card after", "pair": "after"}])
+        # The production shape of a look: the badge travels in badge_index and nothing is preselected (view.py _question_entry).
+        look["consequential"] = True
+        look["questions"] = [{**look["questions"][0], "badge_index": 0, "recommended": None, "recommended_index": None}]
         release = {**RELEASE_ITEM, "steer": False}
         held = check_item("owner/p01#30/9001", "manual-check", project_id="owner/p01", issue=30, steer=False,
                           headline="Do the before and after pictures read well?", paid=True,
@@ -735,7 +738,8 @@ class GuestReadOnlyCardTest(unittest.TestCase):
         self.assertIn(look["look"]["line"], full(asked))
         for option in look["questions"][0]["options"]:
             self.assertIn(option, full(asked))
-        self.assertIn("Recommended", full(asked))
+        rows = [n for n in nodes(asked) if n["tag"] == "li" and any(has_class(c, "ot") for c in n["children"])]
+        self.assertEqual([full(named(n, "ot")[0]) for n in rows if named(n, "rec")], ["approve"])
         self.assertEqual([full(n) for n in named(asked, "pic-label")], ["Before", "After"])
         self.assertEqual(len(named(asked, "pic-thumb")), 2)
         self.assertEqual(named(asked, "opt"), [])
@@ -756,8 +760,31 @@ class GuestReadOnlyCardTest(unittest.TestCase):
             self.assertNotIn(marker, full(inbox))
         self.assertEqual([p for p in snap["posts"] if p["method"] != "GET"], [], "only the pictures were read")
 
+    def test_a_look_waiting_to_be_posted_keeps_its_pictures_context_and_options(self) -> None:
+        for state in ("posting", "failed"):
+            with self.subTest(state):
+                look = question(1, "Does the new card read better?", ["approve", "ask for changes"], "approve",
+                                project_id="owner/p01", steer=False, owner_only=True, answered=True,
+                                context="The card was reworked for the narrow screen.",
+                                look={"issue": 12, "pr": 34, "head": "a" * 40, "state": state,
+                                      "line": "The look is being recorded.", "approve_index": 0},
+                                pictures=[{"id": PIC_BEFORE, "line": "the card before", "pair": "before"},
+                                          {"id": PIC_AFTER, "line": "the card after", "pair": "after"}])
+                snap = harness([START, {"frame": open_frame([look])}, SNAP], GUEST)[-1]
+                (card,) = named(snap["inbox"], "look-card")
+                self.assertIn(look["context"], full(card))
+                self.assertEqual([full(n) for n in named(card, "pic-label")], ["Before", "After"])
+                for option in look["questions"][0]["options"]:
+                    self.assertIn(option, full(card))
+                self.assertEqual(named(card, "opt"), [])
+                self.assertEqual([n["cls"] for n in controls_of(card) if not has_class(n, "pic-thumb")], [])
+
 
 class GuestSteerPageTest(unittest.TestCase):
+    def test_a_refused_brief_reply_still_says_so_to_the_guest_who_may_steer_it(self) -> None:
+        snap = harness([START, {"frame": steer_frame(tracker=False, rounds=True)}, {"click": "reply-send"}, SNAP], GUEST)[-1]
+        self.assertIn("Could not send: write the reply first", full(snap["inbox"]))
+
     def test_a_finished_sprint_keeps_its_starter_on_both_pages(self) -> None:
         ended = {**DONE_SPRINT, "started_by": COLLEAGUE}
         finished = {"label": "Finished sprints", "count": 1, "sprints": [ended]}

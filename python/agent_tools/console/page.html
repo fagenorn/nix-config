@@ -3989,6 +3989,12 @@ function lookCard(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
   lookLine(card, item);
+  if (readOnly(item)) {
+    if (typeof item.context === "string") card.appendChild(el("p", "context", item.context));
+    const gallery = pictureGallery(itemId(item), item.pictures);
+    if (gallery !== null) card.appendChild(gallery);
+    card.appendChild(readOnlyOptions(item, false));
+  }
   if (item.look.state === "failed") {
     const again = stallPosts.get("look-retry\n" + itemId(item));
     const sending = again !== undefined && again.phase === "sending";
@@ -6728,9 +6734,9 @@ function sweepGuest() {
       if (!String(link.href).startsWith("https:")) link.remove();
     }
   }
-  // A read-only card keeps no empty action row once its buttons are swept.
+  // A read-only card keeps no empty action row once its buttons are swept; a steerable card's rows (a brief's reply status) stay.
   for (const act of document.querySelectorAll("#inbox .act")) {
-    if (act.children.length === 0 && act.textContent.trim() === "") act.remove();
+    if (act.children.length === 0 && act.textContent.trim() === "" && !steered(act)) act.remove();
   }
 }
 function poolWindow(cls, left, name, reset) {
