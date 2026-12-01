@@ -175,19 +175,20 @@ class AwaitRecordedSessionsTest(unittest.TestCase):
     def test_a_sibling_session_starting_without_its_process_is_waited_for_until_the_process_is_recorded(self):
         self.append(self.sibling, event="session_starting", step="build", visit=1)
         self.append(self.own, event="session_starting", step="build", visit=1)
-        recorded = []
 
         def record():
             time.sleep(0.3)
             self.append(self.sibling, event="process_started", step="build", visit=1, pid=1, started="x")
-            recorded.append(True)
 
+        started = time.monotonic()
         thread = threading.Thread(target=record)
         thread.start()
         self.engine.await_recorded_spawns(self.runs, (self.own / "events.jsonl", "build", 1))
+        elapsed = time.monotonic() - started
         thread.join()
 
-        self.assertEqual(recorded, [True])
+        self.assertGreaterEqual(elapsed, 0.3)
+        self.assertLess(elapsed, self.engine.WAIT_RECORDED)
         self.assertEqual(self.engine.starting_sessions(self.runs, (self.own / "events.jsonl", "build", 1)), [])
 
     def test_the_session_whose_process_is_the_write_being_made_is_not_waited_for(self):

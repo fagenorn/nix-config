@@ -203,14 +203,12 @@ def hang(reason, relay, deadline, seconds):
 FAKE_GIT = """#!{python}
 import json
 import os
-import signal
 import sys
 import time
-{hang}
 
 delay = os.environ.get("FAKE_GIT_DELAY")
 if delay:
-    hang("slow_setup", 0, "phase", float(delay))
+    time.sleep(float(delay))
 os.execv({real!r}, ["git", *sys.argv[1:]])
 """
 
@@ -498,7 +496,7 @@ class WakeProofWorld:
         self.bin.mkdir()
         if systemd_run:
             _executable(self.bin / "systemd-run", FAKE_SYSTEMD_RUN.format(python=sys.executable))
-        _executable(self.bin / "git", FAKE_GIT.format(python=sys.executable, real=real_git, hang=HANG))
+        _executable(self.bin / "git", FAKE_GIT.format(python=sys.executable, real=real_git))
         _executable(self.bin / "claude-account", FAKE_CLIENT.format(
             python=sys.executable, profile=PROFILE, session_id=SESSION_ID,
             source=str(REPO_ROOT / "python"), hang=HANG))
