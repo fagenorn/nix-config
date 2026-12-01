@@ -5,25 +5,26 @@ the settled landing, each run as a whole stubbed `engine deliver` on the fixture
 from __future__ import annotations
 
 import json
-import shutil
+import os
+import shlex
 import sys
 import unittest
-from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_core
+from agent_tools.delivery import engine_commands, engine_core
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import Stop
+from agent_tools.verification import verified_tree
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_guards import payloads
 from tests.engine_land_replay import H1, PR, LandReplay, lock_held, published, read
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
-from tests.engine_stubbed_world import GREEN, IMPLEMENTED, StubbedRun
+from tests.engine_stubbed_world import GREEN, StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_landing import SLUG
+from tests.test_landing import SLUG, LandingWorld
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
 FIXTURES = AdoptedFixtures()
@@ -59,20 +60,31 @@ class Replayed(LandReplay):
         return result
 
 
-class LandGuardTest(Landing):
-    def test_a_size_finding_of_the_change_reaches_the_guarded_pull_request_command(self):
-        big = {"path": "fixture/$big.py", "text": "x = 1\n" * 1600}
-        run = self.stubbed(replies={"implement": {**IMPLEMENTED, "commit": big}})
-        standards = run.world.home / ".agents/standards"  # the rules the enforcers read, as an installed host has them
-        shutil.copytree(REPO_ROOT / "home/common/agent-skills/standards", standards)
+class SizeFindingTest(unittest.TestCase):
+    def test_a_size_finding_of_the_change_ends_the_body_and_is_one_word_of_the_create_command(self):
+        land = LandingWorld(self, fixtures=FIXTURES)  # the repository's standards are installed under its home
+        worktree = land.worktree()
+        (worktree / "fixture/$big.py").write_text("x = 1\n" * 1600, encoding="utf-8")
+        land.world.git(worktree, "add", "fixture/$big.py")
+        land.world.git(worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                       "commit", "--quiet", "-m", "grow")
+        with mock.patch.dict(os.environ, land.env):
+            status, verified = verified_tree.run(worktree)
+        self.assertEqual((status, verified["verdict"]), (0, "passed"), verified)
 
-        self.finish(run, "done")
+        code, ready = land.prepare()
 
-        commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
+        self.assertEqual((code, ready["verdict"]), (0, "ready"), ready)
         # the guard refuses a dollar sign in a quoted word, so the path is encoded and reads back exactly
-        findings = "Size findings: B17 fixture/%24big.py:1600 0->1600"
-        created = [c for c in commands if c.startswith("gh pr create ") and f" {findings}\"" in c]
-        self.assertEqual(len(created), 1, commands)
+        self.assertTrue(ready["body"].endswith("Size findings: B17 fixture/%24big.py:1600 0->1600"), ready["body"])
+        args = (("run.repo", SLUG), ("prepare.integration_branch", ready["integration_branch"]),
+                ("prepare.branch", ready["branch"]), ("prepare.title", ready["title"]), ("prepare.body", ready["body"]))
+        for name in ("pr-create-draft", "pr-create"):
+            with self.subTest(name):
+                argv = CommandTable(PLATFORM_MODULES, {}, "/root").invocation(name, None, args).argv
+                words = shlex.split(engine_commands.command_text(argv))
+                self.assertEqual(words, list(argv))
+                self.assertEqual(words[words.index("--body") + 1], ready["body"])  # the body is one word
 
 
 class MergeRefusedTest(Replayed):
