@@ -60,7 +60,7 @@ WORKTREE = {"worktree_path": "/w", "branch": "b", "integration_branch": "main", 
 PUBLISHED = [("renew", "renewed"), ("prepare", "ready", WORKTREE), ("settled", "unmerged"),
              ("expect", "clean", {"head": SHA}), ("push", "ok"), ("pushed", "pushed"),
              ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}),
-             ("probe", "clean")]
+             ("undraft", "already"), ("probe", "clean")]
 HELD = ("lock", "held", {"verdict": "held", "lock": {"lock_sha": SHA}})
 
 

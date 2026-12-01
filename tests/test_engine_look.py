@@ -27,7 +27,7 @@ TIER = "integration"  # every run case builds a repository and runs the engine a
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "refresh", "create", "opened",
+JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "refresh", "opened",
           "gate", "required", "probe", "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review",
           "owner-graded", "reverify")
 

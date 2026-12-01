@@ -54,7 +54,7 @@ class RoundsTest(RoundsCase):
 
         self.assertEqual(self.count(run, "fix"), 1)
         self.assertIn(("round", "spent"), self.walk(run))
-        self.nothing_pushed(run)
+        self.nothing_shipped(run)
 
     def test_an_unrelated_reply_stops_verify_unrelated_and_nothing_ships(self):
         run = self.stubbed(extra_files={"checks/check_broken.py": BROKEN}, replies={"fix": UNRELATED})
@@ -63,7 +63,7 @@ class RoundsTest(RoundsCase):
 
         test = next(r for r in self.stored(self.verify(run), "early")["results"] if r["id"] == "test")
         self.assertIs(test["reran"], True)
-        self.nothing_pushed(run)
+        self.nothing_shipped(run)
 
 
 if __name__ == "__main__":

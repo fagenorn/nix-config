@@ -75,9 +75,11 @@ class SyncVerifiedTest(Landing):
         front.chmod(0o755)
 
     def verified_runs(self, run: StubbedRun) -> int:
-        """The visits of the verification's own `verified-tree run` steps over every run of the delivery."""
+        """The visits of the verification's own `verified-tree run` steps over every run of the delivery: the checks
+        beside the final review (`lite-checks`, `full-checks`) and the verify run's own (`checks`, `narrowed`, `rerun`)."""
         return sum(1 for one in run.run_dirs() if (one / "events.jsonl").is_file() for e in run.events(one)
-                   if e["event"] == "step_entered" and e["step"] in ("checks", "rerun"))
+                   if e["event"] == "step_entered"
+                   and e["step"] in ("lite-checks", "full-checks", "checks", "narrowed", "rerun"))
 
     def test_a_landing_sync_after_verification_clean_or_merge_fixed_merges_on_the_synced_heads_checks_with_no_stop(self):
         fixed = committing("fixture/fix.py", "FIX = 1\n", tests=["checks/check_greet.py"])
