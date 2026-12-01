@@ -1,4 +1,4 @@
-"""The test cases a builder's own diff touches (issue 2131).
+"""The test cases a builder's diff touches (issue 2131).
 
 `cases(root, base)` reads `git diff -U0 --no-renames <base>` in `root` (the working tree against
 the base, so an uncommitted edit counts) and the untracked files, and returns the suite runner
@@ -9,15 +9,21 @@ A changed file is a test file when it is a `.py` member of the `agent-workflow-t
 and working texts are parsed with `ast`, and each changed line range of either side maps, line
 by line, to the narrowest enclosing item of that side's module-level classes:
 
-- a line inside a `test*` method gives `<file>::<Class>.<method>`;
-- any other line inside a class gives `<file>::<Class>`, a decorator of the class or of a
-  method belonging to the item it decorates, and a blank line between a class's methods none;
-- a line outside every class gives nothing.
+- a line inside a `test*` method gives the case string `<file>::<Class>.<method>`;
+- any other line inside a class gives `<file>::<Class>`, a decorator of a method belonging to
+  the method, and a blank line between a class's methods none;
+- a method present only on the base side gives nothing, and a class target absorbs the method
+  targets of its own class.
 
-A target is kept only when its class or method exists in the working text, so a method present
-only on the base side gives nothing, and a class target absorbs the method targets of its own
-class. A file that does not parse on either side gives nothing. A file that is new, or
-untracked, is read as changed in every line.
+When the cases cannot be named the file is given whole, as one `{"target": <file>, "reason":
+<text>}` entry that names the item and why, and it absorbs every case target of that file:
+
+- a changed line outside every class: a module-level helper, constant or import, a fixture
+  (`setUpModule`, `tearDownModule`, `part_finished`) or other module text;
+- a change in a class that another class of the same file subclasses, a method of it included;
+- a change to the decorator of a class;
+- a file that is new at the base (added or untracked), read as changed in every line;
+- a file that does not parse on either side.
 """
 
 from __future__ import annotations
@@ -27,12 +33,21 @@ import re
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 from agent_tools.delivery.suite_runner import suite_members
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
 DIFF = ("-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff")
+
+
+class WholeFile(TypedDict):
+    target: str
+    reason: str
+
+
+Entry = str | WholeFile
 
 
 class Item(NamedTuple):
@@ -40,6 +55,20 @@ class Item(NamedTuple):
     first: int
     last: int
     is_test: bool
+    decorators: range
+
+
+class Side(NamedTuple):
+    lines: list[str]
+    items: list[Item]
+    others: list[ast.stmt]
+    subclassed: dict[str, str]
+
+
+class Touch(NamedTuple):
+    name: str | None
+    owner: str | None
+    reason: str | None
 
 
 class Ranges(NamedTuple):
@@ -84,75 +113,131 @@ def suite_member_paths(root: Path, paths: list[str]) -> list[str]:
         return []
 
 
-def items(text: str) -> list[Item] | None:
-    """The module-level classes of `text` and their methods, with decorators, or None when it does not parse."""
+def _first(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    return min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
+
+
+def _span(node: ast.stmt) -> range:
+    return range(_first(node) if hasattr(node, "decorator_list") else node.lineno,
+                 (node.end_lineno or node.lineno) + 1)
+
+
+def parse_side(text: str) -> Side | None:
+    """The module-level classes of `text` with their methods, and its other module-level statements, or None when it does not parse."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return None
     found: list[Item] = []
+    subclassed: dict[str, str] = {}
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
             continue
-        found.append(Item(node.name, _first(node), node.end_lineno or node.lineno, False))
+        decorators = [decorator.lineno for decorator in node.decorator_list]
+        found.append(Item(node.name, _first(node), node.end_lineno or node.lineno, False,
+                          range(min(decorators), node.lineno) if decorators else range(0)))
+        for base in node.bases:
+            if isinstance(base, ast.Name):
+                subclassed.setdefault(base.id, node.name)
         for member in node.body:
             if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef):
                 found.append(Item(f"{node.name}.{member.name}", _first(member),
-                                  member.end_lineno or member.lineno, member.name.startswith("test")))
+                                  member.end_lineno or member.lineno, member.name.startswith("test"), range(0)))
+    others = [node for node in tree.body if not isinstance(node, ast.ClassDef)]
+    return Side(text.splitlines(), found, others, subclassed)
+
+
+def module_item(node: ast.stmt) -> str:
+    """What a module-level statement is, for a whole-file reason."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        kind = "fixture" if node.name in MODULE_FIXTURES else "helper"
+        return f"module-level {kind} `{node.name}`"
+    if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        names = ", ".join(sorted(name.id for target in targets for name in ast.walk(target)
+                                 if isinstance(name, ast.Name)))
+        return f"module-level constant `{names}`" if names else f"module-level statement at line {node.lineno}"
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        return "module-level import"
+    return f"module-level statement at line {node.lineno}"
+
+
+def touches(side: Side, ranges: list[range]) -> list[Touch]:
+    """What each changed line of one side belongs to: a class or test method, or a reason for the whole file."""
+    found: list[Touch] = []
+    for span in ranges:
+        for number in span:
+            touch = line_touch(side, number)
+            if touch is not None:
+                found.append(touch)
     return found
 
 
-def _first(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> int:
-    return min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
-
-
-def line_target(found: list[Item], lines: list[str], number: int) -> str | None:
-    """The class or test method name that line `number` (1-based) belongs to, None for none."""
-    enclosing = [item for item in found if item.first <= number <= item.last]
+def line_touch(side: Side, number: int) -> Touch | None:
+    enclosing = [item for item in side.items if item.first <= number <= item.last]
     method = next((item for item in enclosing if "." in item.name), None)
     owner = next((item for item in enclosing if "." not in item.name), None)
+    blank = number > len(side.lines) or not side.lines[number - 1].strip()
     if owner is None:
-        return None
+        node = next((node for node in side.others if number in _span(node)), None)
+        if node is not None:
+            return Touch(None, None, f"{module_item(node)} changed outside every class")
+        return None if blank else Touch(None, None, f"module-level text at line {number} changed")
+    if number in owner.decorators:
+        return Touch(None, owner.name, f"decorator of class `{owner.name}` changed")
     if method is not None:
-        return method.name if method.is_test else owner.name
-    blank = number > len(lines) or not lines[number - 1].strip()
-    return None if blank else owner.name
+        return Touch(method.name if method.is_test else owner.name, owner.name, None)
+    return None if blank else Touch(owner.name, owner.name, None)
 
 
-def mapped(found: list[Item], text: str, ranges: list[range]) -> set[str]:
-    lines = text.splitlines()
-    names = (line_target(found, lines, number) for span in ranges for number in span)
-    return {name for name in names if name is not None}
-
-
-def file_targets(base_text: str, work_text: str, ranges: Ranges) -> list[str]:
-    """The class and method names of one file that its changed ranges touch, in working-text line order."""
-    base_items, work_items = items(base_text), items(work_text)
-    if base_items is None or work_items is None:
-        return []
-    existing = {item.name: item for item in work_items}
-    names = (mapped(work_items, work_text, ranges.work)
-             | mapped(base_items, base_text, ranges.base)) & existing.keys()
+def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> tuple[list[str], list[str]]:
+    """The case names of one file that its changed ranges touch, in working-text line order, and the reasons
+    its cases cannot be named (empty when they can)."""
+    if base_text is None:
+        return [], ["new test file"]
+    base, work = parse_side(base_text), parse_side(work_text)
+    unparsed = [f"does not parse on the {label} side" for label, side in (("base", base), ("working", work))
+                if side is None]
+    if base is None or work is None:
+        return [], unparsed
+    subclassed = {**base.subclassed, **work.subclassed}
+    existing = {item.name: item for item in work.items}
+    reasons: list[str] = []
+    names: set[str] = set()
+    for touch in [*touches(work, ranges.work), *touches(base, ranges.base)]:
+        reason = touch.reason
+        if reason is None and touch.owner in subclassed:
+            reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
+        if reason is None:
+            names.add(touch.name)
+        elif reason not in reasons:
+            reasons.append(reason)
+    names &= existing.keys()
     classes = {name for name in names if "." not in name}
     kept = [name for name in names if "." not in name or name.split(".")[0] not in classes]
-    return sorted(kept, key=lambda name: existing[name].first)
+    return sorted(kept, key=lambda name: existing[name].first), reasons
 
 
-def cases(root: Path, base: str) -> list[str]:
-    """The suite runner targets, `<file>::<Class>.<method>` or `<file>::<Class>`, of the changed test files."""
+def cases(root: Path, base: str) -> list[Entry]:
+    """The suite runner targets of the changed test files: `<file>::<Class>.<method>` or `<file>::<Class>`
+    for a case, `{"target": <file>, "reason": <text>}` for a whole file."""
     ranges = changed_ranges(root, base)
     for path in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         if path and path not in ranges:
             ranges[path] = Ranges([], [range(1, 1 + len((root / path).read_text(encoding="utf-8").splitlines()))])
     members = suite_member_paths(root, sorted(ranges))
-    targets: list[str] = []
+    targets: list[Entry] = []
     for path in sorted(ranges):
         if not is_test_file(path, members) or not (root / path).is_file():
             continue
         try:
             base_text = _git(root, "show", f"{base}:{path}")
         except subprocess.CalledProcessError:
-            base_text = ""
+            base_text = None
         work_text = (root / path).read_text(encoding="utf-8")
-        targets.extend(f"{path}::{name}" for name in file_targets(base_text, work_text, ranges[path]))
+        names, reasons = file_entries(base_text, work_text, ranges[path])
+        if reasons:
+            targets.append({"target": path, "reason": "; ".join(reasons)})
+        else:
+            targets.extend(f"{path}::{name}" for name in names)
     return targets

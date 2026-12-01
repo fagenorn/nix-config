@@ -25,25 +25,134 @@ def git(root: Path, *argv: str) -> None:
         cwd=root, env=environment, check=True, capture_output=True, text=True)
 
 
+def stubbed_run_repo(scratch: str) -> tuple[Path, str]:
+    """A scratch repository whose one commit holds the real text of the stubbed run file."""
+    root = Path(scratch)
+    (root / "tests").mkdir()
+    text = (REPO / STUBBED_RUN).read_text(encoding="utf-8")
+    (root / STUBBED_RUN).write_text(text, encoding="utf-8")
+    git(root, "init", "--quiet")
+    git(root, "add", STUBBED_RUN)
+    git(root, "commit", "--quiet", "-m", "base")
+    return root, text
+
+
+def edit(root: Path, text: str, anchor: str, addition: str) -> None:
+    """Write `text` with `addition` after the one `anchor` line into the stubbed run file."""
+    assert text.count(anchor) == 1, anchor
+    (root / STUBBED_RUN).write_text(text.replace(anchor, anchor + addition), encoding="utf-8")
+
+
 class MethodGrain(unittest.TestCase):
     def test_one_changed_method_of_the_stubbed_run_file_names_that_method(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            (root / "tests").mkdir()
-            text = (REPO / STUBBED_RUN).read_text(encoding="utf-8")
-            (root / STUBBED_RUN).write_text(text, encoding="utf-8")
-            git(root, "init", "--quiet")
-            git(root, "add", STUBBED_RUN)
-            git(root, "commit", "--quiet", "-m", "base")
-            anchor = '        self.assertNotIn("worktree", self.walked(replay))\n'
-            self.assertEqual(text.count(anchor), 1)
-            (root / STUBBED_RUN).write_text(
-                text.replace(anchor, anchor + '        self.assertTrue(replay.transitions)\n'),
-                encoding="utf-8")
+            root, text = stubbed_run_repo(scratch)
+            edit(root, text, '        self.assertNotIn("worktree", self.walked(replay))\n',
+                 "        self.assertTrue(replay.transitions)\n")
 
             targets = cases(root, "HEAD")
 
         self.assertEqual(targets, [f"{STUBBED_RUN}::{CLAIM}"])
+
+
+class WholeFile(unittest.TestCase):
+    def test_a_changed_module_level_helper_gives_the_whole_file_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, text = stubbed_run_repo(scratch)
+            edit(root, text,
+                 '    """The events of a setup from its contract through the preflight, then the '
+                 '`(step, outcome[, result])` of `steps`."""\n',
+                 "    steps = tuple(steps)\n")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["target"], STUBBED_RUN)
+        self.assertRegex(entries[0]["reason"], r"module-level helper `checked`")
+
+    def test_a_changed_set_up_module_gives_the_whole_file_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, text = stubbed_run_repo(scratch)
+            edit(root, text, "    unittest.addModuleCleanup(FIXTURES.close)\n", "    FIXTURES.touch()\n")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0]["target"], STUBBED_RUN)
+        self.assertRegex(entries[0]["reason"], r"module-level fixture `setUpModule`")
+
+    def test_a_whole_file_absorbs_the_case_targets_of_its_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, text = stubbed_run_repo(scratch)
+            edit(root, text, '        self.assertNotIn("worktree", self.walked(replay))\n',
+                 "        self.assertTrue(replay.transitions)\n")
+            edit_text = (root / STUBBED_RUN).read_text(encoding="utf-8")
+            edit(root, edit_text, "    unittest.addModuleCleanup(FIXTURES.close)\n", "    FIXTURES.touch()\n")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual([entry["target"] for entry in entries], [STUBBED_RUN])
+
+    def test_a_changed_class_that_another_class_subclasses_gives_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, text = stubbed_run_repo(scratch)
+            edit(root, text, "class SetupWalk(Replayed):\n", '    """Shared by the refusal and claim walks."""\n')
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual([entry["target"] for entry in entries], [STUBBED_RUN])
+        self.assertRegex(entries[0]["reason"], r"class `SetupWalk` is subclassed by `RefusalTest`")
+
+    def test_a_changed_class_decorator_gives_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            decorated = "@unittest.skipIf(False, 'x')\nclass Case(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+            (root / "test_decorated.py").write_text("import unittest\n\n\n" + decorated, encoding="utf-8")
+            git(root, "init", "--quiet")
+            git(root, "add", "test_decorated.py")
+            git(root, "commit", "--quiet", "-m", "base")
+            (root / "test_decorated.py").write_text(
+                "import unittest\n\n\n" + decorated.replace("False", "True"), encoding="utf-8")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual([entry["target"] for entry in entries], ["test_decorated.py"])
+        self.assertRegex(entries[0]["reason"], r"decorator of class `Case`")
+
+    def test_a_new_untracked_test_file_gives_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, _ = stubbed_run_repo(scratch)
+            (root / "tests" / "test_fresh.py").write_text(
+                "import unittest\n\n\nclass Fresh(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+                encoding="utf-8")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual([entry["target"] for entry in entries], ["tests/test_fresh.py"])
+        self.assertRegex(entries[0]["reason"], r"new test file")
+
+    def test_a_staged_new_test_file_gives_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, _ = stubbed_run_repo(scratch)
+            (root / "tests" / "test_fresh.py").write_text(
+                "import unittest\n\n\nclass Fresh(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+                encoding="utf-8")
+            git(root, "add", "tests/test_fresh.py")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual([entry["target"] for entry in entries], ["tests/test_fresh.py"])
+        self.assertRegex(entries[0]["reason"], r"new test file")
+
+    def test_a_file_that_does_not_parse_gives_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root, text = stubbed_run_repo(scratch)
+            (root / STUBBED_RUN).write_text(text + "\ndef broken(:\n", encoding="utf-8")
+
+            entries = cases(root, "HEAD")
+
+        self.assertEqual([entry["target"] for entry in entries], [STUBBED_RUN])
+        self.assertRegex(entries[0]["reason"], r"does not parse")
 
 
 if __name__ == "__main__":
