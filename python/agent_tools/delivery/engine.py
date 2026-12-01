@@ -27,7 +27,7 @@ and whether it lives. It writes nothing and creates no directory:
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
   an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>]` runs `<dir>/default.json`,
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>] [--batch <dir>]` runs `<dir>/default.json`,
 `<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
 run records in its `run.json` (`--plan` absent is `default`; any other value is a usage error). With no --plan, a small
 issue runs the small route and a planned issue the outline route: the default entry's lane step sends a small issue to
@@ -70,6 +70,11 @@ A run that ends at `engine-updated` (an installed file changed under the process
 PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
 it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the
 run at its current step with no stop.
+
+`--batch <dir>` (internal, the flag of a batch's child) makes every agent session of the run, child runs included, hold
+one of the declared engine slots in `<dir>/slots/` instead of the root run's directory, so the runs of one batch share
+the slots (ADR-delivery-031); the reload exec passes it on. A path that is not absolute is made absolute against the
+current directory.
 
 `--answer <file>` continues a run stopped at `direct-review`, `direct-fix` or `plan-refused` with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps
@@ -150,6 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the route of a new run. With no --plan, a small issue runs the small route and a planned issue "
              "the outline route; blueprint runs the blueprint route")
     deliver_parser.add_argument("--answer", type=Path)
+    deliver_parser.add_argument("--batch", type=Path)  # internal: the batch directory whose slots the run shares
     return parser
 
 
@@ -203,7 +209,8 @@ def _stop_run(issue: int, project: str | None) -> int:
     return 1
 
 
-def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None) -> int:
+def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None,
+             batch: Path | None = None) -> int:
     text = None
     if answer is not None:
         try:
@@ -212,9 +219,12 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
             return _usage(f"the answer file is not readable: {error}")
         if not text.strip():
             return _usage(f"the answer file {answer} is blank")
+    if batch is not None:
+        batch = batch.absolute()
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
-        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text)
+        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
+                                         batch=batch)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -224,20 +234,21 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
         sys.stderr.write("engine: " + " ".join(str(error).split()) + "\n")
         return engine_shell.EXIT_FAULT
     if line.get("end") == procedure_terms.ENGINE_UPDATED:
-        _reload(issue, procedures, plan)
+        _reload(issue, procedures, plan, batch)
     sys.stdout.write(compact(line))
     return code
 
 
-def _reload(issue: int, procedures: Path | None, plan: str | None) -> None:
-    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan` when given, the explicit `--procedures`, never
-    `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
+def _reload(issue: int, procedures: Path | None, plan: str | None, batch: Path | None = None) -> None:
+    """Exec the active `engine` on PATH: `deliver <issue>`, `--plan` when given, the explicit `--procedures`, `--batch`
+    when given (the slots stay the batch's), never `--answer`. The walk released the run lock and the slot descriptors are non-inheritable, so the exec holds none."""
     target = shutil.which("engine")
     chosen = ["--plan", plan] if plan is not None else []
     explicit = ["--procedures", str(procedures)] if procedures is not None else []
+    shared = ["--batch", str(batch)] if batch is not None else []
     try:
         if target is not None:
-            os.execv(target, [target, "deliver", str(issue), *chosen, *explicit])
+            os.execv(target, [target, "deliver", str(issue), *chosen, *explicit, *shared])
     except OSError:
         pass  # none that can be run: the stop stands
 
@@ -252,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return _stop_run(args.issue, args.project)
     if args.command == "deliver":
-        return _deliver(args.issue, args.procedures, args.plan, args.answer)
+        return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch)
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:
