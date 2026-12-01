@@ -41,6 +41,10 @@ renders an asked row recorded before #1622) and the command verbatim. A long com
 carries `summary`, what `command_summary` reads from its text against the project's root in
 `roots` (None for a short command).
 
+An `ALLOWED` or `REFUSED` prompt given to `inbox_entries` is an answered card: `answered` true and `answered_by`, the
+folded `Prompt.by` (the login of the colleague who answered, None for the owner's answer; #2157). `CLOSED` prompts
+are none. The view lists an answered card in `inbox.answered`, never in `inbox.open`.
+
 Wire. `parse_ask` reads the hook's body: strict JSON (a repeated key and NaN are refused),
 `phase` `ask` with exactly `{sprint_id, phase, session_id, command, nonce, auth}` and an optional
 `description` (phase `ask` with no reason is answered `UNEXPLAINED` by `ask_refusal`, which refuses
@@ -153,6 +157,7 @@ class Prompt:
     at: str
     state: str
     reason: str | None = None
+    by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,7 +237,8 @@ def prompts(events: Iterable[Event], state: Mapping[int, Prompt] | None = None) 
             prompt = folded.get(payload["prompt"]) if _number(payload["prompt"]) else None
             if prompt is not None and prompt.state == OPEN:
                 folded[prompt.prompt_id] = replace(
-                    prompt, state=ALLOWED if payload["answer"] == ALLOW else REFUSED)
+                    prompt, state=ALLOWED if payload["answer"] == ALLOW else REFUSED,
+                    by=payload.get("by"))
         elif event.kind == event_log.PROMPT_CLOSED:
             if set(payload) != _CLOSED_KEYS or payload["reason"] not in CLOSE_REASONS:
                 continue
@@ -318,11 +324,11 @@ def words(description: str | None) -> str:
 
 def inbox_entries(open: Sequence[Prompt], sprints: Mapping[str, SprintState],
                   roots: Mapping[str, str]) -> list[dict]:
-    """One `inbox_item` of reason `permission` per open prompt whose sprint is known."""
+    """One `inbox_item` of reason `permission` per open or answered prompt whose sprint is known; an answered one names who answered."""
     entries = []
     for prompt in open:
         sprint = sprints.get(prompt.sprint_id)
-        if sprint is None:
+        if sprint is None or prompt.state not in (OPEN, ALLOWED, REFUSED):
             continue
         title = sprint_module.sprint_title(sprint)
         entries.append({
@@ -331,7 +337,8 @@ def inbox_entries(open: Sequence[Prompt], sprints: Mapping[str, SprintState],
             "prompt": prompt.prompt_id, "title": title, "headline": HEADLINE.format(title=title),
             "words": words(prompt.description), "command": prompt.command,
             "summary": command_summary.summarize(prompt.command, roots.get(prompt.project_id)),
-            "answered": False, "waiting_since": prompt.at})
+            "answered": prompt.state != OPEN, "waiting_since": prompt.at,
+            **({"answered_by": prompt.by} if prompt.state != OPEN else {})})
     return entries
 
 

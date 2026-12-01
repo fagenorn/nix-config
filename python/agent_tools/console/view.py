@@ -393,6 +393,13 @@ pull request it approves, so a manager's option text cannot hide that choosing i
 `answered` true, `chosen` the option chosen and the `look` above; they are ordered with the open
 questions by `(at, sprint_id, round, index)` and counted in `inbox_items` and the headline.
 
+Who answered (#2157). Every answered card of a sprint carries `answered_by`, the login of the colleague who
+answered it, or null when the owner did (a card nobody answered has no such member): an answered question or look
+entry (above) from `Question.answered_by`, an answered tracker item (`inbox.answered`, and a pending item in
+`inbox.open`) from the `answered_by` of its `inbox.changed` row, and an answered permission card from the folded
+prompt's `by`. A permission card arrives answered through `prompt_items` as an entry with `answered` true: it is an
+entry of `inbox.answered`, never counted and never `prompted`. The first answer wins, so the member never changes.
+
 The texts are shown cut, never refused, though a round logged before the limits can exceed them
 (ADR-console-027): the ask and the headline to `MAX_ASK_CHARS` (140), `context` to
 `MAX_CONTEXT_CHARS` (400), each option and the recommendation to `MAX_OPTION_CHARS` (80), each
@@ -2172,7 +2179,8 @@ def _inbox_entry(record: InboxRecord,
     return {**{k: v for k, v in record.item.items() if k != "question"},
             "type": "inbox_item", "waiting_since": record.waiting_since,
             "stale": stale, "read_at": read_at, "headline": headline,
-            "more_questions": more, "answered_at": record.answered_at}
+            "more_questions": more, "answered_at": record.answered_at,
+            **({"answered_by": record.item.get("answered_by")} if record.item["answered"] else {})}
 
 
 def _picture_entries(pictures: Iterable[QuestionPicture]) -> list[dict]:
@@ -2214,6 +2222,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
             "pictures": _picture_entries(question.pictures), "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered, "waiting_since": question.at,
             "started_by": sprint.started_by}
+    if answered:
+        entry["answered_by"] = question.answered_by
     if question.owner_only:
         entry["owner_only"] = True
     if question.action is not None:
@@ -2387,7 +2397,8 @@ def derive_view(
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
     releases = [dict(item) for item in release_items]
-    prompts = [dict(item) for item in prompt_items]
+    prompts = [dict(item) for item in prompt_items if not item.get("answered")]
+    answered_prompts = [dict(item) for item in prompt_items if item.get("answered")]
     prompted = {item["sprint_id"] for item in prompts}
     retries = [dict(item) for item in retry_items]
     applies = [dict(item) for item in apply_items]
@@ -2577,7 +2588,7 @@ def derive_view(
                           + confirms
                           + failures
                           + [_inbox_entry(r, health) for r in open_items],
-                  "answered": [_inbox_entry(r, health) for r in answered],
+                  "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
                       **({"wait": _wait_entry(r)["text"]} if is_waiting(r.item) else {})}} for r in coming]},
