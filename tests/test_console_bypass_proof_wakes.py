@@ -209,8 +209,8 @@ class BypassProofWakesTest(unittest.TestCase):
         code, report, _, seconds = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
                                              env={"FAKE_GIT_DELAY": "30"})
 
-        # the limit was cut by the fake git that hung, not run out
-        self.assertEqual(world.triggers(), [{"reason": "slow_setup", "relay": 0}])
+        # the limit runs out on the real clock: the fake git only sleeps, and no fake trigger cuts it
+        self.assertEqual(world.triggers(), [])
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertFalse(any("--bg" in argv for argv in world.argv_log()))
@@ -218,6 +218,7 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertTrue(all(entry["ok"] for entry in report["teardown"]), report["teardown"])
         self.assertEqual(world.scratch_entries(), [])
         self.assertEqual(code, 1)
+        self.assertGreaterEqual(seconds, 1.5)  # the time limit less the teardown reserve
         self.assertLess(seconds, 3)
 
     def test_a_relay_that_hangs_is_cut_at_the_time_limit_and_the_manager_is_still_removed(self):
