@@ -122,6 +122,18 @@ class LandingWorld:
         return self.world.git(root, "rev-parse", "HEAD").strip()
 
 
+class ClassScope(unittest.TestCase):
+    """The `test` of a world one class holds for its whole run: its cleanups are the class's, run once
+    after the class's last test, and nothing of it is reused by another run."""
+
+    def __init__(self, owner: type[unittest.TestCase]) -> None:
+        super().__init__("run")
+        self.owner = owner
+
+    def addCleanup(self, function, /, *args, **kwargs) -> None:
+        self.owner.addClassCleanup(function, *args, **kwargs)
+
+
 class LandingWorldTest(unittest.TestCase):
     def test_a_landing_forge_read_is_answered_in_process_without_a_gh_child(self):
         land = LandingWorld(self, fixtures=FIXTURES)
@@ -555,6 +567,37 @@ class RequiredTest(unittest.TestCase):
 
 
 class PrepareTest(unittest.TestCase):
+    ISSUE_READ = ["api", f"repos/{SLUG}/issues/{ISSUE}"]
+    ISSUE = {"number": ISSUE, "title": "Add a greeting", "state": "open", "labels": [], "body": BODY}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """One verified worktree for the tests that only read it; `shared_runs` lists each `run` of it."""
+        scope = ClassScope(cls)
+        cls.shared = LandingWorld(scope, fixtures=FIXTURES)
+        cls.shared_worktree = cls.shared.worktree()
+        cls.shared_runs = []
+        real = verified_tree.run
+
+        def counting(root, *args, **kwargs):
+            if Path(root) == cls.shared_worktree:
+                cls.shared_runs.append(Path(root))
+            return real(root, *args, **kwargs)
+
+        patcher = mock.patch.object(verified_tree, "run", counting)
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
+        with mock.patch.dict(os.environ, cls.shared.env):
+            status, verified = verified_tree.run(cls.shared_worktree)
+        if (status, verified["verdict"]) != (0, "passed"):
+            raise AssertionError(verified)
+
+    def read_issue(self, **fields) -> None:
+        """The shared forge answers the issue read with `fields` changed, for this test only."""
+        forge = self.shared.forge
+        forge.respond_json("gh", self.ISSUE_READ, {**self.ISSUE, **fields})
+        self.addCleanup(forge.respond_json, "gh", self.ISSUE_READ, self.ISSUE)
+
     def test_prepare_answers_ready_with_the_verified_head_only_for_the_recorded_tree(self):
         land = LandingWorld(self, fixtures=FIXTURES)
         worktree = land.worktree()
@@ -596,22 +639,16 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(ready["head"], skipped["head"])
 
     def test_prepare_refs_an_issue_with_a_criterion_measured_by_a_posted_result_so_the_merge_does_not_close_it(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        body = BODY + "- [ ] [code] it is faster, measured: post the before and after numbers\n"
-        land.forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"],
-                                {"number": ISSUE, "title": "Add a greeting", "state": "open", "labels": [],
-                                 "body": body})
-        land.worktree()
+        land = self.shared
+        self.read_issue(body=BODY + "- [ ] [code] it is faster, measured: post the before and after numbers\n")
         code, answer = land.prepare()
         self.assertEqual(code, 0, answer)
         self.assertIs(answer["closes"], True)
         self.assertEqual(answer["body"], "Refs #41. Delivered by the engine.")
 
     def test_prepare_with_a_holder_naming_no_run_keeps_the_body(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
-        with mock.patch.dict(os.environ, land.env):
-            verified_tree.run(worktree)
+        land = self.shared
+        self.assertEqual(self.shared_runs, [self.shared_worktree])  # built once, never per test
         _, plain = land.prepare()
         code, held = land.call("prepare", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
                                "--repo", SLUG, "--holder", "host-a/9-20261124T090000Z-zzzz")
@@ -629,11 +666,10 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(land.prepare()[1]["verdict"], "unverified")
 
     def test_prepare_is_ready_with_an_untracked_file_the_verified_tree_leaves_out(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
-        with mock.patch.dict(os.environ, land.env):
-            verified_tree.run(worktree)
-        (worktree / "stray.txt").write_text("x\n", encoding="utf-8")
+        land = self.shared
+        stray = self.shared_worktree / "stray.txt"
+        self.addCleanup(stray.unlink, missing_ok=True)  # the shared tree is left as it was built
+        stray.write_text("x\n", encoding="utf-8")
         code, answer = land.prepare()
         self.assertEqual((code, answer["verdict"]), (0, "ready"), answer)
 
@@ -670,10 +706,8 @@ class PrepareTest(unittest.TestCase):
                 self.assertIs(landing.criteria_close(body), want)
 
     def test_the_title_and_body_hold_no_shell_active_character(self):
-        land = LandingWorld(self, title="Say \"hi\" to $USER `now`! \\ ok\n  again")
-        worktree = land.worktree()
-        with mock.patch.dict(os.environ, land.env):
-            verified_tree.run(worktree)
+        land = self.shared
+        self.read_issue(title="Say \"hi\" to $USER `now`! \\ ok\n  again")
         _, ready = land.prepare()
         self.assertEqual(ready["title"], "Say hi to USER now ok again")
         argv = ["gh", "pr", "create", "--repo", SLUG, "--base", "main", "--head", ready["branch"],
