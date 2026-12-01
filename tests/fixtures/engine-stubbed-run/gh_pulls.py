@@ -9,6 +9,7 @@ a landing makes from the state file, against the bare `origin` the state names, 
   pr list --repo S --head H --state open|merged|all --json <fields>
   pr view N --repo S --json <fields>
   pr merge N --repo S --merge --match-head-commit SHA --delete-branch   refused while the pull request is a draft
+  api -X PATCH repos/S/pulls/N -f body=T   the pull request's body becomes T
   api repos/S/commits/<sha>/pulls?per_page=100   the pull requests headed at <sha>, and open ones containing it
   api --paginate --slurp repos/S/pulls/N/commits?per_page=100   one page: each commit's `commit.message`
   api repos/S/pulls?state=<open|closed|all>&base=...&head=...
@@ -197,7 +198,7 @@ def rest(state: dict, pull: dict) -> dict:
 def rest_pull(state: dict, pull: dict) -> dict:
     """The REST pull request `api repos/S/pulls/N` answers: `rest` with its merge state."""
     merged = pull["state"] == "MERGED"
-    return {**rest(state, pull), "merged": merged,
+    return {**rest(state, pull), "merged": merged, "body": pull.get("body", ""),
             "merge_commit_sha": pull["mergeCommit"]["oid"] if merged else None}
 
 
@@ -458,6 +459,14 @@ def handle(state: dict, argv: list[str]) -> bool:
         return True
     if argv[:2] == ["pr", "merge"] and len(argv) > 2 and flags.get("--repo") == state["slug"]:
         merge(state, argv[2], flags)
+        return True
+    patched = None
+    if argv[:3] == ["api", "-X", "PATCH"] and len(argv) > 3:
+        patched = re.fullmatch(rf"repos/{re.escape(state['slug'])}/pulls/(\d+)", argv[3])
+    if patched is not None:
+        pull = find(state, patched.group(1))
+        pull["body"] = next((a[len("body="):] for a in argv if a.startswith("body=")), pull["body"])
+        print(json.dumps(rest_pull(state, pull)))
         return True
     if argv[:2] == ["api", "graphql"] and "closingIssuesReferences" in " ".join(argv):
         number = next((a[len("number="):] for a in argv if a.startswith("number=")), "")

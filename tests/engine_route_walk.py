@@ -105,12 +105,22 @@ class DirectWalk(Replayed):
         """One visit of the review group `name` (`lite` or `full`): the review, the independent review and the early
         checks of the same change, after the publish call that precedes the group. A revisit after an unusable review
         asks the review alone (the publish and the checks do not run again), so it passes no `independent`."""
-        events = [] if independent is None else reported(f"{name}-publish", "done", Replayed.ended("done"))
+        events = [] if independent is None else DirectWalk.published(name)
         events += [{"type": "entered", "step": f"{name}-group"}] + reported(f"{name}-review", review["verdict"], review)
         if independent is not None:
             events += (reported(f"{name}-independent", independent["verdict"], independent)
                        + reported(f"{name}-checks", "passed", {"verdict": "passed"}))
         return events
+
+    @staticmethod
+    def published(name: str) -> list[dict]:
+        """The `publish` call that pushes the branch and opens the draft pull request before the review group."""
+        return reported(f"{name}-publish", "done", Replayed.ended("done"))
+
+    @staticmethod
+    def repushed(name: str) -> list[dict]:
+        """The `publish` call that pushes the fix of the `name` route to the draft pull request before its re-review."""
+        return reported(f"{name}-repush", "done", Replayed.ended("done"))
 
     @classmethod
     def lite_group(cls, review: dict, independent: dict | None = INDEPENDENT) -> list[dict]:

@@ -50,19 +50,19 @@ class LandGuardTest(Landing):
         head = self.prepared_head(run)
         commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
         root = run.fixture.root
-        create = (f"gh pr create --repo example/fixture --base main --head {run.branch} "
+        create = (f"gh pr create --repo example/fixture --draft --base main --head {run.branch} "
                   '--title "Add a greeting" --body "Closes #41. Delivered by the engine.')
-        for text in (
-                f"git -C {root} push origin {run.branch}",
-                f"gh pr merge 1 --repo example/fixture --merge --match-head-commit {head} --delete-branch"):
-            with self.subTest(text):
-                self.assertEqual(commands.count(text), 1, commands)
+        push = f"git -C {root} push origin {run.branch}"
+        self.assertEqual(commands.count(push), 2, commands)  # the publish call before the review, then the landing
+        merge = f"gh pr merge 1 --repo example/fixture --merge --match-head-commit {head} --delete-branch"
+        self.assertEqual(commands.count(merge), 1, commands)
         # The body goes on with the size findings, or says they are unavailable in a world with no standards.
         created = [c for c in commands if c.startswith(create) and c.endswith('"')]
         self.assertEqual(len(created), 1, commands)
         outcomes = dict(self.land_transitions(run))
-        for step in ("push", "create", "merge-pr"):
-            self.assertEqual(outcomes[step], "ok", step)
+        for step, outcome in (("push", "ok"), ("undraft", "ready"), ("merge-pr", "ok")):
+            self.assertEqual(outcomes[step], outcome, step)
+        self.assertNotIn("create", outcomes)  # the draft pull request was opened before the review
 
     def test_a_size_finding_of_the_change_reaches_the_guarded_pull_request_command(self):
         big = {"path": "fixture/$big.py", "text": "x = 1\n" * 1600}

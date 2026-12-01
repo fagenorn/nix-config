@@ -22,7 +22,7 @@ from tests.engine_guards import payloads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import FULL_CLEAN, LITE_CLEAN, DirectWalk, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Landing, committing, lite_findings
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, FINDING, Landing, committing, lite_findings
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT, to_the_review
 
@@ -47,7 +47,7 @@ def part_finished() -> None:
 JUDGED = ("direct.lite-publish", "direct.lite-checks", "direct.full-publish", "direct.full-checks",
           "outline-build.lite-publish", "outline-build.lite-checks", "outline-build.full-publish",
           "outline-build.full-checks", "publish.prepare", "publish.push", "publish.pushed", "publish.find-pull",
-          "publish.create", "verify.early", "verify.narrowed")
+          "publish.create", "verify.early", "verify.narrowed", "direct.lite-repush")
 STEPS = StepCoverage(PROCEDURES, ("direct", "outline-build", "publish", "verify"), only=JUDGED)
 
 
@@ -132,6 +132,43 @@ class EarlyPublishTest(Landing):
         gate = self.stored(self.attempt(run), "gate")
         self.assertEqual((gate["verdict"], gate["head"]), ("green", reviewed))
         self.assertEqual([p["headRefOid"] for p in run.pulls()], [reviewed])
+
+    def test_no_merge_happens_on_a_head_the_review_did_not_pass(self):
+        fix = committing("fixture/second.py", "SECOND = 2\n")
+        new = dict(FINDING, file="fixture/second.py:1", summary="new defect")
+        replies = {"lite-review": lite_findings(), "lite-fix": fix,
+                   "lite-fix.2": committing("fixture/third.py", "THIRD = 3\n"),
+                   "lite-rereview.1": {"verdict": "findings", "findings": [new]}}
+        stopped = self.stubbed(replies={**replies, "lite-rereview.2": {
+            "verdict": "findings", "findings": [dict(new, restates="round-1:1")]}})
+        passed = self.stubbed(replies={**replies, "lite-rereview.2": CLEAN_REREVIEW})
+
+        self.finish(stopped, "direct-review", "owner-decision")
+        self.finish(passed, "done")
+
+        direct = self.child(stopped, "direct")
+        pre_review = self.stored(direct, "implement")["commit"]
+        fixed = self.stored(direct, "lite-fix", 2)["commit"]
+        self.assertNotEqual(pre_review, fixed)
+        events = stopped.events(direct)
+        self.assertLess(entered(events, "lite-repush"), entered(events, "lite-rereview"))
+        for visit in (1, 2):
+            self.assertEqual([item["end"] for item in self.stored(direct, "lite-repush", visit)["items"]], ["done"])
+        self.assertFalse([text for text in self.commands(stopped) if text.startswith("gh pr merge ")])
+        self.assertEqual([(p["state"], p["isDraft"]) for p in stopped.pulls()], [("OPEN", True)])
+        self.assertEqual(self.pushed_tip(stopped), fixed)  # an open pull request's head is its branch's tip on origin
+        merges = [text for text in self.commands(passed) if text.startswith("gh pr merge ")]
+        landed = self.stored(self.child(passed, "direct"), "lite-fix", 2)["commit"]
+        self.assertEqual(len(merges), 1, merges)
+        self.assertIn(f"--match-head-commit {landed} ", merges[0])
+        self.assertEqual([(p["state"], p["headRefOid"]) for p in passed.pulls()], [("MERGED", landed)])
+
+    def pushed_tip(self, run) -> str:
+        return run.world.git(run.fixture.root, "--git-dir", run.bare, "rev-parse", f"refs/heads/{run.branch}").strip()
+
+    @staticmethod
+    def commands(run) -> list[str]:
+        return [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
 
 
 class EarlyReplayTest(DirectWalk):

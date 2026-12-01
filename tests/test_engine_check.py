@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1272,6 +1272,7 @@ SHIPPED_MEMBERS = {
     "lite-review": ({}, {"escalate": True}, CLEAN, UNNAMED),
     "full-review": ({}, CLEAN, UNNAMED),
     "escalated": ({}, CLEAN, UNNAMED),
+    "early": ({"head": "h", "commit": "c", "digest": "d"},),
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
@@ -1291,12 +1292,14 @@ SHIPPED_MEMBERS = {
 
 
 # The checker makes a step on a loop map `exhausted`, but a decide step entered once per visit of the group or the
-# re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's.
+# re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's. A `publish` or
+# `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 UNREACHABLE_EXHAUSTED = {
-    "direct": tuple((f"{route}-{kind}", "exhausted")
-                    for kind in ("tally", "settled") for route in ("lite", "escalated", "full")),
+    "direct": tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+        ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
+        ("repush", ("lite", "escalated", "full")), ("settled", ("lite", "escalated", "full"))) for route in routes),
     "verify": tuple((name, "exhausted") for name in (
-        "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
+        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")),
 }
 

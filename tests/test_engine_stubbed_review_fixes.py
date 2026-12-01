@@ -55,7 +55,8 @@ def part_finished() -> None:
 JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", "lite-independent", "full-group",
           "full-review", "full-independent", "lite-tally", "escalated", "escalated-tally", "full-tally", "lite-fix",
           "escalated-fix", "full-fix", "lite-fixed", "escalated-fixed", "full-fixed", "lite-rereview",
-          "escalated-rereview", "full-rereview", "lite-settled", "escalated-settled", "full-settled")
+          "escalated-rereview", "full-rereview", "lite-settled", "escalated-settled", "full-settled",
+          "escalated-repush", "full-repush")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 
@@ -118,16 +119,20 @@ class ReviewFixesTest(DirectWalk):
         findings = dict(FULL_CLEAN, verdict="findings", findings=[FINDING])
 
         at_the_fix = self.direct(built, self.full_group(findings))
-        at_the_rereview = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()))
+        at_the_repush = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()))
+        at_the_rereview = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
+                                      self.repushed("full"))
         replay = self.direct(built, self.full_group(findings), reported("full-fix", "done", fixed()),
-                             reported("full-rereview", "pass", REREVIEW_CLEAN))
+                             self.repushed("full"), reported("full-rereview", "pass", REREVIEW_CLEAN))
 
         self.assertEqual((type(at_the_fix.action), at_the_fix.action.step, at_the_fix.action.role),
                          (engine_core.StartSession, "full-fix", "implementer"))
+        self.assertEqual((type(at_the_repush.action), at_the_repush.action.step, at_the_repush.action.procedure),
+                         (engine_core.RunCall, "full-repush", "publish"))
         self.assertEqual((at_the_rereview.action.step, at_the_rereview.action.role), ("full-rereview", "reviewer-lite"))
         edges = edges_of(replay)
         for edge in (("implemented", "full"), ("full-tally", "findings"), ("full-fixed", "done"),
-                     ("full-settled", "clean")):
+                     ("full-repush", "done"), ("full-settled", "clean")):
             self.assertIn(edge, edges)
         self.assertNotIn("lite-group", {step for step, _ in edges})
         self.assertEqual([step for step, _ in edges].count("full-fix"), 1)
@@ -138,7 +143,7 @@ class ReviewFixesTest(DirectWalk):
         restating = {"verdict": "findings", "findings": [dict(FINDING, restates="lite-review:1")]}
 
         replay = self.direct(self.built(), self.lite_group(findings), reported("lite-fix", "done", fixed()),
-                             reported("lite-rereview", "findings", restating))
+                             self.repushed("lite"), reported("lite-rereview", "findings", restating))
 
         self.assertEqual(replay.action, Stop("direct-review", "owner-decision", "implemented"))
         edges = edges_of(replay)
