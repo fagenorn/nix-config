@@ -17,6 +17,13 @@ timing row, a summary count and a report row. A case of a `.sh` file, a duplicat
 case whose file is also named are usage errors. A misnamed case runs no test and fails with
 exit 5, or with the loader's error.
 
+Changed cases (issue 2131). `--changed-since REF` calls `touched_cases.cases(<working directory>, REF)`
+and prints `suite-runner: case <target>` for each case and `suite-runner: whole <file>: <reason>` for each
+file that is given whole. Those targets run ahead of any named members, without duplicates: a
+file, whole or named, absorbs the cases of that file, and `members` may then be empty. When nothing
+is selected and no member is named it prints `suite-runner: no test case changed since REF` and
+exits 0. A git failure (an unknown REF) is a usage error.
+
 Git entries (issue 496). `maintenance.auto=false` and `gc.auto=0` are appended to
 `GIT_CONFIG_PARAMETERS` in the form `git -c` exports (`member_environment`), so a commit or
 a fetch in a test's repository starts no detached `git maintenance run --auto`, which would
@@ -162,7 +169,7 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 Exits. 0 means every member passed and 1 that one failed. 2 is a usage error, raised before
 anything starts: a bad `--jobs`, no members, a duplicate, a member that is missing, is not a
 file or lies outside the working directory, a suffix other than `.py` or `.sh`, a case of a
-`.sh` file or of a file also named, or a host
+`.sh` file or of a file also named, a `--changed-since` REF git cannot diff against, or a host
 declaration that is invalid when the runner reads it. 130 is an
 interrupt: the runner starts nothing more, prints `suite-runner: interrupted, waiting for
 running members`, waits for those members and prints no report.
@@ -1063,13 +1070,52 @@ def _parser() -> argparse.ArgumentParser:
              f"with live output (default: ${JOBS_ENV} when set, else "
              f"the host declaration's suite_jobs, else min({MAX_DEFAULT_JOBS}, CPUs - {RESERVED_CPUS}))")
     parser.add_argument(
-        "members", nargs="+", metavar="member",
+        "--changed-since", metavar="REF", default=None,
+        help="run the test cases (a method, a class, or a whole file when they cannot be named) "
+             "that the working tree changed since REF, ahead of any named members")
+    parser.add_argument(
+        "members", nargs="*", metavar="member",
         help="a test file (.py, run by unittest) or a shell script (.sh, run by bash), "
              "a .py file followed by ::Class or ::Class.method for one test class or one test "
              "method of it (not with the file itself named); "
              "a pattern in the last segment names every file there that matches, and "
              "`!` before a path or a pattern removes the files it names")
     return parser
+
+
+def changed_targets(cwd: Path, ref: str, out: BinaryIO) -> list[str]:
+    """The suite runner targets of `touched_cases.cases(cwd, ref)`, each announced on `out`.
+    A git failure raises `UsageError`."""
+    from agent_tools.delivery import touched_cases  # imports this module: a top-level import would cycle
+
+    try:
+        entries = touched_cases.cases(cwd, ref)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or "").strip() or f"git exited {error.returncode}"
+        raise UsageError(f"--changed-since {ref}: {detail}") from None
+    except OSError as error:
+        raise UsageError(f"--changed-since {ref}: {error}") from None
+    targets = []
+    for entry in entries:
+        if isinstance(entry, str):
+            out.write(_line(f"{PREFIX} case {entry}"))
+            targets.append(entry)
+        else:
+            out.write(_line(f"{PREFIX} whole {entry['target']}: {entry['reason']}"))
+            targets.append(entry["target"])
+    out.flush()
+    return targets
+
+
+def with_changed(selected: Sequence[str], named: Sequence[str]) -> list[str]:
+    """`selected` ahead of `named`, without duplicates: a file, selected or named, absorbs the cases of
+    that file."""
+    files = {target for target in [*selected, *named] if PART_SEPARATOR not in target}
+    merged: list[str] = []
+    for target in [*selected, *named]:
+        if target not in merged and target.partition(PART_SEPARATOR)[0] not in (files - {target}):
+            merged.append(target)
+    return merged
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1082,6 +1128,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(str(error))
     try:
         args.members = expand(args.members, directory_listing(Path.cwd()))
+        if args.changed_since is not None:
+            selected = changed_targets(Path.cwd(), args.changed_since, sys.stdout.buffer)
+            if not selected and not args.members:
+                sys.stdout.buffer.write(_line(
+                    f"{PREFIX} no test case changed since {args.changed_since}"))
+                sys.stdout.buffer.flush()
+                return 0
+            args.members = with_changed(selected, args.members)
         validate_members(args.members, Path.cwd())
     except (UsageError, ValueError) as error:
         parser.error(str(error))

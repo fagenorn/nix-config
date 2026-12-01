@@ -54,6 +54,8 @@ def run_runner(directory: Path, *members: str, jobs: int = 2) -> subprocess.Comp
         "SUITE_RUNNER_REPORT": "report.json",
     }
     environment.pop("SUITE_RUNNER_SHARD", None)
+    for name in [name for name in environment if name.startswith("GIT_")]:
+        del environment[name]
     return subprocess.run(
         [sys.executable, "-m", "agent_tools.delivery.suite_runner", "--jobs", str(jobs), *members],
         cwd=directory, env=environment, capture_output=True, text=True, check=False)
@@ -95,6 +97,52 @@ class SuiteRunnerCases(unittest.TestCase):
             "methods.First.test_two"]))
         block = output.split("suite-runner: begin methods.py::First.test_two\n")[1]
         self.assertIn("Ran 1 test in", block.split("suite-runner: end ")[0])
+
+
+def git(directory: Path, *argv: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=scratch", "-c", "user.email=scratch@example.invalid",
+         "-c", "commit.gpgsign=false", *argv],
+        cwd=directory, check=True, capture_output=True, text=True)
+
+
+class ChangedSince(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        (self.directory / "test_a.py").write_text(STUB, encoding="utf-8")
+        (self.directory / "test_b.py").write_text(
+            "import os\nimport unittest\n\n\ndef helper():\n    return 1\n\n\n"
+            "class Third(unittest.TestCase):\n    def test_five(self):\n"
+            "        with open(os.environ['CASES_TEST_RECORD'], 'a', encoding='utf-8') as handle:\n"
+            "            handle.write(self.id() + '\\n')\n", encoding="utf-8")
+        git(self.directory, "init", "--quiet")
+        git(self.directory, "add", ".")
+        git(self.directory, "commit", "--quiet", "-m", "base")
+
+    def recorded(self) -> list[str]:
+        path = self.directory / "record.txt"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def test_changed_since_runs_the_changed_method_and_prints_the_whole_file_reason(self):
+        stub = (self.directory / "test_a.py").read_text(encoding="utf-8")
+        edited = stub.replace("    def test_two(self):\n        note(self)\n",
+                              "    def test_two(self):\n        note(self)\n        self.assertTrue(True)\n")
+        self.assertNotEqual(edited, stub)
+        (self.directory / "test_a.py").write_text(edited, encoding="utf-8")
+        helper = (self.directory / "test_b.py").read_text(encoding="utf-8")
+        (self.directory / "test_b.py").write_text(helper.replace("return 1", "return 2"), encoding="utf-8")
+
+        completed = run_runner(self.directory, "--changed-since", "HEAD")
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        output = completed.stdout
+        self.assertIn("suite-runner: case test_a.py::First.test_two\n", output)
+        self.assertRegex(
+            output, r"(?m)^suite-runner: whole test_b\.py: module-level helper `helper`.*$")
+        self.assertIn("suite-runner: summary members=2 passed=2 failed=0", output)
+        self.assertEqual(sorted(self.recorded()), ["test_a.First.test_two", "test_b.Third.test_five"])
 
 
 if __name__ == "__main__":
