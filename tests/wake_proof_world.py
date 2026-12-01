@@ -40,6 +40,10 @@ from .guard_policy_world import MANIFEST, REPO_ROOT
 from .process_liveness import process_alive
 
 PROFILE = "work"
+WAKE_POLL_SECONDS = 0.05  # the proof's registry poll in these runs; the product polls every `bypass_proof.POLL_SECONDS`
+LAUNCHER = ("import sys; from agent_tools.console import bypass_proof; "
+            f"bypass_proof.POLL_SECONDS = {WAKE_POLL_SECONDS}; "
+            "sys.exit(bypass_proof.main(['wakes', *sys.argv[1:]]))")
 MANAGER_HOST = unittest.skipUnless(manager.supported(sys.platform), manager.UNAVAILABLE_TEXT)
 SESSION_ID = "m1aaaaaaaaaaaaaa"
 
@@ -318,10 +322,11 @@ class WakeProofWorld:
                 pass
 
     def run(self, *args: str, env: dict[str, str] | None = None):
-        """Run `bypass-proof wakes`; `(exit code, report or None, stderr, seconds)`."""
+        """Run `bypass-proof wakes` as a child that polls every `WAKE_POLL_SECONDS` (a `python -c` launcher sets
+        `bypass_proof.POLL_SECONDS`, then calls `main`); `(exit code, report or None, stderr, seconds)`."""
         started = time.monotonic()
         done = subprocess.run(
-            [sys.executable, "-m", "agent_tools.console.bypass_proof", "wakes", *args],
+            [sys.executable, "-c", LAUNCHER, *args],
             cwd=self.tmp, env={**self.env, **(env or {})}, capture_output=True, text=True,
             timeout=120)
         seconds = time.monotonic() - started
