@@ -44,16 +44,24 @@ class PlannedWalk(DirectWalk):
         return self.prompt_of(self.direct(reported("preflight", "clear", {**PREFLIGHT, "plan": plan})), "implement")
 
 
-def asked(review: dict, text: str = PLAN_TEXT, marked: bool = False, evidence: str = PLAN_TEXT) -> list[dict]:
-    """The events of a standard-lane issue's planning from its setup to the plan review's reply `review`."""
+def planning_setup(marked: bool = False) -> list[dict]:
+    """The events of a standard-lane issue's setup, up to the preflight the planner is started after."""
     return (reported("start", "done", {"items": [{"end": "done"}], "details": "d", "merged_refs": [],
                                        "branch": BRANCH, "worktree_path": "/w"})
             + reported("issue", "read", {"body": "t", "marked": marked, "lane_paths": {}})
             + reported("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
-                                                   "integration_branch": "main", "routed": [], "route_detail": ""})
-            + reported("plan", "planned", dict(PLANNED, evidence=evidence, task_numbers=[1]))
-            + reported("plan-read", "read", {"text": text, "digest": "d1"})
-            + reported("plan-review", review["verdict"], review))
+                                                   "integration_branch": "main", "routed": [], "route_detail": ""}))
+
+
+def read_plan(text: str = PLAN_TEXT, marked: bool = False, evidence: str = PLAN_TEXT) -> list[dict]:
+    """The events of the planning up to the read of the plan files, which hold `text` (the planner returned `evidence`)."""
+    return (planning_setup(marked) + reported("plan", "planned", dict(PLANNED, evidence=evidence, task_numbers=[1]))
+            + reported("plan-read", "read", {"text": text, "digest": "d1"}))
+
+
+def asked(review: dict, text: str = PLAN_TEXT, marked: bool = False, evidence: str = PLAN_TEXT) -> list[dict]:
+    """The events of a standard-lane issue's planning from its setup to the plan review's reply `review`."""
+    return read_plan(text, marked, evidence) + reported("plan-review", review["verdict"], review)
 
 
 def revised(rereview: dict, findings: list[dict] = (PLAN_FINDING,), text: str = REVISED_PLAN_TEXT) -> list[dict]:
