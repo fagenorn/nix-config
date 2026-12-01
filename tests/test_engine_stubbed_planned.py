@@ -1,22 +1,30 @@
-"""Scenario tests for the planned route of the shipped `deliver` procedure: the plan, its review and its one revise,
-each run as a whole stubbed `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`). The module checks
-the coverage of the `deliver` steps it judges (`JUDGED`)."""
+"""Tests of the planned route of the shipped `deliver` procedure: the plan, its review and its one revise.
+
+The one whole delivery here is reference row 2 of the test pass, the blueprint route: a standard-lane issue run as a
+stubbed `engine deliver` child process on the fixture project (`tests/engine_stubbed_world.py`). Every other branch is
+the step that decides it, replayed in this process: `engine_core.replay` walks the shipped `deliver` and `direct`
+procedures over prepared `entered` and `outcome` events (`tests/engine_planned_support.py`), the core grading the plan
+review with the real `GRADERS` itself, and the prompts are the shipped `.md` prompts rendered with the arguments of
+the `StartSession` action the walk reaches. The plan posted, the plan the preflight names for the implementer and the
+plan comment of another run are `tests/test_issue_setup.py`'s `plan-read`, `plan-note` and `preflight`. The module
+checks the coverage of the `deliver` steps it judges (`JUDGED`)."""
 
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import unittest
 
+from agent_tools.delivery.engine_core import RunCall, Stop
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_PASS_BLOCKED, PLAN_TEXT, PLANNED, PLANNED_REPLIES,
-                                        REVISED_PLAN_TEXT, REVISED_REPLIES, plan_file)
-from tests.engine_planned_support import Planned
+from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TEXT,
+                                        PLANNED_REPLIES, REVISED_PLAN_TEXT)
+from tests.engine_planned_support import Planned, PlannedWalk, asked, revised
+from tests.engine_route_walk import reported
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
-from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
+from tests.engine_stubbed_scenario import Scenario
+from tests.guard_policy_world import install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
@@ -67,70 +75,62 @@ class PlannedRouteTest(Planned):
         self.assertEqual(len([c for c in run.children(run.runs()[0])
                               if json.loads((c / "run.json").read_text("utf-8"))["procedure"] == "direct"]), 1)
 
+
+class PlannedBranchTest(PlannedWalk):
     def test_a_plan_review_with_findings_gets_exactly_one_revise_and_the_revised_plan_briefs_the_implementer(self):
-        run = self.stubbed(body=self.STANDARD, replies=REVISED_REPLIES)
+        review = asked(PLAN_FINDINGS)
+        opened = reported("open-findings", "read", {"findings": [PLAN_FINDINGS["findings"][0]]})
+        revise = reported("plan-revise", "planned", {"task_numbers": [1], "declines": []})
+        reread = reported("plan-reread", "read", {"text": REVISED_PLAN_TEXT, "digest": "d2"})
 
-        self.finish(run, "done")
+        replay = self.deliver(review, revised(PLAN_PASS), reported("plan-revised-note", "posted"))
 
-        self.assertEqual(self.keys(run), ["applies", "plan", "plan-review", "plan-revise", "plan-rereview",
-                                          "implement", "lite-review"])
-        self.assertIn("task 1 names no proving test", self.launch(run, "plan-revise")["prompt"])
-        self.assertIn(REVISED_PLAN_TEXT, self.launch(run, "plan-rereview")["prompt"])
-        brief = self.launch(run, "implement")["prompt"]
-        self.assertIn(REVISED_PLAN_TEXT, brief)
-        self.assertNotIn(PLAN_TEXT, brief)
-        self.assertEqual(run.transitions(run.runs()[0])[3:14],
+        self.assertEqual(self.edges(replay)[3:14],
                          [("plan-preflight", "clear"), ("plan", "planned"), ("plan-read", "read"),
                           ("plan-review", "findings"), ("plan-graded", "findings"), ("open-findings", "read"),
                           ("plan-revise", "planned"),
                           ("plan-reread", "read"), ("plan-rereview", "pass"), ("plan-regraded", "clean"),
                           ("plan-revised-note", "posted")])
+        self.assertIn("task 1 names no proving test", self.prompt_of(self.deliver(review, opened), "plan-revise"))
+        self.assertIn(REVISED_PLAN_TEXT, self.prompt_of(self.deliver(review, opened, revise, reread), "plan-rereview"))
+        self.assertIsInstance(replay.action, RunCall)
+        self.assertEqual(replay.action.step, "direct-lane")
+        brief = self.implementer_brief(REVISED_PLAN_TEXT)
+        self.assertIn(f"BEGIN APPROVED PLAN\n{REVISED_PLAN_TEXT}\nEND APPROVED PLAN", brief)
+        self.assertNotIn(PLAN_TEXT, brief)
 
     def test_a_pass_verdict_carrying_a_blocking_finding_is_revised_not_posted(self):
-        run = self.stubbed(body=self.STANDARD, replies={**REVISED_REPLIES, "plan-review": PLAN_PASS_BLOCKED})
+        replay = self.deliver(asked(PLAN_PASS_BLOCKED), revised(PLAN_PASS), reported("plan-revised-note", "posted"))
 
-        self.finish(run, "done")
-
-        self.assertEqual(self.keys(run)[:5], ["applies", "plan", "plan-review", "plan-revise", "plan-rereview"])
-        self.assertIn(("plan-graded", "findings"), run.transitions(run.runs()[0]))
-        self.assertNotIn(("plan-note", "posted"), run.transitions(run.runs()[0]))
+        edges = self.edges(replay)
+        self.assertEqual(edges[edges.index(("plan-review", "pass")) + 1], ("plan-graded", "findings"))
+        self.assertNotIn(("plan-note", "posted"), edges)
+        self.assertIn(("plan-revised-note", "posted"), edges)
 
     def test_a_pass_re_review_carrying_a_blocking_finding_is_refused_and_builds_nothing(self):
-        run = self.stubbed(body=self.STANDARD, replies={**REVISED_REPLIES, "plan-rereview": PLAN_PASS_BLOCKED})
+        replay = self.deliver(asked(PLAN_FINDINGS), revised(PLAN_PASS_BLOCKED))
 
-        self.finish(run, "plan-refused", "owner-decision")
-
-        self.assertEqual(run.pulls(), [])
-        self.assertEqual(self.branch_commits(run), [])
+        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "open-findings"))
+        self.assertNotIn("direct-lane", [step for step, _ in self.edges(replay)])
 
     def test_a_marked_issue_plans_on_the_standard_lane_and_stops_at_awaiting_look(self):
-        run = self.stubbed(body=LOOK_BODY, replies=PLANNED_REPLIES)
+        replay = self.deliver(asked(PLAN_PASS, marked=True), reported("plan-note", "posted"),
+                              reported("direct-lane", "done", self.ended("done")),
+                              reported("verification", "done", self.ended("done")),
+                              reported("looking", "awaiting-look", self.ended("awaiting-look")))
 
-        done = run.deliver()
-
-        self.stopped(run, done, "awaiting-look", "owner-look")
-        transitions = run.transitions(run.runs()[0])
+        transitions = self.edges(replay)
         walked = [edge for edge in transitions if edge in (
             ("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"), ("verification", "done"),
             ("look-gate", "marked"))]
         self.assertEqual(walked, [("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"),
                                   ("verification", "done"), ("look-gate", "marked")])
         self.assertEqual(transitions[-1], ("looking", "awaiting-look"))
-        self.assertEqual(self.keys(run)[:3], ["applies", "plan", "plan-review"])
-        self.assertEqual([pull["state"] for pull in run.pulls()], ["OPEN"])
-        seen = self.stored(self.child(run, "look"), "answer")
-        head = run.origin_tip(run.branch)
-        self.assertEqual((seen["verdict"], seen["head"]), ("needed", head))
-        self.assertNotEqual(subprocess.run([REAL_GIT, "-C", run.bare, "merge-base", "--is-ancestor", head, "main"],
-                                           check=False).returncode, 0)
+        self.assertEqual(replay.action, Stop("awaiting-look", "owner-look", "looking"))
 
-    def test_a_plan_that_mentions_nohup_is_posted_and_briefs_the_implementer(self):
-        replies = {**PLANNED_REPLIES, "plan": {"reply": PLANNED, "leave": plan_file(NOHUP_PLAN_TEXT)}}
-        run = self.stubbed(body=self.STANDARD, replies=replies)
-
-        self.finish(run, "done")
-
-        self.assertIn(NOHUP_PLAN_TEXT, self.launch(run, "implement")["prompt"])
+    def test_a_plan_that_mentions_the_detach_command_briefs_the_implementer(self):
+        self.assertIn(f"BEGIN APPROVED PLAN\n{NOHUP_PLAN_TEXT}\nEND APPROVED PLAN",
+                      self.implementer_brief(NOHUP_PLAN_TEXT))
 
 
 if __name__ == "__main__":
