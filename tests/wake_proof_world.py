@@ -4,7 +4,7 @@
 manifest, an accounts directory with the chosen profile `work` (its `.claude.json` and an empty
 `sessions/` registry directory), a scratch `TMPDIR`, and a `bin/` first on `PATH` with three fakes:
 `systemd-run` (drops its arguments through the first `--` and runs the rest), `git` (the real git,
-after the `FAKE_GIT_DELAY` seconds when that variable is set) and `claude-account`. No test
+after `FAKE_GIT_STARTUP` real seconds when that variable is set, or a hang when `FAKE_GIT_DELAY` is set) and `claude-account`. No test
 support here is a `TestCase`.
 
 The fake `claude-account` logs each argv and keeps one background session, `m1aaaaaaaaaaaaaa`, in
@@ -16,10 +16,10 @@ only when sender and receiver are both bypassing or both are not, runs `sprint i
 receiver and goes idle. The `FAKE_CLIENT_*` variables of a run's environment make it fail:
 `LAUNCH_FAILS`, `NOT_READY`, `NO_REGISTRY`, `STAYS_BUSY`, `LISTING_FAILS`, `RELAY_FAILS`,
 `RELAY_HANGS=N` (the Nth relay hangs), `FORCE_DEFAULT_SENDER`, `HOLD_AFTER=N`, `LATE_INBOX=now|after_relay` (the same turn
-calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `SECOND_RELAY_SLOW=S` (the second delivered relay takes `S` real seconds more), `LATE_REGISTER` (the launch hangs like an account wrapper
+calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `SECOND_RELAY_SLOW=S` (the second delivered relay takes `S` real seconds more, which spends nothing of a limit), `LATE_REGISTER` (flag: the launch hangs like an account wrapper
 waiting for its client, which would register its session in the wrapper's process group), `STOP_FAILS` and
 `STOP_HANGS` (a stop whose client child outlives the wrapper's wait; the child's pid is logged in
-`stop_child.pid`) and `FAKE_GIT_DELAY` (the checkout's `git` hangs). A hang lasts until the proof child cuts it.
+`stop_child.pid`) and `FAKE_GIT_DELAY` (flag: the checkout's `git` hangs) and `FAKE_GIT_STARTUP=S` (the checkout's `git` starts `S` real seconds late, which spends nothing of a limit). A hang lasts until the proof child cuts it.
 
 The proof child runs under a test clock and an event-driven sleep (`LAUNCHER`). The clock moves only on events:
 real time adds nothing to it, so a loaded host cannot spend a limit while the fakes start and report (a `spend`
@@ -58,7 +58,7 @@ from .guard_policy_world import MANIFEST, REPO_ROOT
 from .process_liveness import process_alive
 
 PROFILE = "work"
-# The proof child's launcher: `bypass_proof.Deadline` reads a test clock (the real one plus an offset), and
+# The proof child's launcher: `bypass_proof.Deadline` reads a test clock (a fixed base plus an offset that only events move), and
 # `bypass_proof.time.sleep` waits on the notify fifo instead of a timer. A trigger a fake reports moves the
 # offset past the limit of the `_poll` wait the sleep belongs to, so the product's `_poll`, `Deadline`
 # and `_bounded` logic runs unchanged.
@@ -156,7 +156,10 @@ def communicate(self, input=None, timeout=None):
     # the acknowledgment: whenever the proof child is in, or enters, a wait on a child it finds the request, moves the
     # clock past that deadline, logs the trigger, acknowledges and ends the wait as the product's own timeout would, so
     # the product's `OutOfTime` and its kill of the call's whole group run. The request stays until it is taken.
-    end = None if timeout is None else real_time.monotonic() + timeout
+    # The call's timeout is read on the test clock too: real seconds spent starting the child spend none of it, and a
+    # child that neither ends nor asks for a cut fails loudly after SAFETY real seconds.
+    end = None if timeout is None else clock() + timeout
+    started = real_time.monotonic()
     path = os.path.join(log_directory, "cut.json")
     while True:
         try:
@@ -170,8 +173,13 @@ def communicate(self, input=None, timeout=None):
             log_trigger(event)
             acknowledge()
             raise subprocess.TimeoutExpired(self.args, timeout or 0)
-        if end is not None and real_time.monotonic() >= end:
+        if end is not None and clock() >= end:
             raise subprocess.TimeoutExpired(self.args, timeout)
+        if real_time.monotonic() - started > SAFETY:
+            text = "a wait on %s outlasted %s s with no end and no cut: the wait has no event to wait on" % (self.args, SAFETY)
+            with open(os.path.join(log_directory, "hang_failed"), "a", encoding="utf-8") as handle:
+                handle.write(text + "\\n")
+            fail(text)
         try:
             return real_communicate(self, input, timeout=SLICE)
         except subprocess.TimeoutExpired:
@@ -216,7 +224,7 @@ os.execvp(rest[0], rest)
 # What a fake that hangs runs: it opens the `cut.ack` fifo, tells the proof child (`cut.json`: why, the relay calls
 # so far, which deadline) that its call is to be cut, and blocks until the proof child has acknowledged on the fifo.
 # The proof child then kills this process with its group. The bounds only fail loudly: nothing waits on a timer.
-HANG_BOUND = 60  # real seconds: a hang that is not cut within it fails loudly (a run that ends sooner was cut by the handshake)
+HANG_BOUND = 60  # real seconds: a hang that is not cut within it fails loudly (`WakeProofWorld.run` raises on a hang that was not cut, so a run that returns was cut by the handshake)
 HANG = """
 BOUND = %d
 
@@ -254,6 +262,9 @@ import sys
 import time
 {hang}
 
+startup = os.environ.get("FAKE_GIT_STARTUP")
+if startup:
+    time.sleep(float(startup))  # real seconds of startup latency, as a loaded host adds
 delay = os.environ.get("FAKE_GIT_DELAY")
 if delay:
     hang("slow_setup", 0, "phase")

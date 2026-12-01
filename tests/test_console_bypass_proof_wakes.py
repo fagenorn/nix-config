@@ -14,7 +14,7 @@ from agent_tools.verification import verify_exec
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .class_scope import ClassScope
-from .wake_proof_world import HANG_BOUND, MANAGER_HOST, WakeProofWorld
+from .wake_proof_world import MANAGER_HOST, WakeProofWorld
 
 STEPS = list(bypass_proof.WAKE_TEARDOWN_STEPS)
 
@@ -206,7 +206,7 @@ class BypassProofWakesTest(unittest.TestCase):
     def test_a_slow_setup_stops_at_the_time_limit_and_still_tears_down(self):
         world = WakeProofWorld(self)
 
-        code, report, _, seconds = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
+        code, report, _, _ = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
                                              env={"FAKE_GIT_DELAY": "1"})
 
         # the limit was cut by the fake git that hung, not run out
@@ -218,12 +218,22 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertTrue(all(entry["ok"] for entry in report["teardown"]), report["teardown"])
         self.assertEqual(world.scratch_entries(), [])
         self.assertEqual(code, 1)
-        self.assertLess(seconds, HANG_BOUND)  # cut by the handshake, not left to the hang's safety bound
+
+    def test_real_startup_latency_of_a_setup_command_does_not_spend_the_time_limit(self):
+        world = WakeProofWorld(self)
+
+        # each setup git takes 2 real s to start, more than the phase's 1.5 s: the test clock moves on events only
+        code, report, stderr, _ = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
+                                            env={"FAKE_GIT_STARTUP": "2"})
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(report["outcome"], "passed")
+        self.assertEqual(world.triggers(), [])
 
     def test_a_relay_that_hangs_is_cut_at_the_time_limit_and_the_manager_is_still_removed(self):
         world = WakeProofWorld(self)
 
-        code, report, _, seconds = world.run("--time-limit", "4", "--teardown-reserve", "2",
+        code, report, _, _ = world.run("--time-limit", "4", "--teardown-reserve", "2",
                                              env={"FAKE_CLIENT_RELAY_HANGS": "1"})
 
         self.assertEqual(world.triggers(), [{"reason": "relay_hangs", "relay": 1}])
@@ -236,7 +246,6 @@ class BypassProofWakesTest(unittest.TestCase):
                                                      ["run", "rm", "m1aaaaaa"]])
         self.assertEqual(world.live_daemons(), [])
         self.assertEqual(code, 1)
-        self.assertLess(seconds, HANG_BOUND)  # cut by the handshake, not left to the hang's safety bound
 
     def test_a_relay_cut_during_the_last_wake_gives_the_time_limit_as_the_reason(self):
         world = WakeProofWorld(self)
@@ -253,8 +262,8 @@ class BypassProofWakesTest(unittest.TestCase):
     def test_a_phase_with_under_a_second_left_after_a_wake_still_sends_the_next_wake(self):
         world = WakeProofWorld(self)
 
-        # the first wake leaves 0.5 s of the phase's 3 s and the second relay takes 0.7 real s, as a slow host would
-        # (the test clock stops at the leave point): the run is not out of time while any is left
+        # the first wake leaves 0.5 s of the phase's 3 s (the test clock stops at the leave point) and the second relay
+        # takes 0.7 real s, which spends none of it: the run is not out of time while any is left
         code, report, stderr, _ = world.run("--time-limit", "5", "--teardown-reserve", "2",
                                             env={"FAKE_CLIENT_SPEND_AFTER_FIRST": "0.5",
                                                  "FAKE_CLIENT_SECOND_RELAY_SLOW": "0.7"})
@@ -293,7 +302,7 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
         self.addCleanup(lambda: world.stop_child() and _kill(world.stop_child()))
 
-        code, report, _, seconds = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
+        code, report, _, _ = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
                                              env={"FAKE_CLIENT_STOP_HANGS": "1"})
 
         # the stop's limit was cut by the fake client that hung it, after both relays
@@ -303,7 +312,6 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertFalse(world._running(child), "the stop's client child outlived teardown")
         self.assertIs(teardown(report)["stop_manager"]["ok"], False)
         self.assertEqual(code, 1)
-        self.assertLess(seconds, HANG_BOUND)  # cut by the handshake, not left to the hang's safety bound
 
     def test_a_session_that_cannot_be_found_fails_teardown_with_the_recovery(self):
         world = WakeProofWorld(self)
@@ -327,7 +335,7 @@ class BypassProofWakesTest(unittest.TestCase):
     def test_a_launch_cut_at_the_time_limit_takes_its_unregistered_client_child_with_it(self):
         world = WakeProofWorld(self)
 
-        code, report, _, seconds = world.run("--time-limit", "4", "--teardown-reserve", "2",
+        code, report, _, _ = world.run("--time-limit", "4", "--teardown-reserve", "2",
                                              env={"FAKE_CLIENT_LATE_REGISTER": "1"})
 
         self.assertEqual(world.triggers(), [{"reason": "late_register", "relay": 0}])
@@ -336,7 +344,6 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(len(world.daemons()), 1, "the launch's client child never started")
         self.assertEqual(world.live_daemons(), [])
         self.assertEqual(code, 1)
-        self.assertLess(seconds, HANG_BOUND)  # cut by the handshake, not left to the hang's safety bound
 
     def test_a_profile_named_default_is_refused_before_anything_starts(self):
         world = WakeProofWorld(self)
