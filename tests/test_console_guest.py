@@ -549,7 +549,8 @@ class ScopeTest(unittest.TestCase):
             self.assertIn(marker, scoped)
 
     def test_owner_only_inputs_are_reset(self):
-        result = guest.scoped({name: object() for name in guest.OWNER_ONLY_INPUTS},
+        result = guest.scoped({name: () if name == "prompt_items" else object()
+                               for name in guest.OWNER_ONLY_INPUTS},
                               frozenset())
         for name, reset in guest.OWNER_ONLY_INPUTS.items():
             with self.subTest(name=name):
@@ -1315,6 +1316,15 @@ class GuestWriteRuleTest(unittest.TestCase):
         self.assertEqual([i["steer"] for i in result["inbox"]["answered"]], [True])
         none = guest.mark_steer(view_in, COLLEAGUE, frozenset())
         self.assertEqual([i["steer"] for i in none["inbox"]["open"]], [False] * 4)
+
+    def test_mark_steer_marks_the_stall_failed_start_progress_and_held_cards_of_the_login_s_sprints(self):
+        reasons = ("manager", "failed_start", "progress", "held_sprint")
+        view_in = {"projects": [], "inbox": {"open": [
+            {"reason": reason, "sprint_id": sid, "key": f"{reason}/{sid}", "project_id": "p1"}
+            for reason in reasons for sid in ("a", "b")], "answered": []}}
+        result = guest.mark_steer(view_in, COLLEAGUE, frozenset({"a"}))
+        self.assertEqual([item["steer"] for item in result["inbox"]["open"]],
+                         [True, False] * len(reasons))
 
     def test_mark_steer_marks_the_login_s_sprints_and_every_question_of_them(self):
         c = COLLEAGUE

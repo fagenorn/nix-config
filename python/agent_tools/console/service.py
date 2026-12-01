@@ -164,9 +164,13 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Nine page writes are open to a listed colleague on the guest door, the members of
+Guest writes (#1263). Eleven page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
-`/api/look-retry`, `/api/answer`, `/api/check-answer` and `/api/permission-answer`.
+`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/permission-answer`, `/api/retry-manager` and
+`/api/continue`. The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
+`retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
+ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
+carry `by`. `/api/stop` and `/api/withdraw` stay the owner's.
 `GuestHandler._guest_write` takes them in this order after admission: a method other than POST is `405`
 `Allow: POST`; then `write_guard.refusal` with `https://<read name>` and the guest token (`403` `origin
 refused` or `token refused`, the body unread, the owner's page token refused as `token refused`); then
@@ -2186,7 +2190,7 @@ OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_P
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
-                                          PROMPT_ANSWER_PATH})
+                                          PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -3632,7 +3636,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _retry_request(self, console: "ConsoleService") -> bool:
+    def _retry_request(self, console: "ConsoleService",
+                       by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out a manager retry; False when it was refused."""
         body = self._json_body(MAX_RETRY_BYTES)
         if body is None:
@@ -3643,7 +3648,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad retry")
             return False
         try:
-            console.retry_manager(project_id, sprint_id)
+            console.retry_manager(project_id, sprint_id, by=by)
         except sprints.Refused as error:
             print(f"console: retry_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -3654,8 +3659,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _continue_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out the owner's tell-it-to-continue; False when it was refused."""
+    def _continue_request(self, console: "ConsoleService",
+                          by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a tell-it-to-continue; False when it was refused."""
         body = self._json_body(MAX_CONTINUE_BYTES)
         if body is None:
             return False
@@ -3665,7 +3671,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad continue")
             return False
         try:
-            console.continue_sprint(project_id, sprint_id)
+            console.continue_sprint(project_id, sprint_id, by=by)
         except sprints.Refused as error:
             print(f"console: continue_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -4202,7 +4208,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the fourteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the sixteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4230,6 +4236,10 @@ class GuestHandler(ConsoleHandler):
             done = self._answer_request(console, route, by)
         elif route == PROMPT_ANSWER_PATH:
             done = self._prompt_answer_request(console, by)
+        elif route == RETRY_PATH:
+            done = self._retry_request(console, by)
+        elif route == CONTINUE_PATH:
+            done = self._continue_request(console, by)
         else:
             done = self._message_request(console, by)
         if not done:
@@ -4445,7 +4455,13 @@ class _ProfileRemoving(Exception):
 
 
 class _RetryReservation:
-    """A launch reservation made by a retry: it runs only while the sprint still offers retry."""
+    """A launch reservation made by a retry: it runs only while the sprint still offers retry.
+
+    `by` is the `by` member the retrying colleague's rows carry (`_by`), empty for the owner's.
+    """
+
+    def __init__(self, by: dict | None = None) -> None:
+        self.by = by or {}
 
 
 class _TakeoverReservation:
@@ -4458,10 +4474,11 @@ class _TakeoverReservation:
     """
 
     def __init__(self, target: str | None = None, account: tuple[str | None, str | None] | None = None,
-                 pinned: str | None = None) -> None:
+                 pinned: str | None = None, by: dict | None = None) -> None:
         self.target = target
         self.account = account
         self.pinned = pinned
+        self.by = by or {}
 
 
 class _ListedMoveReservation(_TakeoverReservation):
@@ -4472,8 +4489,8 @@ class _ListedMoveReservation(_TakeoverReservation):
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
-                 pinned: str | None, asked: bool = False) -> None:
-        super().__init__(target, account, pinned)
+                 pinned: str | None, asked: bool = False, by: dict | None = None) -> None:
+        super().__init__(target, account, pinned, by)
         self.stopped: set[str] = set()
         self.asked = asked
 
@@ -7748,9 +7765,17 @@ class ConsoleService(ActionPermit):
             self._launching[sprint_id] = object()
         self._launch_reserved(sprint_id)
 
-    def retry_manager(self, project_id: str, sprint_id: str) -> None:
-        """Reserve a new launch for an open sprint whose manager failed, waits or is missing."""
+    def retry_manager(self, project_id: str, sprint_id: str, *,
+                      by: "guest.GuestActor | None" = None) -> None:
+        """Reserve a new launch for an open sprint whose manager failed, waits or is missing.
+
+        A guest's retry is the starter's: refused before anything is reserved unless the sprint is
+        theirs, and every row the launch appends carries their `by`.
+        """
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            if by is not None:
+                self._steered(by, project_id, sprint_id)
             if self._launcher is None:
                 raise sprints.Refused(manager.UNAVAILABLE_TEXT)
             sprint = self._sprints.get(sprint_id)
@@ -7769,13 +7794,13 @@ class ConsoleService(ActionPermit):
                 self._move_notes.pop(sprint_id)
                 self._launching[sprint_id] = _ListedMoveReservation(
                     target, capacity.move_account(self._move_view(), self._capacity, self._signins, target),
-                    self._pinned, asked=True)
+                    self._pinned, asked=True, by=_by(by))
             elif not retry:
                 raise sprints.Refused(
                     sprints.HAS_MANAGER if state in (sprints.STARTED, sprints.STALLED)
                     else sprints.TOO_SOON)
             else:
-                self._launching[sprint_id] = _RetryReservation()
+                self._launching[sprint_id] = _RetryReservation(_by(by))
         self._dispatch_launch(sprint_id)
 
     def _launch_reserved(self, sprint_id: str) -> None:
@@ -7986,7 +8011,7 @@ class ConsoleService(ActionPermit):
     def _append_manager(self, kind: str, project_id: str, payload: dict, token: object) -> None:
         """Under the ingest lock: append one manager row, release the attempt's hold, publish."""
         self._release(payload["sprint_id"], token)
-        self._apply(self.log.append([(kind, project_id, payload)]))
+        self._apply(self.log.append([(kind, project_id, {**payload, **getattr(token, "by", {})})]))
 
     def _record_launch(self, launch: manager.Launch, reason: str | None, token: object, printed: object = None) -> None:
         secret = launch.env[manager.SECRET_ENV]
@@ -9241,16 +9266,19 @@ class ConsoleService(ActionPermit):
         for sprint_id in jobs:
             self._dispatch_idle(sprint_id)
 
-    def continue_sprint(self, project_id: str, sprint_id: str) -> None:
-        """Clear a sprint's no-progress item and send its manager one idle nudge at once (#929)."""
+    def continue_sprint(self, project_id: str, sprint_id: str, *,
+                        by: "guest.GuestActor | None" = None) -> None:
+        """Clear a sprint's no-progress item and send its manager one idle nudge at once (#929); a guest's row carries their `by`."""
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
             if sprint.no_progress_at is None:
                 raise sprints.Refused(sprints.NOT_STUCK)
             self._apply(self.log.append([(SPRINT_CONTINUED, project_id, {
-                "sprint_id": sprint_id, "goal": sprint.goal})]))
+                "sprint_id": sprint_id, "goal": sprint.goal, **_by(by)})]))
             reserved = (self._nudger is not None and sprint_id not in self._nudging
                         and sprint_id not in self._launching and sprint_id not in self._stopping)
             if reserved:

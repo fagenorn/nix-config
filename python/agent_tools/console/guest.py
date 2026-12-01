@@ -202,7 +202,10 @@ is the owner's). The starter of a sprint answers every question of it: a `brief`
 login started is steerable whatever it carries, a look before merge (a before-and-after pair or a `look`) and a question
 the manager marked `owner_only` included, and the answer's row carries `by`. `mark_steer(view, login, own_sprints,
 own_tracker)` marks the items whose `sprint_id` is in `own_sprints` (the ids of the sprints the login started, which the
-service computes for each colleague). A tracker item (a held check, a release confirmation, a paid approval, a
+service computes for each colleague). The stall, failed-start, no-progress and held-sprint cards (`manager`,
+`failed_start`, `progress`, `held_sprint`) of a sprint the login started are steerable too: Try again, Retry and Continue
+are theirs (`POST /api/retry-manager`, `/api/continue`, whose rows carry `by`), while `/api/stop` and `/api/withdraw`
+stay the owner's. A tracker item (a held check, a release confirmation, a paid approval, a
 production hold) belongs to the newest sprint of its project whose latest report names its issue
 (`tracker_sprint`, an item no sprint names stays the owner's); `own_tracker` is the `(project id, item key)` pairs
 whose sprint the login started, which the service computes with it, and `mark_steer` marks those items steerable too.
@@ -918,11 +921,15 @@ def tracker_sprint(sprints: Iterable[SprintState], project_id: str, issue: objec
     return max(naming, key=lambda sprint: sprint.stated_seq, default=None)
 
 
+SPRINT_REASONS = ("brief", "question", "permission", "manager", "failed_start", "progress",
+                  "held_sprint")
+
+
 def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
                own_tracker: frozenset[tuple[str, str]] = frozenset()) -> dict:
-    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question` and `permission` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
+    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question`, `permission`, stall (`manager`), `failed_start`, `progress` and `held_sprint` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
     def steers(item: Mapping) -> bool:
-        if item.get("reason") in ("brief", "question", "permission"):
+        if item.get("reason") in SPRINT_REASONS:
             return item.get("sprint_id") in own_sprints
         return (item.get("project_id"), item.get("key")) in own_tracker
 

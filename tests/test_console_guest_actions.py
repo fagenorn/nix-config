@@ -14,7 +14,8 @@ from unittest import mock
 
 from agent_tools.console import guest, inbox, service, sprints
 
-from agent_tools.console.event_log import MANAGER_STOPPED, QUESTIONS_ASKED
+from agent_tools.console.event_log import (
+    MANAGER_NO_PROGRESS, MANAGER_STALLED, MANAGER_STOPPED, QUESTIONS_ASKED)
 from agent_tools.system.forge_api import ForgeError
 
 from . import console_test_support as support
@@ -34,7 +35,8 @@ UNSET = object()
 BAD = {"/api/goal": "bad goal", "/api/approve": "bad approve", "/api/reply": "bad reply",
        "/api/round-answer": "bad round answer", "/api/message": "bad message",
        "/api/look-retry": "bad look retry", "/api/answer": "bad answer",
-       "/api/check-answer": "bad answer", "/api/permission-answer": "bad permission answer"}
+       "/api/check-answer": "bad answer", "/api/permission-answer": "bad permission answer",
+       "/api/retry-manager": "bad retry", "/api/continue": "bad continue"}
 # These answer an item that exists apart from any sprint (a tracker item, a held prompt): the
 # Starter tests (StarterTrackerTest, GuestPermissionTest) answer them.
 TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer", "/api/permission-answer"})
@@ -195,6 +197,8 @@ class GuestWriteCase(GuestCase):
             "/api/check-answer": {"project_id": project_id, "key": "octo/p01#7/ac1",
                                   "answer": "passed", "version": "v1"},
             "/api/permission-answer": {"prompt": 1, "answer": "allow"},
+            "/api/retry-manager": mine,
+            "/api/continue": mine,
         }
 
 
@@ -508,11 +512,99 @@ class StarterTrackerTest(GuestWriteCase):
         self.assertNotIn(("owner/p01", item["key"]), svc._inbox)
 
 
+class StarterStallTest(GuestWriteCase):
+    """The starter of a sprint retries and continues it; stopping and withdrawing stay the owner's."""
+
+    def world(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        self.queue, self.launches = support.Queued(), support.Launches()
+        support.sign_in(self.store, "work")
+        return self.start(launcher=self.launches, dispatch=self.queue, session_poll_seconds=3600,
+                          profile_dirs=[support.profile_dir(self.store, "work")])
+
+    def sprint(self, svc, by, *, fail=False):
+        """A sprint `by` started whose launch already ran, failed when `fail`."""
+        if fail:
+            self.launches.fail.append("the launcher failed")
+        sid = svc.state_goal("owner/p01", GOAL, by=by)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.queue.run_next()
+        return sid
+
+    def append(self, svc, kind, sid, **payload):
+        with svc._ingest:
+            svc._apply(svc.log.append([(kind, "owner/p01", {
+                "sprint_id": sid, "goal": GOAL, **payload})]))
+
+    def stalled(self, svc, by):
+        sid = self.sprint(svc, by)
+        self.append(svc, MANAGER_STALLED, sid, reason="the manager keeps failing")
+        return sid
+
+    def stuck(self, svc, by):
+        sid = self.sprint(svc, by)
+        self.append(svc, MANAGER_NO_PROGRESS, sid, status=None)
+        return sid
+
+    def write(self, svc, route, sid):
+        return self.still(svc, lambda: self.guest_post(
+            svc, route, {"project_id": "owner/p01", "sprint_id": sid}))
+
+    def test_the_starter_retries_and_continues_their_sprint_and_never_stops_it(self):
+        svc = self.world()
+        refused = (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n")
+        cards = {"manager": {}, "failed_start": {}, "progress": {}}
+        for whose, by in (("mine", ACTOR), ("theirs", THEIRS), ("the owner's", None)):
+            cards["manager"][whose] = self.stalled(svc, by)
+            cards["failed_start"][whose] = self.sprint(svc, by, fail=True)
+            cards["progress"][whose] = self.stuck(svc, by)
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        slug = {"manager": "manager", "failed_start": "failed-start", "progress": "progress"}
+        for reason, by_whose in cards.items():
+            for whose, sid in by_whose.items():
+                with self.subTest(card=reason, whose=whose):
+                    self.assertIs(inbox_item(view, f"{slug[reason]}/{sid}")["steer"],
+                                  whose == "mine")
+        launched = len(self.launches.calls)
+        for reason in ("manager", "failed_start"):
+            for whose in ("theirs", "the owner's"):
+                with self.subTest(retry=reason, whose=whose):
+                    self.assertEqual(self.write(svc, "/api/retry-manager", cards[reason][whose]),
+                                     refused)
+                    self.assertEqual((self.queue.jobs, len(self.launches.calls)), ([], launched))
+        for whose in ("theirs", "the owner's"):
+            with self.subTest(continue_=whose):
+                self.assertEqual(self.write(svc, "/api/continue", cards["progress"][whose]), refused)
+        self.assertEqual(self.rows("sprint.continued"), [])
+        for reason in ("manager", "failed_start"):
+            with self.subTest(retry=reason, whose="mine"):
+                sid = cards[reason]["mine"]
+                self.assertEqual(self.guest_post(svc, "/api/retry-manager", {
+                    "project_id": "owner/p01", "sprint_id": sid}), (204, b""))
+                self.assertEqual(len(self.queue.jobs), 1)
+                self.queue.run_next()
+                self.assertEqual(len(self.launches.calls), launched + 1)
+                launched += 1
+                (row,) = [r for r in self.rows("manager.started")
+                          if r["sprint_id"] == sid and r.get("by")]
+                self.assertEqual(row["by"], COLLEAGUE)
+        sid = cards["progress"]["mine"]
+        self.assertEqual(self.guest_post(svc, "/api/continue", {
+            "project_id": "owner/p01", "sprint_id": sid}), (204, b""))
+        (row,) = self.rows("sprint.continued")
+        self.assertEqual((row["sprint_id"], row["by"]), (sid, COLLEAGUE))
+        for route in ("/api/stop", "/api/withdraw"):
+            with self.subTest(route=route):
+                self.assertEqual(self.write(svc, route, sid),
+                                 (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+
+
 class GuestWriteTableTest(GuestWriteCase):
-    def test_the_guest_writes_are_exactly_nine(self):
+    def test_the_guest_writes_are_exactly_eleven(self):
         self.assertEqual(service.GUEST_WRITES, {
             "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message",
-            "/api/look-retry", "/api/answer", "/api/check-answer", "/api/permission-answer"})
+            "/api/look-retry", "/api/answer", "/api/check-answer", "/api/permission-answer",
+            "/api/retry-manager", "/api/continue"})
         self.assertLessEqual(service.GUEST_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_WRITES & service.OWNER_ONLY)
 
@@ -610,8 +702,8 @@ class GuestWriteTableTest(GuestWriteCase):
         control = self.bodies(self.waiting(svc, "owner/p01", ACTOR),
                               self.asking(svc, "owner/p01", ACTOR))
         for route, body in control.items():
-            if route == "/api/look-retry" or route in TRACKER_WRITES:
-                continue  # a retry needs a failed post, a tracker item needs a tracker: the Starter tests
+            if route in ("/api/look-retry", "/api/retry-manager", "/api/continue") or route in TRACKER_WRITES:
+                continue  # a retry needs a failed post or launch, a tracker item needs a tracker: the Starter tests
             with self.subTest(case="control", route=route):
                 if route == "/api/reply":
                     body = {**body, "sprint_id": self.waiting(svc, "owner/p01", ACTOR)}
@@ -629,7 +721,9 @@ class GuestWriteTableTest(GuestWriteCase):
             lambda: svc.send_message("owner/p01", brief_sid, "hello", by=ACTOR),
             lambda: svc.retry_look("owner/p01", q_sid, self.rounds[q_sid], 0, by=ACTOR),
             lambda: svc.answer("owner/p01", "octo/p01#7", [0], by=ACTOR),
-            lambda: svc.answer_check("owner/p01", "octo/p01#7/ac1", "passed", "v1", by=ACTOR))
+            lambda: svc.answer_check("owner/p01", "octo/p01#7/ac1", "passed", "v1", by=ACTOR),
+            lambda: svc.retry_manager("owner/p01", brief_sid, by=ACTOR),
+            lambda: svc.continue_sprint("owner/p01", brief_sid, by=ACTOR))
 
     def refused(self, svc, calls, text):
         for call in calls:
