@@ -519,6 +519,18 @@ class ForgeCommandTest(unittest.TestCase):
                          [f"{self.marker(self.BODY)}\n\n{self.BODY}"])
         self.assertEqual(report["comment_id"], self.forge.stored()[0]["id"])
 
+    def test_a_plan_that_mentions_the_detach_command_is_read_and_posted_verbatim(self):
+        self.forge.comment_store(SLUG, 7, labels=[])
+        text = "PLAN: task 1 adds greet(); the doc says never start a run with nohup."
+        tree = self.write_plan(plan_md=text)
+
+        read_code, read = self.plan_read(tree)
+        code, report = self.plan_note(tree)
+
+        self.assertEqual((read_code, read["verdict"], read["text"]), (0, "read", text), read)
+        self.assertEqual((code, report["verdict"]), (0, "posted"), report)
+        self.assertEqual([c["body"] for c in self.forge.stored()], [f"{self.marker(text)}\n\n{text}"])
+
     def test_a_second_plan_note_of_the_same_plan_and_run_posts_no_second_comment(self):
         self.forge.comment_store(SLUG, 7, labels=[])
         tree = self.write_plan(plan_md="the plan")
@@ -823,9 +835,9 @@ class OutlineCommandsTest(unittest.TestCase):
         return self.command("outline-note", "--repo", SLUG, *self.holder_issue(),
                             "--digest", digest or self.read_digest())
 
-    def build_slice(self, item, build, digest="d"):
+    def build_slice(self, item, build, digest="d", stopped=False):
         """A done `outline-slice` child for `item` holding `build` made under `digest`, under an `outline-build`
-        child of the root."""
+        child of the root; with `stopped` the child ended at its `task` stop instead."""
         parents = [c for c in self.built_parents if c]
         if not parents:
             parent = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7},
@@ -837,7 +849,10 @@ class OutlineCommandsTest(unittest.TestCase):
                               inputs={"issue": 7, "item": item})
         self.tree.result(child, "slice", 1, {"verdict": "read", "digest": digest})
         self.tree.result(child, "build", 1, build)
-        self.tree.done(child)
+        if stopped:
+            self.tree.stopped(child, "build", "task")
+        else:
+            self.tree.done(child)
         self.tree.call(parent, "slices", 1, child, item - 1, 2)
 
     built_parents: list
@@ -950,6 +965,18 @@ class OutlineCommandsTest(unittest.TestCase):
         code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
 
         self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
+
+    def test_outline_slice_of_a_slice_whose_run_stopped_is_built_again_and_a_done_run_of_it_is_built(self):
+        self.store_note()
+        self.built_parents = []
+        self.build_slice(1, {"status": "done", "commit": "", "acceptance": [{"id": "AC1"}]}, stopped=True)
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
+
+        self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
+        self.build_slice(1, {"status": "done", "commit": "b", "acceptance": [{"id": "AC1"}]})
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "1"),
+                         (0, {"verdict": "built"}))
 
     def test_outline_slice_of_a_slice_built_under_an_earlier_approved_outline_is_built_again(self):
         self.store_note()

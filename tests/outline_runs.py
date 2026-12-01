@@ -53,3 +53,7 @@ class RunTree:
 
     def done(self, run_dir: Path) -> None:
         engine_ledger.append_event(run_dir, {"event": "run_done", "at": AT})
+
+    def stopped(self, run_dir: Path, step: str, stop: str) -> None:
+        engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": AT, "step": step, "stop": stop,
+                                             "need": "owner-decision"})
