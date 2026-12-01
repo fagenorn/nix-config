@@ -8,6 +8,8 @@ behaves as `python -m agent_tools.delivery.engine`.
 - `ENGINE_CUT_LOG`: a file that receives one JSON line per point written, `{run, event, step, visit, occurrence, cut}`.
   With it set, `<log>.spawned` also receives one `{pid, started}` line per process the engine spawns, written under
   the same lock as the spawn, so the harness can find a process the ledger never recorded.
+- The write that makes the point waits first, outside the lock, until every process another thread spawned has its
+  `process_started` in the ledger, so a parallel lane's session spawned just before the cut is never left unrecorded.
 - A run's creation holds the same lock, so a cut never lands while another thread (a parallel call's child) has
   staged a run and not published it.
 - `ENGINE_BREAK_CONTINUE=1`: a continue never resumes an interrupted session, so it launches the step afresh.
@@ -37,6 +39,8 @@ LOCK = threading.RLock()
 LABELS: dict[str, str] = {}
 TARGET = json.loads(os.environ["ENGINE_CUT_AT"]) if os.environ.get("ENGINE_CUT_AT") else None
 LOG = os.environ.get("ENGINE_CUT_LOG")
+OWN = threading.local()  # `pid`: the process this thread spawned last, which its own next write records
+WAIT_RECORDED = 10.0  # seconds the cut waits for the spawns of other threads to be recorded
 
 
 def label(run_dir: Path) -> str:
@@ -68,20 +72,77 @@ def reached(point: dict) -> None:
         os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
+def point_of(events_path: Path, written: dict, before: int = 0) -> dict:
+    """The point `written` makes in `events_path`: `before` plus the lines already there with its event, step and
+    visit, counting the line itself once it is written."""
+    key = (written["event"], written.get("step"), written.get("visit"))
+    seen = before
+    for line in events_path.read_text(encoding="utf-8").splitlines():
+        if line:
+            other = json.loads(line)
+            seen += (other["event"], other.get("step"), other.get("visit")) == key
+    return {"run": label(events_path.parent), "event": key[0], "step": key[1], "visit": key[2], "occurrence": seen}
+
+
+def makes_target(events_path: Path, written: dict) -> bool:
+    """Whether appending `written` to `events_path` is the write that makes the target point."""
+    try:
+        return point_of(events_path, written, 1) == TARGET
+    except (OSError, ValueError, KeyError):  # the run's first write: no file or run record yet, so no earlier count
+        return False
+
+
+def line_written(line: str | bytes) -> dict:
+    return json.loads(line if isinstance(line, str) else bytes(line).decode("utf-8"))
+
+
+def spawned_pids() -> list[int]:
+    if not LOG or not os.path.exists(LOG + SPAWNED_SUFFIX):
+        return []
+    with open(LOG + SPAWNED_SUFFIX, encoding="utf-8") as spawned:
+        return [json.loads(line)["pid"] for line in spawned if line.strip()]
+
+
+def recorded_pids(runs: Path) -> set[int]:
+    pids = set()
+    for events in runs.glob("*/events.jsonl"):
+        for line in events.read_text(encoding="utf-8").splitlines():
+            if line and (event := json.loads(line))["event"] == "process_started":
+                pids.add(event["pid"])
+    return pids
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def await_recorded_spawns(runs: Path) -> None:
+    """Return once every process another thread spawned has its `process_started` in the ledger (or has ended), so
+    the cut does not land in the gap between a sibling lane's spawn and its record: that session would survive the
+    kill unrecorded, and the continue, finding no process for it, would launch the same session id afresh. The wait is
+    bounded, and runs outside the lock the sibling's write needs."""
+    deadline = time.monotonic() + WAIT_RECORDED
+    while time.monotonic() < deadline:
+        recorded = recorded_pids(runs)
+        if not [pid for pid in spawned_pids() if pid != getattr(OWN, "pid", None) and pid not in recorded and alive(pid)]:
+            return
+        time.sleep(0.01)
+
+
 def wrap_append(original):
     def append_line(*args, **kwargs):
+        events_path = Path(args[0])
+        if TARGET is not None and makes_target(events_path, line_written(args[1])):
+            await_recorded_spawns(events_path.parent.parent)
         with LOCK:
             result = original(*args, **kwargs)
-            events_path = Path(args[0])
-            written = json.loads(args[1] if isinstance(args[1], str) else bytes(args[1]).decode("utf-8"))
-            key = (written["event"], written.get("step"), written.get("visit"))
-            seen = 0
-            for line in events_path.read_text(encoding="utf-8").splitlines():
-                if line:
-                    other = json.loads(line)
-                    seen += (other["event"], other.get("step"), other.get("visit")) == key
-            reached({"run": label(events_path.parent), "event": key[0], "step": key[1], "visit": key[2],
-                     "occurrence": seen})
+            reached(point_of(events_path, line_written(args[1])))
             return result
     return append_line
 
@@ -125,6 +186,7 @@ def wrap_popen(original):
     def init(self, *args, **kwargs):
         with LOCK:
             original(self, *args, **kwargs)
+            OWN.pid = self.pid
             if LOG:
                 with open(LOG + SPAWNED_SUFFIX, "a", encoding="utf-8") as spawned:
                     spawned.write(json.dumps({"pid": self.pid, "started": time.strftime(

@@ -19,7 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from tests.engine_cut_sweep import (BROKEN_CUT, OUTLINE_SAMPLE, RECIPE, RECORD_OUTLINE, SAMPLE, STATE_KEYS, CutPoint,
-                                    CutSweep, Outcome, OutlineCutSweep, again, contained, judge, outcome, read_record,
+                                    CutSweep, Outcome, OutlineCutSweep, again, contained, cut_at, judge, outcome, read_record,
                                     reading, record_problems, select, write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
@@ -125,6 +125,17 @@ class OutlineCutSweepTest(OutlineCutSweep):
 
             self.assertEqual(failures, [],
                              f"if the uninterrupted run changed on purpose, rewrite the record with {RECIPE}")
+
+    def test_the_sampled_outline_cut_leaves_no_session_spawned_that_the_ledger_never_recorded(self):
+        run, _ = self.world()
+        cut_at(run, OUTLINE_SAMPLE[0], self.PLAN)
+
+        events = [event for directory in run.run_dirs() for event in run.events(directory)]
+        started = [event for event in events if event["event"] == "session_starting" and event["step"] == "build"]
+        recorded = [event for event in events if event["event"] == "process_started" and event["step"] == "build"]
+
+        self.assertTrue(started)
+        self.assertEqual(len(recorded), len(started))
 
     def test_the_committed_outline_record_reads_back_with_both_slices_built_once(self):
         recorded = read_record(RECORD_OUTLINE)

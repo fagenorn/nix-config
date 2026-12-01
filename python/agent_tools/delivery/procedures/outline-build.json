@@ -28,7 +28,7 @@
     {"id": "build-lanes", "stage": "building", "kind": "call", "procedure": "outline-lane", "holds": "run",
      "in": ["lanes.lanes"], "each": "lanes.lanes", "parallel": 3,
      "on": {"done": "merge", "setup": "setup", "task": "task", "claim-lost": "claim-lost"}},
-    {"id": "merge", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-merge", "holds": "live",
+    {"id": "merge", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-merge", "holds": "run",
      "in": ["run.holder", "run.issue"],
      "on": {"merged": "implement", "conflict": "slice-conflict", "error": "task", "refused": "task"}},
     {"id": "implement", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-built", "holds": "run",

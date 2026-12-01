@@ -18,6 +18,7 @@ from tests.engine_stubbed_world import IMPLEMENTED
 from tests.engine_outline_scenario import OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, committing, lite_findings
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -219,6 +220,22 @@ class OutlineParallelTest(OutlineScenario):
         merges = self.repo_git(run, "log", "--first-parent", "--merges", "--reverse", "--format=%s", built["commit"])
         self.assertEqual(merges.splitlines(), [f"Merge slice {k} of issue {run.issue}" for k in (1, 2)])
         self.assertEqual(self.repo_git(run, "branch", "--list", "*-lane-*"), "")
+
+    def test_a_cut_during_the_fix_session_of_a_several_lane_build_resumes_that_session_in_place(self):
+        run = self.in_lanes(TWO_SLICES, "fixture/one.txt", "fixture/two.txt")
+        run.answer("lite-review", {"reply": lite_findings()})
+        run.answer("lite-fix", {**committing("fixture/second.py", "SECOND = 2\n"), "sleep": FOREVER})
+        run.answer("lite-rereview", {"reply": CLEAN_REREVIEW})
+        run.deliver_until(lambda: run.asleep("lite-fix"), plan="outline")
+        self.assertTrue(run.asleep("lite-fix"))
+
+        self.finish(run, "done")
+
+        fixes = self.launched(run, "lite-fix")
+        self.assertEqual([("--session-id" in launch["argv"], "--resume" in launch["argv"]) for launch in fixes],
+                         [(True, False), (False, True)])  # the open session is resumed, never asked afresh
+        self.assertEqual(len(self.launched(run, "lite-review")), 1)  # and the review is not walked again
+        self.assertEqual(len(self.named(run, "outline-lane")), 2)  # nor the lanes built again
 
 
 if __name__ == "__main__":
