@@ -58,7 +58,7 @@ class VerifyTest(Verification, Replayed):
         self.assertEqual(answer["results"][1]["selection"], SELECTION)
         result = self.replay(*self.walked)
         self.assertEqual(result.action, Done())
-        self.assertEqual(edges_of(result), [("preflight", "clear"), ("checks", "passed"), ("round", "passed")])
+        self.assertEqual(edges_of(result), [("preflight", "clear"), ("early", "none"), ("checks", "passed"), ("round", "passed")])
         self.assertEqual(self.sessions(*self.walked), [])
 
 

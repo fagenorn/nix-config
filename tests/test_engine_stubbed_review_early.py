@@ -17,12 +17,12 @@ import sys
 import unittest
 
 from agent_tools.delivery import engine_core
-from tests.engine_fixture import AdoptedFixtures
+from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_guards import payloads
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import FULL_CLEAN, LITE_CLEAN, DirectWalk, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Scenario, committing, lite_findings
+from tests.engine_stubbed_scenario import CLEAN_REREVIEW, Landing, committing, lite_findings
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT, to_the_review
 
@@ -47,15 +47,15 @@ def part_finished() -> None:
 JUDGED = ("direct.lite-publish", "direct.lite-checks", "direct.full-publish", "direct.full-checks",
           "outline-build.lite-publish", "outline-build.lite-checks", "outline-build.full-publish",
           "outline-build.full-checks", "publish.prepare", "publish.push", "publish.pushed", "publish.find-pull",
-          "publish.create")
-STEPS = StepCoverage(PROCEDURES, ("direct", "outline-build", "publish"), only=JUDGED)
+          "publish.create", "verify.early", "verify.narrowed")
+STEPS = StepCoverage(PROCEDURES, ("direct", "outline-build", "publish", "verify"), only=JUDGED)
 
 
 def entered(events: list[dict], step: str) -> int:
     return next(index for index, event in enumerate(events) if event["event"] == "step_entered" and event["step"] == step)
 
 
-class EarlyPublishTest(Scenario):
+class EarlyPublishTest(Landing):
     def publish_of(self, run, direct) -> object:
         return next(child for child in run.children(direct)
                     if json.loads((child / "run.json").read_text("utf-8"))["procedure"] == "publish")
@@ -103,6 +103,35 @@ class EarlyPublishTest(Scenario):
         self.assertIn(f"--match-head-commit {reviewed} ", merges[0])
         self.assertEqual([(p["state"], p["isDraft"], p["headRefOid"]) for p in run.pulls()],
                          [("MERGED", False, reviewed)])
+
+    def test_a_review_fix_reruns_only_the_affected_checks_and_the_gate_waits_for_the_fix_heads_ci(self):
+        fix = committing("fixture/second.py", "SECOND = 2\n")
+        run = self.stubbed(replies={"lite-review": lite_findings(), "lite-fix": fix,
+                                    "lite-rereview": CLEAN_REREVIEW})
+
+        self.finish(run, "done")
+
+        direct = self.child(run, "direct")
+        verify = self.child(run, "verify")
+        pre_review = self.stored(direct, "implement")["commit"]
+        reviewed = self.stored(direct, "lite-fix")["commit"]
+        self.assertNotEqual(pre_review, reviewed)
+        self.assertEqual([e["step"] for e in run.events(verify) if e["event"] == "step_entered"],
+                         ["preflight", "early", "narrowed", "round"])
+        self.assertEqual(run.transitions(verify), [("preflight", "clear"), ("early", "moved"),
+                                                   ("narrowed", "passed"), ("round", "passed")])
+        early = self.stored(verify, "early")
+        self.assertEqual((early["verdict"], early["head"], early["commit"]), ("moved", pre_review, reviewed))
+        narrowed = self.stored(verify, "narrowed")
+        self.assertEqual((narrowed["verdict"], narrowed["head"]), ("passed", reviewed))
+        self.assertEqual([r["id"] for r in narrowed["results"]], FixtureProject.VERIFICATION)
+        for result in narrowed["results"]:
+            self.assertEqual(result["status"], "pass", result)
+            self.assertTrue(result.get("narrowed") is True or result.get("carried_from") == pre_review, result)
+        self.assertEqual(self.stored(verify, "round")["head"], reviewed)
+        gate = self.stored(self.attempt(run), "gate")
+        self.assertEqual((gate["verdict"], gate["head"]), ("green", reviewed))
+        self.assertEqual([p["headRefOid"] for p in run.pulls()], [reviewed])
 
 
 class EarlyReplayTest(DirectWalk):

@@ -445,7 +445,8 @@ class VerifyProcedureTest(unittest.TestCase):
                "outside_diff": [], "unrelated": {"test": "", "evidence": ""}}
         unread = {"start_head": SHA, "commit": "b" * 40, "whitespace_only": False, "changed_paths": [], "notes": "n",
                   "outside_diff": []}
-        events = (reported("preflight", "clear", PREFLIGHT) + reported("checks", "failed", round_read)
+        events = (reported("preflight", "clear", PREFLIGHT) + reported("early", "none", {"verdict": "none"})
+                  + reported("checks", "failed", round_read)
                   + reported("round", "fix", round_read) + reported("fix", "done", fix)
                   + reported("ws-check", "unread", unread))
 

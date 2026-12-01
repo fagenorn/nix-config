@@ -79,8 +79,8 @@ class StubbedRunTest(Scenario):
         renewed = [e for e in run.events(direct) if e["event"] == "keep_alive_ran" and e["step"] == "implement"]
         self.assertEqual([e["verdict"] for e in renewed], ["renewed"])
         commit = self.stored(direct, "implement")["commit"]
-        checks = self.stored(self.child(run, "verify"), "checks")
-        self.assertEqual((checks["verdict"], checks["clean"]), ("passed", True))
+        checks = self.stored(self.child(run, "verify"), "early")  # the checks that ran beside the review still speak
+        self.assertEqual((checks["verdict"], checks["reading"], checks["clean"]), ("current", "passed", True))
         self.assertEqual([r["id"] for r in checks["results"]], FixtureProject.VERIFICATION)
         self.assertEqual([r["status"] for r in checks["results"]], ["pass", "pass"])
         launches = run.launches()

@@ -20,7 +20,7 @@ TIER = "integration"  # every run case builds a repository and runs the engine a
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("preflight", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing")
+JUDGED = ("preflight", "early", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing")
 
 STEPS = StepCoverage(PROCEDURES, ("verify",), only=JUDGED)
 
@@ -61,7 +61,7 @@ class RoundsTest(RoundsCase):
 
         self.finish(run, "verify-unrelated", "owner-decision")
 
-        test = next(r for r in self.stored(self.verify(run), "checks")["results"] if r["id"] == "test")
+        test = next(r for r in self.stored(self.verify(run), "early")["results"] if r["id"] == "test")
         self.assertIs(test["reran"], True)
         self.nothing_pushed(run)
 
