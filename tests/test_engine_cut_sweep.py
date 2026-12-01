@@ -9,11 +9,14 @@ still matches the live run, are the nightly `tests/test_engine_cut_sweep_daily.p
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -142,6 +145,65 @@ class OutlineCutSweepTest(OutlineCutSweep):
 
         self.assertEqual(recorded.end, "done")
         self.assertEqual(recorded.fresh_steps["build"], 2)
+
+
+def load_cut_engine():
+    spec = importlib.util.spec_from_file_location("cut_engine_under_test", REPO_ROOT / "tests/fixtures/engine-stubbed-run/cut_engine.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class AwaitRecordedSessionsTest(unittest.TestCase):
+    """The cut waits for a sibling lane whose session is starting, not only for a process the lane already spawned."""
+
+    def setUp(self):
+        self.engine = load_cut_engine()
+        self.engine.WAIT_RECORDED = 5.0
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.runs = Path(directory.name)
+        self.sibling = self.runs / "sibling"
+        self.sibling.mkdir()
+        self.own = self.runs / "own"
+        self.own.mkdir()
+
+    def append(self, directory: Path, **event) -> None:
+        with open(directory / "events.jsonl", "a", encoding="utf-8") as events:
+            events.write(json.dumps(event) + "\n")
+
+    def test_a_sibling_session_starting_without_its_process_is_waited_for_until_the_process_is_recorded(self):
+        self.append(self.sibling, event="session_starting", step="build", visit=1)
+        self.append(self.own, event="session_starting", step="build", visit=1)
+        recorded = []
+
+        def record():
+            time.sleep(0.3)
+            self.append(self.sibling, event="process_started", step="build", visit=1, pid=1, started="x")
+            recorded.append(True)
+
+        thread = threading.Thread(target=record)
+        thread.start()
+        self.engine.await_recorded_spawns(self.runs, (self.own / "events.jsonl", "build", 1))
+        thread.join()
+
+        self.assertEqual(recorded, [True])
+        self.assertEqual(self.engine.starting_sessions(self.runs, (self.own / "events.jsonl", "build", 1)), [])
+
+    def test_the_session_whose_process_is_the_write_being_made_is_not_waited_for(self):
+        self.append(self.own, event="session_starting", step="build", visit=1)
+
+        started = time.monotonic()
+        self.engine.await_recorded_spawns(self.runs, (self.own / "events.jsonl", "build", 1))
+
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_a_resumed_session_without_its_process_is_starting_until_the_process_is_recorded(self):
+        self.append(self.sibling, event="session_starting", step="build", visit=1)
+        self.append(self.sibling, event="process_started", step="build", visit=1, pid=1, started="x")
+        self.append(self.sibling, event="session_resuming", step="build", visit=1)
+
+        self.assertEqual(self.engine.starting_sessions(self.runs, None), [(self.sibling / "events.jsonl", "build", 1)])
 
 
 def outcome_of(**changes) -> Outcome:
