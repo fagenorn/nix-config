@@ -519,6 +519,18 @@ class ForgeCommandTest(unittest.TestCase):
                          [f"{self.marker(self.BODY)}\n\n{self.BODY}"])
         self.assertEqual(report["comment_id"], self.forge.stored()[0]["id"])
 
+    def test_a_plan_that_mentions_the_detach_command_is_read_and_posted_verbatim(self):
+        self.forge.comment_store(SLUG, 7, labels=[])
+        text = "PLAN: task 1 adds greet(); the doc says never start a run with nohup."
+        tree = self.write_plan(plan_md=text)
+
+        read_code, read = self.plan_read(tree)
+        code, report = self.plan_note(tree)
+
+        self.assertEqual((read_code, read["verdict"], read["text"]), (0, "read", text), read)
+        self.assertEqual((code, report["verdict"]), (0, "posted"), report)
+        self.assertEqual([c["body"] for c in self.forge.stored()], [f"{self.marker(text)}\n\n{text}"])
+
     def test_a_second_plan_note_of_the_same_plan_and_run_posts_no_second_comment(self):
         self.forge.comment_store(SLUG, 7, labels=[])
         tree = self.write_plan(plan_md="the plan")

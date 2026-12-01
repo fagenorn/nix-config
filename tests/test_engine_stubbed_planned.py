@@ -20,8 +20,8 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TEXT,
                                         PLANNED_REPLIES, REVISED_PLAN_TEXT)
 from tests.engine_planned_support import Planned, PlannedWalk, asked, revised
-from tests.engine_route_walk import reported
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -37,11 +37,11 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], (Scenario, Replayed))
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
 
 
 JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-read", "plan-review", "plan-graded",

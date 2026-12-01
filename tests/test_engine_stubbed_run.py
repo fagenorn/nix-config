@@ -14,6 +14,7 @@ note and the claim are `tests/test_issue_setup.py`'s and `tests/test_forge_claim
 from __future__ import annotations
 
 import importlib
+import inspect
 import io
 import json
 import os
@@ -52,11 +53,11 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], (Scenario, Replayed))
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
 
 
 STEPS = StepCoverage(PROCEDURES, ("setup",))
@@ -117,6 +118,26 @@ class StubbedRunTest(Scenario):
         self.assertEqual(run.world.git(run.fixture.root, "rev-parse", "main").strip(), run.origin_tip("main"))
 
 
+class ProcessRefusalTest(Scenario):
+    def test_a_procedure_that_fails_the_check_is_refused_before_its_first_step_with_the_validator_unimportable(self):
+        run = self.stubbed()
+        copy = run.tmp / "unchecked-procedures"
+        shutil.copytree(PROCEDURES, copy)
+        deliver = json.loads((copy / "deliver.json").read_text(encoding="utf-8"))
+        next(item for item in deliver["steps"] if item["id"] == "issue")["stage"] = "testing"
+        (copy / "deliver.json").write_text(json.dumps(deliver, indent=2) + "\n", encoding="utf-8")
+
+        blocked = run.deliver(copy, validator_unimportable=True)
+
+        self.assertEqual((blocked.returncode, blocked.stderr), (2, ""))
+        self.assertEqual(json.loads(blocked.stdout), {"breaches": [], "refusals": [{
+            "defect": "unknown_stage", "detail": "stage 'testing' is not one of the ten stages.",
+            "procedure": "deliver", "step": "issue"}], "verdict": "refused"})
+        self.assertEqual(run.runs(), [])
+        self.assertEqual(run.launches(), [])
+        self.assertEqual(run.claims(), [])
+
+
 SETUP_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
 SETUP_CLEAR = {"issue_text": "t", "branch": "issue-41-add-a-greeting", "worktree_path": "/w",
                "integration_branch": "main"}
@@ -141,7 +162,7 @@ class SetupWalk(Replayed):
 
 
 class RefusalTest(SetupWalk):
-    def test_a_procedure_that_fails_the_check_is_refused_before_any_run_is_made_with_the_validator_unimportable(self):
+    def test_a_procedure_that_fails_the_check_is_refused_by_the_shell_validation_before_any_run_is_made(self):
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "unchecked-procedures"
             shutil.copytree(PROCEDURES, copy)
@@ -292,6 +313,15 @@ class StepCoverageTest(Scenario):
     def test_each_test_the_runner_selects_is_selected_on_the_module_coverage(self):
         self.assertIn(self.id(), STEPS.selected_ids())
 
+    def test_a_module_with_a_whole_delivery_and_replayed_cases_judges_its_coverage_over_both(self):
+        for name in ("test_engine_default_entry", "test_engine_stubbed_planned", "test_engine_stubbed_run"):
+            module = importlib.import_module(f"tests.{name}")
+            with self.subTest(module=name):
+                self.assertTrue(test_ids(module, Scenario))
+                self.assertTrue(test_ids(module, Replayed))
+                self.assertIn("(Scenario, Replayed)", inspect.getsource(module.tearDownModule))
+                self.assertIn("(Scenario, Replayed)", inspect.getsource(module.part_finished))
+
     def test_every_test_class_of_the_module_is_a_scenario_or_a_replayed_case(self):
         for module in stubbed_modules():
             with self.subTest(module=module.__name__):
@@ -362,6 +392,15 @@ class StepCoverageTest(Scenario):
 
         self.assertEqual(kept, {"fake.T.test_a"})
         self.assertEqual(every, {"fake.T.test_a", "fake.U.test_b"})
+
+    def test_a_tuple_base_names_the_scenario_and_the_replayed_tests_of_the_module(self):
+        fake = types.ModuleType("fake")
+        fake.S = type("S", (Scenario,), {"__module__": "fake", "test_s": lambda self: None})
+        fake.R = type("R", (Replayed,), {"__module__": "fake", "test_r": lambda self: None})
+        fake.U = type("U", (unittest.TestCase,), {"__module__": "fake", "test_u": lambda self: None})
+
+        self.assertEqual(test_ids(fake, Scenario), {"fake.S.test_s"})
+        self.assertEqual(test_ids(fake, (Scenario, Replayed)), {"fake.S.test_s", "fake.R.test_r"})
 
     def test_a_step_id_visited_in_one_procedure_does_not_cover_the_same_id_in_another(self):
         coverage = StepCoverage(PROCEDURES)
