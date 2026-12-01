@@ -200,6 +200,7 @@
       "merge-state": ["behind", "blocked", "other", "error"],
       "pr-head": ["pushed", "head-moved", "error"],
       "body": ["refreshed", "unchanged", "error"],
+      "ready": ["ready", "already", "error"],
       "free": ["released", "unreleased"],
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",

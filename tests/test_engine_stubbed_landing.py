@@ -94,6 +94,23 @@ class LandGuardTest(Landing):
         self.assertEqual(run.forge.issue()["state"], "open")
 
 
+class UndraftTest(Landing):
+    def test_a_landing_marks_an_open_draft_pull_request_ready_before_it_merges(self):
+        run = self.stubbed(draft_pull=True)
+
+        self.finish(run, "done")
+
+        head = self.prepared_head(run)
+        walk = self.land_transitions(run)
+        self.assertEqual(self.stored(self.attempt(run), "undraft")["verdict"], "ready")
+        self.assertLess(walk.index(("undraft", "ready")), walk.index(("merge-pr", "ok")))
+        self.assertEqual(walk[walk.index(("opened", "open")) + 1], ("undraft", "ready"))
+        self.assertEqual(walk[walk.index(("undraft", "ready")) + 1][0], "probe")
+        landed = run.pulls()
+        self.assertEqual([(p["number"], p["state"], p["isDraft"], p["headRefOid"]) for p in landed],
+                         [(1, "MERGED", False, head)])
+
+
 class LandWaitTest(Landing):
     def test_the_land_run_records_a_started_and_ended_wait_for_the_lock_and_the_checks(self):
         run = self.stubbed()
