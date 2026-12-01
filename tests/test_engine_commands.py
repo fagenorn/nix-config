@@ -21,10 +21,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import size_caps, engine_commands
+from agent_tools.delivery import size_caps, engine_commands, engine_stop
 from agent_tools.delivery.engine_commands import (
     LIFECYCLE_ARGV, LIFECYCLE_WALL_SECONDS, PLATFORM_MODULES, PLATFORM_WALL_SECONDS, PROJECT_WALL_SECONDS, CommandTable, Invocation,
-    UnknownCommand, argument, command_text, grade, run)
+    Injection, UnknownCommand, argument, command_text, grade, run)
 from agent_tools.delivery.engine_guard import Hook, Unavailable, locate
 from agent_tools.delivery.procedure_terms import load_commands
 from agent_tools.system.siblings import sibling_argv
@@ -138,6 +138,14 @@ class LifecycleTest(unittest.TestCase):
           "Closes #7. Delivered by the engine."),
          'gh pr create --repo example/fixture --base main --head issue-7-topic '
          '--title "Add a greeting" --body "Closes #7. Delivered by the engine."'),
+        ("pr-create-draft", (("run.repo", "example/fixture"), ("prepare.integration_branch", "main"),
+                             ("prepare.branch", "issue-7-topic"), ("prepare.title", "Add a greeting"),
+                             ("prepare.body", "Closes #7. Delivered by the engine.")),
+         ("gh", "pr", "create", "--repo", "example/fixture", "--draft", "--base", "main", "--head",
+          "issue-7-topic", "--title", "Add a greeting", "--body",
+          "Closes #7. Delivered by the engine."),
+         'gh pr create --repo example/fixture --draft --base main --head issue-7-topic '
+         '--title "Add a greeting" --body "Closes #7. Delivered by the engine."'),
         ("pr-merge", (("opened.pr", 7), ("run.repo", "example/fixture"),
                       ("prepare.head", "a" * 40)),
          ("gh", "pr", "merge", "7", "--repo", "example/fixture", "--merge",
@@ -162,6 +170,59 @@ class LifecycleTest(unittest.TestCase):
             table().invocation("pr-merge", None, (("opened.pr", 7), ("run.repo", "o/r")))
         with self.assertRaises(UnknownCommand):
             table().invocation("git-push", "x", (("run.repo_root", "/p"), ("a.b", "c")))
+
+
+class InjectedResultTest(unittest.TestCase):
+    """A test supplies a lifecycle step's result by command name; no guard and no process run (#2090)."""
+
+    ARGS = {
+        "git-push": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
+        "pr-create": LifecycleTest.CASES[1][1],
+        "pr-create-draft": LifecycleTest.CASES[2][1],
+        "pr-merge": LifecycleTest.CASES[3][1],
+        "branch-delete": (("run.repo_root", "/p"), ("prepare.branch", "issue-7-topic")),
+    }
+
+    def refusing_guard(self) -> Hook:
+        return Hook(("/nonexistent-guard",), 5)
+
+    def test_each_injected_id_returns_its_graded_result_with_no_process(self):
+        for name, args in self.ARGS.items():
+            with self.subTest(name), \
+                    mock.patch.dict(engine_commands.INJECTED, {
+                        name: Injection(0, b'{"verdict":"merged","pr":7}')}), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")) as popen:
+                started: list[int] = []
+                ran = run(table(), name, None, args, guard=self.refusing_guard(),
+                          on_start=started.append, timeout=5)
+                popen.assert_not_called()
+                self.assertEqual((ran.outcome, ran.result, ran.exit_code, ran.timed_out),
+                                 ("merged", {"verdict": "merged", "pr": 7}, 0, False))
+                self.assertEqual(started, [])
+
+    def test_an_injected_exit_status_grades_like_a_run_one(self):
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(1)}), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")):
+            ran = run(table(), "pr-merge", None, self.ARGS["pr-merge"],
+                      guard=self.refusing_guard(), on_start=lambda pid: None)
+        self.assertEqual((ran.outcome, ran.result, ran.exit_code), ("failed", {}, 1))
+
+    def test_an_injection_for_one_id_leaves_the_others_to_run(self):
+        entry = project("json", "0")
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(1)}):
+            ran = run(table(**{"standin-json": entry}), "standin-json", None, (),
+                      guard=Unavailable("none"), on_start=lambda pid: None)
+        self.assertEqual(ran.outcome, "refused")  # it reached the guard, which is unusable here
+
+    def test_an_injected_id_still_raises_stopped_when_a_stop_is_requested(self):
+        with mock.patch.dict(engine_commands.INJECTED, {"pr-merge": Injection(0)}), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawned")):
+            with self.assertRaises(engine_stop.Stopped):
+                run(table(), "pr-merge", None, self.ARGS["pr-merge"], guard=self.refusing_guard(),
+                    on_start=lambda pid: None, stop=lambda: True)
+
+    def test_nothing_is_injected_by_default(self):
+        self.assertEqual(dict(engine_commands.INJECTED), {})
 
 
 class WallBoundTest(unittest.TestCase):

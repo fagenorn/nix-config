@@ -50,23 +50,25 @@ from tests.test_landing import SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
+JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
           "outline.design-rereview", "outline.design-regraded", "outline.outline-revised-note",
           "outline-build.full-group", "outline-build.full-review", "outline-build.full-independent",
           "outline-build.escalated", "outline-build.escalated-tally", "outline-build.full-tally",
           "outline-build.lite-fix", "outline-build.escalated-fix", "outline-build.full-fix",
           "outline-build.lite-fixed", "outline-build.escalated-fixed", "outline-build.full-fixed",
           "outline-build.lite-rereview", "outline-build.escalated-rereview", "outline-build.full-rereview",
-          "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled")
+          "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled",
+          "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
-INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r"}
+INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": []}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "details": "", "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",
-             "routed": None, "route_detail": None}
+             "routed": None, "route_detail": None, "adopted": None}
+CRITERIA = {"detail": "the acceptance criteria are in the checkbox form or absent"}
 FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
@@ -113,7 +115,8 @@ def read_of(outline: dict, digest: str) -> dict:
 
 def to_the_design_review(outline: dict, fixed: dict | None = None, read: dict = FIRST_READ) -> list[dict]:
     """The events up to the first outline read: the outline, and `fixed` when the core refused it once."""
-    events = (reported("start", "done", START) + reported("issue", "read", {"marked": False})
+    events = (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
+              + reported("issue", "read", {"marked": False})
               + reported("plan-preflight", "clear", PREFLIGHT) + planned(outline))
     if fixed is not None:
         events += reported("outline-fix", "planned", fixed)
@@ -122,6 +125,11 @@ def to_the_design_review(outline: dict, fixed: dict | None = None, read: dict = 
 
 def reviewed(review: dict) -> list[dict]:
     return reported("design-review", review["verdict"], review)
+
+
+def opened(review: dict, outline: dict) -> list[dict]:
+    """The open findings the revise step answers: the review's findings and the outline the review read, rendered."""
+    return reported("open-findings", "read", {"findings": review["findings"], "text": outline_record.render(41, outline)})
 
 
 def revised(outline: dict, reread: dict = REREAD) -> list[dict]:
@@ -154,20 +162,29 @@ class Replayed(unittest.TestCase):
 
 
 class OutlineRouteTest(Replayed):
+    def test_the_criteria_step_comes_first_and_sends_a_plain_form_to_the_setup_stop_that_re_enters_it(self):
+        plain = self.replay(reported("criteria", "plain", {"detail": "plain"}))
+        clear = self.replay(reported("criteria", "clear", CRITERIA))
+
+        self.assertEqual(plain.action, Stop("setup", "owner-decision", "criteria"))
+        self.assertEqual(self.edges(plain), [("criteria", "plain")])
+        self.assertEqual(getattr(clear.action, "step", None), "start")
+        self.assertEqual(OUTLINE_PROCEDURE["steps"][0]["id"], "criteria")
+
     def test_one_revision_with_findings_again_ends_at_plan_refused(self):
         replay = self.replay(to_the_design_review(UNPROVEN, fixed=OUTLINE), reviewed(DESIGN_FINDINGS),
-                             revised(OUTLINE), rereviewed(DESIGN_FINDINGS))
+                             opened(DESIGN_FINDINGS, OUTLINE), revised(OUTLINE), rereviewed(DESIGN_FINDINGS))
 
         edges = self.edges(replay)
-        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "plan-preflight"))
+        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "open-findings"))
         self.assertEqual(self.entries(edges, "design-review"), 1)
         self.assertEqual(self.entries(edges, "design-rereview"), 1)
         self.assertEqual(edges[-2:], [("design-rereview", "findings"), ("design-regraded", "findings")])
         self.assertNotIsInstance(replay.action, RunCall)
 
     def test_a_revision_the_rereview_passes_is_posted_and_built(self):
-        replay = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), revised(OUTLINE),
-                             rereviewed(DESIGN_PASS), reported("outline-revised-note", "posted"))
+        replay = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),
+                             revised(OUTLINE), rereviewed(DESIGN_PASS), reported("outline-revised-note", "posted"))
 
         self.assertEqual(self.edges(replay)[-3:], [("design-rereview", "pass"), ("design-regraded", "clean"),
                                                    ("outline-revised-note", "posted")])
@@ -177,13 +194,15 @@ class OutlineRouteTest(Replayed):
 
     def test_a_design_review_flagging_a_slice_that_persists_state_with_empty_carries_goes_to_the_revise_and_rereview(
             self):
-        replay = self.replay(to_the_design_review(UNSTATED), reviewed(CARRIES_FINDINGS), revised(STATED),
-                             rereviewed(DESIGN_PASS), reported("outline-revised-note", "posted"))
+        replay = self.replay(to_the_design_review(UNSTATED), reviewed(CARRIES_FINDINGS),
+                             opened(CARRIES_FINDINGS, UNSTATED), revised(STATED), rereviewed(DESIGN_PASS),
+                             reported("outline-revised-note", "posted"))
 
         edges = self.edges(replay)
         self.assertIn(("design-review", "findings"), edges)
-        self.assertEqual(edges[edges.index(("design-graded", "findings")):][:3],
-                         [("design-graded", "findings"), ("outline-revise", "planned"), ("revise-mapped", "mapped")])
+        self.assertEqual(edges[edges.index(("design-graded", "findings")):][:4],
+                         [("design-graded", "findings"), ("open-findings", "read"), ("outline-revise", "planned"),
+                          ("revise-mapped", "mapped")])
         self.assertIn(("design-rereview", "pass"), edges)
         self.assertEqual(replay.action.step, "build")
 
@@ -197,7 +216,7 @@ def review(verdict: str, findings: list[dict], escalate: bool = False, acceptanc
 
 
 def to_the_implement() -> list[dict]:
-    return (reported("preflight", "clear", BUILD_PREFLIGHT)
+    return (reported("preflight", "clear", BUILD_PREFLIGHT) + reported("lanes", "one")
             + reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"}]}))
 
 
@@ -206,14 +225,20 @@ def to_the_review(built: dict = BUILT) -> list[dict]:
 
 
 def group(*members: tuple[str, dict]) -> list[dict]:
-    """A review group's entry and its members' replies, each reported under its own verdict."""
+    """A review group's entry and its members' replies, each reported under its own verdict; a group of both the
+    review and the independent review is the first visit, which follows the publish call and holds the early checks."""
     (first, _), *_ = members
-    return [{"type": "entered", "step": first.rsplit("-", 1)[0] + "-group"}] + [
-        event for step, reply in members for event in reported(step, reply["verdict"], reply)]
+    lane = first.rsplit("-", 1)[0]
+    first_visit = len(members) > 1
+    return ((called(f"{lane}-publish", "done") if first_visit else [])
+            + [{"type": "entered", "step": f"{lane}-group"}]
+            + [event for step, reply in members for event in reported(step, reply["verdict"], reply)]
+            + (reported(f"{lane}-checks", "passed", {"verdict": "passed"}) if first_visit else []))
 
 
 def fixed_and_rereviewed(route: str, rereview: dict = CLEAN_REREVIEW) -> list[dict]:
-    return reported(f"{route}-fix", "done", FIXED) + reported(f"{route}-rereview", rereview["verdict"], rereview)
+    return (reported(f"{route}-fix", "done", FIXED) + called(f"{route}-repush", "done")
+            + reported(f"{route}-rereview", rereview["verdict"], rereview))
 
 
 class OutlineBuildRouteTest(Replayed):
@@ -225,9 +250,9 @@ class OutlineBuildRouteTest(Replayed):
                                                    ("lite-independent", INDEPENDENT)),
                             fixed_and_rereviewed("lite"))
 
-        self.assertEqual(self.edges(replay)[-5:], [("lite-tally", "findings"), ("lite-fix", "done"),
-                                                   ("lite-fixed", "done"), ("lite-rereview", "pass"),
-                                                   ("lite-settled", "clean")])
+        self.assertEqual(self.edges(replay)[-6:], [("lite-tally", "findings"), ("lite-fix", "done"),
+                                                   ("lite-fixed", "done"), ("lite-repush", "done"),
+                                                   ("lite-rereview", "pass"), ("lite-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_findings_of_the_full_review_of_a_sensitive_change_are_fixed_once_and_settle_clean(self):
@@ -235,9 +260,10 @@ class OutlineBuildRouteTest(Replayed):
                             group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
                             fixed_and_rereviewed("full"))
 
-        self.assertEqual(self.edges(replay)[-7:], [
-            ("implemented", "full"), ("full-group", "pass"), ("full-tally", "findings"), ("full-fix", "done"),
-            ("full-fixed", "done"), ("full-rereview", "pass"), ("full-settled", "clean")])
+        self.assertEqual(self.edges(replay)[-9:], [
+            ("implemented", "full"), ("full-publish", "done"), ("full-group", "pass"), ("full-tally", "findings"),
+            ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"), ("full-rereview", "pass"),
+            ("full-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_findings_of_the_escalated_review_are_fixed_once_and_settle_clean(self):
@@ -270,7 +296,7 @@ class OutlinePromptTest(Replayed):
         """The implementer's prompt for `slice_` of `outline`, the slice command's reply being the approved record's."""
         read = {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
                 "slice": slice_, "outline": outline_record.render(41, outline), "details": details, "merged_refs": [],
-                "routed": None, "route_detail": None, "reads": [], "diff": ""}
+                "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": []}
         action = engine_core.replay(SLICE_PROCEDURE, SLICE_INPUTS, reported("slice", "read", read)).action
         self.assertEqual(getattr(action, "step", None), "build")
         return self.rendered(action)
@@ -278,10 +304,10 @@ class OutlinePromptTest(Replayed):
     def reviews(self, first: dict, review: dict, second: dict) -> tuple[str, str, str]:
         """The design-review, outline-revise and design-rereview prompts of an outline `first` that `second` revises."""
         before = to_the_design_review(first, read=read_of(first, "d1"))
-        found = reviewed(review)
+        found, open_ = reviewed(review), opened(review, first)
         return (self.prompt_of("design-review", before),
-                self.prompt_of("outline-revise", before, found),
-                self.prompt_of("design-rereview", before, found, revised(second, read_of(second, "d2"))))
+                self.prompt_of("outline-revise", before, found, open_),
+                self.prompt_of("design-rereview", before, found, open_, revised(second, read_of(second, "d2"))))
 
     def test_both_design_reviews_are_given_the_issue_checkout_and_the_rereview_the_reviewed_outline_too(self):
         review, _, rereview = self.reviews(dict(OUTLINE, approach="FIRST APPROACH"), DESIGN_FINDINGS,
@@ -330,10 +356,11 @@ class OutlineRunTest(LedgerMaker, unittest.TestCase):
         self.forge = ForgeWorld(self)
         self.forge.answer_in_process(forge_api)
         self.forge.comment_store(SLUG, 7, labels=[])
+        self.visit(self.run_dir, "criteria", 1, "clear", CRITERIA)
         self.visit(self.run_dir, "start", 1, "done", {k: START[k] for k in ("details", "merged_refs")})
         self.visit(self.run_dir, "plan-preflight", 1, "clear",
                    {k: PREFLIGHT[k] for k in ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
-                                              "route_detail")})
+                                              "route_detail", "adopted")})
         self.visit(self.run_dir, "outline", 1, "planned", OUTLINE)
 
     def revise(self) -> None:
@@ -408,7 +435,9 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
     `tests/test_issue_setup.py`'s: `outline_slice`'s read branch runs `git diff` in a real worktree.)"""
 
     def approve(self, outline: dict) -> Path:
-        """The posted outline note of `outline`, and the `outline-build` child the root calls for its build."""
+        """The posted outline note of `outline`, and the `outline-build` child the root calls for its build. No worktree
+        exists here: the head `outline-built` answers is `SHA`."""
+        self.enterContext(mock.patch.object(issue_setup, "_issue_head", return_value=SHA))
         self.visit(self.run_dir, "outline-note", 1, "posted", {"verdict": "posted", "digest": "d", "outline": outline})
         build = self.run_of("outline-build", parent=self.run_dir)
         self.call(self.run_dir, build)
@@ -436,9 +465,9 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
 
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "acceptance_missing"), answer)
         self.assertIn("AC1", answer["detail"])
-        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["build-slices"]
+        reenter = {step["id"]: step for step in BUILD_PROCEDURE["steps"]}["lanes"]
         self.assertEqual(replay.action, Stop("task", "owner-decision", reenter["id"]))
-        self.assertEqual(reenter["kind"], "call")
+        self.assertEqual(reenter["kind"], "command")
         self.assertEqual(self.edges(replay)[-1], ("implement", "error"))
         self.assertNotIn("implemented", [taken.step for taken in replay.transitions])
 
@@ -456,14 +485,15 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
 
         self.assertEqual(GRADERS["outline-mapped"].grade(grading), "mapped")
         self.assertEqual((status, answer["verdict"], answer["acceptance"]), (0, "built", []), answer)
-        self.assertEqual(self.edges(replay)[-3:], [("implemented", "lite"), ("lite-group", "pass"),
-                                                   ("lite-tally", "clean")])
+        self.assertEqual(self.edges(replay)[-4:], [("implemented", "lite"), ("lite-publish", "done"),
+                                                   ("lite-group", "pass"), ("lite-tally", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_the_parent_of_an_issue_with_no_criteria_lands_the_built_change_and_stops_at_hold_for_the_owner(self):
         free = dict(OUTLINE, criteria=[])
         preflight = dict(PREFLIGHT, issue_text="title\n\nAdd greet() to the fixture module.\n")
-        design = (reported("start", "done", START) + reported("issue", "read", {"marked": False})
+        design = (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
+                  + reported("issue", "read", {"marked": False})
                   + reported("plan-preflight", "clear", preflight) + planned(free)
                   + reported("outline-read", "read", FIRST_READ))
 

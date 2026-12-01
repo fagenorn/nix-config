@@ -54,7 +54,7 @@ class ReviewStopsTest(DirectWalk):
         self.assertIn(("direct-lane", "codex-unavailable"), edges_of(delivered))
 
     def test_a_project_that_configures_no_independent_review_runs_the_review_alone(self):
-        at_the_group = self.direct(self.built())
+        at_the_group = self.direct(self.built(), self.published("lite"))
         replay = self.direct(self.built(), self.lite_group(LITE_CLEAN, UNSUPPORTED))
 
         self.assertEqual(self.sessions(at_the_group), ["lite-review"])

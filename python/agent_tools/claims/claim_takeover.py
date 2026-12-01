@@ -1,6 +1,8 @@
 """The readings behind forge-claim's early takeover: who the caller is, whether a claim's holding session provably no longer runs on this host, and what the claimed worktree holds.
 
 It only reads: this host's Claude Code session registry (the default config's `sessions` directory and each account profile's, under the accounts root the environment names and under the default root `~/.claude-accounts`), `/proc` through the console's strict process check (`agent_tools.console.sessions.process_matches`), and three read-only git commands. A session reads `gone` only when the registry was read whole without an error (every entry a readable regular file, every record well formed), the caller's own session has a running record (so the registry is the one the caller's sessions register in), and both the process its claim records (`pid`, `pstart`: the holder's own process at acquire or renew) and each record naming the session are conclusively dead: the strict check finds no match and either the process is absent or a canonical start time differs from the recorded one. The recorded process, not the missing record, is the proof, because a running session rewrites its record in place when its id changes (`/clear`, a resume). A claim that records no process (written before 1963) is read from the records alone, so `qualifies` also asks that it be stale and that no running session sit in its worktree (`worktree_held`: a session renamed by `/clear` matches no record of the claim's session); a batch claim records its runner's process (`runner_fields`, the nearest ancestor a record shows running) and that process alone decides. Every other reading is `running` or `unreadable`, and each keeps the day's wait and the owner's tick. Nothing here resets, cleans, stashes or discards a worktree.
+
+A claim its run parked (`stopped=<stop>`, forge-claim `park`) is handed over, not taken: `handover_eligible` asks only that the claim record the field, that the holder's host be this host and that the claim's sprint equal the caller's. No session is read, because the run that parked it stopped for the owner's decision and ended its own process.
 """
 import json
 import os
@@ -25,6 +27,8 @@ START = re.compile(r"0|[1-9][0-9]*")
 PID = re.compile(r"[1-9][0-9]*")
 PROCESS_KEYS = ("pid", "pstart")
 GONE, RUNNING, UNREADABLE = "gone", "running", "unreadable"
+STOPPED_FIELD = "stopped"
+HANDOVER_REASON = "handover"
 PROC = Path("/proc")
 MACHINE_ID = Path("/etc/machine-id")
 GIT_TIMEOUT = 30
@@ -280,6 +284,16 @@ def worktree_held(worktree: str | None, caller: str) -> bool:
     except (OSError, ValueError, OverflowError, RecursionError):
         return True
     return False
+
+
+def handover_eligible(claim: Marker, environ: Mapping[str, str]) -> bool:
+    """Whether `claim` is one its run parked (`stopped`) on this host, in the caller's sprint: the caller may take it now."""
+    sprint = claim.fields.get("sprint")
+    if claim.fields.get(STOPPED_FIELD) is None or sprint is None or SPRINT.fullmatch(sprint) is None:
+        return False
+    if identity_fields(environ).get("sprint") != sprint:
+        return False
+    return (claim.fields.get("holder") or "").split("/", 1)[0] == this_host()
 
 
 def qualifies(claim: Marker, environ: Mapping[str, str], idle: Callable[[], bool] | None = None) -> bool:

@@ -145,9 +145,12 @@ is `error` with detail `the narrowed verification would run at <HEAD>, not at th
 no result was carried` and nothing runs. The run binds only when all of these hold of the last
 verification file, never of the caller: it parses (that schema, a 40-hex `head`, a list `results`); its
 `head` equals `--head` and the `results_digest` of its `results` equals `--digest`; `--head` differs
-from `--commit`; some stored result is `fail`; and no stored result is `no_slot`. When it binds, every
-planned id runs or is carried, with no fallback to the whole touched set and no rerun of a failure outside
-the diff:
+from `--commit`; and no stored result is `no_slot`. The stored results need not hold a `fail`: a run
+from an all-pass head carries a pass only when its id is conditional and no path the fix changed
+(`git diff-tree` of `--head` against HEAD, a rename counting as both paths) matches its `when_changed` globs,
+because only such an id declares what it covers; an unconditional id, a selection id (base `--head`), a `pre_commit`
+id, an id the change activated and any id when the fix's paths cannot be read run. When it binds, every planned id runs or is carried, with
+no fallback to the whole touched set and no rerun of a failure outside the diff:
 - each stored `fail` runs with its declared argv, except a failed id that carries a `selection` (the
   touched-tests command), which runs with `VERIFIED_TREE_BASE` set to `--head` (the pre-fix head) and
   `VERIFIED_TREE_MEMBERS` set to the JSON list of its stored `failed`, so it selects the tests the fix
@@ -234,7 +237,7 @@ also exit 2: no verb but the narrowed `run` takes a commit.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
@@ -873,14 +876,27 @@ def _bound(root: Path, head: str, commit: str, digest: str) -> list[dict] | None
     """The stored results a narrowed run starts from, or None when the stored evidence does not bind.
 
     They bind only when the last verification file is at `head`, holds the results graded (`digest`),
-    `head` differs from `commit`, some stored result failed and none is `no_slot`."""
+    `head` differs from `commit` and no stored result is `no_slot`; a failure among them is not required, and a
+    run from an all-pass head carries only the conditional passes the fix's paths cannot affect (`_narrowed`)."""
     last = _read_last(root)
     if last is None or last["head"] != head or head == commit or results_digest(last["results"]) != digest:
         return None
     results = last["results"]
-    if not any(entry["status"] == "fail" for entry in results) or any(entry.get("no_slot") for entry in results):
+    if any(entry.get("no_slot") for entry in results):
         return None
     return results
+
+
+def _unaffected_by(root: Path, head: str, conditions: Mapping) -> Callable[[str], bool]:
+    """Whether an id's stored pass at `head` still stands at HEAD: it is conditional and no path that differs
+    between `head` and HEAD matches its `when_changed` globs; False for every id when the paths cannot be read."""
+    try:
+        fixed = _tree_diff(root, head, "HEAD")
+    except VerifiedTreeError:
+        return lambda item: False
+    return lambda item: (item in conditions and resolve_project.is_conditional(conditions[item])
+                         and isinstance(conditions[item].get("when_changed"), list)
+                         and not resolve_project.any_path_matches(fixed, conditions[item]["when_changed"]))
 
 
 def _failed_names(entry: Mapping) -> list[str] | None:
@@ -897,9 +913,13 @@ def _failed_names(entry: Mapping) -> list[str] | None:
 
 
 def _narrowed(root: Path, stored: Sequence[Mapping], head: str, planned: Sequence[str], guards: Sequence[str],
-              commands: Mapping, changed: Sequence[str] | None) -> dict[str, dict]:
+              commands: Mapping, changed: Sequence[str] | None,
+              unaffected: Callable[[str], bool] | None = None) -> dict[str, dict]:
     """The result of each id in `planned` after a narrowed run: the failed ids, the touched-tests commands and
     the `guards` run, every other stored pass is carried as itself plus `carried_from`.
+
+    `unaffected` narrows what is carried: when given, a stored pass is carried only for an id it answers True
+    for (the run from an all-pass head, where no reviewed failure says what the fix leaves alone).
 
     A failed touched-tests id (one that stored a `selection`) runs with `VERIFIED_TREE_BASE` set to `head` and
     `VERIFIED_TREE_MEMBERS` to its stored `failed`; a passing one runs with the base alone. A failed one whose
@@ -910,7 +930,8 @@ def _narrowed(root: Path, stored: Sequence[Mapping], head: str, planned: Sequenc
         entry = by_id.get(item)
         status = None if entry is None else entry["status"]
         touched = entry is not None and isinstance(entry.get("selection"), dict)
-        if status == "pass" and not touched and item not in guards:
+        if (status == "pass" and not touched and item not in guards
+                and (unaffected is None or unaffected(item))):
             done[item] = {**entry, "carried_from": entry.get("carried_from", head)}
             continue
         members = None
@@ -995,7 +1016,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         phase = None if stored is None else _narrowed(
             root, stored, narrowing.head, [item for item in ids if item not in reasons],
             [item for item in ids if isinstance(conditions.get(item), dict)
-             and conditions[item].get("pre_commit") is True], commands, changed)
+             and conditions[item].get("pre_commit") is True], commands, changed,
+            None if stored is None or any(entry["status"] == "fail" for entry in stored)
+            else _unaffected_by(root, narrowing.head, conditions))
         results = []
         for verification_id in ids:
             if verification_id in reasons:

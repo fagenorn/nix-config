@@ -17,17 +17,19 @@ Setup facts (what still applies, where, and what already exists, from the setup'
 Merged pull requests that reference the issue, each {number, closes}: {{slice.merged_refs}}
 The routed set of the files the issue names (the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{slice.routed}} {{slice.route_detail}}
 The files the planner read while planning, as leads and not a list you must read: {{slice.reads}}
-The diff so far, the slices built before this one (git diff origin/{{slice.integration_branch}}...HEAD):
+The commits the branch already holds, each with its sha and subject: {{slice.commits}}
+The diff so far, that of the lane's earlier slices (the slices built before this one in this worktree; for a lane worktree, its diff from the issue branch):
 {{slice.diff}}
 
 Test first:
-- Write the slice's proving test, run it and see it fail, then implement the slice.
-- Run the targeted tests, and any changed script or recipe, once.
+- When the slice's change already exists on the branch, run its proving test on the branch without red-first (the commits listed above and the diff show what exists): do not write the change again and do not remove it to see the test fail; if it passes, return status done with commit equal to start_head and `holds` set to the commit that holds the change (its full sha), and commit nothing. If it fails, or the change exists only in part, build the rest as below and set `holds` to the commit that holds the change, or to your own commit when you made it.
+- Otherwise write the slice's proving test, run it and see it fail, then implement the slice.
+- Run any changed script or recipe once.
 - Remove the code that satisfies the slice and run only its filtered tests (an incremental build, never a clean one): they must fail, and a run of zero tests shows nothing. Restore the code and commit.
 - Before committing, read git status in the worktree you commit in and stage by path only the files the slice itself changed or created; never run git add -A, git commit -a or git add on a directory (the dot included); a lock file, a generated file or an untracked file the slice did not need is left unstaged and named in notes.
 - An earlier attempt may have left commits or edits in the worktree (git -C <worktree> status, diff and log): inspect them, keep what matches, finish or redo the rest. start_head is the head before this slice's first commit.
 - Do not write the declared verification commands as an acceptance criterion: the verify step gates on them.
-- Run only the tests covering the files you changed, not the full suite or the declared verification (it runs once later).
+- Apart from the red run and the removal runs above, run only the test files you wrote or changed in this session, once, after your last edit, with `test-files` where it applies (the next sentence routes the rest); the one other run is the proving test of a change that already exists on the branch, first in this list, which you run though you wrote no test file. The wider touched set is the checks step's job: never run it, the full suite or the declared verification (they run once later).
 - Run your .py and .sh test files with the project's declared `test-files` command (resolve-project gives its argv and cwd; the test files go after the argv), all of them in one call, with a Bash timeout of at least 15 minutes. On exit 75 with the no-slot line, nothing ran and it is not a test result: run the identical call again (same files, same order, same directory), which keeps its queue place. Never run several test files in one process with python3 -m unittest. With no such command declared, run each file in its own process. Run any other test file, a .NET one for example, with its own project's runner: `test-files` accepts only .py and .sh files.
 - When the slice cannot be built as outlined, change nothing you cannot finish, return status blocked and the reason in notes.
 
@@ -36,4 +38,5 @@ Return:
 - start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit); commit equals start_head when you committed nothing. Both are full shas.
 - acceptance: every criterion of the outline, the issue's and the plan's own (the outline lists them, the plan's own as P1, P2 and so on), each with id, text, kind and result (its tests and what the removal check showed). For a criterion a later slice satisfies, the result says it is not built yet.
 - sensitive: true when the whole diff so far (the earlier slices and this one) touches authentication or authorization, permission or command guards, secrets or credentials, CI/CD or deploy config, or data migrations.
+- holds: the full sha of the commit that holds the slice's change (your commit, or the existing one).
 - ineligible: false. tests: the tests you ran.

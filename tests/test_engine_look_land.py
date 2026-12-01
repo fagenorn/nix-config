@@ -50,6 +50,7 @@ WORDS = "greet in French too"
 MARKED = ("## Acceptance criteria\n\n- [ ] [human] before merge: the settings page at 390 px"
           " — measured: the owner, on the console\n")
 OPENED = ("opened", "open", {"pr": PR})
+UNDRAFTED = ("undraft", "already")  # a land attempt finds the pull request open and no draft
 LOOKED = ("looked", "open", {**PLACED, "pr": PR, "head": H2})
 FIXED = ("owner-fix", "done", {"status": "done", "start_head": H2, "commit": H3, "tests": ["checks/check_greet.py"],
                                "notes": "greeted in French"})
@@ -127,9 +128,9 @@ class LookLandTest(LedgerMaker, Replayed):
 
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", PR, H2), answer)
         self.assertEqual(answer["lock"]["verdict"], "already_held")
-        again = [*published(H2), ("probe", "clean"), ("gate", "green"), ("lock", "held")]
+        again = [*published(H2), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("lock", "held")]
         attempt = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": H1}), ("settled", "unmerged"),
-                   *published(H1), ("probe", "clean"), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
+                   *published(H1), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
                    ("lock-sync", "done"), ("merge-of", "clean"), *again, ("fresh", "clean"), ("head", "pushed"),
                    ("recheck", "look")]
 

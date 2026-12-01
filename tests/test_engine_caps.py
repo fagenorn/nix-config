@@ -414,7 +414,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         document = json.loads(result.stdout)
         self.assertEqual(document["verdict"], "ok")
-        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"])
+        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"])
         self.assertIsInstance(document["breaches"], list)
 
     def test_the_package_measure_leaves_out_the_check_process(self):
@@ -618,7 +618,7 @@ class CheckListsTest(unittest.TestCase):
             procedure = engine_shell._validate(
                 root / "agent_tools/delivery/procedures", Table(), caps=True)
         self.assertEqual(procedure["steps"][0]["id"], json.loads(
-            (PROCEDURES / "default.json").read_text(encoding="utf-8"))["steps"][0]["id"])
+            (PROCEDURES / f"{engine_shell.ENTRY}.json").read_text(encoding="utf-8"))["steps"][0]["id"])
 
     def test_a_filesystem_error_while_measuring_is_usage(self):
         error = FileNotFoundError(2, "No such file or directory", "toy-review.md")

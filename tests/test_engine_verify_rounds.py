@@ -74,7 +74,7 @@ _PUSHES_NEXT = "The program pushes this fix to the open pull request next, so be
 
 FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
     "verify-fix.md": (
-        "Before returning, run only the members that failed and the cheap guards.",
+        "Before returning, run only the failed members the problems name, once each, after your last edit, plus the tests and cheap guards named below.",
         "For each problem with status fail, run only the members its summary names as failed: each failing test file "
         "in full and on its own, and each failed member of a guard, lint or check (one rule or one check of it) "
         "alone, never its id's whole command when that command runs several members; an id whose command is one "
@@ -93,7 +93,7 @@ FIX_PROMPT_RULES: dict[str, tuple[str, ...]] = {
         "Return tests: each command you ran and its result.",
     ),
     "land-ci-fix.md": (
-        _PUSHES_NEXT + "run only the members the failed jobs' logs name as failed: each failing test file in full and "
+        _PUSHES_NEXT + "run only the failed members the failed jobs' logs name, once each, after your last edit: each failing test file in full and "
         "on its own, and each failed member of a guard, lint or check (one rule or one check of it) alone, never the "
         "whole job or its whole command when that command runs several members.",
         "When a failed job's log names no failed member, identify the member from that log's failure output; when you "
@@ -176,7 +176,7 @@ class RoundsTest(Verification, Replayed):
         self.assertEqual((answer["verdict"], answer["problems"]), ("passed", []))
         result = self.replay(*self.walked)
         self.assertEqual(result.action, Done())
-        self.assertEqual(edges_of(result), [("preflight", "clear"), ("checks", "passed"), ("round", "passed")])
+        self.assertEqual(edges_of(result), [("preflight", "clear"), ("early", "none"), ("checks", "passed"), ("round", "passed")])
         self.assertEqual(self.sessions(*self.walked), [])
 
 

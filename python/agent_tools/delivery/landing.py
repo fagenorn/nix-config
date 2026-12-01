@@ -5,13 +5,18 @@ Exit 0 carries any verdict but `error`; exit 1 is `error` (`{verdict, error, tra
 detail}`, `error` the closed code, `transient` true for a failure worth retrying); a usage
 error is exit 2 with `error` `usage`.
 
-`prepare --repo-root <path> --issue <n> --repo <owner/name>` prints `{verdict, branch,
+`prepare --repo-root <path> --issue <n> --repo <owner/name> [--holder <h>]` prints `{verdict, branch,
 worktree_path, integration_branch, head, title, body, closes, detail}`. The branch and the
 worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree is clean
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
-a dirty worktree; else `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
+a dirty worktree; else `unverified`. With `--holder`, a clean worktree whose tree is not the recorded verified tree
+(a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
+delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
+`merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
+one whose fix commits a review passed. The engine's landing sends it on to the push and the gate, whose required checks on that head are its
+verification; a new commit or a dirty worktree makes `HEAD` another head, which stays `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
 the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true and no criterion's
@@ -29,6 +34,11 @@ and never gate: the verdict is that of the worktree and the tree alone.
 head: when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
 `Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
 body someone else wrote, or one already equal, is `unchanged`.
+
+`ready --repo <o/n> --pr <n>` marks an open draft pull request ready for review with `gh pr ready`, through the forge runner:
+`ready` when the pull request was a draft (the call is made), `already` when it is not one (nothing is called). The
+draft state is the forge's, read on every call and stored nowhere; a pull request that is not open, or a read or a
+call that fails, is `error`.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -380,10 +390,14 @@ def prepare(args: argparse.Namespace) -> dict:
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
     ready = clean and recorded is not None and recorded["tree"] == tree
+    synced = (not ready and clean and recorded is not None and args.holder is not None
+              and not _tally(land_tally.unreviewed, args.holder)
+              and _tally(land_tally.synced_head, args.holder) == head)
     detail = ("the worktree is clean and its tree is the verified one" if ready
+              else "the worktree's head is the one the landing's own sync made, with no commit of its own" if synced
               else "the worktree is dirty" if not clean
               else "the worktree's tree is not the recorded verified tree")
-    return {"verdict": "ready" if ready else "unverified", "branch": place["branch"],
+    return {"verdict": "ready" if ready else "synced" if synced else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
             "body": " ".join(filter(None, (
@@ -950,6 +964,22 @@ def body(args: argparse.Namespace) -> dict:
     return {"verdict": "refreshed"}
 
 
+def ready(args: argparse.Namespace) -> dict:
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "state,isDraft"])
+    draft = view.get("isDraft") if isinstance(view, dict) else None
+    if not isinstance(draft, bool) or not isinstance(view.get("state"), str):
+        raise Failure("payload_invalid", "the pull request has no state or draft flag")
+    if view["state"] != "OPEN":
+        raise Failure("not_open", view["state"])
+    if not draft:
+        return {"verdict": "already"}
+    try:
+        forge_api.run_gh(["pr", "ready", str(args.pr), "--repo", args.repo])
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    return {"verdict": "ready"}
+
+
 def pr_head(args: argparse.Namespace) -> dict:
     view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "headRefOid"])
     remote = view.get("headRefOid") if isinstance(view, dict) else None
@@ -971,7 +1001,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
-    sub.add_argument("--holder")
+    sub.add_argument("--holder", default=None)
     sub = commands.add_parser("pushed")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--branch", required=True)
@@ -1042,6 +1072,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("ready")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
     sub = commands.add_parser("body")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -1063,7 +1096,7 @@ COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head, "body": body}
+            "pr-head": pr_head, "body": body, "ready": ready}
 
 
 def _apply_bound() -> None:

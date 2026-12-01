@@ -1,34 +1,46 @@
-"""Scenario tests for the setup of the shipped `deliver` procedure on the fixture project: the delivery that lands a
-merged pull request, the lane, each refusal and the claim.
+"""Tests of the setup of the shipped `deliver` procedure on the fixture project: the delivery that lands a merged pull
+request, the lane, each refusal and the claim.
 
-Each case runs `engine deliver` as a child process against a built fixture project, a fake tracker and a stubbed launcher
-(`tests/engine_stubbed_world.py`), and reads what the run left. The module judges the coverage of `setup`; the rest of
-the delivery is the scenario modules' `tests/test_engine_stubbed_*.py`.
+The one whole delivery here is reference row 1 of the test pass, the small route: a stubbed `engine deliver` run as a
+child process against a built fixture project, a fake tracker and a stubbed launcher (`tests/engine_stubbed_world.py`),
+which reads what the run left. Every refusal, claim and lane branch is the step that decides it, replayed in this
+process: `engine_core.replay` walks the shipped `setup` and `deliver` procedures over prepared `entered` and `outcome`
+events (`tests/engine_route_walk.py`), the core grading the review and the lane with the real `GRADERS` itself, and a
+procedure refused by the check is `engine_shell._validate`'s answer. The gates of the preflight, the worktree check, the
+note and the claim are `tests/test_issue_setup.py`'s and `tests/test_forge_claim.py`'s. The module judges the coverage of
+`setup`; the rest of the delivery is the scenario modules' `tests/test_engine_stubbed_*.py`.
 """
 
 from __future__ import annotations
 
 import importlib
+import inspect
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.claims import forge_markers
+from agent_tools.delivery import engine_core, engine_shell
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
+from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
-from tests.engine_plan_fixtures import REFUSED_REPLIES
+from tests.engine_plan_fixtures import PLAN_FINDINGS
+from tests.engine_planned_support import PlannedWalk, asked, planning_setup, revised
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import Replayed
+from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_stubbed_scenario import Scenario, direct_stubbed_runs, model_of
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
+from tests.test_engine_check import load
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
@@ -41,11 +53,11 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    STEPS.finish(sys.modules[__name__], Scenario)
+    STEPS.finish(sys.modules[__name__], (Scenario, Replayed))
 
 
 def part_finished() -> None:
-    STEPS.finish_part(sys.modules[__name__], Scenario)
+    STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
 
 
 STEPS = StepCoverage(PROCEDURES, ("setup",))
@@ -79,8 +91,8 @@ class StubbedRunTest(Scenario):
         renewed = [e for e in run.events(direct) if e["event"] == "keep_alive_ran" and e["step"] == "implement"]
         self.assertEqual([e["verdict"] for e in renewed], ["renewed"])
         commit = self.stored(direct, "implement")["commit"]
-        checks = self.stored(self.child(run, "verify"), "checks")
-        self.assertEqual((checks["verdict"], checks["clean"]), ("passed", True))
+        checks = self.stored(self.child(run, "verify"), "early")  # the checks that ran beside the review still speak
+        self.assertEqual((checks["verdict"], checks["reading"], checks["clean"]), ("current", "passed", True))
         self.assertEqual([r["id"] for r in checks["results"]], FixtureProject.VERIFICATION)
         self.assertEqual([r["status"] for r in checks["results"]], ["pass", "pass"])
         launches = run.launches()
@@ -106,38 +118,7 @@ class StubbedRunTest(Scenario):
         self.assertEqual(run.world.git(run.fixture.root, "rev-parse", "main").strip(), run.origin_tip("main"))
 
 
-class LaneTest(Scenario):
-    OVER_THE_RULE = "Add greet().\n\n## Acceptance criteria\n\n" + "".join(f"- [ ] c{i}\n" for i in range(4))
-
-    def test_a_body_over_the_rule_is_planned_and_asks_no_lane_agent(self):
-        run = self.stubbed(body=self.OVER_THE_RULE, replies=REFUSED_REPLIES)
-
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.assertIn(("lane", "standard"), run.transitions(run.runs()[0]))
-        self.assertEqual(self.keys(run)[:2], ["applies", "plan"])
-        self.assertEqual(len(run.claims()), 1)
-        self.assertEqual(self.branch_here(run, run.worktree_path), run.branch)
-
-    def test_a_continued_plan_stop_reads_the_issue_again(self):
-        # The behaviour, not the stop's `reenter` value: a continue re-plans from the issue as it stands now.
-        run = self.stubbed(body=self.OVER_THE_RULE, replies=REFUSED_REPLIES)
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
-
-        self.assertEqual(len(run.runs()), 1)
-        events = run.events(run.runs()[0])
-        self.assertEqual([e["event"] for e in events].count("run_continued"), 1)
-        self.assertEqual(len([e for e in events if e["event"] == "step_entered" and e.get("step") == "plan-preflight"]), 2)
-
-
-class RefusalTest(Scenario):
-    def nothing_started(self, run: StubbedRun) -> None:
-        self.assertEqual(run.claims(), [])
-        self.assertFalse(run.worktree_path.exists())
-        self.assertEqual(self.branches(run), "")
-
+class ProcessRefusalTest(Scenario):
     def test_a_procedure_that_fails_the_check_is_refused_before_its_first_step_with_the_validator_unimportable(self):
         run = self.stubbed()
         copy = run.tmp / "unchecked-procedures"
@@ -156,111 +137,134 @@ class RefusalTest(Scenario):
         self.assertEqual(run.launches(), [])
         self.assertEqual(run.claims(), [])
 
-    def test_setup_refuses_a_closed_issue_and_makes_no_worktree(self):
-        run = self.stubbed(state="closed")
 
-        self.stopped(run, run.deliver(), "setup", "owner-decision")
+SETUP_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
+SETUP_CLEAR = {"issue_text": "t", "branch": "issue-41-add-a-greeting", "worktree_path": "/w",
+               "integration_branch": "main"}
+OTHER_HOLDER = "other-host/41-20261101T000000Z-abcd"
 
-        self.assertEqual(run.transitions(self.child(run, "setup"))[-1], ("preflight", "closed"))
-        self.nothing_started(run)
-        self.assertEqual(run.launches(), [])
 
-    def test_setup_refuses_an_issue_with_an_open_pull_request_and_makes_no_worktree(self):
-        pull = {"number": 12, "state": "OPEN", "headRefName": "someone-else", "closingIssuesReferences": []}
-        run = self.stubbed(pulls=[pull])
+def checked(*steps: tuple) -> list[dict]:
+    """The events of a setup from its contract through the preflight, then the `(step, outcome[, result])` of `steps`."""
+    return (reported("contract", "ok", {"capabilities": {}}) + reported("preflight", "clear", SETUP_CLEAR)
+            + [event for step in steps for event in reported(*step)])
 
-        self.stopped(run, run.deliver(), "setup", "owner-decision")
 
-        self.assertEqual(run.transitions(self.child(run, "setup"))[-1], ("preflight", "open-pr"))
-        self.nothing_started(run)
+class SetupWalk(Replayed):
+    """The shipped `setup` procedure replayed in this process over prepared outcomes: the core grades the review
+    itself, and the action it takes next, with the transitions it took, is what a case reads."""
+
+    def setup(self, *events: list[dict]) -> engine_core.Replay:
+        return self.replay("setup", SETUP_INPUTS, *events)
+
+    def walked(self, replay: engine_core.Replay) -> list[str]:
+        return [taken.step for taken in replay.transitions]
+
+
+class RefusalTest(SetupWalk):
+    def test_a_procedure_that_fails_the_check_is_refused_by_the_shell_validation_before_any_run_is_made(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "unchecked-procedures"
+            shutil.copytree(PROCEDURES, copy)
+            deliver = json.loads((copy / "deliver.json").read_text(encoding="utf-8"))
+            next(item for item in deliver["steps"] if item["id"] == "issue")["stage"] = "testing"
+            (copy / "deliver.json").write_text(json.dumps(deliver, indent=2) + "\n", encoding="utf-8")
+
+            with self.assertRaises(engine_shell.ProcedureRefused) as raised:
+                engine_shell._validate(copy, CommandTable(PLATFORM_MODULES, {}, "unused"), caps=True, entry="deliver")
+
+        self.assertEqual(raised.exception.document, {"breaches": [], "refusals": [{
+            "defect": "unknown_stage", "detail": "stage 'testing' is not one of the ten stages.",
+            "procedure": "deliver", "step": "issue"}], "verdict": "refused"})
+
+    def test_setup_refuses_a_closed_issue_or_one_with_an_open_pull_request_and_makes_no_worktree(self):
+        for verdict in ("closed", "open-pr"):
+            with self.subTest(verdict=verdict):
+                replay = self.setup(reported("contract", "ok", {"capabilities": {}}),
+                                    reported("preflight", verdict, {"verdict": verdict}))
+
+                self.assertEqual(replay.action, Stop("setup", "owner-decision", "contract"))
+                self.assertEqual(self.walked(replay)[-1], "preflight")
+                self.assertFalse({"existing", "acquire", "worktree"} & set(self.walked(replay)))
 
     def test_setup_refuses_an_issue_that_no_longer_applies_comments_the_evidence_and_makes_no_worktree(self):
-        evidence = "greet() already returns the greeting at origin/main."
-        gone = {"verdict": "no-longer-applies", "details": "d", "evidence": evidence}
-        run = self.stubbed(replies={"applies": gone})
+        gone = {"verdict": "no-longer-applies", "details": "d", "evidence": "greet() already returns the greeting."}
 
-        self.stopped(run, run.deliver(), "setup", "owner-decision")
+        replay = self.setup(checked(("existing", "absent"), ("applies", "no-longer-applies", gone), ("note", "posted")))
 
-        transitions = run.transitions(self.child(run, "setup"))
-        self.assertIn(("applies", "no-longer-applies"), transitions)
-        self.assertEqual(transitions[transitions.index(("applies", "no-longer-applies")) + 1],
-                         ("note", "posted"))
-        self.assertIn(evidence, [comment["body"] for comment in run.forge.stored()])
-        self.nothing_started(run)
+        self.assertEqual(self.edges(replay)[-2:], [("applies", "no-longer-applies"), ("note", "posted")])
+        self.assertEqual(replay.action, Stop("setup", "owner-decision", "contract"))
+        self.assertFalse({"acquire", "worktree"} & set(self.walked(replay)))
 
     def test_a_worktree_path_on_another_branch_stops_at_setup_and_takes_no_claim(self):
-        run = self.stubbed()
-        run.world.git(run.fixture.root, "worktree", "add", "--no-track", "-b", "other",
-                      str(run.worktree_path), "origin/main")
+        replay = self.setup(checked(("existing", "mismatch")))
 
-        self.stopped(run, run.deliver(), "setup", "owner-decision")
+        self.assertEqual(self.edges(replay)[-1], ("existing", "mismatch"))
+        self.assertEqual(replay.action, Stop("setup", "owner-decision", "contract"))
+        self.assertNotIn("acquire", self.walked(replay))
 
-        transitions = run.transitions(self.child(run, "setup"))
-        self.assertEqual(transitions[-1], ("existing", "mismatch"))
-        self.assertNotIn("acquire", [step for step, _ in transitions])
-        self.assertEqual(run.claims(), [])
-        self.assertEqual(run.forge.stored(), [])
-        self.assertEqual(self.branch_here(run, run.worktree_path), "other")
-        self.assertEqual(run.launches(), [])
+    def edges(self, replay: engine_core.Replay) -> list[tuple[str, str]]:
+        return [(taken.step, taken.outcome) for taken in replay.transitions]
 
 
-class ClaimTest(Scenario):
+class ClaimTest(SetupWalk):
     def test_a_claim_held_by_another_holder_stops_at_claimed(self):
-        other = "other-host/41-20261101T000000Z-abcd"
-        clock = "2026-11-06T10:00:00Z"
-        held = {"id": 5, "created_at": clock, "updated_at": clock,
-                "body": forge_markers.render("claim", {"issue": "41", "holder": other},
-                                             f"Claimed by {other}.")}
-        run = self.stubbed(comments=[held])
+        replay = self.setup(checked(("existing", "absent"), ("applies", "applies"), ("acquire", "held_by")))
 
-        self.stopped(run, run.deliver(), "claimed", "owner-decision")
+        self.assertEqual(replay.action, Stop("claimed", "owner-decision", "contract"))
+        self.assertEqual(self.walked(replay)[-1], "acquire")
+        self.assertNotIn("worktree", self.walked(replay))
 
-        self.assertEqual(run.transitions(self.child(run, "setup"))[-1], ("acquire", "held_by"))
-        self.assertEqual([claim.fields["holder"] for claim in run.claims()], [other])
-        self.assertFalse(run.worktree_path.exists())
+    def test_a_dirty_adopted_worktree_stops_at_dirty_after_the_claim_was_taken(self):
+        replay = self.setup(checked(("existing", "dirty"), ("applies", "applies"), ("acquire", "acquired"),
+                                    ("worktree", "dirty")))
 
-    def test_a_dirty_adopted_worktree_stops_at_dirty_and_keeps_the_change(self):
-        run = self.stubbed()
-        run.world.git(run.fixture.root, "worktree", "add", "--no-track", "-b", run.branch,
-                      str(run.worktree_path), "origin/main")
-        (run.worktree_path / "scratch.txt").write_text("keep\n", encoding="utf-8")
-
-        self.stopped(run, run.deliver(), "dirty", "owner-decision")
-
-        transitions = run.transitions(self.child(run, "setup"))
-        self.assertEqual(transitions[transitions.index(("existing", "dirty")) + 1:][-1:],
-                         [("worktree", "dirty")])
-        self.assertTrue((run.worktree_path / "scratch.txt").exists())
-        root = run.runs()[0]
-        holder = f"{json.loads((root / 'run.json').read_text())['host']}/{root.name}"
-        self.assertEqual([claim.fields["holder"] for claim in run.claims()], [holder])
+        self.assertEqual(replay.action, Stop("dirty", "owner-decision", "worktree"))
+        self.assertIn(("existing", "dirty"), [(t.step, t.outcome) for t in replay.transitions])
+        self.assertLess(self.walked(replay).index("acquire"), self.walked(replay).index("worktree"))
 
     def test_an_incomplete_claim_stops_at_claim_and_a_continued_run_completes_it(self):
-        run = self.stubbed()
-        run.worktree_path.parent.mkdir(parents=True, exist_ok=True)
-        run.worktree_path.write_text("in the way\n", encoding="utf-8")
+        taken = checked(("existing", "absent"), ("applies", "applies"), ("acquire", "acquired"), ("worktree", "error"))
+        stopped = self.setup(taken)
 
-        self.stopped(run, run.deliver(), "claim", "retry")
+        again = self.setup(taken, [{"type": "continued", "step": stopped.action.reenter, "visit": 1}])
+        done = self.setup(taken, [{"type": "continued", "step": stopped.action.reenter, "visit": 1}],
+                          reported("acquire", "already_held"), reported("worktree", "made"),
+                          reported("look", "unmarked"))
 
-        transitions = run.transitions(self.child(run, "setup"))
-        self.assertIn(("existing", "absent"), transitions)
-        self.assertEqual(transitions[-1], ("worktree", "error"))
-        first = run.claims()
-        self.assertEqual(len(first), 1)
-        run.worktree_path.unlink()
+        self.assertEqual(stopped.action, Stop("claim", "retry", "acquire"))
+        self.assertEqual((again.action.step, again.action.visit), ("acquire", 2))
+        self.assertEqual([t.outcome for t in stopped.transitions if t.step == "acquire"], ["acquired"])
+        self.assertEqual([t.outcome for t in done.transitions if t.step == "acquire"], ["already_held"])
+        self.assertEqual(done.action, engine_core.Done())
 
-        done = run.deliver()
 
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(run.line(done)["end"], "done")
-        self.assertEqual(len(run.runs()), 1)
-        root = run.runs()[0]
-        self.assertEqual([e["event"] for e in run.events(root)].count("run_continued"), 1)
-        second = run.transitions(self.child(run, "setup", last=True))
-        self.assertIn(("acquire", "already_held"), second)
-        self.assertTrue(("worktree", "made") in second or ("worktree", "adopted") in second, second)
-        self.assertEqual(run.claims(), [])
-        self.assertEqual([claim.comment_id for claim in self.released_claims(run)], [first[0].comment_id])
+class LaneTest(PlannedWalk):
+    OVER_THE_RULE = "Add greet().\n\n## Acceptance criteria\n\n" + "".join(f"- [ ] c{i}\n" for i in range(4))
+
+    def test_a_body_over_the_rule_is_planned_and_asks_no_lane_agent(self):
+        lane_paths = {"secrets": ["secrets/"]}
+        lane = {item["id"]: item for item in load(PROCEDURES, "deliver")["steps"]}["lane"]
+
+        replay = self.deliver(planning_setup(body=self.OVER_THE_RULE, lane_paths=lane_paths))
+
+        self.assertEqual((lane["kind"], lane["grader"]), ("decide", "lane-rule"))
+        self.assertEqual(GRADERS["lane-rule"].grade({"issue.body": self.OVER_THE_RULE, "issue.marked": False,
+                                                     "issue.lane_paths": lane_paths}), "standard")
+        self.assertIn(("lane", "standard"), self.edges(replay))
+        self.assertEqual((replay.action.step, replay.action.role), ("plan", "planner"))
+
+    def test_a_continued_plan_refused_stop_revises_from_the_open_findings_and_plans_no_more(self):
+        # The behaviour, not the stop's `reenter` value: a continue goes to the revise step with the last findings.
+        walked = (asked(PLAN_FINDINGS), revised(PLAN_FINDINGS))
+        stopped = self.deliver(*walked)
+
+        again = self.deliver(*walked, [{"type": "continued", "step": stopped.action.reenter, "visit": 1}])
+
+        self.assertEqual(stopped.action, Stop("plan-refused", "owner-decision", "open-findings"))
+        self.assertEqual((again.action.step, again.action.visit), ("open-findings", 2))
+        edges = self.edges(again)
+        self.assertEqual((edges.count(("plan-preflight", "clear")), edges.count(("plan", "planned"))), (1, 1))
 
 
 def flattened(suite):
@@ -308,6 +312,15 @@ class StepCoverageTest(Scenario):
 
     def test_each_test_the_runner_selects_is_selected_on_the_module_coverage(self):
         self.assertIn(self.id(), STEPS.selected_ids())
+
+    def test_a_module_with_a_whole_delivery_and_replayed_cases_judges_its_coverage_over_both(self):
+        for name in ("test_engine_default_entry", "test_engine_stubbed_planned", "test_engine_stubbed_run"):
+            module = importlib.import_module(f"tests.{name}")
+            with self.subTest(module=name):
+                self.assertTrue(test_ids(module, Scenario))
+                self.assertTrue(test_ids(module, Replayed))
+                self.assertIn("(Scenario, Replayed)", inspect.getsource(module.tearDownModule))
+                self.assertIn("(Scenario, Replayed)", inspect.getsource(module.part_finished))
 
     def test_every_test_class_of_the_module_is_a_scenario_or_a_replayed_case(self):
         for module in stubbed_modules():
@@ -379,6 +392,15 @@ class StepCoverageTest(Scenario):
 
         self.assertEqual(kept, {"fake.T.test_a"})
         self.assertEqual(every, {"fake.T.test_a", "fake.U.test_b"})
+
+    def test_a_tuple_base_names_the_scenario_and_the_replayed_tests_of_the_module(self):
+        fake = types.ModuleType("fake")
+        fake.S = type("S", (Scenario,), {"__module__": "fake", "test_s": lambda self: None})
+        fake.R = type("R", (Replayed,), {"__module__": "fake", "test_r": lambda self: None})
+        fake.U = type("U", (unittest.TestCase,), {"__module__": "fake", "test_u": lambda self: None})
+
+        self.assertEqual(test_ids(fake, Scenario), {"fake.S.test_s"})
+        self.assertEqual(test_ids(fake, (Scenario, Replayed)), {"fake.S.test_s", "fake.R.test_r"})
 
     def test_a_step_id_visited_in_one_procedure_does_not_cover_the_same_id_in_another(self):
         coverage = StepCoverage(PROCEDURES)

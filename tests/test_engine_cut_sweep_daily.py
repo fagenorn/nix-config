@@ -17,9 +17,9 @@ import sys
 import time
 import unittest
 
-from tests.engine_cut_sweep import (BROKEN_CUT, NAMED, RESULT_NAME, SAMPLE, CutPoint, CutSweep, cut_at, cut_points,
-                                    deliver, end_spawned, live_started, read_record, record_problems, select, settle,
-                                    write_record)
+from tests.engine_cut_sweep import (BROKEN_CUT, NAMED, OUTLINE_SAMPLE, RECORD, RECORD_OUTLINE, RESULT_NAME, SAMPLE,
+                                    CutPoint, CutSweep, OutlineCutSweep, cut_at, cut_points, deliver, end_spawned,
+                                    live_started, read_record, record_problems, select, settle, write_record)
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -173,19 +173,23 @@ class ReferenceWorldTest(CutSweep):
         self.assertEqual(dict(os.environ), before)
 
 
-class CutSweepDailyTest(CutSweep):
+class EveryCut:
+    """The two members every delivery the sweep walks has: its committed record still matches the uninterrupted run,
+    and each of its cut points continued ends where that run ends."""
+    RECORD = RECORD
+    REQUIRED = frozenset((*NAMED, *SAMPLE))
+
     def test_the_uninterrupted_run_matches_the_committed_record(self):
         live, _ = self.reference()
         if os.environ.get("ENGINE_CUT_RECORD") == "write":
-            write_record(live)
+            write_record(live, self.RECORD)
             return
 
-        self.assertEqual(record_problems(read_record(), live), [])
+        self.assertEqual(record_problems(read_record(self.RECORD), live), [])
 
     def test_every_cut_point_continued_ends_where_the_uninterrupted_run_ends(self):
         reference, points = self.reference()
-        self.assertTrue(set(NAMED) <= set(points))
-        self.assertTrue(set(SAMPLE) <= set(points))
+        self.assertTrue(self.REQUIRED <= set(points))
         chosen = select(points, os.environ.get("ENGINE_CUT_SWEEP_SLICE"), os.environ.get("ENGINE_CUT_SWEEP_ONLY"))
         self.assertTrue(chosen)
         print(f"cut sweep: {len(points)} cut points, {len(chosen)} selected", file=sys.stderr)
@@ -198,6 +202,8 @@ class CutSweepDailyTest(CutSweep):
                 print(f"cut done: {name}: {seconds:.1f} s, {'pass' if not failures else 'FAIL'}", file=sys.stderr)
                 self.assertEqual(failures, [])
 
+
+class CutSweepDailyTest(EveryCut, CutSweep):
     def test_the_sampled_chain_and_a_broken_continue_end_as_the_rule_says(self):
         reference, _ = self.reference()
 
@@ -218,6 +224,12 @@ class CutSweepDailyTest(CutSweep):
         session = re.escape(prefix) + r"session \S+ launched fresh ([2-9]|[1-9][0-9]+) times"
         self.assertTrue(any(re.fullmatch(mutating, line) for line in broken), broken)
         self.assertTrue(any(re.fullmatch(session, line) for line in broken), broken)
+
+
+class OutlineCutSweepDailyTest(EveryCut, OutlineCutSweep):
+    """The same two members over the outline delivery, whose slices build in parallel lanes."""
+    RECORD = RECORD_OUTLINE
+    REQUIRED = frozenset(OUTLINE_SAMPLE)
 
 
 if __name__ == "__main__":

@@ -218,6 +218,23 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"], report["head"]), (0, "adopted", advanced))
         self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
 
+    def test_worktree_checks_out_an_existing_local_branch_at_its_own_commit(self):
+        base = self.git("rev-parse", "origin/main").strip()
+        own = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "the branch's own commit").strip()
+        self.git("branch", BRANCH, own)
+        self.assertNotEqual(own, base)
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{BRANCH}")
+
+        code, report = self.call("worktree")
+
+        self.assertEqual((code, report["verdict"], report["detail"]),
+                         (0, "adopted", "the existing branch was checked out"), report)
+        self.assertEqual(report["head"], own)
+        self.assertEqual(self.git("rev-parse", "HEAD", root=self.path).strip(), own)
+        self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
+
     def test_worktree_reattaches_a_clean_detached_head_at_the_branch_tip(self):
         self.make()
         self.git("checkout", "--detach", root=self.path)
@@ -519,6 +536,18 @@ class ForgeCommandTest(unittest.TestCase):
                          [f"{self.marker(self.BODY)}\n\n{self.BODY}"])
         self.assertEqual(report["comment_id"], self.forge.stored()[0]["id"])
 
+    def test_a_plan_that_mentions_the_detach_command_is_read_and_posted_verbatim(self):
+        self.forge.comment_store(SLUG, 7, labels=[])
+        text = "PLAN: task 1 adds greet(); the doc says never start a run with nohup."
+        tree = self.write_plan(plan_md=text)
+
+        read_code, read = self.plan_read(tree)
+        code, report = self.plan_note(tree)
+
+        self.assertEqual((read_code, read["verdict"], read["text"]), (0, "read", text), read)
+        self.assertEqual((code, report["verdict"]), (0, "posted"), report)
+        self.assertEqual([c["body"] for c in self.forge.stored()], [f"{self.marker(text)}\n\n{text}"])
+
     def test_a_second_plan_note_of_the_same_plan_and_run_posts_no_second_comment(self):
         self.forge.comment_store(SLUG, 7, labels=[])
         tree = self.write_plan(plan_md="the plan")
@@ -761,7 +790,8 @@ OUTLINE_STEPS = [
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
 OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
-                  {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache"}]
+                  {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache",
+                   "depends": [1]}]  # one lane: the slices build in the issue worktree
 REPLY = {"approach": "Do it.", "rejected": "Not that.", "slices": OUTLINE_SLICES,
          "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"}],
          "risks": ["r1"], "questions": ["q1"]}
@@ -823,9 +853,9 @@ class OutlineCommandsTest(unittest.TestCase):
         return self.command("outline-note", "--repo", SLUG, *self.holder_issue(),
                             "--digest", digest or self.read_digest())
 
-    def build_slice(self, item, build, digest="d"):
+    def build_slice(self, item, build, digest="d", stopped=False):
         """A done `outline-slice` child for `item` holding `build` made under `digest`, under an `outline-build`
-        child of the root."""
+        child of the root; with `stopped` the child ended at its `task` stop instead."""
         parents = [c for c in self.built_parents if c]
         if not parents:
             parent = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7},
@@ -837,7 +867,10 @@ class OutlineCommandsTest(unittest.TestCase):
                               inputs={"issue": 7, "item": item})
         self.tree.result(child, "slice", 1, {"verdict": "read", "digest": digest})
         self.tree.result(child, "build", 1, build)
-        self.tree.done(child)
+        if stopped:
+            self.tree.stopped(child, "build", "task")
+        else:
+            self.tree.done(child)
         self.tree.call(parent, "slices", 1, child, item - 1, 2)
 
     built_parents: list
@@ -923,14 +956,14 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual((code, report["error"]), (1, "plan_too_large"), report)
         self.assertEqual(self.forge.stored(), [])
 
-    def test_outline_preflight_prints_the_slice_numbers_and_the_adopted_location(self):
+    def test_outline_preflight_prints_the_slice_numbers_the_adopted_location_and_the_approved_digest(self):
         self.store_note()
 
         code, report = self.command("outline-preflight", *self.holder_issue())
 
         self.assertEqual((code, report), (0, {"verdict": "clear", "worktree_path": str(self.worktree),
                                               "branch": OUTLINE_BRANCH, "integration_branch": "main",
-                                              "slices": [1, 2]}))
+                                              "slices": [1, 2], "digest": "d"}))
 
     def test_outline_slice_of_a_slice_already_built_is_built_and_an_unknown_one_is_refused(self):
         self.store_note()
@@ -950,6 +983,18 @@ class OutlineCommandsTest(unittest.TestCase):
         code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
 
         self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
+
+    def test_outline_slice_of_a_slice_whose_run_stopped_is_built_again_and_a_done_run_of_it_is_built(self):
+        self.store_note()
+        self.built_parents = []
+        self.build_slice(1, {"status": "done", "commit": "", "acceptance": [{"id": "AC1"}]}, stopped=True)
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
+
+        self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
+        self.build_slice(1, {"status": "done", "commit": "b", "acceptance": [{"id": "AC1"}]})
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "1"),
+                         (0, {"verdict": "built"}))
 
     def test_outline_slice_of_a_slice_built_under_an_earlier_approved_outline_is_built_again(self):
         self.store_note()
@@ -978,25 +1023,45 @@ class OutlineCommandsTest(unittest.TestCase):
         self.built_parents = []
         base = {"status": "done", "sensitive": False, "tests": []}
         self.build_slice(1, {**base, "start_head": "a", "commit": "b", "notes": "n1", "tests": ["t1", "t2"],
-                             "sensitive": False, "acceptance": first})
+                             "sensitive": False, "acceptance": first, "holds": "h1"})
         self.build_slice(2, {**base, "start_head": "b", "commit": "c", "notes": "n2", "tests": ["t2", "t3"],
-                             "sensitive": True, "acceptance": second})
+                             "sensitive": True, "acceptance": second, "holds": "h2"})
 
     def test_outline_built_sums_the_slices_up(self):
         self.store_note()
         self.built_parents = []
-        self.build_slice(1, {"status": "done", "start_head": "a", "commit": "b", "acceptance": [],
+        git = self.world.git
+        base = git(self.worktree, "rev-parse", "origin/main").strip()
+        first = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.build_slice(1, {"status": "done", "start_head": base, "commit": first, "acceptance": [],
                              "sensitive": False, "notes": "n1", "tests": ["t1", "t2"]})
 
         code, report = self.command("outline-built", *self.holder_issue())
         self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
 
+        (self.worktree / "fixture" / "two.txt").write_text("two\n", encoding="utf-8")
+        git(self.worktree, "add", "fixture/two.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "two")
+        second = git(self.worktree, "rev-parse", "HEAD").strip()
         entry = {"id": "AC1", "text": "one", "kind": "code", "result": "from slice one"}
-        self.build_both([entry], [{**entry, "result": "slice two only repeats it"}])
+        common = {"status": "done", "sensitive": False}
+        self.build_slice(1, {**common, "start_head": base, "commit": first, "notes": "n1", "tests": ["t1", "t2"],
+                             "acceptance": [entry], "holds": "h1"})
+        self.build_slice(2, {**common, "start_head": first, "commit": second, "notes": "n2", "tests": ["t2", "t3"],
+                             "sensitive": True, "acceptance": [{**entry, "result": "slice two only repeats it"}],
+                             "holds": "h2"})
         code, report = self.command("outline-built", *self.holder_issue())
         self.assertEqual((code, report), (0, {
-            "verdict": "built", "status": "done", "start_head": "a", "commit": "c", "acceptance": [entry],
-            "sensitive": True, "ineligible": False, "notes": "n1\n\nn2", "tests": ["t1", "t2", "t3"]}))
+            "verdict": "built", "status": "done", "start_head": base, "commit": second, "acceptance": [entry],
+            "sensitive": True, "ineligible": False, "notes": "n1\nHolds: h1\n\nn2\nHolds: h2",
+            "tests": ["t1", "t2", "t3"]}))
+
+        def count(start, end):
+            return git(self.worktree, "rev-list", "--count", f"{start}..{end}").strip()
+
+        self.assertEqual([count(base, first), count(first, second)], ["1", "1"])
+        self.assertEqual(count(report["start_head"], report["commit"]), "2")
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), second)
 
     def test_outline_built_keeps_the_evidence_of_the_slice_each_criterion_is_assigned_to(self):
         two = {**REPLY, "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"},

@@ -54,6 +54,11 @@
         "lost_to",
         "error"
       ],
+      "park": [
+        "parked",
+        "not_held",
+        "error"
+      ],
       "release": [
         "released",
         "not_held",
@@ -88,12 +93,35 @@
   "issue-branch": null,
   "issue-setup": {
     "subcommands": {
+      "criteria-form": [
+        "clear",
+        "plain",
+        "error"
+      ],
       "note": [
         "posted",
         "error"
       ],
+      "open-findings": [
+        "read",
+        "error"
+      ],
       "outline-built": [
         "built",
+        "error"
+      ],
+      "outline-lane": [
+        "read",
+        "error"
+      ],
+      "outline-lanes": [
+        "one",
+        "several",
+        "error"
+      ],
+      "outline-merge": [
+        "merged",
+        "conflict",
         "error"
       ],
       "outline-note": [
@@ -164,7 +192,7 @@
   },
   "landing": {
     "subcommands": {
-      "prepare": ["ready", "unverified", "error"],
+      "prepare": ["ready", "synced", "unverified", "error"],
       "pushed": ["pushed", "head-moved", "absent", "error"],
       "pull": ["open", "absent", "closed", "error"],
       "looked": ["first", "open", "closed", "moved", "error"],
@@ -186,6 +214,7 @@
       "merge-state": ["behind", "blocked", "other", "error"],
       "pr-head": ["pushed", "head-moved", "error"],
       "body": ["refreshed", "unchanged", "error"],
+      "ready": ["ready", "already", "error"],
       "free": ["released", "unreleased"],
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
@@ -217,6 +246,9 @@
   "owner-actions": null,
   "plan-amend": null,
   "pr-create": {
+    "verdicts": []
+  },
+  "pr-create-draft": {
     "verdicts": []
   },
   "pr-green": null,
@@ -251,7 +283,8 @@
       "round": ["passed", "retest", "fix", "spent", "verify", "error"],
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
       "fix-range": ["read", "unread", "uncommitted", "error"],
-      "retested": ["done", "untested", "dirty", "cut", "committed", "error"]
+      "retested": ["done", "untested", "dirty", "cut", "committed", "error"],
+      "early": ["current", "moved", "none", "error"]
     }
   },
   "verify-slot": null

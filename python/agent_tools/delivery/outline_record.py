@@ -13,8 +13,10 @@ function reads the worktree or derives a branch: the store is the only source.
 - `built(run, digest)` maps a slice number to the `build` result of the latest `SLICE_PROCEDURE` run that ended
   `done` and whose `SLICE_READ` step was given the approved outline of `digest`, so a slice built under an earlier
   approved outline is never taken for one of this outline. The runs are those named by the `call` events of the
-  `BUILD_PROCEDURE` children the root's own `call` events name; a later `call` event wins.
-- `render` writes an outline as the text the design review reads and the forge comment carries.
+  `BUILD_PROCEDURE` children the root's own `call` events name, either directly (the one-lane shape: root, build,
+  slice) or through a `LANE_PROCEDURE` child (root, build, lane, slice); a later `call` event wins.
+- `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
+  `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from agent_tools.delivery import engine_ledger, engine_resume
 OUTLINE_REPLY = "outline.reply.json"
 NOTE_SUBCOMMAND = "outline-note"
 BUILD_PROCEDURE = "outline-build"
+LANE_PROCEDURE = "outline-lane"
 SLICE_PROCEDURE = "outline-slice"
 SLICE_READ = "slice"
 OUTLINE_MEMBERS = ("approach", "rejected", "slices", "criteria", "risks", "questions")
@@ -71,10 +74,17 @@ def procedure_steps(run_dir: Path) -> dict[str, dict]:
 def latest(run_dir: Path, step: Callable[[Mapping], bool],
            result: Callable[[Mapping], bool] = lambda r: True) -> dict | None:
     """The result of the last `result_stored` event whose step passes `step` and whose result passes `result`."""
+    found = latest_at(run_dir, step, result)
+    return None if found is None else found[1]
+
+
+def latest_at(run_dir: Path, step: Callable[[Mapping], bool],
+              result: Callable[[Mapping], bool] = lambda r: True) -> tuple[int, dict] | None:
+    """`latest` with the position of its event in the run's ledger, so two results can be ordered."""
     run_dir = Path(run_dir)
     steps = procedure_steps(run_dir)
     found = None
-    for event in engine_ledger.replay(run_dir / "events.jsonl"):
+    for index, event in enumerate(engine_ledger.replay(run_dir / "events.jsonl")):
         if event["event"] != "result_stored" or event["step"] not in steps:
             continue
         if not step(steps[event["step"]]):
@@ -84,7 +94,7 @@ def latest(run_dir: Path, step: Callable[[Mapping], bool],
         except (OSError, ValueError) as error:
             raise RecordError("run_unknown", f"cannot read {event['result']} of run {run_dir.name}") from error
         if isinstance(stored, dict) and result(stored):
-            found = stored
+            found = (index, stored)
     return found
 
 
@@ -121,25 +131,36 @@ def approved(run_dir: Path) -> dict:
     return stored
 
 
-def _called(run_dir: Path, procedure: str) -> list[Path]:
-    """The child runs of `procedure` the run's `call` events name, in event order."""
+def _called(run_dir: Path, *procedures: str) -> list[Path]:
+    """The child runs of any of `procedures` the run's `call` events name, in event order."""
     children = []
     for event in engine_ledger.replay(run_dir / "events.jsonl"):
         if event["event"] != "call":
             continue
         child = engine_ledger.runs_root() / event["child"]
         try:
-            if engine_ledger.read_run(child)["procedure"] == procedure:
+            if engine_ledger.read_run(child)["procedure"] in procedures:
                 children.append(child)
         except engine_ledger.LedgerError:
             continue
     return children
 
 
+def _slice_runs(build_run: Path) -> list[Path]:
+    """The slice runs of one build run, whether it called them itself or through its lane runs."""
+    runs: list[Path] = []
+    for child in _called(build_run, SLICE_PROCEDURE, LANE_PROCEDURE):
+        if engine_ledger.read_run(child)["procedure"] == LANE_PROCEDURE:
+            runs += _called(child, SLICE_PROCEDURE)
+        else:
+            runs.append(child)
+    return runs
+
+
 def built(run_dir: Path, digest: str) -> dict[int, dict]:
     slices: dict[int, dict] = {}
     for build_run in _called(Path(run_dir), BUILD_PROCEDURE):
-        for child in _called(build_run, SLICE_PROCEDURE):
+        for child in _slice_runs(build_run):
             if engine_resume.ended(child) != engine_resume.DONE:
                 continue
             read = latest(child, lambda step: step.get("id") == SLICE_READ)
@@ -158,6 +179,8 @@ def render(issue: int, outline: Mapping) -> str:
                   f"- Proving test: {item['test']}: {item['assertion']}"]
         if "carries" in item:  # a slice saved before the member existed keeps its reviewed digest
             lines.append(f"- Carries: {item['carries'] or '(empty)'}")
+        if item.get("depends"):  # a slice without the member, or with none, keeps its reviewed digest
+            lines.append(f"- Needs: {', '.join(f'slice {n}' for n in item['depends'])}")
     lines += ["", "## Acceptance criteria"]
     lines += [f"- {c['id']} ({c['kind']}, slice {c['slice']}): {c['text']}" for c in outline["criteria"]]
     lines += ["", "## Risks"] + [f"- {risk}" for risk in outline["risks"] or ["none"]]

@@ -24,9 +24,13 @@ class RoundsCase(Scenario):
     def count(self, run: StubbedRun, step: str) -> int:
         return sum(1 for launch in run.launches() if launch["key"] == step)
 
-    def nothing_pushed(self, run: StubbedRun) -> None:
-        self.assertIsNone(run.origin_tip(run.branch))
-        self.assertEqual(run.pulls(), [])
+    def nothing_shipped(self, run: StubbedRun) -> None:
+        """The stopped verification ships nothing: the `publish` call before the final review pushed the implemented head
+        and opened a draft pull request, which stays an unmerged draft at that head."""
+        implemented = self.stored(self.child(run, "direct"), "implement")["commit"]
+        self.assertEqual(run.origin_tip(run.branch), implemented)
+        self.assertEqual([(p["state"], p["isDraft"], p["headRefOid"]) for p in run.pulls()],
+                         [("OPEN", True, implemented)])
 
     def merged(self, run: StubbedRun) -> None:
         self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])

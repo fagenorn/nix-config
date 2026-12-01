@@ -42,6 +42,9 @@ BASE = {"run.repo": SLUG, "run.issue": ISSUE, "run.repo_root": "/r", "prepare.wo
         "prepare.integration_branch": "main", "expect.head": H1, "opened.pr": PR}
 
 
+UNDRAFTED = ("undraft", "already")  # the pull request found open is no draft
+
+
 def document(name: str) -> dict:
     return json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))
 
@@ -57,7 +60,7 @@ def published(head: str = H1, *, created: bool = False) -> list[tuple]:
     found = [("find-pull", "absent"), ("create", "ok")] if created else [("find-pull", "open", {"pr": PR}),
                                                                          ("refresh", "unchanged")]
     return [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": head}), ("settled", "unmerged"),
-            *pushed(head), *found, ("opened", "open", {"pr": PR})]
+            *pushed(head), *found, ("opened", "open", {"pr": PR}), UNDRAFTED]
 
 
 def pushed(head: str) -> list[tuple]:
@@ -66,7 +69,8 @@ def pushed(head: str) -> list[tuple]:
 
 def republished(head: str = H1) -> list[tuple]:
     """The steps after a sync or a fix: the attempt goes back through `expect` to the pull request it already has."""
-    return [*pushed(head), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR})]
+    return [*pushed(head), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}),
+            UNDRAFTED]
 
 
 def read(head: str = H1, probe: str = "clean") -> list[tuple]:

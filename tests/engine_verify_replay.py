@@ -40,11 +40,22 @@ VERIFY_ROUND = Stop("verify-round", "nothing", "round")  # the stop after a reru
 UNUSABLE = {"verdict": "findings", "findings": [UNNAMED], **ATTESTED}
 
 
+def checked_early(steps: tuple) -> list[tuple]:
+    """`steps` with the `early` answer `none` between a clear preflight and the plain checks that follow it: the verify
+    procedure asks `early` first, and a delivery whose ledger holds no early checks answers `none`."""
+    stepped: list[tuple] = []
+    for at, triple in enumerate(steps):
+        if triple[0] == "checks" and at and steps[at - 1][:2] == ("preflight", "clear"):
+            stepped.append(("early", "none", {"verdict": "none"}))
+        stepped.append(triple)
+    return stepped
+
+
 def events_of(steps: tuple) -> list[dict]:
     """`(step, outcome[, result])` triples as the replay's events, each an entered and an outcome event, and a
     `("continued", step)` triple as the `run_continued` event of the step's held result."""
     events: list[dict] = []
-    for step, *rest in steps:
+    for step, *rest in checked_early(steps):
         if step == "continued":
             events.append({"type": "continued", "step": rest[0],
                            "visit": engine_core.result_visits(VERIFY, INPUTS, events)[rest[0]]})

@@ -48,6 +48,8 @@ A resumed session that answered replays its recorded answer and runs no effect a
 `end_started()` kills every process a run recorded as started that is still that process, and `run_dirs()` lists every run directory.
 `answer(step, entry)` sets `replies[step]` to `entry` with its effects filled the same way and rewrites
 the scenario file (`self.scenario`) the stub reads, so the next `deliver()` answers `step` with `entry`.
+`draft_pull` opens the branch's pull request as a draft in the fake forge before the run (number 1, into `main`, at no pushed head
+yet): the fake refuses to merge a draft until `gh pr ready` marks it ready.
 The issue read answers the issue's `repository_url`, so the engine reads it as the repository's own;
 `edit_issue(body=, state=)` changes the body and/or state every later read of it answers, as an owner's edit would.
 
@@ -141,6 +143,10 @@ DEFAULT_BODY = ("Add a greet() function to the fixture module.\n\n"
 PULL_FIELDS = "number,state,headRefName,closingIssuesReferences"
 DROPPED_ENV = ("AGENT_PLATFORM_ROOT", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_ACCOUNT",
                "CLAUDE_CODE_SESSION_ID")
+# The git configuration of a runner that guesses no author: `GIT_CONFIG_COUNT` entries still apply beside the suite's own.
+NO_GUESSED_AUTHOR = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true"}
+RUNNER_IDENTITY = {**NO_GUESSED_AUTHOR, "GIT_AUTHOR_NAME": "engine", "GIT_AUTHOR_EMAIL": "engine@example.invalid",
+                   "GIT_COMMITTER_NAME": "engine", "GIT_COMMITTER_EMAIL": "engine@example.invalid"}
 
 
 class StubbedRun:
@@ -152,7 +158,7 @@ class StubbedRun:
                  before_pull_request: bool = False, rollups: list[list] | None = None,
                  advance_main: int = 0, main_change: dict | None = None, merge_behind: int = 0,
                  merge_policy: int = 0, strict: bool = True, blocks=(), fail_once=(),
-                 forge_required: Sequence[dict] = (),
+                 forge_required: Sequence[dict] = (), draft_pull: bool = False,
                  fixtures: AdoptedFixtures | None = None,
                  extra_files: Mapping[str, str] | None = None) -> None:
         self.test = test_case
@@ -199,13 +205,16 @@ class StubbedRun:
         self.env = {key: value for key, value in self.world.env.items() if key not in DROPPED_ENV}
         forge_gh = gh_only(self.forge, self.tmp / "gh") / "gh"
         self.env["LANDING_BOUND_SECONDS"] = "0"
+        # A CI runner guesses no author from its account: the engine's own commits (the lane merges) name one in the
+        # environment, and `user.useConfigOnly` makes every host refuse a guess, so a missing name fails here too.
+        self.env.update(RUNNER_IDENTITY)
         self.stolen_sha: str | None = (hashlib.sha1(b"steal-lock").hexdigest() if any(
             name in forge_events for name in ("steal-lock", "steal-lock-at-head")) else None)
         pulls_bin = self._install_pulls(
             forge_gh, slug, GREEN if rollup is None else rollup, forge_events,
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
              "merge_behind": merge_behind, "merge_policy": merge_policy, "strict": strict,
-             "forge_required": [dict(entry) for entry in forge_required]})
+             "forge_required": [dict(entry) for entry in forge_required]}, draft_pull)
         self.env["PATH"] = os.pathsep.join(
             [str(stub_bin), str(pulls_bin), str(forge_gh.parent), self.world.env["PATH"]])
         self.env["FORGE_WORLD"] = str(self.forge.state)
@@ -213,15 +222,20 @@ class StubbedRun:
         self.forge.ref_store(slug, {}, **({"refuse_to": ["0" * 40]} if lock_release_fails else {}))
         self._install_home(pulls_bin / "gh", slug)
 
-    def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict) -> Path:
+    def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict,
+                       draft_pull: bool = False) -> Path:
         """The directory of the `gh` front that answers pull-request calls over the bare origin."""
         root = self.fixture.root
         git = self.world.git
         git(root, "remote", "set-head", "origin", "main")
         self.pulls_state = self.tmp / "pulls.json"
         sha = self.stolen_sha
+        pulls = [{"number": 1, "state": "OPEN", "baseRefName": "main", "headRefName": self.branch,
+                  "headRefOid": "0" * 40, "title": self.title, "body": "", "isDraft": True,
+                  "url": f"https://github.com/{slug}/pull/1"}] if draft_pull else []
         self.pulls_state.write_text(json.dumps({
-            "slug": slug, "bare": self.bare, "git": REAL_GIT, "next": 1, "pulls": [], "rollup": rollup,
+            "slug": slug, "bare": self.bare, "git": REAL_GIT, "next": 1 + len(pulls), "pulls": pulls,
+            "rollup": rollup,
             "events": [{"event": name, "sha": sha} for name in events],
             "rollup_heads": [], "advanced": 0, "main_moves": 0, "blocked_once": False, **knobs}),
             encoding="utf-8")

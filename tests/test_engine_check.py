@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1293,6 +1293,7 @@ SHIPPED_MEMBERS = {
     "plan": ({"evidence": "p", "task_numbers": [1]},),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
     "plan-revise": ({"evidence": "p", "declines": [], "task_numbers": [1]},),
+    "open-findings": ({"findings": []},),
     **{review: ({}, {"findings": []}, UNNAMED) for review in ("plan-review", "plan-rereview")},
     "issue": ({"text": "t", "body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "marked": False,
                "lane_paths": {"secrets": ["secrets/"]}},
@@ -1301,6 +1302,7 @@ SHIPPED_MEMBERS = {
     "lite-review": ({}, {"escalate": True}, CLEAN, UNNAMED),
     "full-review": ({}, CLEAN, UNNAMED),
     "escalated": ({}, CLEAN, UNNAMED),
+    "early": ({"head": "h", "commit": "c", "digest": "d"},),
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
@@ -1320,12 +1322,14 @@ SHIPPED_MEMBERS = {
 
 
 # The checker makes a step on a loop map `exhausted`, but a decide step entered once per visit of the group or the
-# re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's.
+# re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's. A `publish` or
+# `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 UNREACHABLE_EXHAUSTED = {
-    "direct": tuple((f"{route}-{kind}", "exhausted")
-                    for kind in ("tally", "settled") for route in ("lite", "escalated", "full")),
+    "direct": tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+        ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
+        ("repush", ("lite", "escalated", "full")), ("settled", ("lite", "escalated", "full"))) for route in routes),
     "verify": tuple((name, "exhausted") for name in (
-        "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
+        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")),
 }
 
@@ -1483,7 +1487,7 @@ class ShippedProcedureTest(unittest.TestCase):
     def test_a_plan_review_is_graded_on_its_findings_and_the_plan_is_posted_by_reference(self):
         deliver = load(PROCEDURES, "deliver")
         for review, graded, clear, blocked, read in (
-                ("plan-review", "plan-graded", "plan-note", "plan-revise", "plan-read"),
+                ("plan-review", "plan-graded", "plan-note", "open-findings", "plan-read"),
                 ("plan-rereview", "plan-regraded", "plan-revised-note", "plan-refused", "plan-reread")):
             with self.subTest(review=review):
                 self.assertEqual(step(deliver, review)["on"]["pass"], graded)
@@ -1500,6 +1504,9 @@ class ShippedProcedureTest(unittest.TestCase):
                 self.assertEqual(step(deliver, clear)["in"], ["run.repo", "run.issue", "plan-preflight.worktree_path",
                                                               "run.holder", f"{read}.digest", tasks])
         self.assertEqual([step(deliver, n)["subcommand"] for n in ("plan-note", "plan-revised-note")], ["plan-note"] * 2)
+        self.assertEqual((step(deliver, "open-findings")["subcommand"], step(deliver, "open-findings")["on"]["read"]),
+                         ("open-findings", "plan-revise"))
+        self.assertEqual(deliver["stops"]["plan-refused"]["reenter"], "open-findings")
 
     def test_the_worktree_mismatch_is_read_before_the_claim(self):
         coverage = shipped_coverage("setup")
@@ -1528,6 +1535,7 @@ class DeclarationTest(unittest.TestCase):
         commands = load_commands()
         self.assertEqual(commands["forge-claim"], CommandDeclaration(None, {
             "acquire": ("acquired", "already_held", "held_by", "lost_to", "error"),
+            "park": ("parked", "not_held", "error"),
             "release": ("released", "not_held", "error"),
             "renew": ("renewed", "not_held", "error"),
             "status": ("free", "held_by", "stale", "takeover-eligible", "error")}))

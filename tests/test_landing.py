@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.parse
@@ -967,13 +968,20 @@ class LookedTest(LedgerMaker, unittest.TestCase):
                  ("answer", verdict, {"verdict": verdict, "pr": 12, "head": head})], [])
 
     def test_looked_is_open_when_the_look_read_names_the_published_head(self):
-        land, worktree, head = self.world()
+        land, worktree, _ = self.world()
+        head = land.commit(worktree, "published.txt")
+        reads = self.reads(head)
+        self.assertEqual(reads[0][1][2], {"verdict": "needed", "pr": 12, "head": head})
         land.forge.respond_json("gh", PULL_STATE, {"state": "OPEN", "headRefOid": head})
-        status, answer = self.looked(land, self.delivery(*self.reads(head)))
+        status, answer = self.looked(land, self.delivery(*reads))
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "open", 12, head), answer)
         self.assertEqual({key: answer[key] for key in ("worktree_path", "integration_branch")},
                          {"worktree_path": str(worktree), "integration_branch": "main"})
         self.assertIn("branch", answer)
+        self.assertEqual(land.world.git(worktree, "rev-parse", answer["branch"]).strip(), head)
+        with self.assertRaises(subprocess.CalledProcessError) as merged:
+            land.world.git(worktree, "merge-base", "--is-ancestor", head, "origin/main")
+        self.assertEqual(merged.exception.returncode, 1, "the published head is already merged into origin/main")
 
     def test_looked_is_open_for_the_published_head_whether_or_not_the_base_moved_since_the_owner_was_asked(self):
         land, _, head = self.world()

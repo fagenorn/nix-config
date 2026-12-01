@@ -50,19 +50,24 @@ ENTRIES = ("deliver", "default", "outline")
 COVERAGE_MODULES = (
     "tests.test_engine_stubbed_run", "tests.test_engine_stubbed_planned", "tests.test_engine_stubbed_planned_stops",
     "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes",
-    "tests.test_engine_stubbed_review_stops", "tests.test_engine_verify",
+    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_review_early", "tests.test_engine_verify",
     "tests.test_engine_verify_selection", "tests.test_engine_verify_continue",
     "tests.test_engine_stubbed_landing", "tests.test_engine_stubbed_landing_stops",
     "tests.test_engine_stubbed_close_out", "tests.test_engine_stubbed_close_out_checks",
     "tests.test_engine_stubbed_close_out_continue", "tests.test_engine_land_recovery", "tests.test_engine_land_sweep",
     "tests.test_engine_land_conflict", "tests.test_engine_land_conflict_review", "tests.test_engine_land_red_check",
     "tests.test_engine_land_red_check_stops", "tests.test_engine_land_lock", "tests.test_engine_land_lock_wait",
-    "tests.test_engine_look", "tests.test_engine_look_stops", "tests.test_engine_look_closed",
+    "tests.test_engine_land_sync_verified", "tests.test_engine_look", "tests.test_engine_look_stops",
+    "tests.test_engine_look_closed",
     "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land",
     "tests.test_engine_look_moves", "tests.test_engine_verify_rounds", "tests.test_engine_verify_rounds_stops",
     "tests.test_engine_verify_retest", "tests.test_engine_verify_fix_review", "tests.test_engine_outline",
-    "tests.test_engine_outline_build", "tests.test_engine_outline_route_steps", "tests.test_engine_outline_refusal",
+    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel", "tests.test_engine_outline_route_steps",
+    "tests.test_engine_outline_refusal",
     "tests.test_engine_default_entry", "tests.test_engine_default_entry_continue")
+
+
+BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]
 
 
 class StepCoverage:
@@ -131,12 +136,12 @@ class StepCoverage:
             raise AssertionError(f"tests no part selected: {missing}")
         self._compare({(procedure, step) for entry in records for procedure, step in entry["recorded"]})
 
-    def finish_part(self, module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> None:
+    def finish_part(self, module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> None:
         """The member's `part_finished`: `finish` for a part whose module teardown never ran."""
         if not self._finished and _part_of(module) is not None:
             self.finish(module, base)
 
-    def finish(self, module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> None:
+    def finish(self, module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> None:
         self._finished = True
         entered = [test for test in _flattened(unittest.TestLoader().loadTestsFromModule(module))
                    if vars(type(test)).get("_classSetupFailed")]
@@ -231,7 +236,7 @@ def _flattened(suite: unittest.TestSuite) -> Iterable[unittest.TestCase]:
             yield test
 
 
-def test_ids(module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> set[str]:
+def test_ids(module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> set[str]:
     ids = set()
     for test in _flattened(unittest.TestLoader().loadTestsFromModule(module)):
         method = getattr(test, test._testMethodName, None)
