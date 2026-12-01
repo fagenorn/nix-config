@@ -24,7 +24,8 @@ hangs). A hang lasts until the proof child cuts it; `FAKE_HANG_DELAY=S` makes ev
 before it asks to be cut: the slow host that spent a limit in real time before the fake's trigger was read.
 `FAKE_CUT_HOLD=<argv token>:<seconds>` is the other slow host: the proof child is busy elsewhere when the request is
 written. The `communicate` wrapper of a call whose args carry the token waits until `log/cut.json` exists (it never
-reads or unlinks it), then sleeps the fixed seconds outside `real_communicate`, and only then takes the request. A
+reads or unlinks it), logs the hold in `log/held` (`WakeProofWorld.holds`), then sleeps the fixed seconds outside
+`real_communicate`, and only then takes the request. A malformed `FAKE_CUT_HOLD` fails the launcher at start. A
 mechanism that signals the proof child while it is held loses the signal; the handshake keeps the request until it is
 taken. The hold keys on `cut.json` because both the handshake fake and the earlier SIGUSR1 fake (43fb5711e^) write it
 before asking, so on either mechanism the hold starts after the request and ends after the old fake's window.
@@ -93,6 +94,12 @@ def fail(text):
     os._exit(70)
 
 
+def fail_hung(text):
+    with open(os.path.join(log_directory, "hang_failed"), "a", encoding="utf-8") as handle:
+        handle.write(text + "\\n")
+    fail(text)
+
+
 def absorb():
     # read the notify fifo: a `spend` moves the test clock on until the phase has `leave` s left; every other
     # report waits in `unread`
@@ -158,6 +165,13 @@ def acknowledge():
 real_communicate = subprocess.Popen.communicate
 SLICE = 0.05
 hold_token, _, hold_seconds = os.environ.get("FAKE_CUT_HOLD", "").rpartition(":")
+if "FAKE_CUT_HOLD" in os.environ:
+    try:
+        malformed = not hold_token or float(hold_seconds) <= 0
+    except ValueError:
+        malformed = True
+    if malformed:
+        fail("FAKE_CUT_HOLD must be <argv token>:<seconds>, not %r" % os.environ["FAKE_CUT_HOLD"])
 
 
 def hold(self):
@@ -168,11 +182,10 @@ def hold(self):
     started = real_time.monotonic()
     while not os.path.exists(path):
         if real_time.monotonic() - started > SAFETY:
-            text = "the cut request for %s never came within %s s" % (self.args, SAFETY)
-            with open(os.path.join(log_directory, "hang_failed"), "a", encoding="utf-8") as handle:
-                handle.write(text + "\\n")
-            fail(text)
+            fail_hung("the cut request for %s never came within %s s" % (self.args, SAFETY))
         real_time.sleep(SLICE)
+    with open(os.path.join(log_directory, "held"), "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"token": hold_token, "seconds": float(hold_seconds)}) + "\\n")
     real_time.sleep(float(hold_seconds))  # a fixed delay after the request, outside `real_communicate`
 
 
@@ -203,10 +216,8 @@ def communicate(self, input=None, timeout=None):
         if end is not None and clock() >= end:
             raise subprocess.TimeoutExpired(self.args, timeout)
         if real_time.monotonic() - started > SAFETY:
-            text = "a wait on %s outlasted %s s with no end and no cut: the wait has no event to wait on" % (self.args, SAFETY)
-            with open(os.path.join(log_directory, "hang_failed"), "a", encoding="utf-8") as handle:
-                handle.write(text + "\\n")
-            fail(text)
+            fail_hung("a wait on %s outlasted %s s with no end and no cut: the wait has no event to wait on"
+                      % (self.args, SAFETY))
         try:
             return real_communicate(self, input, timeout=SLICE)
         except subprocess.TimeoutExpired:
@@ -636,6 +647,10 @@ class WakeProofWorld:
     def triggers(self) -> list[dict]:
         """The limits a fake triggered, in order: each `{"reason", "relay"}` (the relay call it came with)."""
         return self._lines("triggers.log")
+
+    def holds(self) -> list[dict]:
+        """The holds `FAKE_CUT_HOLD` ran, in order: each `{"token", "seconds"}`, logged after the request existed."""
+        return self._lines("held")
 
     def relay_argvs(self) -> list[list[str]]:
         return [argv for argv in self.argv_log() if argv[1:2] == ["run"] and "-p" in argv]

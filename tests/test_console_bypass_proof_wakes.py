@@ -346,7 +346,7 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(world.live_daemons(), [])
         # teardown looked the session up, once, after the cut launch, and found nothing
         argvs = [argv[1:] for argv in world.argv_log()]
-        launch = argvs.index(next(argv for argv in argvs if argv[:2] == ["run", "--bg"]))
+        launch = next(index for index, argv in enumerate(argvs) if argv[:2] == ["run", "--bg"])
         self.assertEqual([argv for argv in argvs[launch + 1:] if argv[:2] == ["run", "agents"]],
                          [["run", "agents", "--json", "--all"]])
         steps = teardown(report)
@@ -362,10 +362,13 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
 
         # the launcher holds the proof child 2 real s outside `communicate` once the request is written, a fixed delay
-        # ordered after the request: the request must persist until the held child takes it
+        # ordered after the request: the request must persist until the held child takes it. The late-register window
+        # ("1" s, the old SIGUSR1 fake's signalling window) must stay shorter than the 2 s hold, so that the old
+        # mechanism's signal falls inside the hold and is lost
         code, report, _, _ = world.run("--time-limit", "4", "--teardown-reserve", "2",
                                        env={"FAKE_CLIENT_LATE_REGISTER": "1", "FAKE_CUT_HOLD": "--bg:2"})
 
+        self.assertEqual(world.holds(), [{"token": "--bg", "seconds": 2.0}], "the hold never ran")
         self.assertEqual(world.triggers(), [{"reason": "late_register", "relay": 0}])
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertEqual(report["wakes"], [])
