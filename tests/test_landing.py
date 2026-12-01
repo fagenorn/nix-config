@@ -78,10 +78,8 @@ class LandingWorld:
         else:
             self.fixture = fixtures.project(test, self.world, slug=SLUG, **options)
         self.forge = ForgeWorld(test)
-        issue = {"number": ISSUE, "title": title, "state": "open", "labels": [], "body": BODY}
-        self.forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], issue)
-        self.forge.respond_json("gh", ["api", "--paginate", "--slurp",
-                                       f"repos/{SLUG}/pulls?state=open&per_page=100"], [[]])
+        self.title = title
+        self.answer_defaults()
         # the rules the size enforcers read, as an installed host has them, so no case depends on the machine's own
         shutil.copytree(REPO_ROOT / "home/common/agent-skills/standards", self.world.home / ".agents/standards")
         tmp = self.world.tmp / "landing"
@@ -92,6 +90,13 @@ class LandingWorld:
         self.env = {**self.world.env, "FORGE_WORLD": str(self.forge.state),
                     "VERIFY_SLOT_DIR": str(tmp / "slots"),
                     "PATH": os.pathsep.join([str(gh_dir), self.world.env["PATH"]])}
+
+    def answer_defaults(self) -> None:
+        """The forge's answers every landing world starts with: the open issue and no open pull request."""
+        issue = {"number": ISSUE, "title": self.title, "state": "open", "labels": [], "body": BODY}
+        self.forge.respond_json("gh", ["api", f"repos/{SLUG}/issues/{ISSUE}"], issue)
+        self.forge.respond_json("gh", ["api", "--paginate", "--slurp",
+                                       f"repos/{SLUG}/pulls?state=open&per_page=100"], [[]])
 
     def call(self, *args: str) -> tuple[int, dict]:
         """`main(args)` under this world's environment: (exit status, the one JSON line printed)."""
@@ -112,7 +117,42 @@ class LandingWorld:
             place = landing.placement(str(self.fixture.root), ISSUE)
         self.world.git(self.fixture.root, "worktree", "add", "--no-track", "-b", place["branch"],
                        place["worktree_path"], "origin/main")
-        return Path(place["worktree_path"])
+        self.issue_branch, self.issue_worktree = place["branch"], Path(place["worktree_path"])
+        return self.issue_worktree
+
+    def seal(self) -> None:
+        """Take this world as its tests' common start: what `reset` returns every test to."""
+        git, root = self.world.git, self.fixture.root
+        self.base = git(root, "rev-parse", "origin/main").strip()
+        self.origin = self.origin_path()
+        self.pristine_home = self.world.tmp / "pristine-home"
+        shutil.copytree(self.world.home, self.pristine_home, symlinks=True)
+
+    def reset(self) -> None:
+        """Return a sealed world to its start: origin and the checkout at `origin/main`, the issue worktree
+        on its branch there with nothing dirty, no other branch, the forge's own answers only, a fresh HOME."""
+        git, root = self.world.git, self.fixture.root
+        git(self.origin, "update-ref", "refs/heads/main", self.base)
+        git(root, "update-ref", "refs/remotes/origin/main", self.base)
+        git(root, "checkout", "--force", "--quiet", "main")
+        git(root, "reset", "--hard", "--quiet", self.base)
+        git(root, "clean", "--force", "-d", "--quiet")
+        worktree = getattr(self, "issue_worktree", None)
+        keep = {"main", getattr(self, "issue_branch", None)}
+        for branch in git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split():
+            if branch not in keep:
+                git(root, "branch", "-D", "--quiet", branch)
+        if worktree is not None:
+            git(worktree, "checkout", "--force", "--quiet", "-B", self.issue_branch, "origin/main")
+            git(worktree, "clean", "--force", "-d", "-x", "--quiet")
+        self.forge.reset()
+        self.answer_defaults()
+        shutil.rmtree(self.world.home)
+        shutil.copytree(self.pristine_home, self.world.home, symlinks=True)
+        shutil.rmtree(self.world.tmp / "landing" / "slots", ignore_errors=True)
+
+    def origin_path(self) -> Path:
+        return Path(self.world.git(self.fixture.root, "remote", "get-url", "origin").strip())
 
     def commit(self, root: Path, name: str) -> str:
         (root / name).write_text(f"{name}\n", encoding="utf-8")
@@ -134,7 +174,60 @@ class ClassScope(unittest.TestCase):
         self.owner.addClassCleanup(function, *args, **kwargs)
 
 
+class SharedLandingWorld:
+    """A test class's one `LandingWorld`, with its issue worktree, built once for the class's run and sealed:
+    `setUp` returns it to the seal (`LandingWorld.reset`), so a test starts as it would in a world of its own
+    and never reads what an earlier one committed, dirtied or recorded. The class cleanup removes it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.shared = LandingWorld(ClassScope(cls), fixtures=FIXTURES)
+        cls.shared_worktree = cls.shared.worktree()
+        cls.shared.seal()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fresh()
+
+    def fresh(self) -> None:
+        """Start again from the seal, as a new test's first line would."""
+        self.shared.reset()
+        if isinstance(self, LedgerMaker):
+            self.use_home(Path(self.shared.env["HOME"]))  # the ledger of this test alone, on the fresh HOME
+
+
 class LandingWorldTest(unittest.TestCase):
+    def test_a_reset_class_world_leaves_no_commit_dirt_or_ledger_of_the_previous_test(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        worktree = land.worktree()
+        land.seal()
+        base = land.world.git(worktree, "rev-parse", "origin/main").strip()
+        maker = LedgerMaker()
+        stray = ["api", "repos/example/fixture/pulls/99"]
+        for number in (1, 2):  # a first test's doing, then a second test's, each undone by the reset
+            maker.use_home(Path(land.env["HOME"]))  # each test's own ledger, made again on the fresh HOME
+            land.commit(worktree, f"left-{number}.txt")
+            tracked = land.world.git(worktree, "ls-files").split()[0]
+            (worktree / tracked).write_text("dirt\n", encoding="utf-8")
+            (worktree / "untracked.txt").write_text("x\n", encoding="utf-8")
+            land.world.git(land.fixture.root, "branch", f"left-{number}", base)
+            maker.run_of("deliver")
+            land.forge.respond_json("gh", stray, {"state": "open"})
+            land.forge.answer(["gh", *stray], env=land.forge.env())
+            land.reset()
+            self.assertEqual(land.world.git(worktree, "rev-parse", "HEAD").strip(), base)
+            self.assertEqual(land.world.git(worktree, "status", "--porcelain", "--ignored"), "")
+            self.assertNotIn(f"left-{number}", land.world.git(land.fixture.root, "branch", "--list"))
+            self.assertEqual(list((Path(land.env["HOME"]) / ".agents/state/engine/runs").rglob("*.json*")), [])
+            self.assertEqual(land.forge.argvs("gh"), [])
+            self.assertEqual(sorted(json.loads((land.forge.state / "responses.json").read_text("utf-8"))),
+                             sorted(json.dumps(["gh", *argv]) for argv in (
+                                 ["api", f"repos/{SLUG}/issues/{ISSUE}"],
+                                 ["api", "--paginate", "--slurp", f"repos/{SLUG}/pulls?state=open&per_page=100"])))
+            status, answer = land.call("merge-state", "--repo", SLUG, "--pr", "7")
+            self.assertEqual(status, 1, answer)  # no response is registered for it: nothing of an earlier test answers
+
     def test_a_landing_forge_read_is_answered_in_process_without_a_gh_child(self):
         land = LandingWorld(self, fixtures=FIXTURES)
         view = ["pr", "view", "7", "--repo", SLUG, "--json", "mergeStateStatus"]
@@ -819,14 +912,12 @@ class MergedTest(unittest.TestCase):
                 self.assertEqual((status, json.loads(out.getvalue())), (0, want))
 
 
-class TallyCommandTest(LedgerMaker, unittest.TestCase):
+class TallyCommandTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
     """`pending`, `red`, `lock-budget` and `sync-fixes` answer from the delivery's run ledger."""
 
     def world(self) -> tuple[LandingWorld, str, Path]:
         """A landing world, the holder of a delivery two attempts deep and its current attempt run."""
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
-        return land, *self.holder()
+        return self.shared, *self.holder()
 
     def holder(self) -> tuple[str, Path]:
         root, _, _, _, current = self.delivery()
@@ -841,9 +932,7 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land.call("pending", "--holder", holder), (0, {"verdict": "spent"}))
 
     def test_red_answers_presync_behind_without_the_lock_sync_behind_with_it_and_carries_the_failing_names(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         land.world.advance(land.fixture.root, "main")
         red = {"verdict": "red", "failing": ["Fixture Checks"]}
         for name, held, want in (("without the lock", False, "presync"), ("with the lock", True, "sync")):
@@ -859,9 +948,7 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
                 self.assertIs(answer["behind"], True)
 
     def test_red_answers_fix_with_no_earlier_fix_and_checks_after_one_in_an_earlier_attempt(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         root, _, first, _, attempt = self.delivery()
         self.visit(attempt, "gate", 1, "red", {"verdict": "red", "failing": ["Fixture Checks"]})
         args = ("red", "--holder", f"host-a/{root.name}", "--worktree-path", str(worktree),
@@ -892,8 +979,7 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
         return child
 
     def test_pending_in_a_look_run_counts_clean_stalls_without_reset(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
+        land = self.shared
         reads = [("gate", "pending"), ("stalled", "clean"), ("gate", "pending"), ("stalled", "clean"),
                  ("gate", "red"), ("red", "fix"), ("gate", "pending"), ("stalled", "clean")]
         for procedure, want in (("look", "spent"), ("land-attempt", "wait")):
@@ -906,9 +992,7 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
                                  (0, {"verdict": want}))
 
     def test_red_answers_checks_after_a_red_check_fix_in_the_look_run(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         root = self.run_of("deliver")
         self.enter(self.called(root, "look", 1), "ci-fix")
         attempt = self.called(root, "land-attempt", 2)
@@ -918,8 +1002,7 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (0, "checks"), answer)
 
     def test_sync_fixes_is_spent_by_a_merge_fix_in_the_look_run(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
+        land = self.shared
         root = self.run_of("deliver")
         self.enter(self.called(root, "look", 1), "merge-fix")
         self.called(root, "land-attempt", 2)
@@ -932,12 +1015,11 @@ class TallyCommandTest(LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "no_run"))
 
 
-class ReleaseTest(LedgerMaker, unittest.TestCase):
+class ReleaseTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
     """`free` and `release` free the land lock only at a sha the landing's lock steps held."""
 
     def world(self, lock: str) -> tuple[LandingWorld, str, Path]:
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
+        land = self.shared
         register_lock(land.forge, lock, {SHA: 7, OTHER: 8})
         root, _, _, _, attempt = self.delivery()
         self.visit(attempt, "lock", 1, "held", {"verdict": "held", "lock": {"lock_sha": SHA}})
@@ -973,8 +1055,7 @@ class ReleaseTest(LedgerMaker, unittest.TestCase):
         self.assertNotIn(LOCK_REF, land.forge.refs())
 
     def test_release_frees_a_lock_an_earlier_attempt_of_the_delivery_held(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
+        land = self.shared
         register_lock(land.forge, SHA, {SHA: 7, OTHER: 8})
         root, _, first, _, second = self.delivery()
         self.visit(first, "lock", 1, "held", {"verdict": "held", "lock": {"lock_sha": SHA}})
@@ -997,14 +1078,20 @@ class ReleaseTest(LedgerMaker, unittest.TestCase):
 PULL_STATE = ["pr", "view", "12", "--repo", SLUG, "--json", "state,headRefOid"]
 
 
-class LookedTest(LedgerMaker, unittest.TestCase):
+class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
     """`looked` answers from the delivery's look runs, the pull request and the worktree; `pull --holder` stops."""
 
     def world(self) -> tuple[LandingWorld, Path, str]:
-        land = LandingWorld(self, fixtures=FIXTURES)
-        self.use_home(Path(land.env["HOME"]))
-        worktree = land.worktree()
+        """The shared world and its issue worktree as the test starts: a second call in one test starts again."""
+        if self.called_world:
+            self.fresh()
+        self.called_world = True
+        land, worktree = self.shared, self.shared_worktree
         return land, worktree, land.world.git(worktree, "rev-parse", "HEAD").strip()
+
+    def fresh(self) -> None:
+        super().fresh()
+        self.called_world = False
 
     def delivery(self, *runs: list[tuple[str, str, dict]]) -> str:
         """The holder of a delivery with one look run per list of `(step, outcome, result)` visits."""
@@ -1383,13 +1470,12 @@ class HeadTest(unittest.TestCase):
         self.assertEqual(land.call(*args), (0, {"verdict": "dirty", "head": head}))
 
 
-class ProbeTest(unittest.TestCase):
+class ProbeTest(SharedLandingWorld, unittest.TestCase):
     def probe(self, land: LandingWorld, worktree: Path, branch: str = "main") -> tuple[int, dict]:
         return land.call("probe", "--worktree-path", str(worktree), "--integration-branch", branch)
 
     def test_probe_answers_conflicted_with_the_files_when_the_base_changed_the_same_lines(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         commit_text(land, worktree, "fixture/farewell.py", "one\n")
         publish(land, "fixture/farewell.py", "two\n")
         status, answer = self.probe(land, worktree)
@@ -1397,8 +1483,7 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(land.world.git(worktree, "status", "--porcelain"), "")
 
     def test_probe_answers_clean_when_up_to_date_and_behind_when_main_moved_without_a_conflict(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         commit_text(land, worktree, "mine.txt", "mine\n")
         self.assertEqual(self.probe(land, worktree), (0, {"verdict": "clean", "files": []}))
         publish(land, "theirs.txt", "theirs\n")
@@ -1406,18 +1491,17 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(land.world.git(worktree, "status", "--porcelain"), "")
 
     def test_probe_answers_error_for_a_missing_integration_branch(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        status, answer = self.probe(land, land.worktree(), "absent")
+        status, answer = self.probe(self.shared, self.shared_worktree, "absent")
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "probe_failed"), answer)
 
 
-class MergeOfTest(unittest.TestCase):
+class MergeOfTest(SharedLandingWorld, unittest.TestCase):
     def merge_of(self, land: LandingWorld, worktree: Path) -> tuple[int, dict]:
         return land.call("merge-of", "--worktree-path", str(worktree), "--integration-branch", "main")
 
     def moved(self, land: LandingWorld) -> Path:
         """A worktree with one commit of its own and a fetched `origin/main` that moved on."""
-        worktree = land.worktree()
+        worktree = self.shared_worktree
         commit_text(land, worktree, "mine.txt", "mine\n")
         publish(land, "theirs.txt", "theirs\n")
         land.world.git(worktree, "fetch", "--quiet", "origin")
@@ -1427,15 +1511,14 @@ class MergeOfTest(unittest.TestCase):
         return land.world.git(worktree, "rev-parse", "HEAD").strip()
 
     def test_a_clean_merge_of_main_at_head_answers_clean(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
+        land = self.shared
         worktree = self.moved(land)
         land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
         head = self.head(land, worktree)
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "clean", "merge_commit": head, "head": head}))
 
     def test_a_conflicted_merge_answers_review_with_its_merge_commit(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         commit_text(land, worktree, "fixture/farewell.py", "one\n")
         publish(land, "fixture/farewell.py", "two\n")
         land.world.git(worktree, "fetch", "--quiet", "origin")
@@ -1446,7 +1529,7 @@ class MergeOfTest(unittest.TestCase):
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "review", "merge_commit": head, "head": head}))
 
     def test_an_evil_merge_answers_review(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
+        land = self.shared
         worktree = self.moved(land)
         land.world.git(worktree, "merge", "--quiet", "--no-commit", "--no-ff", "origin/main")
         commit_text(land, worktree, "extra.txt", "snuck in\n")
@@ -1454,7 +1537,7 @@ class MergeOfTest(unittest.TestCase):
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "review", "merge_commit": head, "head": head}))
 
     def test_plain_commits_on_top_of_the_merge_answer_review_with_the_head(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
+        land = self.shared
         worktree = self.moved(land)
         land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
         merge = self.head(land, worktree)
@@ -1462,7 +1545,7 @@ class MergeOfTest(unittest.TestCase):
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "review", "merge_commit": merge, "head": top}))
 
     def test_a_head_with_no_merge_of_the_moved_main_answers_none(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
+        land = self.shared
         worktree = self.moved(land)
         head = self.head(land, worktree)
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "none", "merge_commit": "", "head": head}))
@@ -1497,7 +1580,7 @@ class FixedTest(unittest.TestCase):
                 self.assertEqual(answer, (0, {"verdict": want}))
 
 
-class FixedOneCommitTest(unittest.TestCase):
+class FixedOneCommitTest(SharedLandingWorld, unittest.TestCase):
     """`fixed --worktree-path`: a reported commit must be the worktree's tip with the head as its sole parent."""
 
     def fixed(self, land: LandingWorld, worktree: Path, start: str, commit: str) -> dict:
@@ -1508,8 +1591,7 @@ class FixedOneCommitTest(unittest.TestCase):
         return answer
 
     def test_a_fix_is_committed_only_when_it_is_one_commit_on_the_head_and_the_tip(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         head = land.world.git(worktree, "rev-parse", "HEAD").strip()
         first = land.commit(worktree, "one.txt")
         self.assertEqual(self.fixed(land, worktree, head, first), {"verdict": "committed"})
@@ -1519,8 +1601,7 @@ class FixedOneCommitTest(unittest.TestCase):
         self.assertEqual(self.fixed(land, worktree, head, "f" * 40), {"verdict": "not-done"})
 
     def test_a_fix_that_is_a_merge_commit_is_not_done(self):
-        land = LandingWorld(self, fixtures=FIXTURES)
-        worktree = land.worktree()
+        land, worktree = self.shared, self.shared_worktree
         head = land.world.git(worktree, "rev-parse", "HEAD").strip()
         land.world.git(worktree, "branch", "side")
         land.world.git(worktree, "checkout", "--quiet", "side")
