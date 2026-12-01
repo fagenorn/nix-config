@@ -471,12 +471,15 @@ class RequiredTest(unittest.TestCase):
 
     def test_required_answers_pending_when_the_poll_bound_is_spent(self):
         land = self.world([self.run_of("Fixture Checks")], required=[("Fixture Checks", None), ("Nix Eval", None)])
-        now = [0.0]
-        with mock.patch.object(landing, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)), \
-                mock.patch.object(landing, "monotonic", lambda: now[0]):
+        clock = FakeClock()
+        reads = tick_on_forge_reads(self, land.forge, clock, READ_SECONDS)
+        with mock.patch.object(landing, "sleep", clock.sleep), mock.patch.object(landing, "monotonic", clock.monotonic):
             status, answer = land.call("required", "--repo", SLUG, "--pr", "12", "--head", SHA)
         self.assertEqual((status, answer["verdict"], answer["pending"]), (0, "pending", ["Nix Eval"]))
-        self.assertGreaterEqual(now[0], landing.CHECK_BOUND_SECONDS)
+        self.assertGreaterEqual(clock.now - clock.start, landing.CHECK_BOUND_SECONDS)
+        check_runs = [argv for argv in reads if any("check-runs" in part for part in argv)]
+        self.assertTrue(check_runs)
+        self.assertLessEqual(len(check_runs), landing.CHECK_BOUND_SECONDS // landing.CHECK_POLL_SECONDS + 1)
 
     def test_required_answers_closed_for_a_pull_request_that_is_no_longer_open(self):
         for state in ("closed", "merged"):
@@ -1592,8 +1595,29 @@ class PrHeadTest(unittest.TestCase):
         self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
 
 
+# One forge read costs this long on the fake clock. The lock's reads after its last sleep add to its
+# `int(waited_s)`, so its tick is a hundredth of a second: eight of them still answer 3000.
+READ_SECONDS = 1
+LOCK_READ_SECONDS = 0.01
+
+
+def tick_on_forge_reads(test: unittest.TestCase, forge: ForgeWorld, clock: "FakeClock", seconds: float) -> list[list[str]]:
+    """Every in-process answer of `forge` moves `clock` on by `seconds`; the argv of each one, in order."""
+    answer, reads = forge.answer, []
+
+    def ticking(command, **kwargs):
+        reads.append(list(command))
+        clock.now += seconds
+        return answer(command, **kwargs)
+
+    patcher = mock.patch.object(forge, "answer", ticking)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return reads
+
+
 class FakeClock:
-    """`monotonic` and `sleep` for forge_land_lock; `on_sleep(elapsed)` runs after each sleep."""
+    """`monotonic` and `sleep` for a module's clock; `on_sleep(elapsed)` runs after each sleep."""
 
     def __init__(self, on_sleep=None):
         self.start = self.now = 1000.0
@@ -1619,6 +1643,7 @@ class LockClockTest(LedgerMaker, unittest.TestCase):
         land.forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/8"], {"state": "open"})
         land.env.pop("LANDING_BOUND_SECONDS", None)
         clock = FakeClock(on_sleep)
+        tick_on_forge_reads(self, land.forge, clock, LOCK_READ_SECONDS)
         for name, value in (("BOUND", 3000), ("FAST_POLL", forge_land_lock.POLL),
                             ("monotonic", clock.monotonic), ("sleep", clock.sleep)):
             patcher = mock.patch.object(forge_land_lock, name, value)
