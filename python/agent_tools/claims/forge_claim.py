@@ -131,7 +131,9 @@ caller's claim records `took=<the handed claim's id>` and the former branch when
 early takeover (D6); only the caller whose `end` is the claim's first goes on, and a retry finishes the steps left.
 A claim not marked `stopped`, or another host's or sprint's, is `held_by` as ever.
 
-The `land` subcommand (`land acquire|release|status|refresh|hold`, issue 629) is the cross-host land lock
+The `land` subcommand (`land acquire|release|status|refresh|hold`, issue 629; `land release --keep-place
+--since <forge seconds>` keeps the caller's place in the queue, issue 1999, and starts the hidden `land keep`
+beater) is the cross-host land lock
 of `agent_tools.claims.forge_land_lock`: `main` routes it there and reports its usage errors in its
 own one-line shape. `land acquire --release` (issue 875) acquires it for a release pull request,
 and with `--wait --follow-head` at that pull request's current head (issue 901).
@@ -221,6 +223,12 @@ def _issue(value: str) -> int:
     return int(value)
 
 
+def _seconds(value: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a non-negative integer")
+    return int(value)
+
+
 def _hold_seconds(value: str) -> int:
     if not re.fullmatch(r"[0-9]+", value) or int(value) > forge_land_lock.HOLD_MAX:
         raise argparse.ArgumentTypeError(f"seconds {value!r} is not an integer from 0 to {forge_land_lock.HOLD_MAX}")
@@ -262,9 +270,18 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--release", action="store_true")
             sub.add_argument("--follow-head", action="store_true")
             sub.add_argument("--lease", action="store_true")
+        elif name == "release":
+            sub.add_argument("--keep-place", action="store_true")
+            sub.add_argument("--since", type=_seconds, default=None)
         elif name == "hold":
             sub.add_argument("--seconds", type=_hold_seconds, default=0)
             sub.add_argument("--detach", action="store_true")
+            sub.add_argument("--owner", type=int, default=None, help=argparse.SUPPRESS)
+            sub.add_argument("--owner-start", default=None, help=argparse.SUPPRESS)
+        elif name == "keep":
+            sub.add_argument("--pr", required=True, type=_issue)
+            sub.add_argument("--since", required=True, type=_seconds)
+            sub.add_argument("--seconds", type=_hold_seconds, default=forge_land_lock.HOLD_BOUND)
             sub.add_argument("--owner", type=int, default=None, help=argparse.SUPPRESS)
             sub.add_argument("--owner-start", default=None, help=argparse.SUPPRESS)
     return parser
