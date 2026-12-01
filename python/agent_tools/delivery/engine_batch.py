@@ -60,6 +60,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -360,28 +361,38 @@ def _open_batch(project: str, issues: list[int]) -> Path | None:
     return None
 
 
-def _conflict(issue: int, row: dict, directory: Path, slug: str, unattended: bool) -> dict:
-    """The row of a child that ended at the `sync` stop: with an unattended batch the owner-action prompt is posted
-    (once: the verb answers `already_posted` while a live one stands), otherwise the row carries the ask."""
-    items = [f"#{issue}: {' '.join(str(row['detail']).split()) or 'the landing met a conflict it could not resolve'}"]
-    if not unattended:
-        return {**row, "owner_ask": {"reason": CONFLICT, "items": items}}
+def _post_owner_action(slug: str, issue: int, reason: str, holder: str, items: list[str]) -> str | None:
+    """Post the owner-action prompt of `issue` through `forge-claim`; None once it stands, else why it could not."""
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "items.json"
         path.write_text(json.dumps(items), encoding="utf-8")
         done = subprocess.run(
             [*sibling_argv("claims.forge_claim"), "owner-action", "post", "--repo", slug, "--issue", str(issue),
-             "--reason", CONFLICT, "--holder", f"{engine_shell._host()}/{directory.name}", "--items-file", str(path)],
+             "--reason", reason, "--holder", holder, "--items-file", str(path)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    if done.returncode != 0:
-        why = " ".join((done.stdout.strip().splitlines() or [done.stderr])[-1].split())
+    if done.returncode == 0:
+        return None
+    return " ".join((done.stdout.strip().splitlines() or [done.stderr])[-1].split())
+
+
+def _conflict(issue: int, row: dict, directory: Path, slug: str, unattended: bool,
+              post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action) -> dict:
+    """The row of a child that ended at the `sync` stop: with an unattended batch the owner-action prompt is posted
+    through `post` (once: the verb answers `already_posted` while a live one stands), otherwise the row carries the
+    ask."""
+    items = [f"#{issue}: {' '.join(str(row['detail']).split()) or 'the landing met a conflict it could not resolve'}"]
+    if not unattended:
+        return {**row, "owner_ask": {"reason": CONFLICT, "items": items}}
+    why = post(slug, issue, CONFLICT, f"{engine_shell._host()}/{directory.name}", items)
+    if why is not None:
         return {**row, "detail": f"{row['detail']} (the owner-action prompt could not be posted: {why})"}
     return row
 
 
 def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dict[int, list[int]],
            rows: dict[int, dict], limit: int, resume: list[int], died: int | None,
-           slug: str, unattended: bool) -> None:
+           slug: str, unattended: bool,
+           post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action) -> None:
     """Run again the children of `resume`, then admit the `pending` issues in order and wait for every child; `rows`
     gains each issue's final row. `died` is the child whose death already ended admission, when one did."""
     running: dict[int, Child] = {}
@@ -393,7 +404,7 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
             if child.process.poll() is not None:
                 row, code = _ended(issue, child)
                 if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION:
-                    row = _conflict(issue, row, directory, slug, unattended)
+                    row = _conflict(issue, row, directory, slug, unattended, post)
                 rows[issue] = row
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
