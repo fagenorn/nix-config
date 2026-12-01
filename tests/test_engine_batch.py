@@ -199,3 +199,45 @@ class EngineBatchTest(unittest.TestCase):
             return [{**row, "run": row["run"].split("-")[0]} for row in batch["rows"]]
 
         self.assertEqual(shown(table), shown(uncut.line(whole)))
+
+    def conflicted(self) -> StubbedBatch:
+        """A batch of issue 41 alone whose landing is behind `main` and whose sync session is blocked: the child ends
+        at the `sync` stop."""
+        batch = StubbedBatch(self, [BatchIssue(41, "Add a greeting")], slots=1, fixtures=FIXTURES, advance_main=1)
+        scenario = batch.tmp / "scenario-41.json"
+        replies = json.loads(scenario.read_text("utf-8"))
+        replies["lock-sync"] = {"reply": {"status": "blocked", "notes": "n", "tests": []}}
+        scenario.write_text(json.dumps(replies), encoding="utf-8")
+        return batch
+
+    def test_an_unattended_batch_posts_one_conflict_prompt_and_an_attended_one_returns_it_on_the_row(self) -> None:
+        unattended = self.conflicted()
+
+        first = unattended.run_batch("--unattended", "41")
+
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        (row,) = unattended.line(first)["rows"]
+        self.assertEqual((row["end"], row["need"]), ("sync", "owner-decision"), row)
+        self.assertNotIn("owner_ask", row)
+        (marker,) = unattended.owner_actions(41)
+        self.assertEqual((marker.fields["reason"], marker.fields["issue"]), ("conflict", "41"))
+        (directory,) = unattended.batch_dirs()
+        self.assertEqual(marker.fields["holder"].split("/", 1)[1], directory.name)
+        self.assertIn("#41", marker.body)
+
+        again = unattended.run_batch("--unattended", "41")
+
+        self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
+        self.assertEqual(unattended.line(again)["rows"][0]["end"], "sync")
+        self.assertEqual(len(unattended.owner_actions(41)), 1)
+
+        attended = self.conflicted()
+
+        asked = attended.run_batch("41")
+
+        self.assertEqual(asked.returncode, 3, asked.stdout + asked.stderr)
+        (row,) = attended.line(asked)["rows"]
+        self.assertEqual(row["end"], "sync")
+        self.assertEqual(row["owner_ask"]["reason"], "conflict")
+        self.assertTrue(row["owner_ask"]["items"] and all("#41" in item for item in row["owner_ask"]["items"]), row)
+        self.assertEqual(attended.owner_actions(41), [])

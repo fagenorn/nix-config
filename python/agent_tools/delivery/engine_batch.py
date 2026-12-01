@@ -40,7 +40,14 @@ negative) still ends admission. A batch whose rows are all final is finished: th
 
 The table is one compact sorted-key JSON line: `{"batch": <id>, "rows": [...]}`, one row for each issue in the owner's
 order with `issue`, `end`, `need`, `detail`, `run` and `pr`. The exit code is 0 when every row is `done` and 3 when any
-is not."""
+is not.
+
+A child that ends at the `sync` stop (an unresolved landing conflict, `need` `owner-decision`) is handled by whether the
+batch is attended. With `--unattended` the batch runs `forge-claim owner-action post --reason conflict` for the issue,
+its holder `<host>/<batch id>` and its items the conflict (`#<issue>: <the stop's detail>`): the verb posts no second
+marker while a live one of that issue and reason exists, so a continue posts nothing more (`already_posted`); a post
+that fails adds its error to the row's detail. Without the flag nothing is posted and the row carries `owner_ask`,
+`{"reason": "conflict", "items": [...]}` (kept in the `ended` event, so a continued batch returns it too)."""
 
 from __future__ import annotations
 
@@ -76,6 +83,8 @@ DONE = "done"
 FAILED = "failed"
 NOT_ADMITTED = "not-admitted"
 PULL_STEPS = ("find-pull", "opened")
+SYNC = "sync"
+CONFLICT = "conflict"
 
 
 def batches_root() -> Path:
@@ -91,8 +100,11 @@ def _compact(value: object) -> str:
 
 
 def _row(issue: int, end: str | None, need: str | None, detail: str, run: str | None = None,
-         pr: int | None = None) -> dict:
-    return {"detail": detail, "end": end, "issue": issue, "need": need, "pr": pr, "run": run}
+         pr: int | None = None, owner_ask: dict | None = None) -> dict:
+    row = {"detail": detail, "end": end, "issue": issue, "need": need, "pr": pr, "run": run}
+    if owner_ask is not None:
+        row["owner_ask"] = owner_ask
+    return row
 
 
 def _list_label(slug: str, label: str) -> list[int]:
@@ -275,7 +287,7 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
             return engine_shell.EXIT_RUNNING, {"batch": directory.name, "rows": []}
         try:
             rows, pending, blockers, resume, died = _replay(directory)
-            _drive(directory, Ledger(directory), pending, blockers, rows, limit, resume, died)
+            _drive(directory, Ledger(directory), pending, blockers, rows, limit, resume, died, slug, unattended)
         finally:
             os.close(lock)
         return _table(directory.name, issues, rows)
@@ -295,7 +307,7 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
         rows = {r.issue: _row(r.issue, r.end, r.need, r.detail) for r in intake.rows}
         ledger.append("intake", rows=list(rows.values()), eligible=intake.eligible, blockers={
             str(n): blockers for n, blockers in intake.blockers.items()})
-        _drive(directory, ledger, list(intake.eligible), intake.blockers, rows, limit, [], None)
+        _drive(directory, ledger, list(intake.eligible), intake.blockers, rows, limit, [], None, slug, unattended)
     finally:
         os.close(lock)
     return _table(batch_id, issues, rows)
@@ -324,7 +336,7 @@ def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list
         elif event["event"] == "ended":
             if event["end"] is not None:
                 rows[event["issue"]] = _row(event["issue"], event["end"], event["need"], event["detail"],
-                                            event["run"], event["pr"])
+                                            event["run"], event["pr"], event.get("owner_ask"))
             code = event.get("exit")
             if died is None and code is not None and (code < 0 or code == EXIT_FAULT):
                 died = event["issue"]
@@ -348,8 +360,28 @@ def _open_batch(project: str, issues: list[int]) -> Path | None:
     return None
 
 
+def _conflict(issue: int, row: dict, directory: Path, slug: str, unattended: bool) -> dict:
+    """The row of a child that ended at the `sync` stop: with an unattended batch the owner-action prompt is posted
+    (once: the verb answers `already_posted` while a live one stands), otherwise the row carries the ask."""
+    items = [f"#{issue}: {' '.join(str(row['detail']).split()) or 'the landing met a conflict it could not resolve'}"]
+    if not unattended:
+        return {**row, "owner_ask": {"reason": CONFLICT, "items": items}}
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "items.json"
+        path.write_text(json.dumps(items), encoding="utf-8")
+        done = subprocess.run(
+            [*sibling_argv("claims.forge_claim"), "owner-action", "post", "--repo", slug, "--issue", str(issue),
+             "--reason", CONFLICT, "--holder", f"{engine_shell._host()}/{directory.name}", "--items-file", str(path)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        why = " ".join((done.stdout.strip().splitlines() or [done.stderr])[-1].split())
+        return {**row, "detail": f"{row['detail']} (the owner-action prompt could not be posted: {why})"}
+    return row
+
+
 def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dict[int, list[int]],
-           rows: dict[int, dict], limit: int, resume: list[int], died: int | None) -> None:
+           rows: dict[int, dict], limit: int, resume: list[int], died: int | None,
+           slug: str, unattended: bool) -> None:
     """Run again the children of `resume`, then admit the `pending` issues in order and wait for every child; `rows`
     gains each issue's final row. `died` is the child whose death already ended admission, when one did."""
     running: dict[int, Child] = {}
@@ -360,6 +392,8 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
         for issue, child in list(running.items()):
             if child.process.poll() is not None:
                 row, code = _ended(issue, child)
+                if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION:
+                    row = _conflict(issue, row, directory, slug, unattended)
                 rows[issue] = row
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
