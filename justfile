@@ -428,6 +428,7 @@ agent-workflow-tests *args:
     tests/test_suite_runner_split.py \
     tests/test_suite_tiers.py \
     tests/test_suite_timing.py \
+    tests/test_suite_timing_default.py \
     tests/test_verify_slot.py \
     tests/test_verify_slot_memory.py \
     tests/test_verify_slot_short_lane.py \
@@ -699,6 +700,17 @@ agent-installed-skill-tests: build
 # Compare the skills activated on this host (~/.claude/skills) with the skill source; run it after a switch, since `test` checks the skills from source only (issue 1580).
 agent-activated-skill-tests:
   env -u WORKFLOW_POLICY_SURFACE PYTHONPATH="{{agent_tools_path}}" python3 -m unittest -v -k test_installed_policy_surface_matches_source_contract home/common/agent-skills/tests/test_workflow_skill_contracts.py
+
+# Rewrite python/agent_tools/delivery/suite_timings.json from the `suite-timing` artifact of main's latest green push run, so a new test file needs no row (issue 1999).
+refresh-suite-timings:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  run="$(gh api 'repos/{owner}/{repo}/actions/workflows/ci.yaml/runs?branch=main&event=push&status=success&per_page=1' --jq '.workflow_runs[0].id')"
+  test -n "$run" && test "$run" != null || { echo "no green push run of ci.yaml on main" >&2; exit 1; }
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  gh run download "$run" --name suite-timing --dir "$dir"
+  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_timing refresh --report "$dir/suite-timing.json" --out "{{justfile_directory()}}/python/agent_tools/delivery/suite_timings.json"
 
 ## claude code
 # Print the Nix-generated ~/.claude/settings.json exactly as the next switch will write it.

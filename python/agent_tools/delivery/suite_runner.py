@@ -67,10 +67,13 @@ longest-first (LPT): the order comes from `python/agent_tools/delivery/suite_tim
 committed map of member path to wall seconds taken from a full run's timing table, with
 members it does not name starting first in list order, ties in list order, and a missing or
 malformed file meaning list order. Serial mode keeps list order, and the report stays in
-list order for ties. Refresh the file from a run's `suite-runner: <wall>s wall ... <member>`
-rows when the suite's shape changes; a stale file only costs wall time.
-`tests/test_suite_runner.py` names the run the file was last refreshed from and its members
-slower than 35 s, and a refresh from a newer run replaces both.
+list order for ties. The file is rewritten from CI: `suite_timing refresh --report
+<suite-timing.json> --out <timings file>` takes the report of a main push run
+(`just refresh-suite-timings` fetches the `suite-timing` artifact of main's latest green push
+run and runs it), so adding a test file adds no line to a shared file. A member the file does not name is unrecorded: it starts first
+and weighs `default_estimate` in a shard until the next refresh. A stale file only costs wall
+time. `tests/test_suite_runner.py` names the run the file was last refreshed from and its
+members slower than 35 s, and a refresh from a newer run replaces both.
 
 Shards. When `SUITE_RUNNER_SHARD` is set and non-empty it reads `<index>/<count>` with
 `1 <= index <= count`, both decimal numbers without a sign or a leading zero, and the runner
@@ -384,6 +387,14 @@ def unit_order(units: Sequence[Unit]) -> list[int]:
     return unknown + known
 
 
+def default_estimate(members: Sequence[str], timings: Mapping[str, float]) -> float:
+    """The seconds a member with no row in `timings` weighs: the mean of the recorded
+    members' times among `members` (entries for other names are ignored), 0.0 when none is
+    recorded. The one rule shards use, so a new test file needs no row."""
+    recorded = [timings[member] for member in members if member in timings]
+    return sum(recorded) / len(recorded) if recorded else 0.0
+
+
 def assign_shards(members: Sequence[str], timings: Mapping[str, float],
                   count: int) -> list[list[str]]:
     """`count` shards of `members`, shard 1 first, each in list order; every member is in
@@ -393,8 +404,7 @@ def assign_shards(members: Sequence[str], timings: Mapping[str, float],
     (weight total, member count, index). A pure function of its arguments."""
     if count < 1:
         raise ValueError(f"a shard count is at least 1, not {count}")
-    recorded = [timings[member] for member in members if member in timings]
-    unknown = sum(recorded) / len(recorded) if recorded else 0.0
+    unknown = default_estimate(members, timings)
     weights = [timings.get(member, unknown) for member in members]
     order = sorted(range(len(members)), key=lambda i: (-weights[i], i))
     shards: list[list[int]] = [[] for _ in range(count)]

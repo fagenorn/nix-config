@@ -4,7 +4,8 @@ Usage: `python -m agent_tools.delivery.suite_timing compare --head <path> --base
 --base-label <label> [--threshold <seconds>]`, or `python -m agent_tools.delivery.suite_timing
 join --workflow <path> --shard-job <job> --shards-dir <dir> --out <path> --needs-result
 <result>`, or `python -m agent_tools.delivery.suite_timing observed --repo <slug>
---branch <branch> --merge <sha> --runs <n> --before-seconds <b> --target-seconds <t>`
+--branch <branch> --merge <sha> --runs <n> --before-seconds <b> --target-seconds <t>`, or
+`python -m agent_tools.delivery.suite_timing refresh --report <path> --out <path>`
 
 CI runs this module from source (it has no command-table row, after
 `agent_tools.delivery.suite_runner`); decision: ADR-delivery-015. It reads two timing
@@ -87,6 +88,14 @@ prefixed `suite-timing: `.
    `the shard jobs concluded <result> though every shard uploaded a passing report from a
    passing job` then `unconfirmed shards: 1, ..., N`, exit 1. Else `every shard passed`,
    exit 0. 2 is a usage error.
+
+Refresh. `refresh --report <suite-timing.json> --out <timings file>` rewrites the committed
+timings from a CI report (the joined `suite-timing` artifact of a main push run): the report
+is checked as `compare` checks it, and `--out` gets one JSON object of member path to
+seconds, slowest first, one member per line, so the file is a function of the report alone.
+An unreadable or invalid report prints `suite-timing: <reason>`, writes nothing and exits 2.
+A member the report does not name has no row, and the runner reads it as the default
+estimate (`suite_runner.default_estimate`), so adding a test file adds no line to the file.
 
 Observed. The verify check `home/common/verify-pending/checks/agent-workflow-tests-wall`
 reads the required check's wall time on `--branch` after a merge. `--repo` is
@@ -571,6 +580,22 @@ def _wall(jobs: list[dict]) -> tuple[float, object] | str:
     return (ended - min(started)).total_seconds(), finals[0].get("conclusion")
 
 
+def refresh_timings(report: dict) -> str:
+    """The text of the timings file for `report`: member to seconds, slowest first."""
+    rows = {row["member"]: row["seconds"] for row in report["timings"]}
+    return json.dumps(rows, indent=1) + "\n"
+
+
+def _refresh(args: argparse.Namespace) -> int:
+    try:
+        text = refresh_timings(load_report(args.report))
+    except ReportError as error:
+        print(f"suite-timing: {error}", file=sys.stderr)
+        return 2
+    args.out.write_text(text, encoding="utf-8")
+    return 0
+
+
 def _observed(args: argparse.Namespace) -> int:
     runs, before, target = _observed_arguments(args)
     window = _window(args.repo, args.branch, args.merge, runs)
@@ -631,7 +656,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     observed_parser = commands.add_parser("observed")
     for flag in ("--repo", "--branch", "--merge", "--runs", "--before-seconds", "--target-seconds"):
         observed_parser.add_argument(flag, required=True)
+    refresh_parser = commands.add_parser("refresh")
+    refresh_parser.add_argument("--report", type=Path, required=True)
+    refresh_parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "refresh":
+        return _refresh(args)
     if args.command == "join":
         return _join(args)
     if args.command == "observed":

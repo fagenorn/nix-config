@@ -588,13 +588,16 @@ class CommittedEngineTimingsTest(unittest.TestCase):
         return (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not value > 0)
 
-    def test_every_split_engine_member_has_a_usable_recorded_time(self):
+    def test_every_split_engine_member_with_a_recorded_time_has_a_usable_one_and_one_without_reads_the_default(self):
         recorded = self.recorded()
 
-        unusable = {member: recorded.get(member) for member in self.SPLIT_MEMBERS
-                    if self.unusable(recorded.get(member))}
+        unusable = {member: recorded[member] for member in self.SPLIT_MEMBERS
+                    if member in recorded and self.unusable(recorded[member])}
+        unrecorded = [member for member in self.SPLIT_MEMBERS if member not in recorded]
 
         self.assertEqual(unusable, {})
+        default = suite_runner.default_estimate(self.SPLIT_MEMBERS, recorded)
+        self.assertTrue(math.isfinite(default) and default >= 0, unrecorded)
 
     def test_no_engine_test_module_is_recorded_over_the_cap_so_a_touched_run_is_not_held_by_one_member(self):
         engine = {member: seconds for member, seconds in self.recorded().items()
