@@ -9,20 +9,23 @@ import os
 import shlex
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest import mock
 
-from agent_tools.delivery import engine_commands, engine_core, engine_shell
+from agent_tools.delivery import closing, engine_commands, engine_core, engine_shell, landing
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import Stop
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_land_replay import H1, PR, LandReplay, lock_held, merged, published, read
-from tests.engine_look_support import edges_of, ended
+from tests.engine_land_replay import (BASE, H1, H2, H3, PR, UNDRAFTED, LandReplay, document, lock_held, merged,
+                                      published, pushed, read)
+from tests.engine_look_support import WORKTREE, edges_of, ended, step_argv
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import RED, Landing, Scenario, committing
-from tests.engine_stubbed_world import GREEN, StubbedRun
+from tests.engine_stubbed_world import GREEN
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject, step
 from tests.test_landing import SLUG, LandingWorld
@@ -195,35 +198,40 @@ class LandWaitTest(unittest.TestCase):
         self.assertEqual(steps["gate"]["on"]["green"], "lock")
 
 
-class SettledTest(Landing):
-    def earlier_merge(self, run: StubbedRun) -> tuple[str, str]:
-        """A merge commit and its side head in the origin's object store, on no ref."""
-        git, bare = run.world.git, run.bare
-        tree = git(bare, "rev-parse", "main^{tree}").strip()
-        main = git(bare, "rev-parse", "main").strip()
-        side = git(bare, "commit-tree", tree, "-p", main, "-m", "earlier work").strip()
-        return git(bare, "commit-tree", tree, "-p", main, "-p", side, "-m", "earlier merge").strip(), side
+class SettledTest(Replayed):
+    BRANCH = "issue-41-add-a-greeting"
 
-    def test_an_earlier_merged_pull_request_at_another_head_does_not_settle_the_landing(self):
-        run = self.stubbed()
-        merge, side = self.earlier_merge(run)
-        state = json.loads(run.pulls_state.read_text(encoding="utf-8"))
-        state["pulls"].append({"number": 1, "state": "MERGED", "baseRefName": "main",
-                               "headRefName": run.branch, "headRefOid": side,
-                               "mergeCommit": {"oid": merge}, "title": "earlier",
-                               "body": "Refs #41.", "url": "https://github.com/example/fixture/pull/1"})
-        state["next"] = 2
-        run.pulls_state.write_text(json.dumps(state), encoding="utf-8")
+    def settled(self) -> dict:
+        """`closing read` as the shipped `settled` step names it, with the head H1 prepared."""
+        self.enterContext(mock.patch.object(landing, "placement", return_value={
+            "branch": self.BRANCH, "worktree_path": "/w", "integration_branch": "main", "slug": SLUG}))
+        values = {**BASE, "prepare.head": H1}
+        argv = step_argv(document("land-attempt"), "settled", values)
+        out = StringIO()
+        with redirect_stdout(out):
+            status = closing.main(argv)
+        self.assertEqual(status, 0, out.getvalue())
+        return json.loads(out.getvalue())
 
-        self.finish(run, "done")
+    def test_an_earlier_merged_pull_request_at_another_head_answers_unmerged(self):
+        forge = self.forge(None)
+        earlier = {"number": 3, "mergeCommit": {"oid": H3}, "headRefOid": H2}  # merged, at a head that is not H1
+        forge.respond_json("gh", ["pr", "list", "--repo", SLUG, "--head", self.BRANCH, "--state", "merged",
+                                  "--json", closing.MERGED_FIELDS], [earlier])
 
-        walk = self.land_transitions(run)
-        self.assertIn(("settled", "unmerged"), walk)
-        self.assertIn(("merge-pr", "ok"), walk)
-        self.assertEqual([pull["number"] for pull in run.pulls()], [1, 2])
-        landed = run.pulls()[1]
-        self.assertEqual((landed["state"], landed["headRefOid"]), ("MERGED", self.prepared_head(run)))
-        self.assertNotEqual(self.prepared_head(run), side)
+        answer = self.settled()
+
+        self.assertEqual(answer, {"verdict": "unmerged"})
+        steps = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": H1}), ("settled", "unmerged", answer),
+                 *pushed(H1), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
+                 ("opened", "open", {"pr": PR}), UNDRAFTED, *read(), *merged()[:-2]]
+        walk = edges_of(self.attempt(*steps, ("merge-pr", "ok"), ("merged", "merged")))
+        self.assert_in_order(walk, ("settled", "unmerged"), ("expect", "clean"), ("merge-pr", "ok"))
+        merging = self.attempt(*steps).action  # the step the walk stands at before it merges
+        self.assertEqual(merging.step, "merge-pr")
+        argv = CommandTable(PLATFORM_MODULES, {}, "/root").invocation(merging.command, None, merging.args).argv
+        self.assertEqual(argv[argv.index("--match-head-commit") + 1], H1)
+        self.assertNotIn(H2, argv)
 
 
 class CutCiFixTest(Landing):
