@@ -14,7 +14,8 @@ function reads the worktree or derives a branch: the store is the only source.
   `done` and whose `SLICE_READ` step was given the approved outline of `digest`, so a slice built under an earlier
   approved outline is never taken for one of this outline. The runs are those named by the `call` events of the
   `BUILD_PROCEDURE` children the root's own `call` events name; a later `call` event wins.
-- `render` writes an outline as the text the design review reads and the forge comment carries.
+- `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
+  `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest.
 """
 
 from __future__ import annotations
@@ -165,6 +166,8 @@ def render(issue: int, outline: Mapping) -> str:
                   f"- Proving test: {item['test']}: {item['assertion']}"]
         if "carries" in item:  # a slice saved before the member existed keeps its reviewed digest
             lines.append(f"- Carries: {item['carries'] or '(empty)'}")
+        if item.get("depends"):  # a slice without the member, or with none, keeps its reviewed digest
+            lines.append(f"- Needs: {', '.join(f'slice {n}' for n in item['depends'])}")
     lines += ["", "## Acceptance criteria"]
     lines += [f"- {c['id']} ({c['kind']}, slice {c['slice']}): {c['text']}" for c in outline["criteria"]]
     lines += ["", "## Risks"] + [f"- {risk}" for risk in outline["risks"] or ["none"]]

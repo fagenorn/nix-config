@@ -51,6 +51,7 @@
         "python/agent_tools/delivery/procedures/design-*",
         "python/agent_tools/delivery/procedures/plan*",
         "python/agent_tools/delivery/outline_record.py",
+        "python/agent_tools/delivery/outline_lanes.py",
         "tests/engine_outline_*",
         "tests/engine_plan_fixtures.py",
         "tests/engine_planned_support.py"

@@ -111,7 +111,7 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions"})
         self.assertEqual(properties["status"], {"enum": ["planned", "blocked"]})
         slice_schema = properties["slices"]["items"]
-        self.assertEqual(set(slice_schema["properties"]), {"n", "change", "files", "test", "assertion", "carries"})
+        self.assertEqual(set(slice_schema["properties"]), {"n", "change", "files", "test", "assertion", "carries", "depends"})
         self.assertEqual(slice_schema["properties"]["carries"], {"type": "string"})
         self.assertEqual(slice_schema["properties"]["files"], {"type": "array", "items": {"type": "string"}})
         criterion = properties["criteria"]["items"]
@@ -119,7 +119,8 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(criterion["properties"]["kind"], {"enum": ["code", "evidence", "human", "note"]})
         for node in (schema, slice_schema, criterion):
             self.assertIs(node["additionalProperties"], False)
-            self.assertEqual(set(node["required"]), set(node["properties"]))
+            optional = {"depends"} if node is slice_schema else set()
+            self.assertEqual(set(node["required"]), set(node["properties"]) - optional)
         self.assertEqual(properties["risks"], {"type": "array", "items": {"type": "string"}})
         self.assertEqual(properties["questions"], {"type": "array", "items": {"type": "string"}})
 
