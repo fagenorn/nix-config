@@ -5,6 +5,7 @@ the settled landing, each run as a whole stubbed `engine deliver` on the fixture
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import unittest
@@ -75,7 +76,8 @@ class LandGuardTest(Landing):
         commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
         # the guard refuses a dollar sign in a quoted word, so the path is encoded and reads back exactly
         findings = "Size findings: B17 fixture/%24big.py:1600 0->1600"
-        created = [c for c in commands if c.startswith("gh pr create ") and f" {findings}\"" in c]
+        created = [c for c in commands if c.startswith("gh pr create ")
+                   and re.search(f" {re.escape(findings)} Accepted head: [0-9a-f]{{40}}\"", c)]
         self.assertEqual(len(created), 1, commands)
 
     def test_without_declared_required_checks_the_merge_is_refused_and_nothing_merges(self):
