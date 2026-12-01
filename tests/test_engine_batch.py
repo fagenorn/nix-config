@@ -267,16 +267,20 @@ class FakeSpawner:
     except those of `conflicts`, which end at the `sync` stop asking the owner; `cut_at` is the issue whose start
     raises `Cut`."""
 
-    def __init__(self, cut_at: int | None = None, conflicts: tuple[int, ...] = ()) -> None:
+    def __init__(self, cut_at: int | None = None, conflicts: tuple[int, ...] = (),
+                 held: tuple[int, ...] = ()) -> None:
         self.started: list[int] = []
         self.cut_at = cut_at
         self.conflicts = conflicts
+        self.held = held
 
     def __call__(self, issue: int, directory: Path) -> engine_batch.Child:
         self.started.append(issue)
         if issue == self.cut_at:
             raise Cut(issue)
-        if issue in self.conflicts:
+        if issue in self.held:
+            child = FakeChild(engine_batch.EXIT_RUNNING, {"detail": f"Issue #{issue} is held by another process."})
+        elif issue in self.conflicts:
             child = FakeChild(engine_batch.EXIT_STOP, {"end": "sync", "need": "owner-decision", "run": None,
                                                        "detail": f"Issue #{issue} met a conflict in a.txt."})
         else:
@@ -303,20 +307,24 @@ class EngineBatchStepTest(unittest.TestCase):
     def setUp(self) -> None:
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        patches = [mock.patch.dict(os.environ, {"HOME": home.name}), mock.patch.object(engine_batch.time, "sleep"),
+        patches = [mock.patch.dict(os.environ, {"HOME": home.name}), mock.patch.object(engine_batch, "_sleep"),
                    mock.patch.object(engine_shell, "_host", return_value="testhost")]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
-    def batch(self, name: str) -> tuple[Path, engine_batch.Ledger, engine_batch_intake.Intake]:
-        """A new batch of the three free issues, its identity and intake written as `run` writes them."""
+    def batch(self, name: str, waits: dict[int, int] | None = None
+              ) -> tuple[Path, engine_batch.Ledger, engine_batch_intake.Intake]:
+        """A new batch of the three issues (`waits` maps an issue to the open blocker it waits on), its identity and
+        intake written as `run` writes them."""
         directory = engine_batch.batches_root() / name
         directory.mkdir(parents=True)
         (directory / "batch.json").write_text(
             json.dumps({"attended": True, "issues": self.ISSUES, "project": "example/fixture"}), encoding="utf-8")
         intake = engine_batch_intake.intake(
-            self.ISSUES, {n: engine_batch_intake.IssueFacts(n, "open", [], True) for n in self.ISSUES})
+            self.ISSUES, {n: engine_batch_intake.IssueFacts(
+                n, "open", [engine_batch_intake.Blocker(f"example/fixture#{waits[n]}", waits[n], "open")]
+                if waits and n in waits else [], True) for n in self.ISSUES})
         ledger = engine_batch.Ledger(directory)
         ledger.append("intake", rows=[], eligible=intake.eligible,
                       blockers={str(n): blockers for n, blockers in intake.blockers.items()})
@@ -324,11 +332,9 @@ class EngineBatchStepTest(unittest.TestCase):
 
     def drive(self, directory: Path, ledger: engine_batch.Ledger, spawner: FakeSpawner, pending: list[int],
               rows: dict[int, dict], resume: list[int], post: FakePost | None = None,
-              unattended: bool = False) -> None:
-        blockers = {n: [] for n in self.ISSUES}
-        with mock.patch.object(engine_batch, "_spawn", spawner):
-            engine_batch._drive(directory, ledger, pending, blockers, rows, 1, resume, None, "example/fixture",
-                                unattended, post or FakePost())
+              unattended: bool = False, blockers: dict[int, list[int]] | None = None) -> None:
+        engine_batch._drive(directory, ledger, pending, blockers or {n: [] for n in self.ISSUES}, rows, 1, resume,
+                            None, "example/fixture", unattended, post or FakePost(), spawner)
 
     def test_a_batch_cut_while_children_run_and_continued_starts_no_finished_child_again_and_returns_the_same_table(
             self) -> None:
@@ -386,3 +392,29 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertEqual(rows[41]["owner_ask"]["reason"], "conflict")
         self.assertTrue(rows[41]["owner_ask"]["items"]
                         and all("#41" in item for item in rows[41]["owner_ask"]["items"]), rows[41])
+
+    def test_an_issue_waiting_on_a_blocker_that_ends_open_stays_open_and_is_admitted_once_the_batch_continues(
+            self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-open", waits={43: 41})
+        self.assertEqual(intake.eligible[:1], [41])
+        blockers = intake.blockers
+        held = FakeSpawner(held=(41,))
+        rows: dict[int, dict] = {}
+        self.drive(directory, ledger, held, list(intake.eligible), rows, [], blockers=blockers)
+
+        self.assertNotIn(43, held.started)
+        self.assertEqual((rows[43]["end"], rows[43]["detail"]),
+                         (None, "waiting on #41, whose run another process holds"))
+        self.assertEqual([e["issue"] for e in engine_batch._events(directory) if e["event"] == "ended"
+                          and e["issue"] == 43], [])
+        self.assertEqual(engine_batch._open_batch("example/fixture", self.ISSUES), directory)
+
+        rows, pending, blockers, resume, _ = engine_batch._replay(directory)
+        self.assertIn(43, pending)
+        continued = FakeSpawner()
+        self.drive(directory, ledger, continued, pending, rows, resume, blockers=blockers)
+
+        self.assertEqual(continued.started[0], 41)
+        self.assertIn(43, continued.started)
+        self.assertEqual((rows[41]["end"], rows[43]["end"]), ("done", "done"))
+        self.assertIsNone(engine_batch._open_batch("example/fixture", self.ISSUES))
