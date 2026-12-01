@@ -1,5 +1,6 @@
 """The manager contract and the delivery skills raise a card for work held for someone."""
 
+import re
 import unittest
 from pathlib import Path
 
@@ -42,6 +43,24 @@ class HeldContractTest(unittest.TestCase):
         section = text[text.index("## A look before merge") : text.index("## Questions")]
         self.assertIn("`look-pictures`", section)
         self.assertLess(section.index("`look-pictures`"), section.index("\n1. "))
+
+    def test_a_new_batch_runs_on_engine_batch_and_the_old_program_is_only_the_fallback(self) -> None:
+        skill = REPO_ROOT / "home/common/claude-code/skills/deliver-batch/SKILL.md"
+        for name, path in (("skill", skill), ("contract", CONTRACT)):
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(document=name):
+                for needle in ("engine batch", "engine status", "engine stop", "run_in_background: true"):
+                    self.assertIn(needle, text)
+                fallbacks = [paragraph for paragraph in re.split(r"\n\s*\n", text)
+                             if "deliver-batch.js" in paragraph]
+                self.assertEqual(len(fallbacks), 1, fallbacks)
+                (fallback,) = fallbacks
+                flat = " ".join(fallback.split())
+                self.assertIn("Fallback", fallback)
+                self.assertIn("only when `engine batch` refuses", flat)
+                self.assertRegex(flat, r"(?i)report that you fell back")
+                self.assertLess(text.index("engine batch"), text.index(fallback))
+                self.assertEqual(text.count("deliver-batch.js"), fallback.count("deliver-batch.js"))
 
 
 if __name__ == "__main__":
