@@ -3,8 +3,7 @@
 `WakeProofWorld(test_case)` builds a temporary directory holding a `HOME` with the platform
 manifest, an accounts directory with the chosen profile `work` (its `.claude.json` and an empty
 `sessions/` registry directory), a scratch `TMPDIR`, and a `bin/` first on `PATH` with three fakes:
-`systemd-run` (drops its arguments through the first `--` and runs the rest), `git` (the real git,
-after the `FAKE_GIT_DELAY` seconds when that variable is set) and `claude-account`. No test
+`systemd-run` (drops its arguments through the first `--` and runs the rest), `git` (the real git, or a hang when `FAKE_GIT_DELAY` is set) and `claude-account`. No test
 support here is a `TestCase`.
 
 The fake `claude-account` logs each argv and keeps one background session, `m1aaaaaaaaaaaaaa`, in
@@ -16,18 +15,31 @@ only when sender and receiver are both bypassing or both are not, runs `sprint i
 receiver and goes idle. The `FAKE_CLIENT_*` variables of a run's environment make it fail:
 `LAUNCH_FAILS`, `NOT_READY`, `NO_REGISTRY`, `STAYS_BUSY`, `LISTING_FAILS`, `RELAY_FAILS`,
 `RELAY_HANGS=N` (the Nth relay hangs), `FORCE_DEFAULT_SENDER`, `HOLD_AFTER=N`, `LATE_INBOX=now|after_relay` (the same turn
-calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `SECOND_RELAY_SLOW=S` (the second delivered relay takes `S` real seconds more), `LATE_REGISTER=S` (the launch hangs like an account wrapper
-waiting for its client, which registers its session only after `S` seconds, in the wrapper's
-process group), `STOP_FAILS` and `STOP_HANGS` (a stop whose client child outlives the wrapper's
-wait; the child's pid is logged in `stop_child.pid`).
+calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `FIRST_RELAY_SLOW=S` (the first
+delivered relay takes `S` real seconds before it reports anything: a slow host, which spends nothing of a limit),
+`LATE_REGISTER` (flag: the launch hangs like an account wrapper waiting for its client, which would register its
+session in the wrapper's process group), `STOP_FAILS` and `STOP_HANGS` (a stop whose client child outlives the
+wrapper's wait; the child's pid is logged in `stop_child.pid`) and `FAKE_GIT_DELAY` (flag: the checkout's `git`
+hangs). A hang lasts until the proof child cuts it; `FAKE_HANG_DELAY=S` makes every hang wait `S` real seconds
+before it asks to be cut: the slow host that spent a limit in real time before the fake's trigger was read.
 
-The proof child runs under a test clock (which a `spend` stops at the leave point) and an event-driven sleep (`LAUNCHER`). The fake `claude-account`
+The proof child runs under a test clock and an event-driven sleep (`LAUNCHER`). The clock moves only on events:
+real time adds nothing to it, so a loaded host cannot spend a limit while the fakes start and report (a `spend`
+moves it to its leave point; a cut moves it past the limit it cuts). The fake `claude-account`
 reports each status change, contract read, relay and inbox call on a notify fifo (`log/notify`) the moment
 it happens, and the child's `bypass_proof.time.sleep` returns as soon as one arrives. When the fake decides
 not to deliver (`HOLD_AFTER`, `FORCE_DEFAULT_SENDER`), not to register (`NO_REGISTRY`), not to get ready
-(`NOT_READY`) or to stay busy (`STAYS_BUSY`), it reports a trigger: the sleep moves the test clock past the
-limit of the wait it cuts and logs `{"reason", "relay"}` in `log/triggers.log` (`WakeProofWorld.triggers`).
-A `STAYS_BUSY` trigger is sticky: that manager never goes idle, so every later wait is cut the same way.
+(`NOT_READY`) or to stay busy (`STAYS_BUSY`), it reports a trigger carrying its own count of relay calls at that
+moment: the sleep moves the test clock past the limit of the wait it cuts and logs `{"reason", "relay"}` in
+`log/triggers.log` (`WakeProofWorld.triggers`). A `STAYS_BUSY` trigger is sticky: that manager never goes idle, so
+every later wait is cut the same way.
+
+A fake that hangs is cut by a handshake: it opens the `log/cut.ack` fifo, writes its request (`log/cut.json`: why, the
+relay calls so far and which deadline) and blocks on the fifo. The proof child's `Popen.communicate` finds the
+request whenever it is in, or enters, a wait on a child, moves the clock past the deadline, logs the trigger,
+acknowledges on the fifo and ends the wait as the product's own timeout would, so the product kills the call's
+whole group. A handshake or a quiet wait that outlasts a generous real-time bound fails loudly instead
+(`log/hang_failed` makes `WakeProofWorld.run` raise).
 
 `MANAGER_HOST` marks a test that needs a launch to succeed: the step refuses a host that cannot start managers.
 """
@@ -48,23 +60,31 @@ from .guard_policy_world import MANIFEST, REPO_ROOT
 from .process_liveness import process_alive
 
 PROFILE = "work"
-# The proof child's launcher: `bypass_proof.Deadline` reads a test clock (the real one plus an offset), and
+# The proof child's launcher: `bypass_proof.Deadline` reads a test clock (a fixed base plus an offset that only events move), and
 # `bypass_proof.time.sleep` waits on the notify fifo instead of a timer. A trigger a fake reports moves the
 # offset past the limit of the `_poll` wait the sleep belongs to, so the product's `_poll`, `Deadline`
 # and `_bounded` logic runs unchanged.
 LAUNCHER = """
-import json, os, select, signal, subprocess, sys, types
+import json, os, select, subprocess, sys, types
 from agent_tools.console import bypass_proof, manager
 
+SAFETY = 60  # real seconds without an event a wait tolerates before it fails loudly: a fake that never reports
 real_time = bypass_proof.time
+base = real_time.monotonic()
 offset = [0.0]
-frozen = []  # once a `spend` has set the phase's time left, the clock stands still: real latency spends none of it
 pending = [b""]
 sticky = []
+last_event = [real_time.monotonic()]
 notify = os.open(os.environ["FAKE_WAKE_NOTIFY"], os.O_RDWR | os.O_NONBLOCK)
+log_directory = os.environ["FAKE_WAKE_LOG"]
 
 
 unread = []  # what the fakes reported that no sleep has acted on yet
+
+
+def fail(text):
+    sys.stderr.write("wake proof launcher: " + text + "\\n")
+    os._exit(70)
 
 
 def absorb():
@@ -80,17 +100,18 @@ def absorb():
     for line in lines:
         if not line.strip():
             continue
+        last_event[0] = real_time.monotonic()
         event = json.loads(line)
         if event.get("event") == "spend":
             offset[0] += deadlines[1].left() - event["leave"]  # until the phase has `leave` seconds left
-            frozen[:] = [real_time.monotonic()]
         else:
             unread.append(event)
 
 
 def clock():
+    # the clock moves on events only: real elapsed time adds nothing, so host load cannot spend a limit
     absorb()
-    return (frozen[0] if frozen else real_time.monotonic()) + offset[0]
+    return base + offset[0]
 
 
 deadlines = []  # `wake_proof` makes the hard deadline first, then the phase's: the two a hang is cut at
@@ -103,45 +124,68 @@ class TestClockDeadline(bypass_proof.Deadline):
 
 
 def log_trigger(event):
-    with open(os.path.join(os.environ["FAKE_WAKE_LOG"], "triggers.log"), "a", encoding="utf-8") as handle:
+    with open(os.path.join(log_directory, "triggers.log"), "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"reason": event["reason"], "relay": event["relay"]}) + "\\n")
 
 
 def cut(event):
     limit = sys._getframe(2).f_locals.get("limit")  # the wait of the `_poll` that is sleeping
     if limit is None:  # `_poll` changed: a cut that silently did nothing would run the waits out in real time
-        sys.stderr.write("wake proof launcher: the sleeping caller has no `limit` to cut\\n")
-        os._exit(70)
+        fail("the sleeping caller has no `limit` to cut")
     if limit.left() <= 0:
         return
     offset[0] += limit.left() + 0.001
     log_trigger(event)
 
 
-def waiting_on_a_child(frame):
-    while frame is not None:
-        if frame.f_code.co_name == "communicate" and frame.f_code.co_filename == subprocess.__file__:
-            return True
-        frame = frame.f_back
-    return False
-
-
-def hung(signum, frame):
-    # a fake that hangs (log/cut.json names why and which deadline) asks, again and again, for its call to be cut:
-    # the clock moves past that deadline and the wait on the child ends as the product's own timeout would end it,
-    # so the product's `OutOfTime` and its kill of the call's whole group run. Outside such a wait nothing happens.
-    path = os.path.join(os.environ["FAKE_WAKE_LOG"], "cut.json")
-    if not waiting_on_a_child(frame):
-        return
+def acknowledge():
     try:
-        with open(path, encoding="utf-8") as handle:
-            event = json.load(handle)
-        os.unlink(path)
-    except (OSError, ValueError):
-        return
-    offset[0] += max(deadlines[0 if event["deadline"] == "hard" else 1].left(), 0) + 0.001
-    log_trigger(event)
-    raise subprocess.TimeoutExpired(event["reason"], 0)
+        descriptor = os.open(os.path.join(log_directory, "cut.ack"), os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as error:
+        fail("a cut has no fake waiting for its acknowledgment: " + str(error))
+    try:
+        os.write(descriptor, b"1")
+    finally:
+        os.close(descriptor)
+
+
+real_communicate = subprocess.Popen.communicate
+SLICE = 0.05
+
+
+def communicate(self, input=None, timeout=None):
+    # a fake that hangs (log/cut.json names why and which deadline) has asked for its call to be cut and waits for
+    # the acknowledgment: whenever the proof child is in, or enters, a wait on a child it finds the request, moves the
+    # clock past that deadline, logs the trigger, acknowledges and ends the wait as the product's own timeout would, so
+    # the product's `OutOfTime` and its kill of the call's whole group run. The request stays until it is taken.
+    # The call's timeout is read on the test clock too: real seconds spent starting the child spend none of it, and a
+    # child that neither ends nor asks for a cut fails loudly after SAFETY real seconds.
+    end = None if timeout is None else clock() + timeout
+    started = real_time.monotonic()
+    path = os.path.join(log_directory, "cut.json")
+    while True:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                event = json.load(handle)
+            os.unlink(path)
+        except (OSError, ValueError):
+            event = None
+        if event is not None:
+            offset[0] += max(deadlines[0 if event["deadline"] == "hard" else 1].left(), 0) + 0.001
+            log_trigger(event)
+            acknowledge()
+            raise subprocess.TimeoutExpired(self.args, timeout or 0)
+        if end is not None and clock() >= end:
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        if real_time.monotonic() - started > SAFETY:
+            text = "a wait on %s outlasted %s s with no end and no cut: the wait has no event to wait on" % (self.args, SAFETY)
+            with open(os.path.join(log_directory, "hang_failed"), "a", encoding="utf-8") as handle:
+                handle.write(text + "\\n")
+            fail(text)
+        try:
+            return real_communicate(self, input, timeout=SLICE)
+        except subprocess.TimeoutExpired:
+            input = None
 
 
 def sleep(seconds):
@@ -149,6 +193,8 @@ def sleep(seconds):
     if not unread and not sticky:
         if select.select([notify], [], [], seconds)[0]:
             absorb()
+        elif real_time.monotonic() - last_event[0] > SAFETY:
+            fail("no fake reported anything for %s s: the wait has no event to wait on" % SAFETY)
     events = unread[:]
     del unread[:]
     cuts = [event for event in events if event.get("event") == "trigger"]
@@ -162,9 +208,7 @@ def sleep(seconds):
 bypass_proof.Deadline = TestClockDeadline
 bypass_proof.time = types.SimpleNamespace(monotonic=clock, sleep=sleep)
 manager.time = types.SimpleNamespace(**{**vars(real_time), "monotonic": clock})  # the call's own timeout
-signal.signal(signal.SIGUSR1, hung)
-with open(os.path.join(os.environ["FAKE_WAKE_LOG"], "proof.pid"), "w", encoding="utf-8") as handle:
-    handle.write(str(os.getpid()))
+subprocess.Popen.communicate = communicate
 sys.exit(bypass_proof.main(['wakes', *sys.argv[1:]]))
 """
 MANAGER_HOST = unittest.skipUnless(manager.supported(sys.platform), manager.UNAVAILABLE_TEXT)
@@ -179,42 +223,60 @@ rest = argv[argv.index("--") + 1:]
 os.execvp(rest[0], rest)
 """
 
-# What a fake that hangs runs: the proof child is told which limit ends the hang (`cut.json`: why, the relay
-# calls so far and the deadline) and asked again and again, as the call it hangs would be, until the
-# proof child cuts the call and kills this process with its group.
+# What a fake that hangs runs: it opens the `cut.ack` fifo, tells the proof child (`cut.json`: why, the relay calls
+# so far, which deadline) that its call is to be cut, and blocks until the proof child has acknowledged on the fifo.
+# The proof child then kills this process with its group. The bounds only fail loudly: nothing waits on a timer.
+HANG_BOUND = 60  # real seconds: a hang that is not cut within it fails loudly (`WakeProofWorld.run` raises on a hang that was not cut, so a run that returns was cut by the handshake)
 HANG = """
-def hang(reason, relay, deadline, seconds):
+BOUND = %d
+
+
+def hang_failed(text):
+    with open(os.path.join(os.environ["FAKE_WAKE_LOG"], "hang_failed"), "a", encoding="utf-8") as handle:
+        handle.write(text + "\\n")
+    sys.stderr.write(text + "\\n")
+    os._exit(97)
+
+
+def hang(reason, relay, deadline):
     log = os.environ["FAKE_WAKE_LOG"]
-    cut = os.path.join(log, "cut.json")
-    with open(cut + ".new", "w", encoding="utf-8") as handle:
+    delay = os.environ.get("FAKE_HANG_DELAY")
+    if delay:
+        time.sleep(float(delay))  # real seconds before the request, as a slow host takes: the limit is no matter to the test clock
+    ack = os.path.join(log, "cut.ack")
+    if not os.path.exists(ack):
+        os.mkfifo(ack)
+    reader = os.open(ack, os.O_RDWR | os.O_NONBLOCK)  # open before asking: the answer always has a listener
+    request = os.path.join(log, "cut.json")
+    with open(request + ".new", "w", encoding="utf-8") as handle:
         json.dump({"reason": reason, "relay": relay, "deadline": deadline}, handle)
-    os.replace(cut + ".new", cut)
-    with open(os.path.join(log, "proof.pid"), encoding="utf-8") as handle:
-        proof = int(handle.read())
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        try:
-            os.kill(proof, signal.SIGUSR1)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-"""
+    os.replace(request + ".new", request)
+    if not select.select([reader], [], [], BOUND)[0]:
+        hang_failed("the proof child did not cut the call of " + reason + " within " + str(BOUND) + " s")
+    os.read(reader, 1)
+    time.sleep(BOUND)  # cut: the proof child ends this call's group now
+    hang_failed("the cut of " + reason + " did not end its call within " + str(BOUND) + " s")
+""" % HANG_BOUND
 
 FAKE_GIT = """#!{python}
 import json
 import os
+import select
+import signal
 import sys
 import time
+{hang}
 
 delay = os.environ.get("FAKE_GIT_DELAY")
 if delay:
-    time.sleep(float(delay))
+    hang("slow_setup", 0, "phase")
 os.execv({real!r}, ["git", *sys.argv[1:]])
 """
 
 FAKE_CLIENT = """#!{python}
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -322,7 +384,7 @@ if late_registration:
     state = load()
     state["daemons"].append(os.getpid())
     save(state)
-    hang("late_register", relays(), "phase", float(argv[1]))
+    hang("late_register", relays(), "phase")
     argv = argv[2:]
 else:
     with open(LOG / "argv.log", "a", encoding="utf-8") as handle:
@@ -388,7 +450,7 @@ if argv == ["run", "agents", "--json", "--all"]:
 
 if argv[:2] == ["run", "-p"]:
     if os.environ.get("FAKE_CLIENT_RELAY_HANGS") == str(relays()):
-        hang("relay_hangs", relays(), "phase", 60)
+        hang("relay_hangs", relays(), "phase")
     sender_bypass = False
     if "--permission-mode" in argv:
         sender_bypass = argv[argv.index("--permission-mode") + 1] == BYPASS
@@ -415,8 +477,8 @@ if argv[:2] == ["run", "-p"]:
             save(state)
             env = {{**os.environ, **document["env"]}}
             set_status("busy")
-            if state["deliveries"] == 2 and os.environ.get("FAKE_CLIENT_SECOND_RELAY_SLOW"):
-                time.sleep(float(os.environ["FAKE_CLIENT_SECOND_RELAY_SLOW"]))  # real seconds, as a slow host spends
+            if state["deliveries"] == 1 and os.environ.get("FAKE_CLIENT_FIRST_RELAY_SLOW"):
+                time.sleep(float(os.environ["FAKE_CLIENT_FIRST_RELAY_SLOW"]))  # real seconds, as a slow host spends
             sprint("sprint inbox", env)
             if state["deliveries"] == 1 and os.environ.get("FAKE_CLIENT_SPEND_AFTER_FIRST"):
                 report("spend", leave=float(os.environ["FAKE_CLIENT_SPEND_AFTER_FIRST"]))
@@ -444,7 +506,7 @@ if argv[:2] in (["run", "stop"], ["run", "rm"]) and len(argv) == 3:
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             (LOG / "stop_child.pid").write_text(str(child.pid), encoding="utf-8")
-            hang("stop_hangs", relays(), "hard", 300)
+            hang("stop_hangs", relays(), "hard")
             child.wait()
         if os.environ.get("FAKE_CLIENT_STOP_FAILS"):
             sys.stderr.write("cannot stop\\n")
@@ -496,7 +558,7 @@ class WakeProofWorld:
         self.bin.mkdir()
         if systemd_run:
             _executable(self.bin / "systemd-run", FAKE_SYSTEMD_RUN.format(python=sys.executable))
-        _executable(self.bin / "git", FAKE_GIT.format(python=sys.executable, real=real_git))
+        _executable(self.bin / "git", FAKE_GIT.format(python=sys.executable, real=real_git, hang=HANG))
         _executable(self.bin / "claude-account", FAKE_CLIENT.format(
             python=sys.executable, profile=PROFILE, session_id=SESSION_ID,
             source=str(REPO_ROOT / "python"), hang=HANG))
@@ -520,14 +582,17 @@ class WakeProofWorld:
                 pass
 
     def run(self, *args: str, env: dict[str, str] | None = None):
-        """Run `bypass-proof wakes` as a child under a test clock and an event-driven sleep (a `python -c` launcher
-        installs them, then calls `main`); `(exit code, report or None, stderr, seconds)`."""
+        """Run `bypass-proof wakes` as a child under an event-driven test clock and sleep and a cuttable wait on a child
+        (a `python -c` launcher installs them, then calls `main`); `(exit code, report or None, stderr, seconds)`."""
         started = time.monotonic()
         done = subprocess.run(
             [sys.executable, "-c", LAUNCHER, *args],
             cwd=self.tmp, env={**self.env, **(env or {})}, capture_output=True, text=True,
             timeout=120)
         seconds = time.monotonic() - started
+        failed = self.log / "hang_failed"
+        if failed.exists():
+            raise AssertionError("a hang was not cut: " + failed.read_text(encoding="utf-8").strip())
         report = json.loads(done.stdout) if done.stdout.strip() else None
         return done.returncode, report, done.stderr, seconds
 
