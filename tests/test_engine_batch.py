@@ -12,10 +12,13 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from agent_tools.delivery import engine_batch, engine_batch_intake
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_stubbed_batch import BatchIssue, StubbedBatch
@@ -241,3 +244,95 @@ class EngineBatchTest(unittest.TestCase):
         self.assertEqual(row["owner_ask"]["reason"], "conflict")
         self.assertTrue(row["owner_ask"]["items"] and all("#41" in item for item in row["owner_ask"]["items"]), row)
         self.assertEqual(attended.owner_actions(41), [])
+
+
+class Cut(Exception):
+    """Raised by a fake spawner where a killed batch would have stopped."""
+
+
+class FakeChild:
+    """What `_ended` reads of a child: a finished process with its exit code, and out/err files holding the result line."""
+
+    def __init__(self, code: int, line: dict) -> None:
+        self.returncode = code
+        self.out, self.err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+        self.out.write((json.dumps(line) + "\n").encode("utf-8"))
+
+    def poll(self) -> int:
+        return self.returncode
+
+
+class FakeSpawner:
+    """Stands in for `engine_batch._spawn`: records the issues it starts, each ending done with a line of its own;
+    `cut_at` is the issue whose start raises `Cut`."""
+
+    def __init__(self, cut_at: int | None = None) -> None:
+        self.started: list[int] = []
+        self.cut_at = cut_at
+
+    def __call__(self, issue: int, directory: Path) -> engine_batch.Child:
+        self.started.append(issue)
+        if issue == self.cut_at:
+            raise Cut(issue)
+        child = FakeChild(0, {"end": "done", "need": None, "detail": f"Issue #{issue} landed.", "run": None})
+        return engine_batch.Child(child, child.out, child.err)  # type: ignore[arg-type]
+
+
+class EngineBatchStepTest(unittest.TestCase):
+    """The decisions of `engine batch` called in process: the ledger on a temporary HOME, the children faked."""
+
+    ISSUES = [41, 42, 43]
+
+    def setUp(self) -> None:
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        patches = [mock.patch.dict(os.environ, {"HOME": home.name}), mock.patch.object(engine_batch.time, "sleep")]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def batch(self, name: str) -> tuple[Path, engine_batch.Ledger, engine_batch_intake.Intake]:
+        """A new batch of the three free issues, its identity and intake written as `run` writes them."""
+        directory = engine_batch.batches_root() / name
+        directory.mkdir(parents=True)
+        (directory / "batch.json").write_text(
+            json.dumps({"attended": True, "issues": self.ISSUES, "project": "example/fixture"}), encoding="utf-8")
+        intake = engine_batch_intake.intake(
+            self.ISSUES, {n: engine_batch_intake.IssueFacts(n, "open", [], True) for n in self.ISSUES})
+        ledger = engine_batch.Ledger(directory)
+        ledger.append("intake", rows=[], eligible=intake.eligible,
+                      blockers={str(n): blockers for n, blockers in intake.blockers.items()})
+        return directory, ledger, intake
+
+    def drive(self, directory: Path, ledger: engine_batch.Ledger, spawner: FakeSpawner, pending: list[int],
+              rows: dict[int, dict], resume: list[int]) -> None:
+        blockers = {n: [] for n in self.ISSUES}
+        with mock.patch.object(engine_batch, "_spawn", spawner):
+            engine_batch._drive(directory, ledger, pending, blockers, rows, 1, resume, None, "example/fixture", False)
+
+    def test_a_batch_cut_while_children_run_and_continued_starts_no_finished_child_again_and_returns_the_same_table(
+            self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-cut1")
+        with self.assertRaises(Cut):
+            self.drive(directory, ledger, FakeSpawner(cut_at=42), list(intake.eligible), {}, [])
+        self.assertEqual([(e["event"], e.get("issue")) for e in engine_batch._events(directory)
+                          if e["event"] != "intake"], [("admitted", 41), ("ended", 41), ("admitted", 42)])
+
+        self.assertEqual(engine_batch._open_batch("example/fixture", [43, 41, 42]), directory)
+        rows, pending, _, resume, died = engine_batch._replay(directory)
+        self.assertEqual((sorted(rows), pending, resume, died), ([41], [43], [42], None))
+        continued = FakeSpawner()
+        self.drive(directory, ledger, continued, pending, rows, resume)
+
+        self.assertEqual(continued.started, [42, 43])
+        self.assertIsNone(engine_batch._open_batch("example/fixture", self.ISSUES))
+        cut_table = engine_batch._table(directory.name, self.ISSUES, rows)
+
+        whole, whole_ledger, whole_intake = self.batch("20260101T000001Z-whole")
+        whole_rows: dict[int, dict] = {}
+        uncut = FakeSpawner()
+        self.drive(whole, whole_ledger, uncut, list(whole_intake.eligible), whole_rows, [])
+
+        self.assertEqual(uncut.started, [41, 42, 43])
+        self.assertEqual(cut_table[0], engine_batch.EXIT_DONE)
+        self.assertEqual(cut_table[1]["rows"], engine_batch._table(whole.name, self.ISSUES, whole_rows)[1]["rows"])
