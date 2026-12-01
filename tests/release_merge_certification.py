@@ -5,9 +5,14 @@ merge are proved on a real GitHub repository, not on `ForgeWorld`. This module m
 GitHub calls against `SANDBOX` only and nothing in the repository runs it: it has no `test_`
 prefix, so no suite collects it, and `just release-merge-certification` is its one entry.
 
-Three rows run in order. Row a merges with the adapter and proves a second invoke is refused.
+Five rows run in order. Row a merges with the adapter and proves a second invoke is refused.
 Row b moves the base after binding, row c moves the head after binding, and both prove GitHub
-itself, asked twice over, refuses the stale merge (D20). The evidence names what GitHub did.
+itself, asked twice over, refuses the stale merge (D20). Rows d and e (issue 1999,
+ADR-release-017) set the sandbox's protection to `strict` false: row d merges through the
+adapter with `strict_required` false in the pr_merge config and is accepted, row e invokes the
+same protection with the member absent and is refused `protection_floor_unmet: strict` with
+nothing moved. The protection is put back to `strict` true afterwards. The evidence names what
+GitHub did.
 Every child runs with `GITHUB_TOKEN` and `GH_TOKEN` removed, so the keyring login answers.
 """
 
@@ -209,17 +214,21 @@ class Certification:
         self.mutate(["gh", "repo", "create", SANDBOX, "--public", "--add-readme",
                      "--description", MARKER])
 
-    def setup(self) -> None:
-        self.mutate(["gh", "api", "--method", "PATCH", f"repos/{SANDBOX}",
-                     "-F", "delete_branch_on_merge=false"])
-        protection = {"required_status_checks": {"strict": True,
+    def put_protection(self, strict: bool) -> None:
+        """Set the sandbox's main protection to the floor, with `strict` as given."""
+        protection = {"required_status_checks": {"strict": strict,
                                                  "checks": [{"context": CONTEXT, "app_id": -1}]},
                       "enforce_admins": True, "required_pull_request_reviews": None,
                       "restrictions": None}
-        body = self.scratch / f"protection-{self.run}.json"
+        body = self.scratch / f"protection-{self.run}-{'strict' if strict else 'loose'}.json"
         body.write_text(json.dumps(protection), encoding="utf-8")
         self.mutate(["gh", "api", "--method", "PUT", f"repos/{SANDBOX}/branches/main/protection",
                      "--input", str(body)])
+
+    def setup(self) -> None:
+        self.mutate(["gh", "api", "--method", "PATCH", f"repos/{SANDBOX}",
+                     "-F", "delete_branch_on_merge=false"])
+        self.put_protection(True)
         self.mutate(["gh", "repo", "clone", SANDBOX, str(self.clone)])
         origin = self.git("remote", "get-url", "origin")
         if github_slug(origin) != SANDBOX:
@@ -359,8 +368,9 @@ class Certification:
 
     # -- rows ---------------------------------------------------------------------------
 
-    def parameters(self, row: dict[str, Any]) -> dict[str, Any]:
-        return {"action": "merge", "operation": "pr_merge", "config": {},
+    def parameters(self, row: dict[str, Any], config: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
+        return {"action": "merge", "operation": "pr_merge", "config": config or {},
                 "target": {"kind": "github_repository", "repository": SANDBOX, "branch": "main"},
                 "candidate": {"version": "v0.0.1", "commit": row["bound"]["head"],
                               "merge": {"pr": row["pr"], "base_tip": row["bound"]["base_tip"]}}}
@@ -378,7 +388,7 @@ class Certification:
 
     def install_shim(self) -> Path:
         """A `claude-bash-lifecycle-guard` that records the command it is shown and allows it."""
-        directory = self.scratch / f"guard-{self.run}"
+        directory = self.scratch / f"guard-{self.run}-{len(self.rows)}"
         directory.mkdir()
         record = directory / "commands.log"
         shim = directory / "claude-bash-lifecycle-guard"
@@ -464,6 +474,59 @@ class Certification:
         self.wait_for_merge_state(number)
         self.stale_merge_row(row, [("argv", self.merge_argv(number, head))], base_tip)
 
+    def invoke_in_clone(self, row: dict[str, Any], config: dict[str, Any]
+                        ) -> tuple[dict[str, Any], list[str]]:
+        """One adapter invoke with the recording guard shim, in the clone; the commands it saw."""
+        request = {"kind": "effect", "operation": "pr_merge",
+                   "parameters": self.parameters(row, config)}
+        shim = self.install_shim()
+        saved_path, saved_cwd = os.environ["PATH"], Path.cwd()
+        os.environ["PATH"] = f"{shim}{os.pathsep}{saved_path}"
+        os.chdir(self.clone)
+        try:
+            answer = self.adapter(row, request)
+        finally:
+            os.chdir(saved_cwd)
+            os.environ["PATH"] = saved_path
+        log = shim / "commands.log"
+        return answer, log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def row_d(self) -> None:
+        """Non-strict protection: `strict_required` false passes the floor and the merge lands."""
+        number, head, base_tip = self.open_pr("d")
+        row = self.new_row("d", number, head, base_tip)
+        self.wait_for_merge_state(number)
+        answer, recorded = self.invoke_in_clone(row, {"strict_required": False})
+        row["after"] = self.after_state(number) or row["after"]
+        after = row["after"]
+        if answer["result"] != "accepted":
+            transport = classify(False, answer["reference"]) == "transport"
+            self.settle(row, "inconclusive" if transport else "failed")
+        elif after["state"] is None:
+            self.settle(row, "inconclusive")
+        else:
+            held = (after["state"] == "MERGED" and after["parents"] == [base_tip, head]
+                    and recorded == [" ".join(self.merge_argv(number, head))])
+            self.settle(row, "passed" if held else "failed")
+
+    def row_e(self) -> None:
+        """Non-strict protection, member absent: the floor refuses `strict` and nothing moves."""
+        number, head, base_tip = self.open_pr("e")
+        row = self.new_row("e", number, head, base_tip)
+        self.opened.append(number)
+        self.wait_for_merge_state(number)
+        answer, recorded = self.invoke_in_clone(row, {})
+        row["after"] = self.after_state(number) or row["after"]
+        after = row["after"]
+        if after["state"] is None:
+            self.settle(row, "inconclusive")
+        else:
+            held = (answer == {"result": "rejected", "error_class": "precondition_failed",
+                               "reference": "protection_floor_unmet: strict"}
+                    and after["state"] == "OPEN" and after["base_tip"] == self.main_tip()
+                    and recorded == [])
+            self.settle(row, "passed" if held else "failed")
+
     def close_open_prs(self) -> None:
         for number in self.opened:
             self.mutate(["gh", "pr", "close", str(number), "--repo", SANDBOX])
@@ -480,6 +543,10 @@ class Certification:
             if self.row_a():
                 self.row_b()
                 self.row_c()
+                self.put_protection(False)
+                self.row_d()
+                self.row_e()
+                self.put_protection(True)
             self.close_open_prs()
         except (Blocked, Stop) as stop:
             stopped = "blocked" if isinstance(stop, Blocked) else "inconclusive"
@@ -500,7 +567,7 @@ class Certification:
             return "blocked"
         if "failed" in verdicts:
             return "failed"
-        return "passed" if stopped is None and verdicts == {"passed"} and len(self.rows) == 3 \
+        return "passed" if stopped is None and verdicts == {"passed"} and len(self.rows) == 5 \
             else "inconclusive"
 
     def evidence(self, started: str, result: str) -> dict[str, Any]:
