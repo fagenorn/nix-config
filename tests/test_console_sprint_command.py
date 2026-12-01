@@ -1453,7 +1453,7 @@ class ManagerContractTest(unittest.TestCase):
         text = CONTRACT.read_text(encoding="utf-8")
         for needle in ("`sprint inbox`", "Start every turn",
                        "`sprint reply --message <id> --reply-file -`", "`sprint contract`",
-                       "one tracker milestone", "`to-issues`", "`deliver-batch`",
+                       "one tracker milestone", "`to-issues`", "`engine deliver <issue>`",
                        "`sprint report --report-file -`", "new brief", "approved"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)

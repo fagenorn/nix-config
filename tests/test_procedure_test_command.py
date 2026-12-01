@@ -55,22 +55,29 @@ FAILED_MEMBER_BRIEFS = {"verify-fix": "the problems", "land-ci-fix": "the failed
 
 
 class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
-    """Issue 2120: a builder runs the test files it wrote or changed, once; the touched set is the checks step's."""
+    """Issues 2120 and 2131: a builder runs the test cases it wrote or changed, once; the touched set is the checks step's."""
 
-    def test_builder_briefs_name_own_test_files_once_and_leave_the_touched_set_to_the_checks_step(self):
+    def test_builder_briefs_run_their_changed_cases_with_changed_since_and_record_whole_file_reasons(self):
         for name in OWN_TEST_BRIEFS:
             text = read(name)
             with self.subTest(procedure=name):
-                self.assertRegex(text, r"(?i)run only the test files you wrote or changed in this session, once, after your last edit, with `test-files`",
-                                 "does not name the session's own test files as the only ones to run, once")
-                self.assertRegex(text, r"(?i)the wider touched set is the checks step's job.{0,60}never run it",
-                                 "does not leave the touched set to the checks step")
+                self.assertRegex(text, r"(?i)run only the test cases you wrote or changed in this session, once, after your last edit, with `test-files --changed-since <start_head>`",
+                                 "does not name the session's own test cases as the only ones to run, once, with --changed-since")
+                self.assertRegex(text, r"(?i)start_head[^.]{0,40}HEAD you read before your first edit",
+                                 "does not say that start_head is the HEAD read before the first edit")
+                self.assertRegex(text, r"(?i)named as file::Class or file::Class\.method",
+                                 "does not allow cases named as file::Class or file::Class.method")
+                self.assertRegex(text, r"(?i)`suite-runner: whole` line, copy (that|its) file and (its )?reason into (your result's|the result's) notes",
+                                 "does not put the whole-file reason in the result")
+                self.assertRegex(text, r"(?i)the wider touched set and the whole touched files are the checks step's job.{0,60}never run them",
+                                 "does not leave the touched set and the whole touched files to the checks step")
+                self.assertNotRegex(text, r"(?i)run only the test files you wrote", "the file-grain wording survives")
 
     def test_red_and_removal_runs_stay_exceptions_to_the_run_once_rule(self):
         for name in ("direct-implement", "outline-slice"):
             text = read(name)
             with self.subTest(procedure=name):
-                self.assertRegex(text, r"(?i)apart from the red run and the removal runs above, run only the test files you wrote",
+                self.assertRegex(text, r"(?i)apart from the red run and the removal runs above, run only the test cases you wrote",
                                  "the run-once rule does not except the red run and the removal runs")
                 self.assertNotRegex(text, r"(?i)run the targeted tests", "a second 'run once' rule survives beside the own-test-files rule")
 
