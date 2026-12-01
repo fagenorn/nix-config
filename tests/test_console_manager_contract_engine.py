@@ -34,12 +34,37 @@ class EngineDeliveryContractTest(unittest.TestCase):
         self.assertNotIn("deliver-batch", step)
 
     def test_the_old_program_is_named_once_as_a_reported_fallback(self) -> None:
-        flat = _flat(self.text)
-        self.assertEqual(self.text.count("deliver-batch"), 1)
-        sentence = next(s for s in flat.split(". ") if "deliver-batch" in s)
+        scope = _flat(self.after + self.live)
+        self.assertEqual(scope.count("deliver-batch"), 1)
+        sentence = next(s for s in scope.split(". ") if "deliver-batch" in s)
         for needle in ("fallback", "report", "lead", "reason"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, sentence)
+
+    def test_a_look_issue_releases_the_engine_claim_before_any_fallback(self) -> None:
+        step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
+        for needle in (
+            "`look-not-on-engine`",
+            "`forge-claim release --repo <slug> --issue <n> --holder <host>/<run>`",
+            "`deliver-standard`",
+            "`lane: direct`",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+        self.assertLess(step.index("`forge-claim release"), step.index("`deliver-batch`"))
+
+    def test_the_manager_never_starts_the_engine_on_a_declared_issue(self) -> None:
+        step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
+        self.assertIn("Check `sprint recap` before each start and never start `engine deliver` for an issue listed under `live_faults`", step)
+        live = _flat(self.live.partition("\n6. ")[2].partition("\n\n")[0])
+        self.assertIn("Never start `engine deliver` for a declared issue", live)
+        self.assertNotIn("An engine delivery leaves a declared issue out", live)
+
+    def test_approval_and_reports_are_tied_to_each_engine_run(self) -> None:
+        self.assertNotIn("each batch", self.after)
+        self.assertNotIn("first batch", self.after)
+        self.assertIn("before each engine run, run `sprint status`", self.after)
+        self.assertIn("after each engine run ends", self.after)
 
     def test_a_live_fault_says_the_engine_has_no_live_lane_and_names_the_gap_issue(self) -> None:
         live = _flat(self.live.partition("\n6. ")[2].partition("\n\n")[0])
