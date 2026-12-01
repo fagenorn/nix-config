@@ -3,8 +3,7 @@
 `WakeProofWorld(test_case)` builds a temporary directory holding a `HOME` with the platform
 manifest, an accounts directory with the chosen profile `work` (its `.claude.json` and an empty
 `sessions/` registry directory), a scratch `TMPDIR`, and a `bin/` first on `PATH` with three fakes:
-`systemd-run` (drops its arguments through the first `--` and runs the rest), `git` (the real git,
-after `FAKE_GIT_STARTUP` real seconds when that variable is set, or a hang when `FAKE_GIT_DELAY` is set) and `claude-account`. No test
+`systemd-run` (drops its arguments through the first `--` and runs the rest), `git` (the real git, or a hang when `FAKE_GIT_DELAY` is set) and `claude-account`. No test
 support here is a `TestCase`.
 
 The fake `claude-account` logs each argv and keeps one background session, `m1aaaaaaaaaaaaaa`, in
@@ -16,10 +15,13 @@ only when sender and receiver are both bypassing or both are not, runs `sprint i
 receiver and goes idle. The `FAKE_CLIENT_*` variables of a run's environment make it fail:
 `LAUNCH_FAILS`, `NOT_READY`, `NO_REGISTRY`, `STAYS_BUSY`, `LISTING_FAILS`, `RELAY_FAILS`,
 `RELAY_HANGS=N` (the Nth relay hangs), `FORCE_DEFAULT_SENDER`, `HOLD_AFTER=N`, `LATE_INBOX=now|after_relay` (the same turn
-calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `SECOND_RELAY_SLOW=S` (the second delivered relay takes `S` real seconds more, which spends nothing of a limit), `LATE_REGISTER` (flag: the launch hangs like an account wrapper
-waiting for its client, which would register its session in the wrapper's process group), `STOP_FAILS` and
-`STOP_HANGS` (a stop whose client child outlives the wrapper's wait; the child's pid is logged in
-`stop_child.pid`) and `FAKE_GIT_DELAY` (flag: the checkout's `git` hangs) and `FAKE_GIT_STARTUP=S` (the checkout's `git` starts `S` real seconds late, which spends nothing of a limit). A hang lasts until the proof child cuts it.
+calls `sprint inbox` again at once, or once the relay has returned), `SPEND_AFTER_FIRST=S` (the first delivered relay leaves `S` s of the step's phase), `FIRST_RELAY_SLOW=S` (the first
+delivered relay takes `S` real seconds before it reports anything: a slow host, which spends nothing of a limit),
+`LATE_REGISTER` (flag: the launch hangs like an account wrapper waiting for its client, which would register its
+session in the wrapper's process group), `STOP_FAILS` and `STOP_HANGS` (a stop whose client child outlives the
+wrapper's wait; the child's pid is logged in `stop_child.pid`) and `FAKE_GIT_DELAY` (flag: the checkout's `git`
+hangs). A hang lasts until the proof child cuts it; `FAKE_HANG_DELAY=S` makes every hang wait `S` real seconds
+before it asks to be cut: the slow host that spent a limit in real time before the fake's trigger was read.
 
 The proof child runs under a test clock and an event-driven sleep (`LAUNCHER`). The clock moves only on events:
 real time adds nothing to it, so a loaded host cannot spend a limit while the fakes start and report (a `spend`
@@ -238,6 +240,9 @@ def hang_failed(text):
 
 def hang(reason, relay, deadline):
     log = os.environ["FAKE_WAKE_LOG"]
+    delay = os.environ.get("FAKE_HANG_DELAY")
+    if delay:
+        time.sleep(float(delay))  # real seconds before the request, as a slow host takes: the limit is no matter to the test clock
     ack = os.path.join(log, "cut.ack")
     if not os.path.exists(ack):
         os.mkfifo(ack)
@@ -262,9 +267,6 @@ import sys
 import time
 {hang}
 
-startup = os.environ.get("FAKE_GIT_STARTUP")
-if startup:
-    time.sleep(float(startup))  # real seconds of startup latency, as a loaded host adds
 delay = os.environ.get("FAKE_GIT_DELAY")
 if delay:
     hang("slow_setup", 0, "phase")
@@ -475,8 +477,8 @@ if argv[:2] == ["run", "-p"]:
             save(state)
             env = {{**os.environ, **document["env"]}}
             set_status("busy")
-            if state["deliveries"] == 2 and os.environ.get("FAKE_CLIENT_SECOND_RELAY_SLOW"):
-                time.sleep(float(os.environ["FAKE_CLIENT_SECOND_RELAY_SLOW"]))  # real seconds, as a slow host spends
+            if state["deliveries"] == 1 and os.environ.get("FAKE_CLIENT_FIRST_RELAY_SLOW"):
+                time.sleep(float(os.environ["FAKE_CLIENT_FIRST_RELAY_SLOW"]))  # real seconds, as a slow host spends
             sprint("sprint inbox", env)
             if state["deliveries"] == 1 and os.environ.get("FAKE_CLIENT_SPEND_AFTER_FIRST"):
                 report("spend", leave=float(os.environ["FAKE_CLIENT_SPEND_AFTER_FIRST"]))
