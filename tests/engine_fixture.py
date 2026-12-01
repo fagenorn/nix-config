@@ -16,10 +16,11 @@ verification command, so a failing file cannot be in the adopted tree), so it is
 a ready plan and a commit, the build fails with the command's own output.
 
 `AdoptedFixtures` adopts each distinct set of those options once and hands every later request a copy
-(`FixtureProject.copied`): the checkout is copied, re-published to its own bare `origin` in the
-requesting world and registered there again. The cache keeps a snapshot of the first fixture's
-metadata (`FixtureProject.snapshot`), never the fixture a test holds, and each copy gets its own
-`adoption` and `conditions`. A copy that fails part-way leaves nothing behind. `close` removes the cache
+(`FixtureProject.copied`): the checkout is copied, its own bare `origin` is a copy of the one the first fixture
+was published to (taken when it was adopted) and it is registered there again. Variants can be adopted from
+several threads at once: each adopts apart and the cache directory is created once. The cache keeps a snapshot
+of the first fixture's metadata (`FixtureProject.snapshot`), never the fixture a test holds, and each copy gets
+its own `adoption` and `conditions`. A copy that fails part-way leaves nothing behind. `close` removes the cache
 directory: a deletion that fails is raised and keeps the directory, so the next `close` retries it.
 """
 
@@ -32,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -85,14 +87,22 @@ class FixtureProject:
         self.worktree_prefix: str = vcs["worktree"]["prefix"]
 
     @classmethod
-    def copied(cls, world: GuardPolicyWorld, source: Path, template: FixtureProject) -> FixtureProject:
-        """A fixture of `template`'s variant: `source` copied into `world` and published there again."""
+    def copied(cls, world: GuardPolicyWorld, source: Path, template: FixtureProject,
+               origin: Path | None = None) -> FixtureProject:
+        """A fixture of `template`'s variant: `source` copied into `world` and published there again. With
+        `origin`, the bare repository the template was published to, that copy is the new `origin` (one
+        `git remote set-url`); without it, `main` is pushed to a new bare repository."""
         fixture = cls.__new__(cls)
         fixture.world = world
         fixture.root = world.tmp / "fixture"
         shutil.copytree(source, fixture.root, symlinks=True)
         world.git(fixture.root, "update-index", "-q", "--refresh")
-        world.publish(fixture.root, ["main"])
+        if origin is None:
+            world.publish(fixture.root, ["main"])
+        else:
+            bare = Path(tempfile.mkdtemp(dir=world.tmp)) / "origin.git"
+            shutil.copytree(origin, bare, symlinks=True)
+            world.git(fixture.root, "remote", "set-url", "origin", str(bare))
         world.identity(fixture.root, f"git@github.com:{template.slug}.git")
         world.provider(template.slug)
         fixture.slug = template.slug
@@ -228,24 +238,32 @@ class AdoptedFixtures:
 
     def __init__(self) -> None:
         self.directory: Path | None = None
-        self._templates: dict[str, tuple[Path, FixtureProject]] = {}
+        self._templates: dict[str, tuple[Path, FixtureProject, Path | None]] = {}
+        self._directory_lock = threading.Lock()  # variants adopted at once (threads) create the directory once
 
     def project(self, test_case: unittest.TestCase, world: GuardPolicyWorld, **options) -> FixtureProject:
         key = json.dumps(options, sort_keys=True)
         if key in self._templates:
-            source, template = self._templates[key]
-            return FixtureProject.copied(world, source, template)
-        if self.directory is None:
-            self.directory = Path(tempfile.mkdtemp(prefix="adopted-fixtures-"))
+            source, template, origin = self._templates[key]
+            return FixtureProject.copied(world, source, template, origin)
+        with self._directory_lock:
+            if self.directory is None:
+                self.directory = Path(tempfile.mkdtemp(prefix="adopted-fixtures-"))
         fixture = FixtureProject(test_case, world, **options)
         holder = Path(tempfile.mkdtemp(dir=self.directory))
         source = holder / "fixture"
+        origin = None
         try:
             shutil.copytree(fixture.root, source, symlinks=True)
+            published = getattr(fixture, "world", None)
+            if published is not None:  # the bare repository the fixture was published to, copied with it
+                origin = holder / "origin.git"
+                shutil.copytree(published.git(fixture.root, "remote", "get-url", "origin").strip(), origin,
+                                symlinks=True)
         except BaseException:
             shutil.rmtree(holder, ignore_errors=True)  # an incomplete copy is no template: free its space
             raise
-        self._templates[key] = (source, fixture.snapshot())
+        self._templates[key] = (source, fixture.snapshot(), origin)
         return fixture
 
     def close(self) -> None:
