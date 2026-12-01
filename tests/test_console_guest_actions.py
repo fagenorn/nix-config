@@ -8,10 +8,11 @@ import json
 import os
 import socket
 import threading
+import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import guest, service, sprints
+from agent_tools.console import guest, inbox, service, sprints
 
 from agent_tools.console.event_log import MANAGER_STOPPED, QUESTIONS_ASKED
 from agent_tools.system.forge_api import ForgeError
@@ -21,7 +22,9 @@ from .console_test_support import PIXEL, WIDE
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_guest_service import (
     COLLEAGUE, GOAL, JSON, OTHER_HOST, PARTS, ROOT, STRANGER, TAILNET, GuestCase)
+from .test_console_inbox import HUMAN, ac_body, approve, comment_node, held_issue, issue_node
 from .test_console_page import PAGE, START, full, has_class, nodes
+from .test_forge_owner_action import box_body
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 SECOND = "second@example.invalid"
@@ -30,7 +33,9 @@ THEIRS = guest.GuestActor(SECOND, TAILNET)
 UNSET = object()
 BAD = {"/api/goal": "bad goal", "/api/approve": "bad approve", "/api/reply": "bad reply",
        "/api/round-answer": "bad round answer", "/api/message": "bad message",
-       "/api/look-retry": "bad look retry"}
+       "/api/look-retry": "bad look retry", "/api/answer": "bad answer",
+       "/api/check-answer": "bad answer"}
+TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer"})  # StarterTrackerTest answers these
 QUESTION = {"question": "Which store keeps the checkpoints?", "blocks": "the resume slice",
             "options": ["sqlite", "files"], "recommended": "files"}
 CLOSED = object()  # the connection was closed under the client (broken pipe or reset)
@@ -184,6 +189,9 @@ class GuestWriteCase(GuestCase):
             "/api/message": {**mine, "text": "keep the reader"},
             "/api/look-retry": {"project_id": project_id, "sprint_id": q_sid,
                                 "round": self.rounds.get(q_sid, 1), "question": 0},
+            "/api/answer": {"project_id": project_id, "key": "octo/p01#7", "choices": [0]},
+            "/api/check-answer": {"project_id": project_id, "key": "octo/p01#7/ac1",
+                                  "answer": "passed", "version": "v1"},
         }
 
 
@@ -395,11 +403,113 @@ class StarterCardsTest(GuestWriteCase):
         self.assertEqual(row["by"], COLLEAGUE)
 
 
+class StarterTrackerTest(GuestWriteCase):
+    SLUG = "octo/p01"
+    REPORT = {"status": "the slices are building", "phase": "running", "milestone": "Importer",
+              "tracker_url": "https://github.com/owner/p01/milestone/3", "next": "go on"}
+    # The issues the colleague's sprint names; the tracker item of each is one of the four kinds.
+    HELD, RELEASE, PAID, HOLD = 21, 22, 23, 7
+    OTHERS = {"unnamed": 30, "the owner's newer sprint": 31, "another colleague's newer sprint": 32}
+
+    def item(self, number):
+        """The tracker item of issue `number`, read as the tracker reader reads it."""
+        node = {self.HELD: held_issue(number, ac_body("- [x] [code] A", HUMAN)),
+                self.RELEASE: issue_node(number, [comment_node(7000 + number, approve())]),
+                self.PAID: issue_node(number, [comment_node(7000 + number, approve("paid"))])
+                }.get(number) or issue_node(number, [comment_node(7000 + number, box_body())])
+        (found,) = inbox.items_from_node("owner/p01", self.SLUG, node)
+        return {**found, "steps_missing": False}
+
+    def report(self, svc, sid, issues):
+        body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "report": {
+            **self.REPORT, "issues": [{"issue": n, "stage": "building"} for n in issues],
+            "inbox": issues}}).encode()
+        status, _, answer = support.post_page(svc.address, "/api/report", JSON, body)
+        self.assertEqual(status, 200, answer)
+
+    def reporting(self, svc, by, issues):
+        sid = self.waiting(svc, "owner/p01", by)
+        svc.approve_brief("owner/p01", sid, 1)
+        self.report(svc, sid, issues)
+        return sid
+
+    def write(self, item):
+        base = {"project_id": "owner/p01", "key": item["key"]}
+        if item["reason"] == "decision":
+            return "/api/answer", {**base, "choices": [1, 0]}
+        if item["reason"] == "held-review":
+            return "/api/check-answer", {**base, "answer": "passed", "version": item["version"]}
+        return "/api/check-answer", {**base, "answer": "approve", "version": item["version"],
+                                     "confirm": item["confirm"]}
+
+    def world(self, items):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        self.sent, self.items = [], list(items)
+
+        def forge(kind):
+            return lambda *args, **kwargs: self.sent.append((kind, args[:3]))
+
+        return self.start(
+            tracker=lambda project_id, slug, *, cancelled: (
+                self.items if project_id == "owner/p01" else []),
+            slug_of=lambda root: self.SLUG, activity=lambda root: time.time(),
+            tick=forge("tick"), owner_path=forge("owner"), criterion_path=forge("criterion"))
+
+    def test_the_starter_answers_each_tracker_item_of_their_sprint_and_no_other(self):
+        mine = [self.item(n) for n in (self.HELD, self.RELEASE, self.PAID, self.HOLD)]
+        others = {name: self.item(n) for name, n in self.OTHERS.items()}
+        svc = self.world([*mine, *others.values()])
+        self.reporting(svc, ACTOR, [self.HELD, self.RELEASE, self.PAID, self.HOLD, 31, 32])
+        self.reporting(svc, None, [31])
+        self.reporting(svc, THEIRS, [32])
+        svc.poll_tracker()
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        self.assertEqual([item["reason"] for item in mine],
+                         ["held-review", "verify-approve", "verify-approve", "decision"])
+        for item in mine:
+            with self.subTest(reason=item["reason"], paid=item.get("paid"), whose="the starter's"):
+                self.assertIs(inbox_item(view, item["key"])["steer"], True)
+                route, body = self.write(item)
+                before = len(self.sent)
+                self.assertEqual(self.guest_post(svc, route, body), (204, b""))
+                self.assertEqual(len(self.sent), before + 1)
+                (row,) = [r for r in self.rows("inbox.changed")
+                          if r["key"] == item["key"] and r["answered"] is True]
+                self.assertEqual(row["answered_by"], COLLEAGUE)
+        sent = list(self.sent)
+        for name, item in others.items():
+            with self.subTest(whose=name):
+                self.assertIs(inbox_item(view, item["key"])["steer"], False)
+                route, body = self.write(item)
+                self.assertEqual(
+                    self.still(svc, lambda: self.guest_post(svc, route, body)),
+                    (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+                self.assertEqual(self.sent, sent)
+        self.assertEqual([r for r in self.rows("inbox.changed")
+                          if r["key"] in {i["key"] for i in others.values()}
+                          and r.get("answered") is True], [])
+
+    def test_a_later_tracker_read_carries_who_answered_while_the_prompt_stays_answered(self):
+        item = self.item(self.HOLD)
+        svc = self.world([item])
+        self.reporting(svc, ACTOR, [self.HOLD])
+        svc.poll_tracker()
+        route, body = self.write(item)
+        self.assertEqual(self.guest_post(svc, route, body), (204, b""))
+        self.items = [{**item, "answered": True}]
+        svc.poll_tracker()
+        record = svc._inbox[("owner/p01", item["key"])]
+        self.assertEqual((record.item["answered"], record.item["answered_by"]), (True, COLLEAGUE))
+        self.items = []
+        svc.poll_tracker()
+        self.assertNotIn(("owner/p01", item["key"]), svc._inbox)
+
+
 class GuestWriteTableTest(GuestWriteCase):
-    def test_the_guest_writes_are_exactly_six(self):
+    def test_the_guest_writes_are_exactly_eight(self):
         self.assertEqual(service.GUEST_WRITES, {
             "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message",
-            "/api/look-retry"})
+            "/api/look-retry", "/api/answer", "/api/check-answer"})
         self.assertLessEqual(service.GUEST_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_WRITES & service.OWNER_ONLY)
 
@@ -429,10 +539,10 @@ class GuestWriteTableTest(GuestWriteCase):
                                     ("theirs", guest.NOT_YOUR_SPRINT_TEXT, "owner/p01")):
             bodies = self.bodies(*made[name], project)
             rows += [(f"{route} {name}", route, bodies[route], 409, text)
-                     for route in sorted(service.GUEST_WRITES - {"/api/goal"})]
+                     for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES)]
         bodies = self.bodies(*made["other"], "owner/p01")
         rows += [(f"{route} other in p01", route, bodies[route], 409, sprints.NOT_OPEN)
-                 for route in sorted(service.GUEST_WRITES - {"/api/goal"})]
+                 for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES)]
         bodies = self.bodies(*made["mine"])
         rows += [(f"{route} extra member", route, {**bodies[route], "by": "owner"}, 400,
                   BAD[route]) for route in sorted(service.GUEST_WRITES)]
@@ -497,8 +607,8 @@ class GuestWriteTableTest(GuestWriteCase):
         control = self.bodies(self.waiting(svc, "owner/p01", ACTOR),
                               self.asking(svc, "owner/p01", ACTOR))
         for route, body in control.items():
-            if route == "/api/look-retry":
-                continue  # a retry needs a failed post: StarterCardsTest posts and retries one
+            if route == "/api/look-retry" or route in TRACKER_WRITES:
+                continue  # a retry needs a failed post, a tracker item needs a tracker: the Starter tests
             with self.subTest(case="control", route=route):
                 if route == "/api/reply":
                     body = {**body, "sprint_id": self.waiting(svc, "owner/p01", ACTOR)}
@@ -514,7 +624,9 @@ class GuestWriteTableTest(GuestWriteCase):
             lambda: svc.answer_question("owner/p01", q_sid, self.rounds[q_sid], 0, 0, None,
                                         by=ACTOR),
             lambda: svc.send_message("owner/p01", brief_sid, "hello", by=ACTOR),
-            lambda: svc.retry_look("owner/p01", q_sid, self.rounds[q_sid], 0, by=ACTOR))
+            lambda: svc.retry_look("owner/p01", q_sid, self.rounds[q_sid], 0, by=ACTOR),
+            lambda: svc.answer("owner/p01", "octo/p01#7", [0], by=ACTOR),
+            lambda: svc.answer_check("owner/p01", "octo/p01#7/ac1", "passed", "v1", by=ACTOR))
 
     def refused(self, svc, calls, text):
         for call in calls:

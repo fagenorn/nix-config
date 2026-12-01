@@ -164,9 +164,9 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Six page writes are open to a listed colleague on the guest door, the members of
-`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message` and
-`/api/look-retry`.
+Guest writes (#1263). Eight page writes are open to a listed colleague on the guest door, the members of
+`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
+`/api/look-retry`, `/api/answer` and `/api/check-answer`.
 `GuestHandler._guest_write` takes them in this order after admission: a method other than POST is `405`
 `Allow: POST`; then `write_guard.refusal` with `https://<read name>` and the guest token (`403` `origin
 refused` or `token refused`, the body unread, the owner's page token refused as `token refused`); then
@@ -175,7 +175,12 @@ the owner's body helper for the route with a `guest.GuestActor` (`411`, `415`, `
 sharing switch, the read tailnet name the request was admitted under, the access list, the project and the starter
 (`409` `guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint); success is an empty `204`. The starter
 answers every question of their sprint: a look before merge (a `look` or a before-and-after pair) and a question marked
-`owner_only` are theirs like any other, and their approval row carries `by`.
+`owner_only` are theirs like any other, and their approval row carries `by`. A tracker item (`/api/answer`,
+`/api/check-answer`: a held check, a release confirmation, a paid approval, a production hold) is theirs when
+`guest.tracker_sprint` names a sprint they started, checked under the ingest lock before the slot is marked as sending
+(`409` `guest.NOT_YOUR_SPRINT_TEXT` for any other, one no sprint names included, with nothing sent to the tracker); the
+answered item's `inbox.changed` row carries `answered_by` (their login, nothing for the owner's answer), which a later
+tracker read keeps while the prompt stays answered.
 A guest's row carries `"by": <login>`, an owner's carries none; no refusal body or stderr line names a login.
 
 Five more guest writes (#1343, #1345, ADR-console-087), the members of `GUEST_ACCOUNT_WRITES` (`POST /api/guest-account`,
@@ -2177,7 +2182,7 @@ WHOAMI_PATH = "/api/whoami"
 OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
-                                          MESSAGE_PATH, LOOK_RETRY_PATH})
+                                          MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2419,7 +2424,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return None
         return self.rfile.read(int(length))
 
-    def _answer_request(self, console: "ConsoleService", route: str = ANSWER_PATH) -> bool:
+    def _answer_request(self, console: "ConsoleService", route: str = ANSWER_PATH,
+                        by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out an answer; False when it was refused (already answered to the page)."""
         body = self._json_body(MAX_ANSWER_BYTES)
         if body is None:
@@ -2434,10 +2440,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == CHECK_PATH:
-                console.answer_check(project_id, key, *rest)
+                console.answer_check(project_id, key, *rest, by=by)
             else:
-                console.answer(project_id, key, choices)
-        except (answer.Refused, verify_answer.Refused) as error:
+                console.answer(project_id, key, choices, by=by)
+        except (answer.Refused, verify_answer.Refused, sprints.Refused) as error:
             print(f"console: answer_refused {project_id} {key} {error}", file=sys.stderr)
             self._refuse(409, str(error))
             return False
@@ -4191,7 +4197,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the eleven guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the thirteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4215,6 +4221,8 @@ class GuestHandler(ConsoleHandler):
             done = self._round_answer_request(console, by)
         elif route == LOOK_RETRY_PATH:
             done = self._look_retry_request(console, by)
+        elif route in (ANSWER_PATH, CHECK_PATH):
+            done = self._answer_request(console, route, by)
         else:
             done = self._message_request(console, by)
         if not done:
@@ -5227,6 +5235,11 @@ class ConsoleService(ActionPermit):
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
         if self._guest_server is not None and access.shared and name is not None:
+            tracker_starters = {}
+            for slot, record in self._inbox.items():
+                sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
+                if sprint is not None and sprint.started_by is not None:
+                    tracker_starters[slot] = sprint.started_by
             owners = self._owners_now()
             for login, projects in access.colleagues.items():
                 mine = {profile for profile, owner in owners.items() if owner == login}
@@ -5241,7 +5254,8 @@ class ConsoleService(ActionPermit):
                     guest.scrub(derive_view(**guest.scoped(inputs, projects)), pool, running,
                                 own_signin=own),
                     login, frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
-                                     if sprint.started_by == login))
+                                     if sprint.started_by == login),
+                    frozenset(slot for slot, started in tracker_starters.items() if started == login))
                 views[login] = encode_view(derived)
                 seen_pictures[login] = guest.picture_ids(derived)
         with self._published:
@@ -5429,10 +5443,20 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(approve.NOT_OFFERED)
             self._apply(self.log.append([approve.deferral_row(plan_id)]))
 
-    def answer(self, project_id: str, key: str, choices: list[int]) -> None:
+    def _tracker_steered(self, by: "guest.GuestActor | None", project_id: str, item: Mapping) -> None:
+        """Under the ingest lock: for a guest, the check that they started the sprint the tracker item belongs to."""
+        if by is not None:
+            sprint = guest.tracker_sprint(self._sprints.values(), project_id, item.get("issue"))
+            text = guest.steer_refusal(by.login, None if sprint is None else sprint.started_by)
+            if text is not None:
+                raise sprints.Refused(text)
+
+    def answer(self, project_id: str, key: str, choices: list[int], *,
+               by: "guest.GuestActor | None" = None) -> None:
         """Tick `choices` on the tracker and mark the item answered; see the module docstring."""
         slot = (project_id, key)
         with self._ingest:
+            self._guest_refusal(by, project_id)
             record = self._inbox.get(slot) if project_id in self._states else None
             item = record.item if record is not None else None
             if (item is None or item["answered"] or item["reason"] != "decision"
@@ -5443,6 +5467,7 @@ class ConsoleService(ActionPermit):
                     or any(isinstance(c, bool) or not isinstance(c, int) or not 0 <= c < len(q["options"])
                            for c, q in zip(choices, questions))):
                 raise answer.Refused(answer.CHOOSE)
+            self._tracker_steered(by, project_id, item)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
@@ -5457,13 +5482,15 @@ class ConsoleService(ActionPermit):
                 self._sending.discard(slot)
                 if sent and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_answered(slot, questions, choices)
+                    self._mark_answered(slot, questions, choices, by)
 
     def answer_check(self, project_id: str, key: str, answer_word: str, version: str,
-                     note: str | None = None, confirm: str | None = None) -> None:
+                     note: str | None = None, confirm: str | None = None, *,
+                     by: "guest.GuestActor | None" = None) -> None:
         """Answer one verification prompt through the owner path; see the module docstring."""
         slot = (project_id, key)
         with self._ingest:
+            self._guest_refusal(by, project_id)
             record = self._inbox.get(slot) if project_id in self._states else None
             item = record.item if record is not None else None
             if item is None or item["answered"] or not item.get("answers", []):
@@ -5472,6 +5499,7 @@ class ConsoleService(ActionPermit):
                 raise answer.Refused(answer.NOT_AN_ANSWER)
             if answer_word == "approve" and (not item.get("confirm", "") or confirm != item["confirm"]):
                 raise answer.Refused(answer.CONFIRM)
+            self._tracker_steered(by, project_id, item)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
@@ -5496,13 +5524,15 @@ class ConsoleService(ActionPermit):
                 self._sending.discard(slot)
                 if sent and answer_word != "note" and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_check_answered(slot, item["comment_id"])
+                    self._mark_check_answered(slot, item["comment_id"], by)
 
-    def _mark_check_answered(self, slot: tuple[str, str], comment_id: int) -> None:
+    def _mark_check_answered(self, slot: tuple[str, str], comment_id: int,
+                             by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
         if record is None or record.item["answered"] or record.item["comment_id"] != comment_id:
             return
-        appended = self.log.append([(INBOX_CHANGED, slot[0], {**record.item, "answered": True})])
+        appended = self.log.append([(INBOX_CHANGED, slot[0], {
+            **record.item, "answered": True, **({"answered_by": by.login} if by is not None else {})})])
         self._fold(appended)
         self._answered[slot] = self._answer_generation
         self._publish()
@@ -9956,12 +9986,14 @@ class ConsoleService(ActionPermit):
                         "version": None, "reply": None}
             raise sprints.Refused(sprints.UNKNOWN)
 
-    def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int]) -> None:
+    def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int],
+                       by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
         if record is None or record.item["answered"] or _reduced(record.item["questions"]) != _reduced(questions):
             return
         item = {**record.item, "answered": True,
-                "questions": [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)]}
+                "questions": [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)],
+                **({"answered_by": by.login} if by is not None else {})}
         appended = self.log.append([(INBOX_CHANGED, slot[0], item)])
         self._fold(appended)
         self._answered[slot] = self._answer_generation

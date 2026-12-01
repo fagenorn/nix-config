@@ -201,9 +201,11 @@ is the owner's). The starter of a sprint answers every question of it: a `brief`
 login started is steerable whatever it carries, a look before merge (a before-and-after pair or a `look`) and a question
 the manager marked `owner_only` included, and the answer's row carries `by`. `mark_steer(view, login, own_sprints,
 own_tracker)` marks the items whose `sprint_id` is in `own_sprints` (the ids of the sprints the login started, which the
-service computes for each colleague); `own_tracker` is the tracker item keys they may answer and is not read yet. Tracker items
-(release confirmations, paid approvals, production holds) are not steerable. The service answers a write refused on
-these merits as `409`. No text names a project or a login.
+service computes for each colleague). A tracker item (a held check, a release confirmation, a paid approval, a
+production hold) belongs to the newest sprint of its project whose latest report names its issue
+(`tracker_sprint`, an item no sprint names stays the owner's); `own_tracker` is the `(project id, item key)` pairs
+whose sprint the login started, which the service computes with it, and `mark_steer` marks those items steerable too.
+The service answers a write refused on these merits as `409`. No text names a project or a login.
 
 Three more guest writes (#1343, ADR-console-087), `POST /api/guest-account`, `/api/guest-signin-code` and
 `/api/guest-signin-cancel`, let a listed colleague add his own account and sign it in. The first four checks of
@@ -224,7 +226,7 @@ code or the client's output.
 `mark_steer(view, login, own_sprints)` returns a copy of a scrubbed guest view in which every sprint mapping
 gains `steer` (started by that login) and every `inbox.open` and `inbox.answered` item gains `steer`
 (a brief or a question of a sprint in `own_sprints`, the ones that login started: a look and an `owner_only`
-question included). The marks are the server's and
+question included; a tracker item in `own_tracker`, the ones of a sprint that login started). The marks are the server's and
 are applied to a scrubbed guest view only; it adds the login nowhere and never mutates its argument.
 A message's `action_text` that is `NUDGE_ACTION_TEXT` reads `NUDGE_ACTION_TEXT_GUEST` ("Tell the
 manager again.") in the copy: a colleague cannot drop a sprint, so the line offers no drop.
@@ -256,7 +258,7 @@ from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
-from agent_tools.console.view import project_for
+from agent_tools.console.view import project_for, sprint_issue_numbers
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "capacity": None, "digest": None, "spend": None, "activation": None,
@@ -903,13 +905,20 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     return scrubbed
 
 
-def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
-               own_tracker: frozenset[str] = frozenset()) -> dict:
-    """The view with `steer` set: true on the sprints `login` started and on every `brief` and `question` item of a sprint in `own_sprints`.
+def tracker_sprint(sprints: Iterable[SprintState], project_id: str, issue: object) -> SprintState | None:
+    """The sprint a tracker item of `issue` belongs to: the newest (largest `stated_seq`) sprint of `project_id` whose latest report names `issue`, ended sprints included, else None."""
+    naming = [sprint for sprint in sprints
+              if sprint.project_id == project_id and issue in sprint_issue_numbers(sprint)]
+    return max(naming, key=lambda sprint: sprint.stated_seq, default=None)
 
-    `own_tracker` (the tracker item keys the login may answer) is accepted for the tracker slice and not read yet."""
+
+def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
+               own_tracker: frozenset[tuple[str, str]] = frozenset()) -> dict:
+    """The view with `steer` set: true on the sprints `login` started, on every `brief` and `question` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
     def steers(item: Mapping) -> bool:
-        return item.get("reason") in ("brief", "question") and item.get("sprint_id") in own_sprints
+        if item.get("reason") in ("brief", "question"):
+            return item.get("sprint_id") in own_sprints
+        return (item.get("project_id"), item.get("key")) in own_tracker
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):

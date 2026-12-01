@@ -1272,6 +1272,33 @@ class GuestWriteRuleTest(unittest.TestCase):
         self.assertEqual(guest.steer_refusal(COLLEAGUE, None), guest.NOT_YOUR_SPRINT_TEXT)
         self.assertEqual(guest.steer_refusal(COLLEAGUE, SECOND), guest.NOT_YOUR_SPRINT_TEXT)
 
+    def test_a_tracker_item_belongs_to_the_newest_sprint_of_its_project_whose_report_names_it(self):
+        def sprint(sid, project, seq, issues, inbox=(), by=None):
+            report = sprints.Report("t", "s", "running", "m", "u", tuple((n, "building") for n in issues),
+                                    tuple(inbox), "n")
+            return sprints.SprintState(sid, project, "g", seq, "t", started_by=by,
+                                       report=report if issues or inbox else None)
+
+        states = [sprint("old", "p1", 1, [7], by=COLLEAGUE), sprint("new", "p1", 5, [], [7], by=SECOND),
+                  sprint("silent", "p1", 9, []), sprint("else", "p2", 8, [7]),
+                  sprint("mine", "p1", 3, [8, 9], by=COLLEAGUE)]
+        found = lambda project, issue: getattr(guest.tracker_sprint(states, project, issue), "sprint_id", None)  # noqa: E731
+        self.assertEqual([found("p1", 7), found("p1", 8), found("p1", 9), found("p1", 10), found("p2", 7),
+                          found("p3", 7), found("p1", None)],
+                         ["new", "mine", "mine", None, "else", None, None])
+
+    def test_mark_steer_marks_the_tracker_items_the_login_may_answer(self):
+        item = lambda reason, key, project="p1": {"reason": reason, "key": key, "project_id": project}  # noqa: E731
+        view_in = {"projects": [], "inbox": {
+            "open": [item("held-review", "a"), item("decision", "b"), item("verify-approve", "c"),
+                     item("decision", "a", "p2")],
+            "answered": [item("verify-approve", "a")]}}
+        result = guest.mark_steer(view_in, COLLEAGUE, frozenset(), frozenset({("p1", "a"), ("p1", "c")}))
+        self.assertEqual([i["steer"] for i in result["inbox"]["open"]], [True, False, True, False])
+        self.assertEqual([i["steer"] for i in result["inbox"]["answered"]], [True])
+        none = guest.mark_steer(view_in, COLLEAGUE, frozenset())
+        self.assertEqual([i["steer"] for i in none["inbox"]["open"]], [False] * 4)
+
     def test_mark_steer_marks_the_login_s_sprints_and_every_question_of_them(self):
         c = COLLEAGUE
         sprint = lambda sid, by: {"type": "sprint", "sprint_id": sid, "started_by": by}  # noqa: E731

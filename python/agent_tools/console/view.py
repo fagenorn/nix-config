@@ -28,7 +28,9 @@ answered, else null; `inbox.changed` (payload: the item) replaces the item and
 `updated_at` but keeps `waiting_since` (an unknown key is treated as seen); its `answered_at`
 is the event's time when the new item is answered and the old one was not, the old
 `answered_at` when both are answered, null when the new item is not answered, so it moves only
-when the item turns answered and a later change of any other member keeps it; `inbox.gone`
+when the item turns answered and a later change of any other member keeps it; an answered item's
+`answered_by` (the login of the colleague who answered it, absent for the owner's answer) is kept by `inbox_changes`
+while a later read gives the same prompt (its `comment_id`) answered again, and ends when the item is gone; `inbox.gone`
 (payload `{"key"}`) removes the item; `project.unregistered` removes every item of that
 project; an inbox event whose payload has no string `key` is ignored. `inbox.health`
 (payload `{"ok": true}` or `{"ok": false, "read_at": <time of the last good read> | null}`)
@@ -1193,6 +1195,10 @@ def inbox_changes(
     for item in sorted(items, key=lambda i: i["key"]):
         named.add(item["key"])
         record = records.get((project_id, item["key"]))
+        if (record is not None and item.get("answered") is True and record.item.get("answered") is True
+                and "answered_by" in record.item and "answered_by" not in item
+                and record.item.get("comment_id") == item.get("comment_id")):
+            item = {**item, "answered_by": record.item["answered_by"]}
         if record is None:
             changes.append((INBOX_SEEN, project_id, item))
         elif record.item != item:
