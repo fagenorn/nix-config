@@ -55,6 +55,11 @@ Before that result is stored, a `mutates: true` step that names a `worktree` has
 ignored paths, makes no commit and the result is `{"bound": <bound>}`. A save whose git step fails is a `Fault` naming the
 worktree and git's error, with the edits left in the tree and no result stored; `saved` is an audit record no engine code
 reads back. The next session of the step starts from the clean tree.
+A launch that printed no result document (a session killed at the wall bound) takes its tokens and spend from its
+transcript (`session_spend.read`): when the transcript of its session id is found and holds assistant usage, that total
+replaces the visit's summed reading (the earlier launches and this one), because a `--resume` launch appends to the same
+transcript, so it already records every launch. It is never added to the summed reading and the larger of the two is never
+taken. A transcript that is absent or holds no usage leaves the summed reading as it is, with no error.
 
 A command step runs within its command's wall bound (`CommandTable.wall_seconds`), counted from the spawn: past it the
 step's group is killed, its stored result is `{"bound": "wall-time"}` and it is graded `out-of-bounds`. A command's
@@ -223,7 +228,7 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader,
+    engine_stop, engine_migrate, host_admission, planner_reads, procedure_terms, rule_reader, session_spend,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -1596,9 +1601,21 @@ def _launch_until_answered(
         limited.add(account)
         if not waiting:
             wait(None)
+        earlier.append((launched, reading))  # the limited launch's own use stays in the visit
         released, attempt = True, attempt + 1
     if waiting:
         event("wait_ended", wait=engine_session.USAGE_LIMIT)
     record(launched, reading)
     launched, reading = engine_session.summed(launched, reading, earlier)
-    return launched, reading, None, no_reply
+    return launched, _from_transcript(session, reading), None, no_reply
+
+
+def _from_transcript(session: str, reading: engine_session.Reading) -> engine_session.Reading:
+    """The reading of a launch that printed no result document (a session killed at the wall bound) with the tokens
+    and spend its transcript holds in place of the visit's summed ones: the transcript of the shared session id
+    already records every launch, so its total replaces them and is never added to them. A transcript that is absent or
+    holds no usage leaves the reading as it is."""
+    if reading.is_result:
+        return reading
+    spent = session_spend.read(session, planner_reads.projects_roots(os.environ, Path.home()))
+    return reading if spent is None else replace(reading, tokens=spent.tokens, spend_usd=spent.spend_usd)
