@@ -1,0 +1,299 @@
+"""`engine batch`: run the issues of one project as child `engine deliver` runs (#2063).
+
+`run(issues, label, unattended)` is the driver `engine.py` calls and returns `(exit code, table)`. It resolves the
+project, refuses what `engine deliver` refuses before it writes anything (`engine_shell.Refused`: the project contract,
+a host whose settings load no lifecycle guard hook, a host declaration that does not admit the engine route), reads
+each issue's facts, and sorts the batch with the pure intake (`engine_batch_intake`). An issue's facts are its tracker
+state and its native blockers with their states (`dependencies/blocked_by`, a blocker of another repository never a
+member of the batch) and whether `issue-setup read` read it. A read the forge fails is a refusal.
+
+The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engine/`), a new directory for each run:
+- `batch.json`: `{"attended", "issues", "project"}`, the issues in the owner's order;
+- `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
+  `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`, `run`, `pr`, `exit`) with an `at` instant;
+- `lock`: an `flock` held for the whole run, the pid of its holder written in it (a held lock is exit 4);
+- `slots/`: the agent slots the batch's children share (ADR-delivery-031).
+
+The eligible issues run in the intake's order, each as one child process `engine deliver <n> --batch <dir>` (the
+default entry, so the lane picks the route), at most `min(declared engine slots, max_parallel)` at once, `max_parallel`
+being the contract's `workflow.orchestration.max_parallel` from `resolve-project`. An issue waits until each blocker it
+has inside the batch has ended `done`; when one ends any other way, the issue reads `blocked` by it, is never admitted
+and has an `ended` event with no run. A child that ends with exit 0 or 3 has its end, need, detail and run from its
+result line; one that exits 4 (its run is held by another process) ends open (`end` null); any other exit ends
+`failed`, its stderr line as the detail. `pr` is the pull request number the last `landing pull` of the run's family
+recorded (`find-pull` or `opened`), null when none.
+
+The table is one compact sorted-key JSON line: `{"batch": <id>, "rows": [...]}`, one row for each issue in the owner's
+order with `issue`, `end`, `need`, `detail`, `run` and `pr`. The exit code is 0 when every row is `done` and 3 when any
+is not."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import secrets
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import IO
+from urllib.parse import quote
+
+from agent_tools.delivery import (
+    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_shell, issue_setup)
+from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
+from agent_tools.delivery.engine_runs import Refused
+from agent_tools.system import forge_api
+from agent_tools.system.siblings import sibling_argv
+
+BATCHES = "batches"
+POLL_SECONDS = 0.2
+EXIT_DONE = engine_shell.EXIT_DONE
+EXIT_STOP = engine_shell.EXIT_STOP
+EXIT_RUNNING = engine_shell.EXIT_RUNNING
+DONE = "done"
+FAILED = "failed"
+PULL_STEPS = ("find-pull", "opened")
+
+
+def batches_root() -> Path:
+    return engine_housekeeping.engine_root() / BATCHES
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _compact(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+def _row(issue: int, end: str | None, need: str | None, detail: str, run: str | None = None,
+         pr: int | None = None) -> dict:
+    return {"detail": detail, "end": end, "issue": issue, "need": need, "pr": pr, "run": run}
+
+
+def _list_label(slug: str, label: str) -> list[int]:
+    """The open issues of `slug` that carry `label`, ascending; a pull request is not one."""
+    try:
+        pages = forge_api.api_pages(f"repos/{slug}/issues?labels={quote(label)}&state=open&per_page=100")
+    except forge_api.ForgeError as error:
+        raise Refused(f"the issues labelled {label} could not be read: {error.code}") from error
+    numbers = {entry["number"] for page in pages for entry in page
+               if isinstance(entry, dict) and "pull_request" not in entry and isinstance(entry.get("number"), int)}
+    if not numbers:
+        raise Refused(f"no open issue carries the label {label}")
+    return sorted(numbers)
+
+
+def _blocker(entry: object, slug: str) -> Blocker:
+    """One entry of an issue's `dependencies/blocked_by`; one without a state the forge named is unreadable."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("number"), int) or entry.get("state") not in ("open", "closed"):
+        raise forge_api.ForgeError("payload_invalid", "a blocker has no number or state")
+    url = entry.get("repository_url")
+    if not isinstance(url, str) or "/repos/" not in url:
+        raise forge_api.ForgeError("payload_invalid", "a blocker names no repository")
+    repository = url.split("/repos/", 1)[1]
+    ref = f"{repository}#{entry['number']}"
+    return Blocker(ref, entry["number"] if repository.casefold() == slug.casefold() else None, entry["state"])
+
+
+def read_facts(slug: str, repo_root: str, issues: list[int]) -> dict[int, IssueFacts]:
+    """The facts of each issue; a read the forge fails is a `Refused`, with nothing written."""
+    facts: dict[int, IssueFacts] = {}
+    for number in issues:
+        try:
+            issue = forge_api.api_get(f"repos/{slug}/issues/{number}")
+            if not isinstance(issue, dict) or issue.get("state") not in ("open", "closed"):
+                raise forge_api.ForgeError("payload_invalid", "the issue has no state")
+            pages = forge_api.api_pages(f"repos/{slug}/issues/{number}/dependencies/blocked_by?per_page=100")
+            blockers = [_blocker(entry, slug) for page in pages for entry in page]
+        except forge_api.ForgeError as error:
+            raise Refused(f"issue {number} could not be read: {error.code}: {error.detail}") from error
+        try:
+            issue_setup.read(argparse.Namespace(repo=slug, issue=number, repo_root=repo_root))
+            lane_read = True
+        except issue_setup.Failure:
+            lane_read = False
+        facts[number] = IssueFacts(number, issue["state"], blockers, lane_read)
+    return facts
+
+
+def _take_lock(directory: Path) -> int | None:
+    """The descriptor of the batch's `lock`, held, with this process's pid written in it; None when it is held."""
+    descriptor = os.open(directory / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return None
+    except BaseException:
+        os.close(descriptor)
+        raise
+    os.ftruncate(descriptor, 0)
+    os.write(descriptor, f"{os.getpid()}\n".encode())
+    return descriptor
+
+
+class Ledger:
+    """The batch's `events.jsonl`: each event is one line, appended and flushed to disk."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = directory / "events.jsonl"
+
+    def append(self, event: str, **members: object) -> None:
+        line = _compact({"at": _now(), "event": event, **members})
+        with open(self.path, "a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
+def _pull_request(root_run: str | None) -> int | None:
+    """The pull request the last `landing pull` of the run's family stored, or None."""
+    if root_run is None:
+        return None
+    runs = engine_ledger.runs_root()
+    issue = root_run.split("-", 1)[0]
+    parents: dict[str, str | None] = {}
+    for entry in runs.iterdir() if runs.is_dir() else []:
+        if entry.name.startswith(f"{issue}-") and (entry / "run.json").is_file():
+            try:
+                parents[entry.name] = engine_ledger.read_run(entry).get("parent")
+            except engine_ledger.LedgerError:
+                continue
+
+    def in_family(name: str) -> bool:
+        while name is not None:
+            if name == root_run:
+                return True
+            name = parents.get(name)
+        return False
+
+    found = None
+    for name in sorted(n for n in parents if in_family(n)):
+        run_dir = runs / name
+        for event in engine_ledger.replay(run_dir / "events.jsonl"):
+            if event["event"] != "result_stored" or event["step"] not in PULL_STEPS:
+                continue
+            try:
+                stored = json.loads((run_dir / event["result"]).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(stored, dict) and isinstance(stored.get("pr"), int):
+                found = stored["pr"]
+    return found
+
+
+@dataclass
+class Child:
+    process: subprocess.Popen
+    out: IO[bytes]
+    err: IO[bytes]
+
+
+def _spawn(issue: int, directory: Path) -> Child:
+    out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    process = subprocess.Popen([*sibling_argv("delivery.engine"), "deliver", str(issue), "--batch", str(directory)],
+                               stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+    return Child(process, out, err)
+
+
+def _read_all(handle: IO[bytes]) -> str:
+    handle.seek(0)
+    return handle.read().decode("utf-8", "replace")
+
+
+def _ended(issue: int, child: Child) -> tuple[dict, int]:
+    """The row a finished child gives, and its exit code (negative: the signal that killed it)."""
+    code = child.process.returncode
+    stdout, stderr = _read_all(child.out), _read_all(child.err)
+    child.out.close()
+    child.err.close()
+    line: dict = {}
+    for text in reversed(stdout.splitlines()):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            line = parsed
+            break
+    run = line.get("run") if isinstance(line.get("run"), str) else None
+    if code in (EXIT_DONE, EXIT_STOP):
+        return _row(issue, line.get("end"), line.get("need"), str(line.get("detail", "")), run,
+                    _pull_request(run)), code
+    if code == EXIT_RUNNING:
+        return _row(issue, None, None, str(line.get("detail", "")), run, _pull_request(run)), code
+    reason = (f"engine deliver was killed by signal {-code}" if code < 0
+              else f"engine deliver exited {code}: {' '.join(stderr.split())}")
+    return _row(issue, FAILED, None, reason, run, _pull_request(run)), code
+
+
+def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[int, dict]:
+    snapshot, _ = engine_shell._resolve()
+    guard = engine_shell._guard()
+    if not isinstance(guard, engine_guard.Hook):
+        raise Refused(f"the host's settings load no lifecycle guard hook, so no batch starts: {guard.reason}")
+    slots = engine_shell._admitted()
+    orchestration = snapshot["bindings"]["workflow"].get("orchestration") or {}
+    parallel = orchestration.get("max_parallel")
+    if type(parallel) is not int or parallel < 1:
+        raise Refused("the contract declares no workflow.orchestration.max_parallel")
+    project, slug = snapshot["project"]["id"], snapshot["bindings"]["tracker"].get("repo_slug")
+    root = snapshot["project"]["root"]
+    if issues is None:
+        issues = _list_label(slug, str(label))
+    intake = engine_batch_intake.intake(issues, read_facts(slug, root, issues))
+    batch_id = "{}-{}".format(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+                              "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4)))
+    directory = batches_root() / batch_id
+    directory.mkdir(mode=0o700, parents=True)
+    lock = _take_lock(directory)
+    if lock is None:
+        return engine_shell.EXIT_RUNNING, {"batch": batch_id, "rows": []}
+    try:
+        (directory / "slots").mkdir(mode=0o700)
+        (directory / "batch.json").write_text(
+            _compact({"attended": not unattended, "issues": issues, "project": project}), encoding="utf-8")
+        ledger = Ledger(directory)
+        rows = {r.issue: _row(r.issue, r.end, r.need, r.detail) for r in intake.rows}
+        ledger.append("intake", rows=list(rows.values()), eligible=intake.eligible, blockers={
+            str(n): blockers for n, blockers in intake.blockers.items()})
+        _drive(directory, ledger, intake, rows, min(slots, parallel))
+    finally:
+        os.close(lock)
+    table = [rows[n] for n in issues]
+    return (EXIT_DONE if all(row["end"] == DONE for row in table) else EXIT_STOP), {"batch": batch_id, "rows": table}
+
+
+def _drive(directory: Path, ledger: Ledger, intake: engine_batch_intake.Intake, rows: dict[int, dict],
+           limit: int) -> None:
+    """Admit the eligible issues in order and wait for every child; `rows` gains each issue's final row."""
+    pending = list(intake.eligible)
+    running: dict[int, Child] = {}
+    while pending or running:
+        for issue, child in list(running.items()):
+            if child.process.poll() is not None:
+                row, code = _ended(issue, child)
+                rows[issue] = row
+                ledger.append("ended", exit=code, **row)
+                del running[issue]
+        for issue in list(pending):
+            blockers = intake.blockers[issue]
+            failed = [b for b in blockers if b in rows and rows[b]["end"] != DONE]
+            if failed:
+                rows[issue] = _row(issue, engine_batch_intake.BLOCKED, None,
+                                   f"blocked by #{failed[0]}, which ended {rows[failed[0]]['end']}")
+                ledger.append("ended", exit=None, **rows[issue])
+                pending.remove(issue)
+            elif all(b in rows for b in blockers) and len(running) < limit:
+                ledger.append("admitted", issue=issue)
+                running[issue] = _spawn(issue, directory)
+                pending.remove(issue)
+        if pending or running:
+            time.sleep(POLL_SECONDS)
