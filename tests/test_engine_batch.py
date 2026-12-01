@@ -77,18 +77,20 @@ class EngineBatchTest(unittest.TestCase):
         self.assertGreaterEqual(batch.session_count(), 4)
         self.assertLessEqual(batch.live_peak(), SLOTS)
 
-    def three_on_one_slot(self) -> StubbedBatch:
-        """Three free issues on one declared slot; the first one's `implement` session sleeps until it is stopped."""
+    def three_on_one_slot(self, asleep: int | None = 41) -> StubbedBatch:
+        """Three free issues on one declared slot; the `implement` session of issue `asleep` (the first by default,
+        none when None) sleeps until it is stopped."""
         batch = StubbedBatch(self, [BatchIssue(41, "Add a greeting"), BatchIssue(42, "Add a farewell"),
                                     BatchIssue(43, "Add a salutation")], slots=1, fixtures=FIXTURES)
-        scenario = batch.tmp / "scenario-41.json"
-        replies = json.loads(scenario.read_text("utf-8"))
-        replies["implement"]["sleep"] = 600
-        scenario.write_text(json.dumps(replies), encoding="utf-8")
+        if asleep is not None:
+            scenario = batch.tmp / f"scenario-{asleep}.json"
+            replies = json.loads(scenario.read_text("utf-8"))
+            replies["implement"]["sleep"] = 600
+            scenario.write_text(json.dumps(replies), encoding="utf-8")
         return batch
 
-    def started(self, batch: StubbedBatch) -> subprocess.Popen:
-        """`engine batch 41 42 43` started beside the test, once the first child's session is asleep."""
+    def started(self, batch: StubbedBatch, asleep: int = 41) -> subprocess.Popen:
+        """`engine batch 41 42 43` started beside the test, once the session of issue `asleep` is asleep."""
         process = subprocess.Popen([sys.executable, "-m", "agent_tools.delivery.engine", "batch", "41", "42", "43"],
                                    cwd=batch.fixture.root, env=batch._engine_env(None), stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
@@ -96,9 +98,9 @@ class EngineBatchTest(unittest.TestCase):
         self.addCleanup(process.kill)
         self.addCleanup(batch.end_started)
         deadline = time.monotonic() + 300
-        while not (batch.tmp / "launches-41.log.slept" / "implement").exists():
+        while not (batch.tmp / f"launches-{asleep}.log.slept" / "implement").exists():
             self.assertIsNone(process.poll(), "the batch ended before the first child's session started")
-            self.assertLess(time.monotonic(), deadline, "the first child's session never started")
+            self.assertLess(time.monotonic(), deadline, "the sleeping child's session never started")
             time.sleep(0.05)
         return process
 
@@ -144,3 +146,56 @@ class EngineBatchTest(unittest.TestCase):
                           if e["event"] != "intake"],
                          [("admitted", 41), ("ended", 41), ("admitted", 42), ("ended", 42),
                           ("admitted", 43), ("ended", 43)])
+
+    def test_a_batch_cut_while_children_run_and_continued_starts_no_finished_child_again_and_returns_the_same_table(
+            self) -> None:
+        cut = self.three_on_one_slot(asleep=42)
+        process = self.started(cut, asleep=42)
+        process.kill()
+        process.communicate()
+        (directory,) = cut.batch_dirs()
+        before = {run.name.split("-")[0]: run.name for run in cut.runs()}
+        self.assertEqual(sorted(before), ["41", "42"])
+        pid = json.loads((cut.runs()[1] / "lock").read_text("utf-8"))["pid"]
+        os.kill(pid, signal.SIGKILL)  # the interrupted child, which the cut batch left running
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        launches_of_41 = cut.issue_launches(41)
+        sessions_of_41 = len([line for line in (cut.tmp / "sessions.log").read_text("utf-8").splitlines()
+                              if line == "start 41"])
+        events_of_41 = len(cut.events(cut.runs()[0]))
+        self.assertEqual([(e["event"], e.get("issue")) for e in cut.batch_events(directory) if e["event"] != "intake"],
+                         [("admitted", 41), ("ended", 41), ("admitted", 42)])
+
+        continued = cut.run_batch("41", "42", "43")
+
+        self.assertEqual(continued.returncode, 0, continued.stdout + continued.stderr)
+        table = cut.line(continued)
+        self.assertEqual(cut.batch_dirs(), [directory])
+        self.assertEqual(table["batch"], directory.name)
+        self.assertEqual(len(cut.runs()), 3)
+        self.assertEqual({n: name for n, name in {run.name.split("-")[0]: run.name for run in cut.runs()}.items()
+                          if n in before}, before)
+        self.assertEqual(cut.issue_launches(41), launches_of_41)
+        self.assertEqual(len([line for line in (cut.tmp / "sessions.log").read_text("utf-8").splitlines()
+                              if line == "start 41"]), sessions_of_41)
+        self.assertEqual(len(cut.events(cut.runs()[0])), events_of_41)
+        self.assertEqual([(e["event"], e.get("issue")) for e in cut.batch_events(directory) if e["event"] != "intake"],
+                         [("admitted", 41), ("ended", 41), ("admitted", 42), ("admitted", 42), ("ended", 42),
+                          ("admitted", 43), ("ended", 43)])
+        self.assertEqual(sorted(pull["state"] for pull in cut.pulls()), ["MERGED"] * 3)
+
+        uncut = self.three_on_one_slot(asleep=None)
+        whole = uncut.run_batch("41", "42", "43")
+        self.assertEqual(whole.returncode, 0, whole.stdout + whole.stderr)
+
+        def shown(batch: dict) -> list[dict]:
+            """The table's rows, each run named by its issue only: a run id carries the instant and a token."""
+            return [{**row, "run": row["run"].split("-")[0]} for row in batch["rows"]]
+
+        self.assertEqual(shown(table), shown(uncut.line(whole)))

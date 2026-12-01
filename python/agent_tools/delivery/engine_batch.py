@@ -21,13 +21,22 @@ has inside the batch has ended `done`; when one ends any other way, the issue re
 and has an `ended` event with no run. A child that ends with exit 0 or 3 has its end, need, detail and run from its
 result line; one that exits 4 (its run is held by another process) ends open (`end` null); any other exit ends
 `failed`, its stderr line as the detail. `pr` is the pull request number the last `landing pull` of the run's family
-recorded (`find-pull` or `opened`), null when none.
+recorded (`find-pull` or `opened`), null when none. The step-visit count of a `done` detail ("after 3 step visits") is
+dropped: it counts the visits of one `engine deliver` process, so a continued child would not read as an uncut one.
 
 A child dies when its process exits 1 or is killed by a signal (`exit` of its `ended` event is then 1 or the negated
 signal number). After a death the batch admits no further issue: the children already running finish, and every
 issue never admitted ends `not-admitted`, its detail naming the child whose death ended admission, with an `ended`
 event of its own (no run, `exit` null). A child that ends at a stop (`stopped-by-request` included), is held by
 another process (exit 4) or exits any other code has not died: admission goes on.
+
+A batch stays open until every row is final: a row is final when the intake gave it or an `ended` event with an `end`
+gave it. Running `engine batch` again with the same project and the same set of issues (in any order) finds the newest
+such open batch and continues it, with no read of the forge: it takes the batch's lock (held by another process is exit 4),
+reads the ledger, starts no child that has an `ended` event with an `end`, runs `engine deliver <n> --batch <dir>` again
+for each child admitted but never ended (which continues the issue's open run; a new `admitted` event records it), admits the rest
+as before and prints the table an uncut run prints. A death the ledger holds (an `ended` event whose `exit` is 1 or
+negative) still ends admission. A batch whose rows are all final is finished: the next run creates a new batch.
 
 The table is one compact sorted-key JSON line: `{"batch": <id>, "rows": [...]}`, one row for each issue in the owner's
 order with `issue`, `end`, `need`, `detail`, `run` and `pr`. The exit code is 0 when every row is `done` and 3 when any
@@ -39,6 +48,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -233,8 +243,8 @@ def _ended(issue: int, child: Child) -> tuple[dict, int]:
             break
     run = line.get("run") if isinstance(line.get("run"), str) else None
     if code in (EXIT_DONE, EXIT_STOP):
-        return _row(issue, line.get("end"), line.get("need"), str(line.get("detail", "")), run,
-                    _pull_request(run)), code
+        detail = re.sub(r" after \d+ step visits?\.", ".", str(line.get("detail", "")), count=1)
+        return _row(issue, line.get("end"), line.get("need"), detail, run, _pull_request(run)), code
     if code == EXIT_RUNNING:
         return _row(issue, None, None, str(line.get("detail", "")), run, _pull_request(run)), code
     reason = (f"engine deliver was killed by signal {-code}" if code < 0
@@ -256,6 +266,19 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
     root = snapshot["project"]["root"]
     if issues is None:
         issues = _list_label(slug, str(label))
+    limit = min(slots, parallel)
+    found = _open_batch(project, issues)
+    if found is not None:
+        directory = found
+        lock = _take_lock(directory)
+        if lock is None:
+            return engine_shell.EXIT_RUNNING, {"batch": directory.name, "rows": []}
+        try:
+            rows, pending, blockers, resume, died = _replay(directory)
+            _drive(directory, Ledger(directory), pending, blockers, rows, limit, resume, died)
+        finally:
+            os.close(lock)
+        return _table(directory.name, issues, rows)
     intake = engine_batch_intake.intake(issues, read_facts(slug, root, issues))
     batch_id = "{}-{}".format(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
                               "".join(secrets.choice(engine_ledger.TOKEN_ALPHABET) for _ in range(4)))
@@ -272,19 +295,67 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
         rows = {r.issue: _row(r.issue, r.end, r.need, r.detail) for r in intake.rows}
         ledger.append("intake", rows=list(rows.values()), eligible=intake.eligible, blockers={
             str(n): blockers for n, blockers in intake.blockers.items()})
-        _drive(directory, ledger, intake, rows, min(slots, parallel))
+        _drive(directory, ledger, list(intake.eligible), intake.blockers, rows, limit, [], None)
     finally:
         os.close(lock)
+    return _table(batch_id, issues, rows)
+
+
+def _table(batch_id: str, issues: list[int], rows: dict[int, dict]) -> tuple[int, dict]:
     table = [rows[n] for n in issues]
     return (EXIT_DONE if all(row["end"] == DONE for row in table) else EXIT_STOP), {"batch": batch_id, "rows": table}
 
 
-def _drive(directory: Path, ledger: Ledger, intake: engine_batch_intake.Intake, rows: dict[int, dict],
-           limit: int) -> None:
-    """Admit the eligible issues in order and wait for every child; `rows` gains each issue's final row."""
-    pending = list(intake.eligible)
+def _events(directory: Path) -> list[dict]:
+    return [json.loads(line) for line in (directory / "events.jsonl").read_text(encoding="utf-8").splitlines() if line]
+
+
+def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list[int]], list[int], int | None]:
+    """What the ledger of `directory` holds: the final rows (the intake's and each `ended` event with an `end`), the
+    eligible issues never admitted, their blockers, the issues admitted but never ended, and the first child that died."""
+    events = _events(directory)
+    intake = next(e for e in events if e["event"] == "intake")
+    rows = {row["issue"]: row for row in intake["rows"]}
+    admitted: list[int] = []
+    died = None
+    for event in events:
+        if event["event"] == "admitted":
+            admitted.append(event["issue"])
+        elif event["event"] == "ended":
+            if event["end"] is not None:
+                rows[event["issue"]] = _row(event["issue"], event["end"], event["need"], event["detail"],
+                                            event["run"], event["pr"])
+            code = event.get("exit")
+            if died is None and code is not None and (code < 0 or code == EXIT_FAULT):
+                died = event["issue"]
+    resume = [n for n in dict.fromkeys(admitted) if n not in rows]
+    pending = [n for n in intake["eligible"] if n not in rows and n not in admitted]
+    return rows, pending, {int(n): blockers for n, blockers in intake["blockers"].items()}, resume, died
+
+
+def _open_batch(project: str, issues: list[int]) -> Path | None:
+    """The newest batch of `project` and of exactly these `issues` with a row that is not final, or None."""
+    root = batches_root()
+    for directory in sorted((d for d in root.iterdir() if d.is_dir()) if root.is_dir() else [], reverse=True):
+        try:
+            identity = json.loads((directory / "batch.json").read_text(encoding="utf-8"))
+            if identity["project"] != project or sorted(identity["issues"]) != sorted(issues):
+                continue
+            rows = _replay(directory)[0]
+        except (OSError, ValueError, KeyError, StopIteration, TypeError):
+            continue
+        return directory if any(n not in rows for n in issues) else None
+    return None
+
+
+def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dict[int, list[int]],
+           rows: dict[int, dict], limit: int, resume: list[int], died: int | None) -> None:
+    """Run again the children of `resume`, then admit the `pending` issues in order and wait for every child; `rows`
+    gains each issue's final row. `died` is the child whose death already ended admission, when one did."""
     running: dict[int, Child] = {}
-    died: int | None = None  # the first child that died: no issue is admitted after it
+    for issue in resume:
+        ledger.append("admitted", issue=issue)
+        running[issue] = _spawn(issue, directory)
     while pending or running:
         for issue, child in list(running.items()):
             if child.process.poll() is not None:
@@ -295,7 +366,7 @@ def _drive(directory: Path, ledger: Ledger, intake: engine_batch_intake.Intake, 
                 if died is None and (code < 0 or code == EXIT_FAULT):
                     died = issue
         for issue in list(pending):
-            blockers = intake.blockers[issue]
+            blockers = blockers_of[issue]
             failed = [b for b in blockers if b in rows and rows[b]["end"] != DONE]
             if died is not None:
                 rows[issue] = _row(issue, NOT_ADMITTED, None,
