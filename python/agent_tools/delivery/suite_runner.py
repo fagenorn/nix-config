@@ -7,6 +7,16 @@ the working directory with the recipe's environment plus two git configuration e
 the run's bytecode cache: a `.py` member as `python -m unittest -v <path>`, a `.sh` member
 as `bash <path>`.
 
+Cases (issue 2131). A `.py` member may be followed by `::Class` or `::Class.method`, split at
+the last dot: the one class, or the one test, of that file. It is validated like a file (it
+must exist and lie inside the working directory) and is its own scheduled unit, labelled with
+the argument as given and run as `agent_tools.delivery.suite_part <file> --only Class` or
+`--test Class.method`. A case never splits and gets no `SUITE_RUNNER_PART*` variables, so a
+step-coverage module treats it as a partial run. Like a file it has a begin/end block, a
+timing row, a summary count and a report row. A case of a `.sh` file, a duplicate case and a
+case whose file is also named are usage errors. A misnamed case runs no test and fails with
+exit 5, or with the loader's error.
+
 Git entries (issue 496). `maintenance.auto=false` and `gc.auto=0` are appended to
 `GIT_CONFIG_PARAMETERS` in the form `git -c` exports (`member_environment`), so a commit or
 a fetch in a test's repository starts no detached `git maintenance run --auto`, which would
@@ -151,7 +161,8 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 
 Exits. 0 means every member passed and 1 that one failed. 2 is a usage error, raised before
 anything starts: a bad `--jobs`, no members, a duplicate, a member that is missing, is not a
-file or lies outside the working directory, a suffix other than `.py` or `.sh`, or a host
+file or lies outside the working directory, a suffix other than `.py` or `.sh`, a case of a
+`.sh` file or of a file also named, or a host
 declaration that is invalid when the runner reads it. 130 is an
 interrupt: the runner starts nothing more, prints `suite-runner: interrupted, waiting for
 running members`, waits for those members and prints no report.
@@ -217,6 +228,7 @@ PART_DIR_ENV = "SUITE_RUNNER_PART_DIR"
 PART_MEMBER_ENV = "SUITE_RUNNER_PART_MEMBER"
 PART_SEPARATOR = "::"
 SUITE_PART = "delivery.suite_part"
+CASE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 LISTED_CLASS = re.compile(r"^(\S+) ([1-9][0-9]*)$")
 FAILED_LINE = re.compile("^" + re.escape(FAILED_CLASSES) + r"(\S+)$", re.MULTILINE)
 
@@ -455,7 +467,26 @@ def suite_members(justfile_text: str, where: Path | Iterable[str] | None = None)
     return expand(body[1:], listing)
 
 
+def split_case(member: str) -> tuple[str, str, str] | None:
+    """`(file, suite_part option, value)` for a case `<file>.py::Class` or
+    `<file>.py::Class.method` (split at the last dot: `--only Class`, `--test Class.method`),
+    None for a member without `::`. A case of a file that is not `.py`, or whose name is not
+    a dotted identifier, raises `UsageError`."""
+    file, separator, name = member.partition(PART_SEPARATOR)
+    if not separator:
+        return None
+    if not file.endswith(".py"):
+        raise UsageError(f"{member}: a case must name a .py file")
+    if CASE_NAME.fullmatch(name) is None:
+        raise UsageError(f"{member}: a case is <file>.py::Class or <file>.py::Class.method")
+    return file, ("--test" if "." in name else "--only"), name
+
+
 def member_command(member: str) -> list[str]:
+    case = split_case(member)
+    if case is not None:
+        file, option, name = case
+        return [*sibling_argv(SUITE_PART), file, option, name]
     suffix = Path(member).suffix
     if suffix == ".py":
         return [sys.executable, "-m", "unittest", "-v", member]
@@ -591,16 +622,27 @@ def validate_members(members: Sequence[str], cwd: Path) -> None:
         raise UsageError("no members given")
     root = cwd.resolve()
     seen: dict[Path, str] = {}
+    cases: dict[tuple[Path, str], str] = {}
     for member in members:
+        case = split_case(member)
         member_command(member)
-        resolved = (cwd / member).resolve()
+        resolved = (cwd / (member if case is None else case[0])).resolve()
         if not resolved.is_relative_to(root):
             raise UsageError(f"{member}: lies outside the working directory")
         if not resolved.is_file():
             raise UsageError(f"{member}: is not an existing file")
+        if case is None:
+            if resolved in seen:
+                raise UsageError(f"{member}: duplicates {seen[resolved]}")
+            seen[resolved] = member
+        else:
+            key = (resolved, case[2])
+            if key in cases:
+                raise UsageError(f"{member}: duplicates {cases[key]}")
+            cases[key] = member
+    for (resolved, _), member in cases.items():
         if resolved in seen:
-            raise UsageError(f"{member}: duplicates {seen[resolved]}")
-        seen[resolved] = member
+            raise UsageError(f"{member}: its file is also named as {seen[resolved]}")
 
 
 def exit_field(returncode: int | None) -> str:
@@ -1022,7 +1064,9 @@ def _parser() -> argparse.ArgumentParser:
              f"the host declaration's suite_jobs, else min({MAX_DEFAULT_JOBS}, CPUs - {RESERVED_CPUS}))")
     parser.add_argument(
         "members", nargs="+", metavar="member",
-        help="a test file (.py, run by unittest) or a shell script (.sh, run by bash); "
+        help="a test file (.py, run by unittest) or a shell script (.sh, run by bash), "
+             "a .py file followed by ::Class or ::Class.method for one test class or one test "
+             "method of it (not with the file itself named); "
              "a pattern in the last segment names every file there that matches, and "
              "`!` before a path or a pattern removes the files it names")
     return parser
