@@ -657,5 +657,26 @@ class CommittedSliceTimingsTest(unittest.TestCase):
                 self.assertEqual([(unit.label, unit.seconds) for unit in units], [(member, seconds)])
 
 
+class CommittedSlice13TimingsTest(unittest.TestCase):
+    """The landing file issue 2134 rewrote, and row 1 of the stubbed run that took its guard assertions, carry a time
+    measured on eleven-m5 after the move."""
+
+    LANDING = "tests/test_engine_stubbed_landing.py"
+    ROW_ONE = "tests/test_engine_stubbed_run.py"
+    BOUND_SECONDS = 30.0
+    LANDING_BEFORE = 169.5
+    ROW_ONE_BEFORE = 93.3
+
+    def test_the_rewritten_landing_file_and_row_one_have_measured_times(self):
+        recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
+        unusable = CommittedEngineTimingsTest.unusable
+
+        self.assertEqual({member: recorded.get(member) for member in (self.LANDING, self.ROW_ONE)
+                          if unusable(recorded.get(member))}, {})
+        self.assertLessEqual(recorded[self.LANDING], self.BOUND_SECONDS)
+        self.assertNotEqual(recorded[self.LANDING], self.LANDING_BEFORE)
+        self.assertNotEqual(recorded[self.ROW_ONE], self.ROW_ONE_BEFORE)
+
+
 if __name__ == "__main__":
     unittest.main()
