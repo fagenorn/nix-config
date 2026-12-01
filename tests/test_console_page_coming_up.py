@@ -56,7 +56,9 @@ class PageComingUpTest(unittest.TestCase):
         (summary,) = [c for c in line["children"] if c["tag"] == "summary"]
         self.assertTrue(full(summary).startswith("Coming up:"))
         self.assertTrue(full(summary).endswith(NOT_READY))
-        self.assertEqual(len([n for n in nodes(snap["inbox"]) if has_class(n, "guest-item")]), 1)
+        self.assertEqual([n for n in nodes(snap["inbox"]) if has_class(n, "guest-item")], [])
+        self.assertEqual(len([n for n in nodes(snap["inbox"]) if has_class(n, "guest-wait")]), 1)
+        self.assertEqual([n for n in nodes(line) if has_class(n, "guest-wait")], [])
         self.assertEqual([n for n in nodes(line) if n["tag"] in ("button", "input", "textarea", "select")], [])
         self.assertEqual([n for n in nodes(line) if n["tag"] == "a"], [], "no owner action link for a guest")
 

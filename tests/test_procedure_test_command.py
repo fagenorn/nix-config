@@ -61,8 +61,8 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
         for name in OWN_TEST_BRIEFS:
             text = read(name)
             with self.subTest(procedure=name):
-                self.assertRegex(text, r"(?i)run only the test cases you wrote or changed in this session, once, after your last edit, with `test-files --changed-since <start_head>`",
-                                 "does not name the session's own test cases as the only ones to run, once, with --changed-since")
+                self.assertRegex(text, r"(?i)run only the test cases you wrote or changed in this session, once for each piece, after that piece's last edit and before its commit, with `test-files --changed-since <start_head>`",
+                                 "does not name the session's own test cases as the only ones to run, once for each piece, with --changed-since")
                 self.assertRegex(text, r"(?i)start_head[^.]{0,40}HEAD you read before your first edit",
                                  "does not say that start_head is the HEAD read before the first edit")
                 self.assertRegex(text, r"(?i)named as file::Class or file::Class\.method",
