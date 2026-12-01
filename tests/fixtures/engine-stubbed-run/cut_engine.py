@@ -9,7 +9,8 @@ behaves as `python -m agent_tools.delivery.engine`.
   With it set, `<log>.spawned` also receives one `{pid, started}` line per process the engine spawns, written under
   the same lock as the spawn, so the harness can find a process the ledger never recorded.
 - The write that makes the point waits first, outside the lock, until every process another thread spawned has its
-  `process_started` in the ledger, so a parallel lane's session spawned just before the cut is never left unrecorded.
+  `process_started` in the ledger, and every session another thread has begun (`session_starting`) has its process
+  recorded, so a parallel lane's session spawned just before the cut is never left unrecorded.
 - A run's creation holds the same lock, so a cut never lands while another thread (a parallel call's child) has
   staged a run and not published it.
 - `ENGINE_BREAK_CONTINUE=1`: a continue never resumes an interrupted session, so it launches the step afresh.
@@ -122,15 +123,31 @@ def alive(pid: int) -> bool:
     return True
 
 
-def await_recorded_spawns(runs: Path) -> None:
-    """Return once every process another thread spawned has its `process_started` in the ledger (or has ended), so
-    the cut does not land in the gap between a sibling lane's spawn and its record: that session would survive the
-    kill unrecorded, and the continue, finding no process for it, would launch the same session id afresh. The wait is
-    bounded, and runs outside the lock the sibling's write needs."""
+def starting_sessions(runs: Path, own: tuple[Path, str, int] | None) -> list[tuple[Path, str, int]]:
+    """The `(events path, step, visit)` of every session whose `session_starting` or `session_resuming` is on disk
+    with no `process_started` after it, except `own`: the session whose process is the write being made."""
+    waiting = []
+    for events in sorted(runs.glob("*/events.jsonl")):
+        pending: dict[tuple[str, int], bool] = {}
+        for line in events.read_text(encoding="utf-8").splitlines():
+            if line and (event := json.loads(line))["event"] in ("session_starting", "session_resuming", "process_started"):
+                pending[(event["step"], event["visit"])] = event["event"] != "process_started"
+        waiting.extend((events, step, visit) for (step, visit), is_pending in pending.items()
+                       if is_pending and (events, step, visit) != own)
+    return waiting
+
+
+def await_recorded_spawns(runs: Path, own: tuple[Path, str, int] | None = None) -> None:
+    """Return once every process another thread spawned has its `process_started` in the ledger (or has ended), and
+    every session another thread has written `session_starting` or `session_resuming` for has spawned and recorded
+    its process, so the cut does not land in the gap between a sibling lane's spawn and its record: that session
+    would survive the kill unrecorded, and the continue, finding no process for it, would launch the same session id
+    afresh. The wait is bounded, and runs outside the lock the sibling's write needs."""
     deadline = time.monotonic() + WAIT_RECORDED
     while time.monotonic() < deadline:
         recorded = recorded_pids(runs)
-        if not [pid for pid in spawned_pids() if pid != getattr(OWN, "pid", None) and pid not in recorded and alive(pid)]:
+        unrecorded = [pid for pid in spawned_pids() if pid != getattr(OWN, "pid", None) and pid not in recorded and alive(pid)]
+        if not unrecorded and not starting_sessions(runs, own):
             return
         time.sleep(0.01)
 
@@ -139,7 +156,8 @@ def wrap_append(original):
     def append_line(*args, **kwargs):
         events_path = Path(args[0])
         if TARGET is not None and makes_target(events_path, line_written(args[1])):
-            await_recorded_spawns(events_path.parent.parent)
+            written = line_written(args[1])
+            await_recorded_spawns(events_path.parent.parent, (events_path, written.get("step"), written.get("visit")))
         with LOCK:
             result = original(*args, **kwargs)
             reached(point_of(events_path, line_written(args[1])))

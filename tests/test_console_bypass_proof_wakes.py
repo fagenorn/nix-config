@@ -13,6 +13,7 @@ from agent_tools.console import bypass_proof, manager, nudge
 from agent_tools.verification import verify_exec
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .class_scope import ClassScope
 from .wake_proof_world import MANAGER_HOST, WakeProofWorld
 
 STEPS = list(bypass_proof.WAKE_TEARDOWN_STEPS)
@@ -39,10 +40,16 @@ def stops_and_removals(world):
 
 @MANAGER_HOST
 class BypassProofWakesTest(unittest.TestCase):
-    def test_two_wakes_reach_the_bypass_manager_and_each_reads_its_inbox(self):
-        world = WakeProofWorld(self)
+    @classmethod
+    def setUpClass(cls):
+        """The default run (no option, no fault) once for the three tests that only read what it left."""
+        super().setUpClass()
+        cls.default_world = WakeProofWorld(ClassScope(cls))
+        cls.default_run = cls.default_world.run()
 
-        code, report, stderr, _ = world.run()
+    def test_two_wakes_reach_the_bypass_manager_and_each_reads_its_inbox(self):
+        world = self.default_world
+        code, report, stderr, _ = self.default_run
 
         self.assertEqual(code, 0, stderr)
         self.assertEqual(report["outcome"], "passed")
@@ -61,8 +68,8 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(world.live_daemons(), [])
 
     def test_each_wake_is_the_consoles_own_relay_and_the_manager_runs_under_manager_settings(self):
-        world = WakeProofWorld(self)
-        code, report, stderr, _ = world.run()
+        world = self.default_world
+        code, report, stderr, _ = self.default_run
         self.assertEqual(code, 0, stderr)
 
         relays = world.relay_argvs()
@@ -85,23 +92,27 @@ class BypassProofWakesTest(unittest.TestCase):
     def test_a_wake_held_after_the_first_fails_the_proof(self):
         world = WakeProofWorld(self)
 
-        code, report, _, _ = world.run("--wake-wait", "0.25", env={"FAKE_CLIENT_HOLD_AFTER": "1"})
+        code, report, _, _ = world.run("--wake-wait", "30", env={"FAKE_CLIENT_HOLD_AFTER": "1"})
 
         self.assertEqual(code, 1)
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(verdicts(report), ["delivered", "not_delivered"])
         self.assertEqual([w["inbox_calls"] for w in report["wakes"]], [1, 1])
         self.assertTrue(all(entry["ok"] for entry in report["teardown"]))
+        # the second wake's limit was triggered by the fake that held it, not run out
+        self.assertEqual(world.triggers(), [{"reason": "hold_after", "relay": 2}])
         self.assertEqual(stops_and_removals(world), [["run", "stop", "m1aaaaaa"],
                                                      ["run", "rm", "m1aaaaaa"]])
 
     def test_a_wake_from_a_prompting_sender_is_held_by_the_bypass_manager(self):
         world = WakeProofWorld(self)
 
-        code, report, _, _ = world.run("--wake-wait", "0.25",
+        code, report, _, _ = world.run("--wake-wait", "30",
                                        env={"FAKE_CLIENT_FORCE_DEFAULT_SENDER": "1"})
 
         self.assertEqual(verdicts(report), ["not_delivered", "not_delivered"])
+        self.assertEqual(world.triggers(), [{"reason": "default_sender", "relay": 1},
+                                            {"reason": "default_sender", "relay": 2}])
         self.assertEqual(code, 1)
 
     def test_a_relay_that_does_not_confirm_is_not_sent(self):
@@ -112,15 +123,17 @@ class BypassProofWakesTest(unittest.TestCase):
         self.assertEqual(verdicts(report), ["not_sent", "not_sent"])
         self.assertEqual([w["detail"] for w in report["wakes"]],
                          ["the relay did not confirm the message"] * 2)
+        self.assertEqual(world.triggers(), [])  # nothing was cut: the failure came with the relay's own answer
         self.assertEqual(code, 1)
 
     def test_a_manager_that_never_reads_its_contract_gets_no_wake_and_is_still_removed(self):
         world = WakeProofWorld(self)
 
-        code, report, _, _ = world.run("--ready-wait", "0.25", env={"FAKE_CLIENT_NOT_READY": "1"})
+        code, report, _, _ = world.run("--ready-wait", "30", env={"FAKE_CLIENT_NOT_READY": "1"})
 
         self.assertIs(report["manager"]["ready"], False)
         self.assertEqual(report["wakes"], [])
+        self.assertEqual(world.triggers(), [{"reason": "not_ready", "relay": 0}])
         self.assertEqual(report["reason"], "the manager did not start")
         self.assertEqual(world.relay_argvs(), [])
         steps = teardown(report)
@@ -143,9 +156,8 @@ class BypassProofWakesTest(unittest.TestCase):
             self.assertIs(steps[step]["ok"], True, steps[step])
 
     def test_the_checkout_is_trusted_during_the_step_and_untrusted_after(self):
-        world = WakeProofWorld(self)
-
-        code, _, stderr, _ = world.run()
+        world = self.default_world
+        code, _, stderr, _ = self.default_run
 
         self.assertEqual(code, 0, stderr)
         self.assertEqual([entry["trusted"] for entry in world.launch_log()], [True])
@@ -155,12 +167,13 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
 
         code, report, _, _ = world.run(
-            "--wake-wait", "2",
-            env={"FAKE_CLIENT_HOLD_AFTER": "1", "FAKE_CLIENT_LATE_INBOX": "1"})
+            "--wake-wait", "30",
+            env={"FAKE_CLIENT_HOLD_AFTER": "1", "FAKE_CLIENT_LATE_INBOX": "after_relay"})
 
         self.assertEqual(verdicts(report), ["delivered", "not_delivered"])
         first, second = [w["inbox_calls"] for w in report["wakes"]]
         self.assertEqual(second, 2)
+        self.assertEqual(world.triggers(), [{"reason": "hold_after", "relay": 2}])
         self.assertIn(first, (1, 2))  # 2 when the proof sampled the first wake after the late call
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(code, 1)
@@ -169,20 +182,23 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
 
         code, report, _, _ = world.run(
-            "--wake-wait", "2",
-            env={"FAKE_CLIENT_HOLD_AFTER": "1", "FAKE_CLIENT_LATE_INBOX": "0"})
+            "--wake-wait", "30",
+            env={"FAKE_CLIENT_HOLD_AFTER": "1", "FAKE_CLIENT_LATE_INBOX": "now"})
 
         self.assertEqual(verdicts(report), ["delivered", "not_delivered"])
         self.assertEqual(report["wakes"][1]["inbox_calls"], 2)
+        self.assertEqual(world.triggers(), [{"reason": "hold_after", "relay": 2}])
         self.assertEqual(code, 1)
 
     def test_a_manager_that_never_goes_idle_gets_no_wake(self):
         world = WakeProofWorld(self)
 
-        code, report, _, _ = world.run("--idle-wait", "0.25", env={"FAKE_CLIENT_STAYS_BUSY": "1"})
+        code, report, _, _ = world.run("--idle-wait", "30", env={"FAKE_CLIENT_STAYS_BUSY": "1"})
 
         self.assertEqual(verdicts(report), ["not_idle", "not_idle"])
         self.assertEqual([w["sent"] for w in report["wakes"]], [False, False])
+        self.assertTrue(world.triggers())
+        self.assertEqual({trigger["reason"] for trigger in world.triggers()}, {"stays_busy"})
         self.assertEqual(world.relay_argvs(), [])
         self.assertTrue(all(entry["ok"] for entry in report["teardown"]), report["teardown"])
         self.assertEqual(code, 1)
@@ -193,6 +209,8 @@ class BypassProofWakesTest(unittest.TestCase):
         code, report, _, seconds = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
                                              env={"FAKE_GIT_DELAY": "30"})
 
+        # the limit was cut by the fake git that hung, not run out
+        self.assertEqual(world.triggers(), [{"reason": "slow_setup", "relay": 0}])
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertFalse(any("--bg" in argv for argv in world.argv_log()))
@@ -206,8 +224,9 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
 
         code, report, _, seconds = world.run("--time-limit", "4", "--teardown-reserve", "2",
-                                             env={"FAKE_CLIENT_RELAY_DELAY": "60"})
+                                             env={"FAKE_CLIENT_RELAY_HANGS": "1"})
 
+        self.assertEqual(world.triggers(), [{"reason": "relay_hangs", "relay": 1}])
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertEqual(verdicts(report), ["not_sent"])
         self.assertEqual(len(world.relay_argvs()), 1, "the relay was cut before it started")
@@ -223,12 +242,27 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
 
         code, report, _, _ = world.run("--time-limit", "5", "--teardown-reserve", "2",
-                                       env={"FAKE_CLIENT_RELAY_DELAY": "1.5"})
+                                       env={"FAKE_CLIENT_RELAY_HANGS": "2"})
 
+        self.assertEqual(world.triggers(), [{"reason": "relay_hangs", "relay": 2}])
         self.assertEqual(verdicts(report), ["delivered", "not_sent"])
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertEqual(code, 1)
+
+    def test_a_phase_with_under_a_second_left_after_a_wake_still_sends_the_next_wake(self):
+        world = WakeProofWorld(self)
+
+        # the first wake leaves 0.5 s of the phase's 3 s and the second relay takes 0.7 real s, as a slow host would
+        # (the test clock stops at the leave point): the run is not out of time while any is left
+        code, report, stderr, _ = world.run("--time-limit", "5", "--teardown-reserve", "2",
+                                            env={"FAKE_CLIENT_SPEND_AFTER_FIRST": "0.5",
+                                                 "FAKE_CLIENT_SECOND_RELAY_SLOW": "0.7"})
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(verdicts(report), ["delivered", "delivered"])
+        self.assertEqual(report["outcome"], "passed")
+        self.assertEqual(world.triggers(), [])
 
     def test_a_session_the_listing_cannot_name_is_found_in_the_registry(self):
         world = WakeProofWorld(self)
@@ -262,6 +296,8 @@ class BypassProofWakesTest(unittest.TestCase):
         code, report, _, seconds = world.run("--time-limit", "3", "--teardown-reserve", "1.5",
                                              env={"FAKE_CLIENT_STOP_HANGS": "1"})
 
+        # the stop's limit was cut by the fake client that hung it, after both relays
+        self.assertEqual(world.triggers(), [{"reason": "stop_hangs", "relay": 2}])
         child = world.stop_child()
         self.assertIsNotNone(child)
         self.assertFalse(world._running(child), "the stop's client child outlived teardown")
@@ -273,10 +309,11 @@ class BypassProofWakesTest(unittest.TestCase):
         world = WakeProofWorld(self)
 
         code, report, _, _ = world.run(
-            "--ready-wait", "0.25",
+            "--ready-wait", "30",
             env={"FAKE_CLIENT_LISTING_FAILS": "1", "FAKE_CLIENT_NO_REGISTRY": "1"})
 
         self.assertIs(report["manager"]["ready"], False)
+        self.assertEqual(world.triggers(), [{"reason": "no_registry", "relay": 0}])
         steps = teardown(report)
         for step in ("stop_manager", "remove_manager"):
             self.assertIs(steps[step]["ok"], False)
@@ -293,6 +330,7 @@ class BypassProofWakesTest(unittest.TestCase):
         code, report, _, seconds = world.run("--time-limit", "4", "--teardown-reserve", "2",
                                              env={"FAKE_CLIENT_LATE_REGISTER": "30"})
 
+        self.assertEqual(world.triggers(), [{"reason": "late_register", "relay": 0}])
         self.assertEqual(report["reason"], bypass_proof.OUT_OF_TIME)
         self.assertEqual(report["wakes"], [])
         self.assertEqual(len(world.daemons()), 1, "the launch's client child never started")
