@@ -53,7 +53,7 @@ from tests.test_look_approval import BODY, comment
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "reread", "reasked", "standing", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
+JUDGED = ("renew", "looked", "reread", "reasked", "standing", "kept", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
           "required", "probe", "answer", "presync", "merge-of", "resolve", "merge-review", "merge-fixes", "merge-fix",
           "merge-fixed", "merge-rereview", "unsettled", "stalled", "pending", "reverify")
 
@@ -170,10 +170,12 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         self.enterContext(mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")))
         gate = step_argv(LOOK, "gate", {"run.repo_root": "/r", "run.repo": SLUG, "opened.pr": PR, "expect.head": HEAD})
         standing = step_argv(LOOK, "standing", {"run.repo": SLUG, "looked.pr": PR, "looked.head": HEAD})
+        kept = step_argv(LOOK, "kept", {"run.repo": SLUG, "looked.pr": PR, "looked.head": HEAD})
 
         # both reads, run in process at the shipped steps' arguments, answer conflicted
         self.assertEqual(lock_main(self, *gate), (0, {"verdict": "conflicted"}))
         self.assertEqual(lock_main(self, *standing), (0, {"verdict": "conflicted"}))
+        self.assertEqual(lock_main(self, *kept), (0, {"verdict": "conflicted"}))
 
         # a first look: the gate hands the sync before any `answer` visit
         first = self.replay(*FIRST_READ, ("gate", "conflicted"))
@@ -186,6 +188,12 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         carried = self.replay(*asked)
         in_order(edges_of(carried), ("reread", "needed"), ("reasked", "unanswered"), ("standing", "conflicted"))
         self.assertEqual((type(carried.action), carried.action.step), (RunCommand, "prepare"))
+
+        # a carried approval is held to the same read: the approved look goes to sync, not to done
+        approved = self.replay(("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),
+                               ("kept", "conflicted"))
+        in_order(edges_of(approved), ("reread", "approved"), ("kept", "conflicted"))
+        self.assertEqual((type(approved.action), approved.action.step), (RunCommand, "prepare"))
 
         # walked on, it reaches the sync with every input the core needs
         walk = [*asked, ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),

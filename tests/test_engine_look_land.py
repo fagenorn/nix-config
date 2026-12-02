@@ -209,12 +209,14 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(self.sessions("look", *asking), [])
 
     def test_approving_the_head_that_moved_in_land_merges_it_at_the_first_continue(self):
-        approved = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None})]
+        approved = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),
+                    ("kept", "clear")]
 
         result = self.walk("look", *approved)
 
         self.assertEqual(result.action, Done())
-        self.assertEqual(edges_of(result), [("renew", "renewed"), ("looked", "open"), ("reread", "approved")])
+        self.assertEqual(edges_of(result), [("renew", "renewed"), ("looked", "open"), ("reread", "approved"),
+                                            ("kept", "clear")])
         self.assertEqual(self.sessions("look", *approved), [])
 
     def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
