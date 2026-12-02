@@ -31,8 +31,14 @@ public static partial class ForgeMarkers
             throw new ArgumentException($"marker kind '{kind}' is outside the grammar");
         }
 
+        var pairs = fields.ToList();
+        if (pairs.Select(pair => pair.Key).Distinct().Count() != pairs.Count)
+        {
+            throw new ArgumentException("a marker's fields repeat no key");
+        }
+
         var first = new StringBuilder($"<!-- agent:{kind} v1");
-        foreach (var (key, value) in fields)
+        foreach (var (key, value) in pairs)
         {
             if (!KeyOnly().IsMatch(key))
             {
@@ -56,13 +62,21 @@ public static partial class ForgeMarkers
         return extra.Length == 0 ? first.ToString() : first.Append('\n').Append(extra).ToString();
     }
 
-    public static string EndBody(BigInteger of, string reason, IEnumerable<KeyValuePair<string, string>>? extra = null) =>
-        Render(
+    /// <summary>The body of an <c>end</c> marker; an <paramref name="extra"/> field named <c>of</c> or <c>reason</c> would
+    /// change what the marker ends or says, so it is an <see cref="ArgumentException"/>.</summary>
+    public static string EndBody(BigInteger of, string reason, IEnumerable<KeyValuePair<string, string>>? extra = null)
+    {
+        var rest = (extra ?? []).ToList();
+        if (rest.Any(pair => pair.Key is "of" or "reason"))
+        {
+            throw new ArgumentException("an end marker's extra fields cannot name 'of' or 'reason'");
+        }
+
+        return Render(
             EndKind,
-            Merged(
-                [KeyValuePair.Create("of", of.ToString(CultureInfo.InvariantCulture)), KeyValuePair.Create("reason", reason)],
-                extra ?? []),
+            [KeyValuePair.Create("of", of.ToString(CultureInfo.InvariantCulture)), KeyValuePair.Create("reason", reason), .. rest],
             $"Ends marker comment {of.ToString(CultureInfo.InvariantCulture)} ({reason}).");
+    }
 
     /// <summary>The marker a REST comment object carries, or null for any other comment.</summary>
     public static Marker? Parse(JsonElement comment)
@@ -248,11 +262,6 @@ public static partial class ForgeMarkers
         Func<Marker, bool>? accept = null,
         CancellationToken cancellationToken = default)
     {
-        if (fields.Select(pair => pair.Key).Distinct().Count() != fields.Count)
-        {
-            throw new ArgumentException("a marker's fields repeat no key");
-        }
-
         if (match.Any(want => !fields.Contains(want)))
         {
             throw new ArgumentException("match pairs must be contained in the marker's fields");
@@ -382,6 +391,7 @@ public static partial class ForgeMarkers
         {
             var raw = JsonText.String(text)!;
             raw = raw.EndsWith('Z') ? raw[..^1] + "+00:00" : raw;
+            raw = Fraction().Replace(raw, found => found.Value[..Math.Min(found.Value.Length, 7)]); // Python keeps microseconds
             if (DateTimeOffset.TryParseExact(
                 raw,
                 Instants,
@@ -424,6 +434,10 @@ public static partial class ForgeMarkers
 
         return lines;
     }
+
+    // The fractional seconds of an ISO 8601 timestamp: the point and its digits.
+    [GeneratedRegex(@"(?<=T\d\d:\d\d:\d\d)\.\d+", RegexOptions.CultureInvariant)]
+    private static partial Regex Fraction();
 
     [GeneratedRegex($@"\A{Kind}\z", RegexOptions.CultureInvariant)]
     private static partial Regex KindOnly();

@@ -60,8 +60,39 @@ public sealed class ForgeMarkersReadWriteTests
         var markers = await ForgeMarkers.ListMarkersAsync(world.Forge, Slug, Issue, null, Token);
 
         Assert.Equal([5, 9], markers.Select(marker => (int)marker.CommentId));
+        Assert.Contains(KeyValuePair.Create("renewed", "1"), markers[0].Fields); // the edit landed
+        Assert.DoesNotContain(markers[0].Fields, pair => pair.Key == "released");
         Assert.False(ForgeMarkers.IsLive(markers[0], markers));
         Assert.Empty(ForgeMarkers.Contest(markers, "claim", ForgeMarkersWorld.Match));
+    }
+
+    [Theory]
+    [InlineData("of")]
+    [InlineData("reason")]
+    public async Task EndRefusesAnExtraThatWouldOverwriteAReservedField(string key)
+    {
+        var world = new ForgeMarkersWorld(
+            [ForgeMarkersWorld.Comment(5, ForgeMarkersWorld.ClaimBody(A)), ForgeMarkersWorld.Comment(9, ForgeMarkersWorld.ClaimBody(B))],
+            nextId: 101);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ForgeMarkers.EndAsync(world.Forge, Slug, Issue, 5, "done", [KeyValuePair.Create(key, "9")], Token));
+        var markers = await ForgeMarkers.ListMarkersAsync(world.Forge, Slug, Issue, null, Token);
+
+        Assert.Empty(world.CommentPosts());
+        Assert.Equal([5, 9], markers.Select(marker => (int)marker.CommentId));
+        Assert.All(markers, marker => Assert.True(ForgeMarkers.IsLive(marker, markers)));
+    }
+
+    [Fact]
+    public async Task EndAcceptsAnExtraOfAnotherName()
+    {
+        var world = new ForgeMarkersWorld([ForgeMarkersWorld.Comment(5, ForgeMarkersWorld.ClaimBody(A))], nextId: 101);
+
+        await ForgeMarkers.EndAsync(world.Forge, Slug, Issue, 5, "done", [KeyValuePair.Create("by", "m5")], Token);
+        var markers = await ForgeMarkers.ListMarkersAsync(world.Forge, Slug, Issue, null, Token);
+
+        Assert.Equal([KeyValuePair.Create("of", "5"), KeyValuePair.Create("reason", "done"), KeyValuePair.Create("by", "m5")], markers[1].Fields);
     }
 
     [Fact]

@@ -63,6 +63,15 @@ public sealed class ForgeMarkersGrammarTests
     }
 
     [Fact]
+    public void EveryRenderingPathRefusesARepeatedKey()
+    {
+        var marker = ForgeMarkers.Parse(Comment(1, ClaimBody("mbp/s")))!;
+
+        Assert.Throws<ArgumentException>(() => ForgeMarkers.Render("claim", Pairs("issue", "7", "issue", "8"), "x"));
+        Assert.Throws<ArgumentException>(() => ForgeMarkers.Rewritten(marker, Pairs("issue", "7", "issue", "8")));
+    }
+
+    [Fact]
     public void WithFieldsKeepsOrderAndAppends()
     {
         var marker = ForgeMarkers.Parse(Comment(1, ClaimBody("mbp/s") + "\nrest"))!;

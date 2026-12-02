@@ -82,7 +82,7 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "forge-markers-grammar.
 
 
 def instant(text):
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 class SharedGrammarFixtureTest(unittest.TestCase):
