@@ -165,7 +165,7 @@ from typing import NamedTuple
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
-from agent_tools.delivery.new_test_judges import added_files, judges
+from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
     REPORT_ENV, REPORT_VERSION, suite_members, write_report)
@@ -551,6 +551,7 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     texts = tree_texts(root, tree, [rules["suite_file"]])
     tree_files = tree_paths(root, tree)
     members = suite_members(texts[rules["suite_file"]], tree_files)
+    nightly = nightly_files(texts[rules["suite_file"]])
     roots = rules["source_roots"]
     module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
     texts.update(tree_texts(root, tree, [*members, *module_paths]))
@@ -584,12 +585,12 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
         chosen = selection(changed, members, merged, source_roots=roots,
                            pairs=rules["pairs"], covers=rules["covers"],
                            cover_table=rules.get("cover_table"), build_globs=rules["build_when"],
-                           judges=judges(new_files, members, listed))
+                           judges=judges(new_files, members, listed, nightly))
         tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
                                source_roots=roots, pairs=rules["pairs"],
                                covers=rules["covers"], cover_table=rules.get("cover_table"),
                                build_globs=rules["build_when"],
-                               judges=judges(new_files, own_members, listed))
+                               judges=judges(new_files, own_members, listed, nightly))
         chosen = {**chosen, "selected": [*chosen["selected"],
                                          *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
         reached = reaching(changed, modules_text, roots, packages)
@@ -771,7 +772,7 @@ def main(argv: Sequence[str] | None = None, *,
     try:
         changed = changed_paths(root, base)
         exact = exact_changed_paths(root, base)
-        new_files = added_files(root, base) if listed_judges else []
+        new_files = added_files(root, args.base) if listed_judges else []  # the integration base, never the retry's
     except (GitError, OSError) as error:
         _say(sys.stderr, str(error))
         return 2
@@ -785,7 +786,7 @@ def main(argv: Sequence[str] | None = None, *,
     members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
-                       judges=judges(new_files, members, listed_judges or []))
+                       judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [

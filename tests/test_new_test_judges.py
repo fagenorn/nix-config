@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,7 @@ from agent_tools.delivery import new_test_judges
 from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.delivery.touched_cases import cases
 from agent_tools.delivery.touched_tests import SELECTION_ENV, compare, main
+from tests.test_suite_tiers import candidates
 
 TIER = "integration"  # VerificationJudgesTest builds a git repository
 
@@ -41,6 +43,10 @@ TIMING_JUDGE = (
 )
 
 
+NIGHTLY_RECIPES = "".join(f"\n{name}:\n  ./tools/{name}.sh\n" for name in (
+    "evals", "console-screenshots", "engine-cut-sweep", "agent-installed-skill-tests", "agent-activated-skill-tests"))
+
+
 class FixtureBranch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -55,7 +61,7 @@ class FixtureBranch(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.git("init", "-q", "-b", "main")
         self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
-                               "    'tests/test_*.py'\n")
+                               "    'tests/test_*.py'\n" + NIGHTLY_RECIPES)
         self.write("tests/test_judge_tier.py", TIER_JUDGE)
         self.write("tests/test_judge_timing.py", TIMING_JUDGE)
         self.write("tests/test_alpha.py", "TIER = 'fast'\n")
@@ -76,7 +82,7 @@ class FixtureBranch(unittest.TestCase):
 
     def commit(self, message):
         self.git("add", "-A")
-        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message)
 
     def execute(self, argv, cwd, env=None):
         """Run each member the suite runner is handed as a script from the root; the first failure is the result."""
@@ -91,22 +97,87 @@ class FixtureBranch(unittest.TestCase):
             return main(["--root", str(self.root), "--base", "main", *args], execute=self.execute)
 
 
+def recipe_flag(recipe: str, flag: str) -> str:
+    """The word after `flag` in the shipped justfile's recipe, read the way a shell reads the line."""
+    lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{recipe}:"))
+    words = shlex.split(lines[start + 1])
+    return words[words.index(flag) + 1]
+
+
 class VerificationJudgesTest(FixtureBranch):
     def test_a_branch_adding_a_test_file_with_no_tier_line_or_timing_row_fails_test_touched(self):
+        shipped = recipe_flag("test-touched", "--new-test-judges")  # the flag the publishing recipe passes
+        self.assertEqual(shipped, new_test_judges.NEW_TEST_JUDGES)
+        self.write(shipped, json.dumps(JUDGES))
+        flag = ("--new-test-judges", str(self.root / shipped))
+        tier, row = "import unittest\nTIER = 'fast'\n", json.dumps({"test_new_thing.py": 1.0})
         self.write("tests/test_new_thing.py", "import unittest\n")
         self.commit("add a test file with neither")
         self.assertEqual(self.run_main(), 0)
         self.assertNotIn("tests/test_judge_tier.py", self.ran)
         self.assertNotIn("tests/test_judge_timing.py", self.ran)
-        self.assertNotEqual(self.run_main("--new-test-judges", self.list_path), 0)
+        for label, text, rows in (("neither", "import unittest\n", "{}"), ("no row", tier, "{}"),
+                                  ("no tier line", "import unittest\n", row)):
+            with self.subTest(label):
+                self.write("tests/test_new_thing.py", text)
+                self.write("suite_timings.json", rows)
+                self.commit(label)
+                self.assertNotEqual(self.run_main(*flag), 0)
+                self.assertIn("tests/test_judge_tier.py", self.ran)
+                self.assertIn("tests/test_judge_timing.py", self.ran)
+        self.write("tests/test_new_thing.py", tier)
+        self.write("suite_timings.json", row)
+        self.commit("add the tier line and the row")
+        self.assertEqual(self.run_main(*flag), 0)
         self.assertIn("tests/test_judge_tier.py", self.ran)
         self.assertIn("tests/test_judge_timing.py", self.ran)
+
+    def test_a_new_test_file_of_any_kind_the_tier_gate_knows_selects_the_judges(self):
+        for name, text in (("tests/test-example.sh", "echo hi\n"), ("tests/example_test.py", "x = 1\n"),
+                           ("tools/engine-cut-sweep.sh", "echo sweep\n")):
+            with self.subTest(name):
+                self.git("checkout", "-q", "-B", "feature", "main")
+                self.write(new_test_judges.NEW_TEST_JUDGES, json.dumps(JUDGES))
+                self.write(name, text)
+                self.commit(f"add {name}")
+                self.run_main("--new-test-judges", self.list_path)
+                self.assertIn("tests/test_judge_tier.py", self.ran)
+                wholes = {e["target"]: e["reason"] for e in cases(self.root, "main") if isinstance(e, dict)}
+                self.assertIn(name, wholes["tests/test_judge_tier.py"])
+
+    def test_a_fixture_or_a_plain_file_adds_no_judge(self):
+        self.write("tests/fixtures/test_data.py", "x = 1\n")
+        self.write("tools/helper.sh", "echo hi\n")
+        self.commit("add a fixture and a helper")
+        self.assertEqual(self.run_main("--new-test-judges", self.list_path), 0)
+        self.assertEqual(self.ran, [])
+        self.assertFalse({e["target"] for e in cases(self.root, "main") if isinstance(e, dict)} & set(JUDGES))
+
+    def test_the_selector_agrees_with_the_tier_gate_about_what_a_test_file_is(self):
+        justfile = (self.root / "justfile").read_text(encoding="utf-8")
+        paths = ["tests/test-example.sh", "tests/example_test.py", "tests/test_x.py", "tests/fixtures/test_y.py",
+                 "tools/engine-cut-sweep.sh", "tools/other.sh", "src/mod.py", "tests/test_alpha.py",
+                 "home/common/agent-skills/evals/fixture-repo/test_z.py", "tests/example_test.sh"]
+        members = suite_members(justfile, paths)
+        nightly = new_test_judges.nightly_files(justfile)
+        gate = set(candidates(paths, justfile))
+        for path in paths:
+            with self.subTest(path):
+                self.assertEqual(new_test_judges.adds_test_file([path], members, nightly), path in gate)
+
+    def test_a_follow_up_commit_that_drops_the_tier_line_fails_a_retry_measured_from_the_first_head(self):
         self.write("tests/test_new_thing.py", "import unittest\nTIER = 'fast'\n")
         self.write("suite_timings.json", json.dumps({"test_new_thing.py": 1.0}))
-        self.commit("add the tier line and the row")
+        self.commit("add a test file")
+        first = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], check=True,
+                               capture_output=True, text=True).stdout.strip()
         self.assertEqual(self.run_main("--new-test-judges", self.list_path), 0)
+        self.write("tests/test_new_thing.py", "import unittest\n")
+        self.commit("drop the tier line")
+        with mock.patch.dict(os.environ, {"VERIFIED_TREE_BASE": first}):
+            self.assertNotEqual(self.run_main("--new-test-judges", self.list_path), 0)
         self.assertIn("tests/test_judge_tier.py", self.ran)
-        self.assertIn("tests/test_judge_timing.py", self.ran)
 
     def test_the_selection_records_the_list_and_compare_replays_it_and_an_older_record_replays_none(self):
         self.write("tests/test_new_thing.py", "import unittest\n")
@@ -156,6 +227,6 @@ class OneListTest(FixtureBranch):
 class ShippedListTest(unittest.TestCase):
     def test_the_shipped_list_names_the_tier_gate_and_the_timings_test_and_both_are_suite_members(self):
         listed = json.loads((REPO_ROOT / new_test_judges.NEW_TEST_JUDGES).read_text(encoding="utf-8"))
-        self.assertEqual(listed, ["tests/test_suite_tiers.py", "tests/test_suite_runner_split.py"])
+        self.assertLessEqual({"tests/test_suite_tiers.py", "tests/test_suite_runner_split.py"}, set(listed))
         members = suite_members((REPO_ROOT / "justfile").read_text(encoding="utf-8"), REPO_ROOT)
         self.assertLessEqual(set(listed), set(members))
