@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_check, engine_ledger, engine_migrate, engine_shell
+from agent_tools.delivery import engine_check, engine_core, engine_ledger, engine_migrate, engine_rounds, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -115,8 +115,10 @@ class MigrateTest(unittest.TestCase):
                     del item["on"]["conflicted"]
                 if name == "look" and item["id"] == "reasked":
                     item["on"]["unanswered"] = "awaiting-look"
+                if name == "look" and item["id"] == "reread":
+                    item["on"]["approved"] = "done"
             if name == "look":
-                document["steps"] = [item for item in document["steps"] if item["id"] != "standing"]
+                document["steps"] = [item for item in document["steps"] if item["id"] not in ("standing", "kept")]
             (directory / f"{name}.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     def test_a_copy_saved_before_the_conflicted_verdict_is_migrated_with_the_four_checks_steps_changed(self):
@@ -135,8 +137,8 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("conflicted", text)
         self.assertEqual(result, engine_migrate.Migrated(
             from_digest, sums_digest(source),
-            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/gate", "look/reasked",
-             "look/standing")))
+            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/gate", "look/kept", "look/reasked",
+             "look/reread", "look/standing")))
         self.assertEqual(snapshot(run / f"procedure-{from_digest}"), before)
 
     def look_child(self, name: str, walked: list[tuple]) -> Path:
@@ -158,7 +160,7 @@ class MigrateTest(unittest.TestCase):
                                                  "outcome": outcome, **extra})
         return run
 
-    def test_a_look_child_stopped_at_its_first_look_answer_is_migrated_and_one_whose_reasked_graded_unanswered_is_moved(
+    def test_a_look_child_stopped_at_its_first_look_answer_or_a_carried_one_is_migrated_and_a_continue_reaches_the_sync(
             self):
         placed = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}
         head = "a" * 40
@@ -178,16 +180,36 @@ class MigrateTest(unittest.TestCase):
 
         self.assertEqual(result, engine_migrate.Migrated(
             from_digest, sums_digest(source), ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake",
-                                               "look/gate", "look/reasked", "look/standing")))
+                                               "look/gate", "look/kept", "look/reasked", "look/reread",
+                                               "look/standing")))
 
         graded = self.look_child("cd34", carried)
         before = snapshot(graded)
         result = engine_migrate.migrate(graded, source, self.table)
 
-        self.assertIsInstance(result, engine_migrate.Moved)
-        self.assertIn("reaches another pending action", result.reason)
-        self.assertEqual(snapshot(graded), before)
+        self.assertIsInstance(result, engine_migrate.Migrated)
+        self.assertEqual(result.changed, ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake",
+                                          "look/gate", "look/kept", "look/reasked", "look/reread", "look/standing"))
+        self.assertEqual(engine_migrate.digest(graded / "procedure"), sums_digest(source))
         self.assertFalse((graded / ".procedure-next").exists())
+
+        # the continue re-enters at the step the carried look began at and, its pull request conflicting, is synced
+        procedure = json.loads((graded / "procedure/look.json").read_text(encoding="utf-8"))
+        inputs = engine_rounds.run_inputs(graded, procedure, INPUTS)
+        events = engine_shell.core_events(graded, engine_ledger.replay(graded / "events.jsonl"),
+                                          engine_core.group_ids(procedure))
+        self.assertEqual(engine_core.reentry(procedure, inputs, events, None).step, "renew")
+        chain = [("renew", "renewed", {}), ("looked", "open", {**placed, "pr": 7, "head": head}),
+                 ("reread", "needed", {"answer": None, "words": None}), ("standing", "conflicted", {}),
+                 ("prepare", "ready", {**placed, "title": "t", "body": "b"}), ("expect", "clean", {"head": head}),
+                 ("push", "ok", {}), ("pushed", "pushed", {}), ("find-pull", "open", {"pr": 7}),
+                 ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("gate", "conflicted", {})]
+        continued = [*events, {"type": "continued", "step": "renew", "visit": 1}]
+        for step, outcome, result in chain:
+            continued += [{"type": "entered", "step": step},
+                          {"type": "outcome", "step": step, "outcome": outcome, "result": result}]
+        action = engine_core.replay(procedure, inputs, continued).action
+        self.assertEqual((type(action), action.step, action.visit), (engine_core.StartSession, "presync", 1))
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))
