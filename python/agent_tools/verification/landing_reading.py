@@ -1,6 +1,6 @@
 """`landing_reading`: the verify scripts that read a host's landings after its deployment.
 
-`python -m agent_tools.claims.landing_reading syncs|ci-runs --repo SLUG --issue N --host H
+`python -m agent_tools.verification.landing_reading syncs|ci-runs --repo SLUG --issue N --host H
 --landings K` (`ci-runs` also `--baseline-runs R`) reads the forge and prints one JSON line. The
 only forge access is `read(path)`, one `forge_api.api_get`-shaped GET returning parsed JSON (the
 closing issues of a pull request come from `forge_markers.closing_issues`); nothing is written, and
