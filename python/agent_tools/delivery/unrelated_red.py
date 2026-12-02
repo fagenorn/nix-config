@@ -7,18 +7,20 @@ starts next. It is exposed as `landing unrelated --holder <h> --worktree-path <w
 
 The first reading of a delivery (`classify`) reads, at the head:
 
-- the newest failed `pull_request` Actions run of each workflow of the pull request (`failed`) and every `pull_request`
-  run of the pull request with its `run_attempt`;
+- the newest `pull_request` Actions run of each workflow of the pull request, which is `failed` only when it failed (a newer
+  run that did not fail supersedes an older failure), and every `pull_request` run of the pull request with its `run_attempt`;
 - the failed jobs of each failed run and, of each failed job's log, the `suite-runner: failed <member>` lines (the line
-  ADR-console-106 records as rerun evidence; a `failed part` line names no member);
+  ADR-console-106 records as rerun evidence; a `failed part` line names no member). A failed job whose log names none is
+  a gate or aggregate job that failed because a job it needs did: it is ignored while another failed job of its run names a
+  member, and a run no failed job of which names one is unread;
 - the change's paths, `touched_tests.changed_paths` over `origin/<integration>...HEAD`.
 
 The answer is the verdict and its members:
 
-- `rerun` (`run`, `runs`, `members`, `touched`, `head`): every failed job named a member, none is a touched path and every
-  run of the head is at its first attempt. `run` is the next run to start again and `runs` the whole set, in run order.
+- `rerun` (`run`, `runs`, `members`, `touched`, `head`): every failed run named a member, none is a touched path (judged
+  over all of them, the first `MAX_MEMBERS` shown) and every run of the head is at its first attempt. `run` is the next run to start again and `runs` the whole set, in run order.
 - `related`: a member is a touched path (`members`, `touched`).
-- `unread`: no failed run, a failed run with no failed job, a failed job whose log names no member, or no member at all.
+- `unread`: no failed run, a failed run with no failed job, or a failed run none of whose failed jobs names a member.
 - `rerun-seen`: a run of the head is past its first attempt and the delivery did not rerun it (`runs`).
 
 Later visits read the delivery's ledger (`land_tally`), never the forge, because the delivery's own rerun makes a run's
@@ -92,16 +94,14 @@ def _runs_of(repo: str, pr: int, head: str) -> list[dict]:
 
 
 def _newest_failed(runs: Sequence[dict]) -> list[dict]:
-    """The newest failed run of each workflow, in run id order."""
+    """The newest run of each workflow, in run id order, when it failed: a newer run that did not fail supersedes it."""
     newest: dict[object, dict] = {}
     for run in runs:
-        if run.get("conclusion") != "failure":
-            continue
         key = run.get("workflow_id")
         stamp = (str(run.get("created_at") or ""), run["id"])
         if key not in newest or stamp > (str(newest[key].get("created_at") or ""), newest[key]["id"]):
             newest[key] = run
-    return sorted(newest.values(), key=lambda run: run["id"])
+    return sorted((run for run in newest.values() if run.get("conclusion") == "failure"), key=lambda run: run["id"])
 
 
 def _failed_jobs(repo: str, run_id: int) -> list[int]:
@@ -148,16 +148,16 @@ def classify(repo: str, pr: int, head: str, worktree: str, integration_branch: s
     for run in failed:
         jobs = _failed_jobs(repo, run["id"])
         named = [_job_members(repo, job) for job in jobs]
-        if not jobs or not all(named):
-            return {"verdict": "unread", "detail": f"a failed job of run {run['id']} names no member"}
+        if not any(named):  # a gate job that fails only because a job it needs failed names none: the run needs one that does
+            return {"verdict": "unread", "detail": f"no failed job of run {run['id']} names a member"}
         members.extend(member for names in named for member in names if member not in members)
-    members = members[:MAX_MEMBERS]
     touched = _touched(worktree, integration_branch)
     hit = [member for member in members if touches(member, touched)]
     if hit:
-        return {"verdict": "related", "members": hit, "touched": touched}
+        return {"verdict": "related", "members": hit[:MAX_MEMBERS], "touched": touched}
     ids = [run["id"] for run in failed]
-    return {"verdict": "rerun", "run": ids[0], "runs": ids, "members": members, "touched": touched, "head": head}
+    return {"verdict": "rerun", "run": ids[0], "runs": ids, "members": members[:MAX_MEMBERS], "touched": touched,
+            "head": head}
 
 
 def next_visit(holder: str, head: str) -> dict | None:

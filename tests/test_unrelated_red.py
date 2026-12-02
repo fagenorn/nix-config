@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import land_tally, landing, touched_tests
+from agent_tools.delivery import land_tally, landing, touched_tests, unrelated_red
 from agent_tools.system import forge_api
 
 from .land_ledger_support import LedgerMaker
@@ -37,6 +37,8 @@ class Forge:
         self.logs = {1001: f"2026-11-24T09:00:00Z suite-runner: failed {MEMBERS[101]}\nsuite-runner: failed part "
                            f"{MEMBERS[101]}::AlphaTest\n",
                      1002: f"suite-runner: failed {MEMBERS[102]}\n"}
+        self.gates = {}  # run id -> a member-less failed job id of the run, as an aggregate job that needs the others is
+        self.newer = []  # runs listed after the fixed ones
 
     def run(self, run_id, workflow, *, attempt=1, conclusion="failure"):
         return {"id": run_id, "workflow_id": workflow, "run_attempt": attempt, "conclusion": conclusion,
@@ -50,12 +52,14 @@ class Forge:
             return [{"workflow_runs": [self.run(101, 1, attempt=self.attempts[101]),
                                        self.run(102, 2, attempt=self.attempts[102]),
                                        self.run(90, 1),  # an older failed run of the first workflow
-                                       {**self.run(103, 3, conclusion="success")}]}]
+                                       {**self.run(103, 3, conclusion="success")}, *self.newer]}]
         found = re.search(r"/actions/runs/(\d+)/jobs", path)
         if found:
             job = {101: 1001, 102: 1002}[int(found[1])]
+            gate = self.gates.get(int(found[1]))
             return [{"jobs": [{"id": job, "name": "suite", "conclusion": "failure"},
-                              {"id": job + 5, "name": "lint", "conclusion": "success"}]}]
+                              {"id": job + 5, "name": "lint", "conclusion": "success"},
+                              *([{"id": gate, "name": "gate", "conclusion": "failure"}] if gate else [])]}]
         raise AssertionError(path)
 
     def run_gh(self, argv, allow=(), cancelled=None, cli="gh"):
@@ -141,6 +145,40 @@ class UnrelatedRedTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(self.visit_of(holder4)["verdict"], "unread")
         self.assert_read_only()
         self.assertTrue(self.forge.calls)
+
+    def test_a_gate_job_that_names_no_member_does_not_make_the_red_unread(self):
+        self.forge.gates = {101: 1901, 102: 1902}
+        self.forge.logs[1901] = "suite-timing: shard 1 of 2 failed: 1 of 3 members failed: tests/test_a.py\n"
+        self.forge.logs[1902] = "suite-timing: shard 2 of 2 failed: 1 of 3 members failed: tests/test_b.py\n"
+        holder, _, _ = self.delivery_of()
+        answer = self.visit_of(holder)
+        self.assertEqual((answer["verdict"], answer["runs"], answer["members"]),
+                         ("rerun", [101, 102], ["tests/test_a.py", "tests/test_b.py"]))
+        # a run whose only failed jobs name no member stays unread, with or without a gate beside them
+        self.forge.logs[1002] = "the job failed\n"
+        holder2, _, _ = self.delivery_of()
+        self.assertEqual(self.visit_of(holder2)["verdict"], "unread")
+
+    def test_a_touched_member_past_the_evidence_limit_is_related(self):
+        names = [f"tests/test_m{number:02d}.py" for number in range(51)]
+        self.forge.logs[1001] = "".join(f"suite-runner: failed {name}\n" for name in names)
+        self.touched = [names[50]]
+        holder, _, _ = self.delivery_of()
+        answer = self.visit_of(holder)
+        self.assertEqual((answer["verdict"], answer["members"]), ("related", [names[50]]))
+        self.touched = ["README.md"]
+        holder2, _, _ = self.delivery_of()
+        shown = self.visit_of(holder2)
+        self.assertEqual((shown["verdict"], len(shown["members"])), ("rerun", unrelated_red.MAX_MEMBERS))
+
+    def test_a_failure_a_newer_run_of_its_workflow_superseded_is_not_read(self):
+        self.forge.newer = [self.forge.run(104, 1, conclusion="success"), self.forge.run(105, 1, conclusion=None)]
+        holder, _, _ = self.delivery_of()
+        answer = self.visit_of(holder)  # workflow 1's newest run (105) is not a failure: only workflow 2 failed
+        self.assertEqual((answer["verdict"], answer["runs"]), ("rerun", [102]))
+        self.forge.newer = [self.forge.run(104, 1, conclusion="success"), self.forge.run(106, 2, conclusion="success")]
+        holder2, _, _ = self.delivery_of()
+        self.assertEqual(self.visit_of(holder2)["verdict"], "unread")
 
     def test_a_rerun_done_visit_is_a_rerun_marker_of_the_stale_judgement(self):
         after = [("unrelated", "rerun-done"), ("rerun-unlock", "released"), ("gate", "pending"), ("gate", "red")]

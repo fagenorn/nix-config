@@ -133,10 +133,10 @@ review fix was already entered in any look or attempt run of the delivery, else 
 
 `unrelated --holder <h> --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --head <sha>` (issue 2166)
 is the reading a red head gets before a CI fix, none of it a forge write: `rerun` (`run`, `runs`, `members`, `touched`, `head`)
-when every failed job of the newest failed run of each workflow of the pull request at the head names a `suite-runner: failed
-<member>` that the change (`origin/<i>...HEAD`) does not touch and every run of the head is at its first attempt, `run` the
-next run to start again; `rerun-done` once every run of the stored set has a `ci-rerun` visit; `related` (a member is
-touched), `unread` (a failed job names no member, or no member is read), `rerun-seen` (a run of the head is past its first
+when each failed newest run of a workflow of the pull request at the head has a failed job that names a `suite-runner:
+failed <member>` (a failed job that names none is a gate over the others and is ignored), no member is a path the change
+(`origin/<i>...HEAD`) touches and every run of the head is at its first attempt, `run` the next run to start again;
+`rerun-done` once every run of the stored set has a `ci-rerun` visit; `related` (a member is touched), `unread` (no failed job of a failed run names a member), `rerun-seen` (a run of the head is past its first
 attempt and the delivery did not rerun it) or `spent` (the delivery already ran its one rerun). `land_tally` holds the set
 and the visits; `unrelated_red`'s docstring has the rules.
 

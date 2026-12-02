@@ -66,13 +66,17 @@ class Forge:
         found = re.search(r"/actions/runs/(\d+)/jobs", path)
         assert found, path
         job = int(found[1]) * 10
-        return [{"jobs": [{"id": job, "name": "suite", "conclusion": "failure"}]}]
+        return [{"jobs": [{"id": job, "name": "suite", "conclusion": "failure"},
+                          {"id": job + 1, "name": "gate", "conclusion": "failure"}]}]  # the aggregate job names no member
 
     def run_gh(self, argv, allow=(), cancelled=None, cli="gh"):
         self.calls.append(("run_gh", tuple(argv)))
         found = re.search(r"/actions/jobs/(\d+)/logs$", argv[1]) if argv[0] == "api" and len(argv) == 2 else None
         assert found, argv
-        return 0, f"2026-11-24T09:00:00Z suite-runner: failed {MEMBERS[int(found[1]) // 10]}\n"
+        job = int(found[1])
+        if job % 10:
+            return 0, "suite-timing: shard failed: 1 of 3 members failed\n"
+        return 0, f"2026-11-24T09:00:00Z suite-runner: failed {MEMBERS[job // 10]}\n"
 
 
 class Replayed(LandReplay):
@@ -106,7 +110,7 @@ class Replayed(LandReplay):
                 steps.append(("unrelated", answer["verdict"], answer))
             elif action.step == "ci-rerun":
                 with mock.patch.dict(engine_commands.INJECTED, {"run-rerun": injection}):
-                    ran = engine_commands.run(self.table, "run-rerun", None, action.args, guard=None,
+                    ran = engine_commands.run(self.table, action.command, action.subcommand, action.args, guard=None,
                                               on_start=lambda pid: None)
                 self.reran.append(action.args)
                 steps.append(("ci-rerun", ran.outcome, ran.result))
