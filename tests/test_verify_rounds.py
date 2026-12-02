@@ -699,6 +699,15 @@ class VerifiedTest(RoundCase):
         self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
                          {"verdict": "moved", "head": head, "commit": head})
 
+    def test_an_untracked_file_at_the_verified_head_answers_moved_when_git_is_set_to_hide_untracked_files(self):
+        head = self.git("rev-parse", "HEAD")
+        self.done_at_head()
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repo / "new_source.py").write_text("x = 1\n")
+
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
+                         {"verdict": "moved", "head": head, "commit": head})
+
     def test_a_verify_run_that_stopped_answers_none(self):
         self.verified(document("passed", head=self.git("rev-parse", "HEAD")))
 

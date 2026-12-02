@@ -578,7 +578,7 @@ def verified(holder: str, worktree: str, root: Path | None = None) -> dict:
     tree = Path(worktree)
     try:
         live = verified_tree._git(["rev-parse", "HEAD"], tree)
-        clean = verified_tree._clean(tree)
+        clean = not verified_tree._git(["status", "--porcelain", "--untracked-files=all"], tree)  # whatever git is set to show
     except verified_tree.VerifiedTreeError:
         return {"verdict": NONE}
     if live == head and clean:
