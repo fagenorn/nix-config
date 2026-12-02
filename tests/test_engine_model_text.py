@@ -8,24 +8,28 @@ builder refuses it, and `run` answers `refused` with no guard call and no proces
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_commands
+from agent_tools.delivery import engine_commands, engine_core
 from agent_tools.delivery.engine_commands import (
     PLATFORM_MODULES, CommandTable, ModelTextInArgument, run)
-from agent_tools.delivery.engine_guard import Hook
+from agent_tools.delivery.engine_guard import Hook, Verdict
 from agent_tools.system.siblings import sibling_argv
 
-TIER = "fast"
+TIER = "integration"
+
+PROCEDURES = Path(engine_commands.__file__).parent / "procedures"
 
 MARK = "marked `git push` with $HOME and a \"quote\""
 
 
-def table() -> CommandTable:
+def table(root: str = "/root") -> CommandTable:
     entry = {"argv": [sys.executable, "-c", "pass"], "cwd": "/tmp", "env": []}
-    return CommandTable(PLATFORM_MODULES, {"a-project-id": entry}, "/root")
+    return CommandTable(PLATFORM_MODULES, {"a-project-id": entry}, root)
 
 
 class BuilderTest(unittest.TestCase):
@@ -72,6 +76,58 @@ class BuilderTest(unittest.TestCase):
                       guard=Hook("/nonexistent-guard", 5), on_start=mock.Mock(),
                       model=frozenset({"agent.notes"}))
         self.assertEqual("refused", ran.outcome)
+
+
+class ShippedStepsTest(unittest.TestCase):
+    def test_no_marked_agent_text_reaches_the_argv_of_any_shipped_command_step(self):
+        judged: list[str] = []
+        spawned: list[list[str]] = []
+        fed: list[bytes] = []
+        real = subprocess.Popen
+
+        def popen(argv, **kwargs):
+            spawned.append(list(argv))
+            process = real([sys.executable, "-c", "import sys; sys.stdin.buffer.read()"], **{
+                key: value for key, value in kwargs.items() if key != "env"})
+            return process
+
+        def communicate(process, data, **kwargs):
+            fed.append(data)
+            if process.stdin is not None:
+                process.stdin.close()
+            process.wait()
+            process.stdout.close()
+            return b"", b""
+
+        def judge(guard, text, directory, stop=None):
+            judged.append(text)
+            return Verdict(True, None)
+
+        steps = 0
+        for path in sorted(PROCEDURES.glob("*.json")):
+            procedure = json.loads(path.read_text(encoding="utf-8"))
+            by_id = {step["id"]: step for step in procedure.get("steps", [])}
+            for step in by_id.values():
+                model = engine_core.model_paths(step, by_id) if step["kind"] == "command" else frozenset()
+                if not model:
+                    continue
+                steps += 1
+                args = tuple((item, MARK if item in model else "x") for item in step["in"])
+                with self.subTest(procedure=path.name, step=step["id"]):
+                    judged.clear(), spawned.clear(), fed.clear()
+                    with mock.patch.object(engine_commands.engine_guard, "judge", judge), \
+                            mock.patch.object(engine_commands.subprocess, "Popen", popen), \
+                            mock.patch.object(engine_commands.engine_stop, "communicate", communicate):
+                        ran = run(table("/tmp"), step["command"], step.get("subcommand"), args,
+                                  guard=Hook("/nonexistent-guard", 5), on_start=mock.Mock(), model=model)
+                    self.assertNotEqual("refused", ran.outcome)
+                    self.assertEqual(1, len(spawned))
+                    self.assertNotIn("marked", "\n".join(judged + [word for argv in spawned for word in argv]))
+                    self.assertEqual(1, len(fed))
+                    payload = json.loads(fed[0])
+                    self.assertEqual(len(model), len(payload))
+                    self.assertTrue(all(word == MARK for _, word in payload))
+        self.assertGreaterEqual(steps, 12)
 
 
 if __name__ == "__main__":

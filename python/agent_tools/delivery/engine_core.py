@@ -30,7 +30,8 @@ Inputs
                are ordinary outcomes: they are followed through the step's `on`.
 
 Actions (`Action`)
-    RunCommand    run a `command` step (`visit` is the 1-based entry count).
+    RunCommand    run a `command` step (`visit` is the 1-based entry count); `model` names its `in` paths read from an
+                  `agent` step, the model text a command line must not carry (issue 2165).
     StartSession  start an `agent` step's session.
     RunGroup      run a `group` step's members beside each other: `members` are
                   the `RunCommand`/`StartSession` of every member with no
@@ -159,10 +160,17 @@ def call_outcome(ends: Sequence[str]) -> str:
     return next((end for end in ends if end != "done"), "done")
 
 
+def model_paths(step: Mapping, steps: Mapping[str, Mapping]) -> frozenset[str]:
+    """The `in` paths of `step` read from an `agent` step of the procedure: model text, whatever it holds (issue 2165)."""
+    return frozenset(path for path in step.get("in", [])
+                     if steps.get(path.partition(".")[0], {}).get("kind") == "agent")
+
+
 def _run_step(step: Mapping, visit: int, args: tuple[tuple[str, object], ...],
-              recheck: bool = False) -> RunCommand | StartSession:
+              recheck: bool, steps: Mapping[str, Mapping]) -> RunCommand | StartSession:
     if step["kind"] == "command":
-        return RunCommand(step["id"], visit, step["command"], step.get("subcommand"), args, recheck)
+        return RunCommand(step["id"], visit, step["command"], step.get("subcommand"), args, recheck,
+                          model_paths(step, steps))
     return StartSession(step["id"], visit, step["role"], step["prompt"], step["reply"], args)
 
 
@@ -507,7 +515,7 @@ def replay(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Ma
         if step["kind"] == "group":
             members = tuple(
                 _run_step(steps[member["step"]], walk.total[member["step"]], pending.waiting[member["step"]],
-                          _owes(steps[member["step"]], walk.owed))
+                          _owes(steps[member["step"]], walk.owed), steps)
                 for member in step["members"]
                 if member["step"] in pending.waiting
             )
@@ -517,7 +525,7 @@ def replay(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Ma
             action = RunCall(step["id"], visit, step["procedure"], pending.items, step.get("parallel", 1),
                              pending.args, owes)
         else:
-            action = _run_step(step, visit, pending.args, _owes(step, walk.owed))
+            action = _run_step(step, visit, pending.args, _owes(step, walk.owed), steps)
     elif walk.position == "done":
         action = Done()
     else:
