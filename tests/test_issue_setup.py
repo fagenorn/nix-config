@@ -836,6 +836,11 @@ class OutlineCommandsTest(unittest.TestCase):
     def holder_issue(self, holder=None, issue="7"):
         return ["--holder", holder or self.holder, "--issue", issue]
 
+    def with_git_identity(self):
+        """The command's git knows who the user is, as on a machine that commits: a merge it makes needs that."""
+        self.env.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+
     def store_note(self):
         self.tree.result(self.run_dir, "outline-note", 1, self.record)
 
@@ -954,6 +959,7 @@ class OutlineCommandsTest(unittest.TestCase):
 
     def test_outline_lanes_merges_main_into_an_issue_branch_with_its_own_commits_and_a_conflict_answers_conflict_with_no_lane_made(self):
         git = self.world.git
+        self.with_git_identity()
         slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
         self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
         self.store_note()
@@ -1122,6 +1128,7 @@ class OutlineCommandsTest(unittest.TestCase):
 
     def test_outline_lanes_names_a_conflicting_file_with_a_space_in_its_name_once(self):
         git = self.world.git
+        self.with_git_identity()
         self.two_lanes()
         (self.worktree / "a b.txt").write_text("issue\n", encoding="utf-8")
         git(self.worktree, "add", "a b.txt")

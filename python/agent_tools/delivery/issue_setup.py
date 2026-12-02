@@ -820,7 +820,9 @@ def _entitled_tree(path: str, issue_branch: str, remote: str) -> str | None:
         if merged.returncode != 0:
             raise Failure("git_failed", merged.stderr.strip())
         tree = merged.stdout.split()[0]
-        commit = _git(path, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", commit, "-p", other,
+        # a throwaway commit read only to find the next merge base: it needs no identity of the user's
+        commit = _git(path, "-c", "commit.gpgsign=false", "-c", "user.name=entitled", "-c", "user.email=entitled@localhost",
+                      "commit-tree", tree, "-p", commit, "-p", other,
                       "-m", "entitled").stdout.strip()
     return tree or _git(path, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
 
