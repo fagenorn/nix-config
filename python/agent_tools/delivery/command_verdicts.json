@@ -244,6 +244,11 @@
     }
   },
   "look-lint": null,
+  "look-shoot": {
+    "subcommands": {
+      "shoot": ["shot", "failed", "none", "error"]
+    }
+  },
   "memory-floor": null,
   "node-lint": null,
   "omlx-memory-watch": null,

@@ -47,6 +47,7 @@ PUBLISHED = [("push", "ok"), ("pushed", "pushed"), ("find-pull", "open", {"pr": 
 REPUBLISHED = [("prepare", "unverified"), ("reverify", "done", ended("done")), ("prepare", "ready", WORKTREE),
                ("expect", "clean", {"head": FIXED_HEAD}), *PUBLISHED]
 GREEN = [("gate", "green"), ("required", "green"), ("probe", "clean")]
+SHOT = ("shoot", "none")
 ASKED_AT_FIX = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": FIXED_HEAD})
 # the first publication of a look run that opens its pull request
 OPENING = [("renew", "renewed"), ("looked", "first", PLACED), ("prepare", "ready", WORKTREE),
@@ -71,12 +72,12 @@ class LookRedCheckTest(Replayed):
         result = self.walk("look", *fixed)
 
         self.assertEqual((result.action.step, dict(result.action.args)["expect.head"]), ("answer", FIXED_HEAD))
-        asked = self.walk("look", *fixed, ASKED_AT_FIX)
+        asked = self.walk("look", *fixed, ASKED_AT_FIX, SHOT)
         self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "renew"))
         self.in_order(edges_of(asked), ("gate", "red"), ("red", "fix"), ("ci-fixed", "committed"), ("ci-review", "pass"),
                       ("prepare", "unverified"), ("reverify", "done"), ("gate", "green"), ("required", "green"),
-                      ("answer", "needed"))
-        self.assertEqual(self.sessions("look", *fixed, ASKED_AT_FIX), [("ci-fix", 1), ("ci-review", 1)])
+                      ("answer", "needed"), ("shoot", "none"))
+        self.assertEqual(self.sessions("look", *fixed, ASKED_AT_FIX, SHOT), [("ci-fix", 1), ("ci-review", 1)])
 
     def test_a_reviewed_ci_fix_kept_from_the_push_by_a_verify_stop_is_published_at_the_continue(self):
         stopped = [*FIRST_READ, *RED, *REVIEWED, ("prepare", "unverified"),
@@ -105,7 +106,7 @@ class LookRedCheckTest(Replayed):
         self.assertEqual((again.action.step, dict(again.action.args)["expect.head"]), ("answer", REPAIRED_HEAD))
         self.in_order(edges_of(again), ("looked", "first"), ("push", "ok"), ("pushed", "pushed"), ("gate", "green"))
         asked = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": REPAIRED_HEAD})
-        self.assertEqual(self.walk("look", *republished, asked).action, Stop("awaiting-look", "owner-look", "renew"))
+        self.assertEqual(self.walk("look", *republished, asked, SHOT).action, Stop("awaiting-look", "owner-look", "renew"))
 
     def test_a_ci_fix_that_commits_and_is_cut_by_its_wall_bound_goes_on_to_review_and_the_checks(self):
         cut = [("ci-fix", "out-of-bounds", {"bound": "wall-time"}),

@@ -195,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--integration-branch", required=True)
     sub.add_argument("--head", required=True, type=lambda text: text if HEAD.fullmatch(text)
                      else parser.error("--head must be 40 lowercase hex"))
-    sub.add_argument("--run-dir", required=True)
+    sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     return parser
 
 
