@@ -148,6 +148,7 @@
             "land-contended": "land-contended", "main-red": "main-red", "merge": "merge", "unreleased-lock": "unreleased-lock",
             "awaiting-look": "looking", "exhausted": "awaiting-look"}},
     {"id": "closing", "stage": "closing out", "kind": "call", "procedure": "close-out", "holds": "run",
-     "on": {"done": "done", "close-out": "close-out", "hold": "hold", "code-unmet": "code-unmet"}}
+     "on": {"done": "done", "close-out": "close-out", "hold": "hold", "code-unmet": "code-unmet",
+            "main-red": "main-red"}}
   ]
 }
