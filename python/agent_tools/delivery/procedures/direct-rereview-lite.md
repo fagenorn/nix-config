@@ -1,6 +1,7 @@
 Re-review only the previously reported findings against the fix: git diff {{lite-fix.start_head}}..{{lite-fix.commit}} (read-only git in the current directory, which shares the branch). The implementer's notes: {{lite-fix.notes}}
 The implementer's declines: {{lite-fix.declines}}
 Each decline names a finding by its step and its 1-based place in that step's list (lite-review:2 is the second finding of the review, lite-independent:1 the first of the independent review) and gives the reason no code changed for it. A declined finding whose reason holds is resolved; one whose reason does not hold is still unresolved.
+The proof of the tests (taken at the build, before this fix, when the engine ran each new or changed test with the change's non-test part removed; measured {{prove.measured}}), one row per test with whether it fails without the change and its seconds: {{prove.tests}}. When measured is false there is no row: report the tests as not measured: {{prove.reason}}. Seconds are information only; set no threshold on them.
 
 The previously reported findings come from three sources: the review's findings {{lite-review.findings}}, the independent review's findings {{lite-independent.findings}}, and the code criteria of {{implement.acceptance}} that the review's grading {{lite-review.acceptance}} did not show met with evidence.
 

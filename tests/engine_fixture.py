@@ -68,12 +68,18 @@ SCREENSHOTS = {
 }
 SCREENSHOT_OUTPUT = "shots"
 # The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
-# writes `out/results.json` in the common form, every test it is given passing.
+# writes `out/results.json` in the common form: `declared` passes every test it is given, `dependent` passes them only
+# while `fixture/farewell.py` (the stub implementer's change) exists.
 TESTS = {
     "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
                  "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
                  "[{'name': name, 'passed': True, 'seconds': 0.1} for name in sys.argv[2:]]}))\n"),
 }
+TESTS["dependent"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "alive = pathlib.Path('fixture/farewell.py').exists()  # the change's non-test file\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
 TESTS_PATHS = ["checks/check_*.py"]
 
 
