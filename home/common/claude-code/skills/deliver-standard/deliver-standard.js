@@ -1160,7 +1160,6 @@ const closeOut = async (PR, mergeCommit, W, prHead, lock = null) => {
   const openCriteria = acceptance.filter(isOpen)
   const notes = acceptance.filter(a => a && a.kind === 'note')
   const machine = acceptance.filter(a => a && (a.kind === 'code' || a.kind === 'evidence') && typeof a.id === 'string')
-  const machineOf = v => { const a = machine.find(m => upId(m.id) === upId(v)); return a ? a.id : null }
   // The code or evidence criteria an owner check names, bar a kind human ask for an evidence criterion whose command is prose.
   const humanFor = checks => [...new Set(checks.filter(c => asksOwner(c)).map(c => ({ c, a: machine.find(m => upId(m.id) === upId(c.ac)) })).filter(({ c, a }) => a && !(proseEvidence(a) && asksOnly(c))).map(({ a }) => a.id))]
   const persons = acceptance.filter(a => a && splitKind(a) && typeof a.id === 'string')

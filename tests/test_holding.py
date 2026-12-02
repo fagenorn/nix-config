@@ -101,7 +101,7 @@ class GateTest(unittest.TestCase):
                               written=written(ask))["verdict"], "ready")
         act = {**ask, "run": {"act": "Sign up", "then": {"command": "test"}}}
         verdict = gate([CRITERIA[0], prose], written=written(act))
-        self.assertEqual((verdict["verdict"], verdict["acs"]), ("human-checks", ["AC2"]))
+        self.assertEqual((verdict["verdict"], verdict["acs"]), ("missing-checks", ["AC2"]))
         verdict = gate([CRITERIA[0], by_id], written=written(ask))
         self.assertEqual((verdict["verdict"], verdict["acs"]), ("human-checks", ["AC2"]))
 
