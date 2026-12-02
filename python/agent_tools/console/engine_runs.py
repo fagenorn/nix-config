@@ -30,7 +30,9 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
 - P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
-  issues are its engine sessions.
+  issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
+  manager session (`sprint_engine`'s `is_manager`) is the sprint's too, whether or not its report names the run's issue:
+  it is read and shown like the others, and `sprint_started` gives the issues of such runs.
 - P10. A shown run that ended (read done, or stopped with need `nothing`) is logged once as `engine_run.ended`
   (`ENGINE_RUN_ENDED`, project column the run's project, payload `{"run_id", "issue", "stage", "done"}`), so the digest
   names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
@@ -212,12 +214,21 @@ class SprintEngine:
 NO_ENGINE = SprintEngine()
 
 
+def _started(state: RunState, is_manager: Callable[[str], bool] | None) -> bool:
+    return is_manager is not None and state.starter is not None and is_manager(state.starter)
+
+
+def sprint_started(states: Iterable[RunState], project: str, is_manager: Callable[[str], bool]) -> set[int]:
+    """The issues of the runs of `project` that a session `is_manager` admits started; see P9."""
+    return {state.issue for state in states if state.project == project and _started(state, is_manager)}
+
+
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
-                  now_ms: int | None) -> SprintEngine:
-    """The reading of the runs of `project` whose issue is in `issues`; see P9."""
+                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
+    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     for state in states:
-        if state.project != project or state.issue not in issues:
+        if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
         sessions.update(state.sessions)
         if engine_entry(state, now_ms) is None:
