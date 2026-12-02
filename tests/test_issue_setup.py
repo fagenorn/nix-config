@@ -897,6 +897,14 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(report["digest"], "d")
         self.assertIn("fixture/one.txt", report["diff"])
 
+    def test_outline_slice_of_a_staged_procedure_without_repo_root_reads_the_project_the_command_runs_in(self):
+        self.store_note()
+
+        with mock.patch.object(issue_setup.Path, "cwd", return_value=self.root):
+            code, report = self.command("outline-slice", *self.holder_issue(), "--item", "2")
+
+        self.assertEqual((code, report["verdict"], report["fail_proof"]), (0, "read", "builder"), report)
+
     def test_outline_slice_reads_the_diff_of_an_earlier_slice_that_changed_a_latin_1_file(self):
         self.store_note()
         (self.worktree / "fixture" / "latin.txt").write_bytes("caf\xe9\n".encode("latin-1"))

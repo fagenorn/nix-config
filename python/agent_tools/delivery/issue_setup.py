@@ -769,7 +769,7 @@ def outline_slice(args: argparse.Namespace) -> dict:
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
             "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
             "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
-            "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root))}
+            "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root or str(Path.cwd())))}
 
 
 def _contains(path: str, commit: str) -> bool:
@@ -1064,7 +1064,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name in ("outline-slice", "outline-lane"):
             sub.add_argument("--item", required=True, type=number)
         if name == "outline-slice":
-            sub.add_argument("--repo-root", required=True)
+            sub.add_argument("--repo-root", default=None)  # a staged run's procedure passes none: the command's own working directory is the project root
     sub = commands.add_parser("read")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
