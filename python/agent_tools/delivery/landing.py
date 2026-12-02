@@ -87,7 +87,10 @@ and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdi
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
-names), `pending`, `moved` (the rollup was read at another head, `remote`) or `error`. A `CheckRun`
+names), `pending`, `moved` (the rollup was read at another head, `remote`), `conflicted` or `error`. The forge's
+`mergeable` is read in the same call: once the head is the asked one, `CONFLICTING` answers `conflicted` at once, before
+the rollup is judged and with no wait (a pull request that conflicts runs no workflow, so its rollup never settles);
+`UNKNOWN` and `MERGEABLE` are judged by the rollup as before, and every poll reads the field again. A `CheckRun`
 is green when it is `COMPLETED` with conclusion `SUCCESS`, `SKIPPED` or `NEUTRAL`, a `StatusContext`
 when its state is `SUCCESS`. With required checks declared in the contract each must be named by an
 entry and every entry naming it green; with none declared every entry counts and one is needed. A check is judged
@@ -204,7 +207,7 @@ GIT_TIMEOUT = 120
 CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
-CHECK_FIELDS = "headRefOid,statusCheckRollup"
+CHECK_FIELDS = "headRefOid,mergeable,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
 UNSETTLED_STATES = ("PENDING", "EXPECTED")
 # GitHub's `YYYY-MM-DDTHH:MM:SSZ`, a year from 1970 on (the guard's `ROLLUP_STARTED_AT_PATTERN`).
@@ -746,6 +749,11 @@ def _rollup_reading(rollup: object, declared: list[str]) -> tuple[str, list[str]
     return ("green" if settled else "pending"), []
 
 
+def _conflicting(view: dict) -> bool:
+    """Whether the forge reports the pull request in `view` (read with `mergeable`) as conflicting with its base."""
+    return view.get("mergeable") == "CONFLICTING"
+
+
 def checks(args: argparse.Namespace) -> dict:
     declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
     started = monotonic()
@@ -755,6 +763,8 @@ def checks(args: argparse.Namespace) -> dict:
             raise Failure("payload_invalid", "the pull request has no head")
         if view["headRefOid"] != args.head:
             return {"verdict": "moved", "remote": view["headRefOid"]}
+        if _conflicting(view):
+            return {"verdict": "conflicted"}
         verdict, failing = _rollup_reading(view.get("statusCheckRollup"), declared)
         if verdict == "red":
             return {"verdict": "red", "failing": failing}

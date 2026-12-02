@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, engine_migrate, engine_shell
+from agent_tools.delivery import engine_check, engine_ledger, engine_migrate, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -103,6 +103,35 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(len(migrated), 1)
         self.assertEqual((migrated[0]["from"], migrated[0]["to"], migrated[0]["changed"]),
                          (from_digest, to_digest, ["land-attempt/find-pull", "land-attempt/opened"]))
+
+    @staticmethod
+    def before_conflicted_edit(directory: Path) -> None:
+        """The shipped set as it was before `landing checks` answered `conflicted`: no step maps that verdict."""
+        for name in ("land-attempt", "look"):
+            document = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
+            for item in document["steps"]:
+                if item.get("subcommand") == "checks":
+                    del item["on"]["conflicted"]
+            (directory / f"{name}.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def test_a_copy_saved_before_the_conflicted_verdict_is_migrated_with_the_four_checks_steps_changed(self):
+        older, source = self.procedures("before-conflicted", self.before_conflicted_edit), self.procedures("source")
+        run = self.run_of(older)
+        before = snapshot(run / "procedure")
+        from_digest = hashlib.sha256(before["SHA256SUMS"]).hexdigest()
+
+        refused = engine_check.verdict(run / "procedure", self.table.project_ids(), caps=False)[1]["refusals"]
+        result = engine_migrate.migrate(run, source, self.table)
+
+        text = json.dumps(refused)
+        self.assertIn("unmapped_outcome", text)
+        for step in ("land-attempt", "look"):
+            self.assertIn(step, text)
+        self.assertIn("conflicted", text)
+        self.assertEqual(result, engine_migrate.Migrated(
+            from_digest, sums_digest(source),
+            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/gate")))
+        self.assertEqual(snapshot(run / f"procedure-{from_digest}"), before)
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))
