@@ -74,8 +74,8 @@ def republished(head: str = H1) -> list[tuple]:
 
 
 def read(head: str = H1, probe: str = "clean") -> list[tuple]:
-    """The probe and the checks read before the lock."""
-    return [("probe", probe), ("gate", "green", {"verdict": "green", "head": head})]
+    """The probe and the checks read before the lock, and the reading of `main` after them (issue 1999)."""
+    return [("probe", probe), ("gate", "green", {"verdict": "green", "head": head}), ("main", "green")]
 
 
 def merged(held: str | None = None) -> list[tuple]:

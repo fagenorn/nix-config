@@ -42,9 +42,9 @@ def part_finished() -> None:
 
 STOPS = ["land", "claim-lost", "claim", "head-moved", "checks", "checks-fix", "checks-fix-review",
          "checks-pending", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-         "unreleased-lock", "awaiting-look"]
+         "unreleased-lock", "awaiting-look", "main-red"]
 
-RETRY = ("claim", "land-contended", "sync-contention", "checks-pending")
+RETRY = ("claim", "land-contended", "sync-contention", "checks-pending", "main-red")
 
 
 def need_of(stop: str) -> str:
@@ -154,7 +154,7 @@ BOUNDS = {
     "ci-fixed": (1, "checks-fix"), "ci-review": (1, "checks-fix-review"),
     "lock-wait": (12, "land-contended"), "relock": (3, "land-contended"), "retake": (1, "land-contended"),
     "merge-state": (6, "merge"), "policy": (1, "merge"), "resync": (2, "merge"),
-    "sync-unlock": (12, "sync"), "resync-unlock": (6, "sync"),
+    "sync-unlock": (12, "sync"), "resync-unlock": (6, "sync"), "main": (22, "main-red"), "main-wait": (22, "main-red"),
 }
 
 STOP_TARGETS = {
@@ -175,6 +175,7 @@ STOP_TARGETS = {
     "retake": ("head-moved", "land-contended", "land"), "merge-state": ("merge",),
     "policy": ("head-moved", "merge", "land"), "resync": ("sync", "merge"),
     "sync-unlock": ("unreleased-lock", "sync"), "resync-unlock": ("unreleased-lock", "sync"),
+    "main": ("land", "main-red"), "main-wait": ("land", "main-red"),
 }
 
 

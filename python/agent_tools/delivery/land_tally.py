@@ -38,6 +38,8 @@ Rules, each with the program line it ports:
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
+- `main_waits(run_dir)` and `main_budget(run_dir)` (issue 1999): the `main-wait` visits of one land attempt that answered
+  `again`, and whether another poll of a red `main` fits `MAIN_WAITS`. A new attempt counts from zero.
 - `first_since(holder)` (issue 1999, ADR-claims-013): the `since` of the first stored result of a `LOCK_WAIT_STEPS`
   step, across the delivery's attempt runs in order, whose `lock` answer carries an integer one: the place the delivery
   first took in the land lock's queue, which a later attempt or a continue keeps. A landing that frees the lock to sync
@@ -108,6 +110,8 @@ COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERU
 HOLDS = ("held", "retaken")
 FREES = ("released", "contended")
 PENDING_WAITS = 3
+MAIN = "main-wait"
+MAIN_WAITS = 20  # issue 1999: a landing waits at most this many polls of a red `main` before it stops `main-red`
 LAND_WAIT_RETRIES = 3
 LAND_WAIT_MAX_S = 6 * 3600
 LAND_WAIT_CALL_S = 3000
@@ -282,6 +286,17 @@ def _position(lock: Mapping) -> int | None:
     position = lock.get("position")
     return position if (isinstance(position, int) and not isinstance(position, bool)
                         and position >= 1) else None
+
+
+def main_waits(run_dir: Path) -> int:
+    """The polls of a red `main` the attempt `run_dir` has waited: its `main-wait` visits answered `again`. A new attempt
+    counts from zero."""
+    return sum(1 for step, outcome in transitions(run_dir) if step == MAIN and outcome == "again")
+
+
+def main_budget(run_dir: Path) -> bool:
+    """Whether another poll of a red `main` fits the attempt's `MAIN_WAITS` (issue 1999)."""
+    return main_waits(run_dir) < MAIN_WAITS
 
 
 def lock_budget(runs: Sequence[Sequence[Mapping]]) -> bool:

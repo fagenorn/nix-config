@@ -63,6 +63,10 @@ which the land lock's queue reads; without it the queue is never read. `holds` i
 (`tests/fixtures/engine-stubbed-run/push_hold.py`) until `release_hold(n)`, so a test holds a run just before its gate
 (0 holds its first push, 1 the push after a sync); no forge call waits, so none meets its timeout.
 
+`main_runs` is the check runs of `main` a landing's `main` step reads (issue 1999): one list of check-run dicts
+(`name`, `status`, `conclusion`, `started_at`, `completed_at`) for each read of `main`'s newest commit, the last one
+standing for every later read; none (the default) is one green `Fixture Checks` run.
+
 `forge_required` is the rulesets' required checks (`{"context", "integration_id"}` entries; none by
 default): the fake forge's rules read answers them and its check-run and status reads answer the
 rollup of the head asked about, so `verify_checks.pr_green_state` runs against the world. Compare and
@@ -172,7 +176,8 @@ class StubbedRun:
                  forge_required: Sequence[dict] = (), draft_pull: bool = False,
                  fixtures: AdoptedFixtures | None = None,
                  extra_files: Mapping[str, str] | None = None, shared: StubbedRun | None = None,
-                 forge_clock: bool = False, holds: Sequence[int] = ()) -> None:
+                 forge_clock: bool = False, holds: Sequence[int] = (),
+                 main_runs: Sequence[Sequence[dict]] | None = None) -> None:
         self.test = test_case
         self.issue = issue
         self.title = title
@@ -232,7 +237,8 @@ class StubbedRun:
             forge_gh, slug, GREEN if rollup is None else rollup, forge_events,
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
              "merge_behind": merge_behind, "merge_policy": merge_policy, "strict": strict,
-             "forge_required": [dict(entry) for entry in forge_required], "clock": forge_clock}, draft_pull, shared)
+             "forge_required": [dict(entry) for entry in forge_required], "clock": forge_clock,
+             "main_runs": None if main_runs is None else [[dict(run) for run in read] for read in main_runs]}, draft_pull, shared)
         if shared is not None:
             self.env["FORGE_REFS_WORLD"] = str(shared.forge.state)
         self.env["PATH"] = os.pathsep.join(

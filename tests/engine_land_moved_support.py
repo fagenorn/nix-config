@@ -16,10 +16,18 @@ UNRELATED = {"path": "notes.txt", "text": "main moved\n"}
 SELECTED_TEST = {"path": "checks/check_greet.py", "text": "import unittest\n\n\nclass Moved(unittest.TestCase):\n    pass\n"}
 
 
+MAIN_RED = [{"name": "Fixture Checks", "status": "completed", "conclusion": "failure",
+             "started_at": "2026-11-06T09:00:00Z", "completed_at": "2026-11-06T09:05:00Z"}]
+MAIN_GREEN = [{**MAIN_RED[0], "conclusion": "success", "started_at": "2026-11-06T09:10:00Z",
+               "completed_at": "2026-11-06T09:15:00Z"}]
+
+
 class MovedMain(Scenario):
-    def moved(self, main_change: dict, **members) -> StubbedRun:
+    def moved(self, main_change: dict, main_runs=None, **members) -> StubbedRun:
+        """A strict-off run whose `main` moves once under the pull request; `main_runs` are the check runs `main`'s
+        newest commit answers at each read (see `StubbedRun`)."""
         return self.stubbed(before_pull_request=True, advance_main=1, main_change=main_change, strict=False,
-                            rollups=[GREEN],
+                            rollups=[GREEN], main_runs=main_runs,
                             replies={"implement": implementing("fixture/greet.py", GREET),
                                      "lock-sync": SYNCED}, **members)
 

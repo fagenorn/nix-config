@@ -115,6 +115,18 @@ current attempt, with `waits` the contended answers counted. `sync-fixes --holde
 review fix was already entered in any look or attempt run of the delivery, else `fix`. Each of the four is `error` (`no_run`,
 `no_attempt`, `ledger_unreadable`) when the ledger cannot be counted.
 
+`main --repo-root <path> --repo <owner/name> --integration-branch <i> --head <sha>` (issue 1999, ADR-delivery-031) is
+the reading a landing makes between its green checks and the lock: is `main` red? It fetches `origin`, lists the
+`MAIN_COMMITS` newest first-parent commits of `origin/<i>` and reads each one's check runs (newest first, until every
+check the contract declares as required has a completed run): each declared check is judged by its newest completed run
+(the latest `completed_at`; a check with no completed run on those commits is not judged, and a contract declaring none
+judges nothing). `green` when each judged run concluded `success`, `neutral` or `skipped`; `red` (`failing`, the names, and
+`commit`, the newest of the commits that carry a red run) otherwise; `fixing` (the same members) when it is red but
+`--head` contains `commit` and every declared check has a completed passing run at `--head`, so the head is the fix and
+may land; `error` when the commits or the runs cannot be read. `main-wait --holder <h>` sleeps one `MAIN_POLL_SECONDS`
+poll (none when `LANDING_BOUND_SECONDS` bounds the waits to 0) and answers `again` or `spent` by the attempt's
+`land_tally.main_budget`, `waits` the visits counted; it is `error` when the ledger cannot be counted.
+
 `free --repo <owner/name> --integration-branch <i> --holder <h>` frees the land lock of `<i>` when it is at a sha
 a lock step of any attempt of the delivery held (`land_tally.held_shas`, so a continue's new attempt still frees
 what an earlier one took): `released` (freed, free already, at another sha, or the delivery has no attempt) or
@@ -205,6 +217,9 @@ CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
 CHECK_FIELDS = "headRefOid,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
+MAIN_COMMITS = 5  # `main`: the newest first-parent commits of the integration branch it reads
+MAIN_POLL_SECONDS = 60  # `main-wait`: the time between two readings of a red `main`
+RUN_PASSED = ("success", "neutral", "skipped")  # a completed check run's conclusions that are green
 UNSETTLED_STATES = ("PENDING", "EXPECTED")
 # GitHub's `YYYY-MM-DDTHH:MM:SSZ`, a year from 1970 on (the guard's `ROLLUP_STARTED_AT_PATTERN`).
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
@@ -216,7 +231,7 @@ FORCED_RULE = land_tally.FORCED_RULE
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
-                "merge", "unreleased-lock", "awaiting-look")
+                "merge", "unreleased-lock", "awaiting-look", "main-red")
 # The poll's clock and sleep, module level so a test can move time (as forge_land_lock does).
 monotonic = time.monotonic
 sleep = time.sleep
@@ -778,6 +793,78 @@ def checks(args: argparse.Namespace) -> dict:
         sleep(CHECK_POLL_SECONDS)
 
 
+def _run_pages(repo: str, sha: str) -> list[dict]:
+    """The check runs of the commit `sha`, every page, each a dict with a name."""
+    try:
+        pages = forge_api.api_pages(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    found: list[dict] = []
+    for page in pages:
+        listed = page.get("check_runs") if isinstance(page, dict) else None
+        if not isinstance(listed, list) or not all(isinstance(run, dict) and isinstance(run.get("name"), str)
+                                                    for run in listed):
+            raise Failure("payload_invalid", f"the check runs of {sha} are not a list of named runs")
+        found.extend(listed)
+    return found
+
+
+def _newest_completed(runs: list[dict], name: str) -> dict | None:
+    """The completed run of `name` with the latest `completed_at` (the later in the listing on a tie)."""
+    done = [run for run in runs if run["name"] == name and run.get("status") == "completed"]
+    stamps = [run.get("completed_at") if isinstance(run.get("completed_at"), str) else "" for run in done]
+    best = None
+    for run, stamp in zip(done, stamps):
+        if best is None or stamp >= best[0]:
+            best = (stamp, run)
+    return best[1] if best else None
+
+
+def _main_reading(args: argparse.Namespace) -> dict:
+    declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    if not declared:
+        return {"verdict": "green"}
+    _git(args.repo_root, "fetch", "origin")
+    commits = _git(args.repo_root, "rev-list", "--first-parent", "-n", str(MAIN_COMMITS),
+                   f"origin/{args.integration_branch}").split()
+    judged: dict[str, tuple[str, dict]] = {}
+    for commit in commits:
+        runs = _run_pages(args.repo, commit)
+        for name in declared:
+            found = _newest_completed(runs, name) if name not in judged else None
+            if found is not None:
+                judged[name] = (commit, found)
+        if len(judged) == len(declared):
+            break
+    red = [(commits.index(commit), name, commit) for name, (commit, run) in judged.items()
+           if run.get("conclusion") not in RUN_PASSED]
+    if not red:
+        return {"verdict": "green"}
+    failing, commit = sorted(name for _, name, _ in red), min(red)[2]
+    verdict = "red"
+    status, detail = _git_exit(args.repo_root, "merge-base", "--is-ancestor", commit, args.head)
+    if status not in (0, 1):
+        raise Failure("git_failed", detail)
+    if status == 0:
+        runs = _run_pages(args.repo, args.head)
+        own = [_newest_completed(runs, name) for name in declared]
+        if all(run is not None and run.get("conclusion") in RUN_PASSED for run in own):
+            verdict = "fixing"
+    return {"verdict": verdict, "failing": failing, "commit": commit}
+
+
+def main_red(args: argparse.Namespace) -> dict:
+    return _main_reading(args)
+
+
+def main_wait(args: argparse.Namespace) -> dict:
+    attempt = _tally(land_tally.current, args.holder)
+    again = _tally(land_tally.main_budget, attempt)
+    if again:
+        sleep(min(MAIN_POLL_SECONDS, CHECK_BOUND_SECONDS))
+    return {"verdict": "again" if again else "spent", "waits": _tally(land_tally.main_waits, attempt)}
+
+
 def required(args: argparse.Namespace) -> dict:
     """`_required_reading`, repeated every `CHECK_POLL_SECONDS` while pending, for at most `CHECK_BOUND_SECONDS`."""
     started = monotonic()
@@ -1058,6 +1145,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--integration-branch", required=True)
+    sub = commands.add_parser("main")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--head", required=True)
+    sub = commands.add_parser("main-wait")
+    sub.add_argument("--holder", required=True)
     for name in ("free", "unlock"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", required=True)
@@ -1120,7 +1214,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
-            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "unlock": free, "release": release,
+            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "unlock": free, "release": release, "main": main_red, "main-wait": main_wait,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head, "body": body, "ready": ready}
