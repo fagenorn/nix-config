@@ -171,6 +171,12 @@ class OutlineRouteTest(Replayed):
         self.assertEqual(getattr(clear.action, "step", None), "start")
         self.assertEqual(OUTLINE_PROCEDURE["steps"][0]["id"], "criteria")
 
+    def test_an_undeclared_evidence_command_stops_at_setup_before_the_issue_starts(self):
+        undeclared = self.replay(reported("criteria", "undeclared", {"detail": "AC1 names `lnt`"}))
+
+        self.assertEqual(undeclared.action, Stop("setup", "owner-decision", "criteria"))
+        self.assertEqual(self.edges(undeclared), [("criteria", "undeclared")])
+
     def test_one_revision_with_findings_again_ends_at_plan_refused(self):
         replay = self.replay(to_the_design_review(UNPROVEN, fixed=OUTLINE), reviewed(DESIGN_FINDINGS),
                              opened(DESIGN_FINDINGS, OUTLINE), revised(OUTLINE), rereviewed(DESIGN_FINDINGS))
