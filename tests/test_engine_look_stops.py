@@ -22,14 +22,16 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_core, landing
-from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery.engine_core import StartSession, Stop
 from agent_tools.system import forge_api
-from tests.engine_look_support import FIRST_READ, HEAD, LOOK, PLACED, edges_of, replayed, sessions_along, step_argv
+from tests.engine_land_replay import H1, document, published
+from tests.engine_look_support import (FIRST_READ, HEAD, HOLDER, LOOK, PLACED, WORKTREE, edges_of, events_of, replayed,
+                                       sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import SLUG, lock_main
+from tests.test_landing import CHECKS_VIEW, SLUG, lock_main
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
@@ -184,6 +186,54 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertEqual(moved.action, Stop("head-moved", "owner-decision", "renew"))
         self.assertEqual(edges_of(moved), [("renew", "renewed"), ("looked", "moved")])
         self.assertNotIn("push", {step for step, _ in edges_of(moved)})
+
+    def test_a_continue_of_a_run_stopped_at_the_gate_or_a_look_with_a_conflicting_pull_request_reaches_sync(self):
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": H1, "mergeable": "CONFLICTING", "statusCheckRollup": []})
+        self.enterContext(mock.patch.object(landing, "_resolve", return_value={"bindings": {"vcs": {"merge": {}}}}))
+        self.enterContext(mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")))
+        attempt, looked = document("land-attempt"), {"run.repo": SLUG, "looked.pr": PR, "looked.head": H1}
+        gate = {"run.repo_root": "/r", "run.repo": SLUG, "opened.pr": PR, "expect.head": H1}
+
+        # both reads, run in process at the shipped steps' arguments, answer conflicted
+        answers = [lock_main(self, *step_argv(attempt, "gate", gate)), lock_main(self, *step_argv(LOOK, "gate", gate)),
+                   lock_main(self, *step_argv(LOOK, "standing", looked))]
+        self.assertEqual(answers, [(0, {"verdict": "conflicted"})] * 3)
+
+        pending = [*published(), ("probe", "clean"), ("gate", "pending")]
+        chain = [("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H1}), ("push", "ok"), ("pushed", "pushed"),
+                 ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}),
+                 ("gate", "conflicted")]
+        carried = [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
+                   ("reread", "needed", {"answer": None, "words": None}), ("standing", "conflicted")]
+        stopped = {
+            "land-attempt at checks-pending": (attempt, [*pending, ("pending", "spent")], "checks-pending",
+                                               [*published(), ("probe", "clean"), ("gate", "conflicted")]),
+            "land-attempt at a request stop": (attempt, [*pending, ("pending", "error")], "land",
+                                               [*published(), ("probe", "clean"), ("gate", "conflicted")]),
+            "look at awaiting-look": (LOOK, [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
+                                             ("reread", "needed", {"answer": None, "words": None}),
+                                             ("standing", "clear")], "awaiting-look", [*carried, *chain]),
+        }
+        for name, (procedure, before, stop, again) in stopped.items():
+            with self.subTest(name):
+                events = events_of(before)
+                earlier = engine_core.replay(procedure, HOLDER, events)
+                self.assertEqual(earlier.action, Stop(stop, earlier.action.need, "renew"))
+                where = engine_core.reentry(procedure, HOLDER, events, None)
+                self.assertEqual(where.step, "renew")
+                continued = [*events, {"type": "continued", "step": where.step, "visit": where.visit}]
+
+                result = engine_core.replay(procedure, HOLDER, [*continued, *events_of(again)])
+
+                reached = {step for step, _ in edges_of(result)}
+                if procedure is LOOK:
+                    self.addCleanup(lambda reached=reached: STEPS.record({("look", step) for step in reached}))
+                self.assertIsInstance(result.action, StartSession)
+                self.assertEqual((result.action.step, result.action.visit), ("presync", 1))
+                self.assertEqual(edges_of(result)[-1], ("gate", "conflicted"))
+                self.assertNotEqual(result.action, earlier.action)
 
     def rejected_fix_ledger(self, reviewed: list[tuple]) -> str:
         """The holder of a delivery whose look run published the pull request at h1, read the look and then ran the
