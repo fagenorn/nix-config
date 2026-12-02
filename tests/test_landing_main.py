@@ -6,18 +6,35 @@ reading's own docstring states, over check runs the fake forge serves per commit
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from agent_tools.delivery import closing, landing
 
 from .test_landing import SLUG, LandingWorld, commit_text, publish
 
 TIER = "integration"  # every case builds a repository and a worktree
 
 
-def run(conclusion: str, status: str = "completed", at: int = 5, name: str = "Fixture Checks") -> dict:
-    """A check run of the REST listing that completed at minute `at` of 2026-11-06 09:00."""
-    return {"name": name, "status": status, "conclusion": conclusion,
+PROTECTION = ".github/branch-protection.json"
+APP = 15368  # the GitHub Actions app, the one the committed protection names for each required context
+
+
+def run(conclusion: str, status: str = "completed", at: int = 5, name: str = "Fixture Checks", app: int | None = None) -> dict:
+    """A check run of the REST listing that completed at minute `at` of 2026-11-06 09:00, made by app `app`."""
+    made = {"name": name, "status": status, "conclusion": conclusion,
             "started_at": "2026-11-06T09:00:00Z", "completed_at": f"2026-11-06T09:{at:02d}:00Z"}
+    return made if app is None else {**made, "app": {"id": app}}
+
+
+def protection(*contexts: str, app_id: int = APP) -> str:
+    """A committed branch protection that requires `contexts`, each of the app `app_id`."""
+    return json.dumps({"required_status_checks": {"strict": False, "checks": [
+        {"context": context, "app_id": app_id} for context in contexts]}})
 
 
 class MainReadingTest(unittest.TestCase):
@@ -108,6 +125,64 @@ class MainReadingTest(unittest.TestCase):
 
         self.serve(land, {tip: [run("failure")], fix: [run("", status="in_progress")]})  # or its checks have not completed
         self.assertEqual(self.main(land, fix)[1]["verdict"], "red")
+
+    def test_fresh_given_the_repository_and_the_head_reads_main_first_and_answers_red_with_the_failing_check(self):
+        land, worktree = self.world()
+        tip = publish(land, "notes.txt", "x\n")
+        head = self.head_of(land, worktree)
+        self.serve(land, {tip: [run("failure")]})
+
+        status, answer = land.call("fresh", "--worktree-path", str(worktree), "--integration-branch", "main",
+                                   "--repo", SLUG, "--pr", "7", "--holder", "host-a/none",
+                                   "--repo-root", str(land.fixture.root), "--head", head)
+
+        self.assertEqual((status, answer), (0, {"verdict": "red", "failing": ["Fixture Checks"], "commit": tip}))
+
+    def test_a_contract_that_declares_no_required_check_judges_main_by_the_committed_branch_protection(self):
+        land, worktree = self.world(required_checks=[])
+        tip = publish(land, PROTECTION, protection("Fixture Checks"))
+        head = self.head_of(land, worktree)
+        self.serve(land, {tip: [run("failure", app=APP)]})
+        self.assertEqual(self.main(land, head), (0, {"verdict": "red", "failing": ["Fixture Checks"], "commit": tip}))
+
+        self.serve(land, {tip: [run("success", app=APP)]})
+        self.assertEqual(self.main(land, head)[1], {"verdict": "green"})
+
+        with mock.patch.dict(os.environ, land.env):  # the close-out's push run reads the same checks
+            self.serve(land, {tip: [run("failure", app=APP)]})
+            self.assertEqual(landing.push_run(str(land.fixture.root), SLUG, tip, "main"), ("red", ["Fixture Checks"]))
+            self.serve(land, {tip: []})
+            self.assertEqual(landing.push_run(str(land.fixture.root), SLUG, tip, "main"), ("pending", []))
+
+    def test_a_later_success_of_another_app_does_not_mask_the_failure_of_the_required_apps_check(self):
+        land, worktree = self.world()
+        tip = publish(land, PROTECTION, protection("Fixture Checks"))
+        head = self.head_of(land, worktree)
+        self.serve(land, {tip: [run("failure", at=1, app=APP), run("success", at=9, app=4242)]})
+        self.assertEqual(self.main(land, head)[1], {"verdict": "red", "failing": ["Fixture Checks"], "commit": tip})
+
+        self.serve(land, {tip: [run("success", at=1, app=APP), run("failure", at=9, app=4242)]})
+        self.assertEqual(self.main(land, head)[1], {"verdict": "green"})
+
+        self.serve(land, {tip: [run("success", at=9, app=4242)]})  # only another app ran it: the required one has not
+        self.assertEqual(self.main(land, head)[1], {"verdict": "green"})
+
+    def test_a_red_push_run_of_the_merge_commit_is_superseded_by_a_later_commits_passing_runs_and_by_nothing_less(self):
+        land, worktree = self.world()
+        merge = publish(land, "merged.txt", "x\n")
+        self.serve(land, {merge: [run("failure", at=1)]})
+        asked = argparse.Namespace(repo_root=str(land.fixture.root), repo=SLUG, integration_branch="main",
+                                   merge_commit=merge)
+        with mock.patch.dict(os.environ, land.env):
+            red = closing.main_run(asked)
+            self.assertEqual((red["verdict"], red["failing"], red["commit"]), ("red", ["Fixture Checks"], merge))
+
+            fix = publish(land, "fix.txt", "y\n")
+            self.serve(land, {merge: [run("failure", at=1)], fix: [run("", status="in_progress")]})
+            self.assertEqual(closing.main_run(asked)["verdict"], "red")  # the fix has not completed: still red
+
+            self.serve(land, {merge: [run("failure", at=1)], fix: [run("success", at=9)]})
+            self.assertEqual(closing.main_run(asked), {"verdict": "green", "commit": merge})
 
     def test_check_runs_that_cannot_be_read_are_an_error(self):
         land, worktree = self.world()

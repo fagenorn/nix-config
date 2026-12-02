@@ -3,11 +3,12 @@
 Run as `python push_hold.py <state.json>` with git's hook input on stdin (`<old> <new> <ref>` per line). The state is a
 list of `{"branch", "path", "after", "seen"}`: the push of the (`after` + 1)th distinct head of `branch` waits until the
 file `path` exists (at most `LIMIT` seconds), and every distinct head is recorded in `seen`. A push of a branch no entry
-names, or of a head already seen, waits for nothing. The hook always allows the push.
+names, or of a head already seen, waits for nothing. The hook always allows the push. It replaces the state file whole (a rename), so a reader polling it never sees it half written.
 """
 
 import fcntl
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -29,7 +30,9 @@ def main(argv: list[str]) -> int:
                     if len(entry["seen"]) == entry["after"]:
                         waits.append(entry["path"])
                     entry["seen"].append(new)
-        state_path.write_text(json.dumps(entries), encoding="utf-8")
+        staged = Path(f"{state_path}.new")  # replaced whole, so a poll of the state never reads it half written
+        staged.write_text(json.dumps(entries), encoding="utf-8")
+        os.replace(staged, state_path)
     deadline = time.monotonic() + LIMIT
     for path in waits:
         while not Path(path).exists() and time.monotonic() < deadline:

@@ -1367,15 +1367,27 @@ class RecipeTest(unittest.TestCase):
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
         selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
         land = self.step_members("land")
-        self.assertIn("tests/test_engine_" + "look_land.py", land)
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
-        for stem in ("land_lock", "land_sweep", "stubbed_landing", "stubbed_landing_stops", "look_shape"):
-            with self.subTest(required=stem):  # names are assembled so no engine member's diff names this file
-                self.assertIn(f"tests/test_engine_{stem}.py", selected)
         self.assertEqual(selected & self.step_members("verify", "outline"), set())
         self.assertEqual((selected & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
+
+    def test_a_land_procedure_selects_the_land_members_of_a_table_whatever_the_files_are_called(self):
+        """The routing the shipped table relies on, over a fixture: a test file renamed in the repository changes the
+        table's globs, not this requirement (issue 1999, AC10)."""
+        table = {"steps": {"land": {"sources": [f"{DELIVERY}/procedures/land-attempt.json"],
+                                    "members": ["tests/test_engine_land_*.py", "tests/test_engine_look_land*.py"]},
+                           "verify": {"sources": [f"{DELIVERY}/procedures/verify.json"],
+                                      "members": ["tests/test_engine_verify_*.py"]}},
+                 "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_engine_everything.py"]}}
+        members = ["tests/test_engine_land_a.py", "tests/test_engine_look_land_b.py", "tests/test_engine_look_c.py",
+                   "tests/test_engine_verify_d.py", "tests/test_engine_everything.py"]
+
+        chosen = selection([f"{DELIVERY}/procedures/land-attempt.json"], members, lambda path: "",
+                           cover_table=table)["selected"]
+
+        self.assertEqual(sorted(chosen), ["tests/test_engine_land_a.py", "tests/test_engine_look_land_b.py"])
 
     def test_the_engine_core_and_a_new_engine_file_select_every_engine_test(self):
         engine_tests = self.engine_tests()

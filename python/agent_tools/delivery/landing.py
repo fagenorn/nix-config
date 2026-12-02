@@ -145,8 +145,10 @@ runs no fetch and reads M, the newest first-parent merge commit of `HEAD`: `none
 ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
 `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
 
-`fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h>` is `probe` for the
-lock-time reading: `clean` and `conflicted` as `probe` answers them. For a branch that is behind it compares what
+`fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
+is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
+may have gone red while the landing waited for the lock): `red` (`failing`, `commit`, as `main` answers it) when it is red
+and `--head` is not its fix, so the landing frees the lock and waits, else `clean` and `conflicted` as `probe` answers them. For a branch that is behind it compares what
 the change touched with what `origin/<i>` moved, each selected with the touched-tests rules the delivery's
 verification recorded (`land_tally.selection_rules`, `touched_tests.compare`), and answers `behind` when the two
 share anything (`overlap`, a side being full included). With nothing shared, or no rules recorded (nothing is
@@ -160,7 +162,8 @@ stand for the merge, but never with no rules recorded), any other state is `behi
 graded `forced` is paired with the first `CHECK_STEPS` result graded `green` stored after it. `forced` carries
 `waits` (`rule`, `minutes` to one decimal, `since` and `until`, the two stored times) and a `report` sentence that
 names branch protection's up-to-date rule, the minutes waited and a merge queue as the proposed replacement, a
-decision for the project lead and owner; `none` has no `waits`. A ledger that cannot be read is `error`.
+decision for the project lead and owner; `none` has no `waits`. Each carries `gate_minutes` and `lock_minutes` and ends its
+`report` with them, so the engine's summary shows the minutes of every landing (issue 1999). A ledger that cannot be read is `error`.
 
 `fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
@@ -217,6 +220,7 @@ CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
 CHECK_FIELDS = "headRefOid,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
+PROTECTION_PATH = ".github/branch-protection.json"  # the committed protection `main` reads its required checks from
 MAIN_COMMITS = 5  # `main`: the newest first-parent commits of the integration branch it reads
 MAIN_POLL_SECONDS = 60  # `main-wait`: the time between two readings of a red `main`
 RUN_PASSED = ("success", "neutral", "skipped")  # a completed check run's conclusions that are green
@@ -809,9 +813,11 @@ def _run_pages(repo: str, sha: str) -> list[dict]:
     return found
 
 
-def _newest_completed(runs: list[dict], name: str) -> dict | None:
-    """The completed run of `name` with the latest `completed_at` (the later in the listing on a tie)."""
-    done = [run for run in runs if run["name"] == name and run.get("status") == "completed"]
+def _newest_completed(runs: list[dict], name: str, app_id: int | None = None) -> dict | None:
+    """The completed run of `name` with the latest `completed_at` (the later in the listing on a tie); with an `app_id`,
+    only a run made by that GitHub App counts, as the branch protection's `app_id` binds a required context to its app."""
+    done = [run for run in runs if run["name"] == name and run.get("status") == "completed"
+            and (app_id is None or (run.get("app") or {}).get("id") == app_id)]
     stamps = [run.get("completed_at") if isinstance(run.get("completed_at"), str) else "" for run in done]
     best = None
     for run, stamp in zip(done, stamps):
@@ -820,18 +826,37 @@ def _newest_completed(runs: list[dict], name: str) -> dict | None:
     return best[1] if best else None
 
 
+def _required_checks(repo_root: str, ref: str) -> list[tuple[str, int | None]]:
+    """(name, app id) of each check `main` is judged by: the names the contract declares as required, else the contexts
+    of the branch protection committed at `ref`; the app id is that protection's `app_id` for the name, or None (any app)
+    when it names none or the file is absent. A schema-2 contract that declares none still judges what main requires."""
+    declared = _resolve(repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    status, text = _git_exit(repo_root, "show", f"{ref}:{PROTECTION_PATH}")
+    apps: dict[str, int | None] = {}
+    if status == 0:
+        try:
+            section = json.loads(text).get("required_status_checks")
+            entries = section.get("checks") if isinstance(section, dict) else []
+            for entry in entries or []:
+                app = entry.get("app_id")
+                apps[entry["context"]] = app if isinstance(app, int) and not isinstance(app, bool) and app > 0 else None
+        except (ValueError, AttributeError, KeyError, TypeError):
+            raise Failure("payload_invalid", f"{PROTECTION_PATH} at {ref} is not a branch protection") from None
+    return [(name, apps.get(name)) for name in (declared or list(apps))]
+
+
 def _main_reading(args: argparse.Namespace) -> dict:
-    declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    _git(args.repo_root, "fetch", "origin")
+    declared = _required_checks(args.repo_root, f"origin/{args.integration_branch}")
     if not declared:
         return {"verdict": "green"}
-    _git(args.repo_root, "fetch", "origin")
     commits = _git(args.repo_root, "rev-list", "--first-parent", "-n", str(MAIN_COMMITS),
                    f"origin/{args.integration_branch}").split()
     judged: dict[str, tuple[str, dict]] = {}
     for commit in commits:
         runs = _run_pages(args.repo, commit)
-        for name in declared:
-            found = _newest_completed(runs, name) if name not in judged else None
+        for name, app in declared:
+            found = _newest_completed(runs, name, app) if name not in judged else None
             if found is not None:
                 judged[name] = (commit, found)
         if len(judged) == len(declared):
@@ -847,21 +872,21 @@ def _main_reading(args: argparse.Namespace) -> dict:
         raise Failure("git_failed", detail)
     if status == 0:
         runs = _run_pages(args.repo, args.head)
-        own = [_newest_completed(runs, name) for name in declared]
+        own = [_newest_completed(runs, name, app) for name, app in declared]
         if all(run is not None and run.get("conclusion") in RUN_PASSED for run in own):
             verdict = "fixing"
     return {"verdict": verdict, "failing": failing, "commit": commit}
 
 
-def push_run(repo_root: str, repo: str, sha: str) -> tuple[str, list[str]]:
-    """(`green`, `red` or `pending`, the failing check names) of the push run of the commit `sha` (issue 1999).
+def push_run(repo_root: str, repo: str, sha: str, branch: str) -> tuple[str, list[str]]:
+    """(`green`, `red` or `pending`, the failing check names) of the push run of the commit `sha` on `branch` (issue 1999).
 
-    Each check the contract declares as required is judged by its newest completed run on `sha` alone, as `main` judges it
-    over `main`'s commits: `red` as soon as one concluded other than `RUN_PASSED`, `pending` while another has no completed
-    run, else `green`; a contract declaring no check judges nothing and is `green`."""
-    declared = _resolve(repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    Each check `main` is judged by (`_required_checks`) is judged by its newest completed run on `sha` alone, as `main`
+    judges it over `main`'s commits: `red` as soon as one concluded other than `RUN_PASSED`, `pending` while another has no
+    completed run, else `green`; a project requiring no check judges nothing and is `green`."""
+    declared = _required_checks(repo_root, f"origin/{branch}")
     runs = _run_pages(repo, sha)
-    judged = {name: _newest_completed(runs, name) for name in declared}
+    judged = {name: _newest_completed(runs, name, app) for name, app in declared}
     failing = sorted(name for name, run in judged.items() if run is not None and run.get("conclusion") not in RUN_PASSED)
     if failing:
         return "red", failing
@@ -952,7 +977,14 @@ def _compare(worktree: str, integration_branch: str, rules: Mapping) -> dict:
 
 
 def fresh(args: argparse.Namespace) -> dict:
-    """`probe`, then, for a branch that is behind, what `main` moved against what the change touched."""
+    """`red` (`failing`, `commit`) when `main` is red and `--head` is not its fix, read under the lock the landing has just
+    taken (`--repo-root` and `--head` given): main may have gone red while the landing waited for it. Else `probe`, then,
+    for a branch that is behind, what `main` moved against what the change touched."""
+    if args.repo_root and args.head:
+        reading = _main_reading(argparse.Namespace(repo_root=args.repo_root, repo=args.repo,
+                                                   integration_branch=args.integration_branch, head=args.head))
+        if reading["verdict"] == "red":
+            return reading
     reading = probe(args)
     if reading["verdict"] != "behind":
         return reading
@@ -975,14 +1007,16 @@ def fresh(args: argparse.Namespace) -> dict:
 def forced_wait(args: argparse.Namespace) -> dict:
     waits = _tally(land_tally.forced_waits, args.holder)
     minutes = _tally(land_tally.minutes_waited, args.holder)
+    spent = (f"This landing waited {minutes['gate_minutes']} minutes for checks and {minutes['lock_minutes']} minutes "
+             f"for the land lock.")  # the engine's summary reads only `report` (issue 1999 AC5)
     if not waits:
-        return {"verdict": "none", "waits": [], **minutes}
+        return {"verdict": "none", "waits": [], **minutes, "report": spent}
     total = round(sum(wait["minutes"] for wait in waits), 1)
     rules = ", ".join(sorted({wait["rule"] for wait in waits}))
     return {"verdict": "forced", "waits": waits, **minutes,
             "report": f"Branch protection's up-to-date rule ({rules}) made this landing wait {total} minutes for "
                       f"a second green check after main moved; a merge queue "
-                      f"would replace that wait, a decision for the project lead and owner."}
+                      f"would replace that wait, a decision for the project lead and owner. {spent}"}
 
 
 def merge_of(args: argparse.Namespace) -> dict:
@@ -1194,6 +1228,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--holder", required=True)
+    sub.add_argument("--repo-root")
+    sub.add_argument("--head")
     sub = commands.add_parser("forced-wait")
     sub.add_argument("--holder", required=True)
     sub = commands.add_parser("fixed")

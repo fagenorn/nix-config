@@ -165,7 +165,8 @@ the lock reads the queue once: the clock and the registrations (`GET git/matchin
 the forge answers whole, unpaginated). One whose beat is more than `QUEUE_LIVE` seconds (390,
 three polls and a margin) behind the forge's clock, or more than `QUEUE_SKEW` seconds (60) ahead
 of it, is dead: it is skipped and deleted by whoever lists it. A pull request's place is the
-smallest `<since>` of its live registrations, ties going to the smaller number; the pull
+smallest `<since>` of its live registrations, ties (the clock counts whole seconds) going to the one with a live
+return registration (ADR-claims-013), then to the smaller number; the pull
 requests placed before the caller's are ahead of it. Starting at the oldest, one that is not
 open (`GET pulls/<n>`, HTTP 404 included) is skipped and its registrations deleted, and the
 first open one ends the check, so a poll reads one pull request when somebody is ahead and none
@@ -440,7 +441,11 @@ class Queue:
         for f in freed:
             if f.pr != pr and not any(r.pr == f.pr for r in regs) and self.now - f.beat > LEASE_LAPSE:
                 self._drop(f.ref, f.oid)
-        ahead = sorted((n for n in place if (place[n], n) < self.key), key=lambda n: (place[n], n))
+        # The forge's clock counts whole seconds: on the same `<since>` a pull request with a live return registration is
+        # ahead of one without (it asked first, before the other registered), and the smaller number goes first otherwise.
+        order = lambda n: (place[n], 0 if n in wake else 1, n)  # noqa: E731
+        mine = (self.key[0], 0 if self.returning else 1, pr)
+        ahead = sorted((n for n in place if order(n) < mine), key=order)
         while ahead and not fm.pull_open(self.slug, ahead[0]):
             for w in listed + regs + freed:
                 if w.pr == ahead[0] and (w in live or w in freed):
@@ -1257,7 +1262,7 @@ def _release(args: Any) -> tuple[int, dict[str, Any]]:
         raise forge_api.ForgeError(failure.code if failure else "gh_failed",
                             "compare-and-swap delete left the lock at the caller's sha",
                             transient=failure is not None and failure.transient)
-    if after is None:
+    if after is None or (failure is None and after != args.sha):  # the swap applied; another caller may have taken the lock since
         extra: dict[str, Any] = {}
         if keeping:
             extra["place"] = place

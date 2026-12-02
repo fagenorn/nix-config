@@ -230,21 +230,35 @@ class MergeRefusalStepsTest(Walk):
         self.assertEqual(engine_ledger.reports(self.root, lambda path: json.loads(path.read_text("utf-8"))), [
             f"Branch protection's up-to-date rule ({land_tally.FORCED_RULE}) made this landing wait 0.0 minutes for "
             "a second green check after main moved; a merge queue would replace that wait, a decision for the "
-            "project lead and owner."])
+            "project lead and owner. This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock."])
         self.assertEqual([wait["rule"] for wait in land_tally.forced_waits(self.holder)], [land_tally.FORCED_RULE])
         self.assertEqual(self.release("done"), ("done", "done"))
         self.assertEqual(self.forge.refs(), {})
+
+    def test_an_ordinary_landing_reports_its_gate_and_lock_minutes_to_the_engines_summary(self):
+        self.lock_held_at_head()
+        self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
+        self.merge_lands()
+        self.assertEqual(self.go("merged"), ("merged", "done"))
+
+        self.assertEqual(self.go("waited", "land"), ("none", "release"))
+
+        self.assertEqual(engine_ledger.reports(self.root, lambda path: json.loads(path.read_text("utf-8"))),
+                         ["This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock."])
 
     def test_a_policy_refusal_is_polled_once_more_and_then_merges(self):
         self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merging()
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BLOCKED"})
-        self.assertEqual(self.go("merge-state"), ("blocked", "policy"))
+        self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("policy"), ("green", "head"))
+        self.assertEqual(self.go("policy-unlock"), ("released", "policy"))
+        self.assertNotIn(LOCK_REF, self.forge.refs())  # the checks are polled with the lock free
+        self.assertEqual(self.go("policy"), ("green", "main"))
 
-        self.assertEqual(self.go("head"), ("pushed", "recheck"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.finish()
 
@@ -254,14 +268,16 @@ class MergeRefusalStepsTest(Walk):
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BLOCKED"})
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
         self.merging()
-        self.assertEqual(self.go("merge-state"), ("blocked", "policy"))
-        self.assertEqual(self.go("policy"), ("green", "head"))
-        self.assertEqual(self.go("head"), ("pushed", "recheck"))
+        self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
+        self.assertEqual(self.go("policy-unlock"), ("released", "policy"))
+        self.assertEqual(self.go("policy"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
 
         self.merging()
-        self.assertEqual(self.go("merge-state"), ("blocked", "policy"))
-        self.assertEqual(self.go("policy"), ("exhausted", "merge"))  # `policy` allows one entry
+        self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
+        self.assertEqual(self.go("policy-unlock"), ("exhausted", "merge"))  # the policy poll allows one entry
 
         self.assertEqual(self.count(("policy", "green")), 1)
         self.assertEqual(self.count(("merge-state", "blocked")), 2)
@@ -302,11 +318,13 @@ class LockWaitStepsTest(Walk):
         self.lock_held_at_head()
         self.forge.set_ref(LOCK_REF, None)
 
-        self.assertEqual(self.go("recheck"), ("retaken", "retake"))
+        self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("retake"), ("green", "fresh"))
-        self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
-        self.assertEqual(self.go("head"), ("pushed", "recheck"))
+        self.assertEqual(self.go("retake-unlock"), ("released", "retake"))
+        self.assertNotIn(LOCK_REF, self.forge.refs())  # the checks are polled with the lock free
+        self.assertEqual(self.go("retake"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.assertEqual(self.forge.refs()[LOCK_REF], SHA)
         self.finish()
@@ -315,18 +333,51 @@ class LockWaitStepsTest(Walk):
         self.lock_held_at_head()
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
         self.forge.set_ref(LOCK_REF, None)
-        self.assertEqual(self.go("recheck"), ("retaken", "retake"))
-        self.assertEqual(self.go("retake"), ("green", "fresh"))
+        self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
+        self.assertEqual(self.go("retake-unlock"), ("released", "retake"))
+        self.assertEqual(self.go("retake"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
         self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
         self.assertEqual(self.go("head"), ("pushed", "recheck"))
         self.forge.set_ref(LOCK_REF, None)
 
-        self.assertEqual(self.go("recheck"), ("retaken", "retake"))
-        self.assertEqual(self.go("retake"), ("exhausted", "land-contended"))  # `retake` allows one entry
+        self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
+        self.assertEqual(self.go("retake-unlock"), ("exhausted", "land-contended"))  # the retake allows one entry
 
         self.assertEqual(self.count(("retake", "green")), 1)
         self.assertEqual(self.release("land-contended"), ("land-contended", "land-contended"))
         self.assertEqual(self.forge.refs(), {})
+
+
+class MainRedUnderTheLockStepsTest(Walk):
+    """ADR-delivery-031: a landing reads `main` again once it holds the lock; a red one frees the lock, keeping the place,
+    and waits as at the first reading."""
+
+    def test_a_main_gone_red_while_the_landing_waited_for_the_lock_frees_it_and_waits_for_main_again(self):
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
+        self.assertEqual(self.forge.refs()[LOCK_REF], self.head)
+
+        self.assertEqual(self.stub("fresh", "red", result={"verdict": "red", "failing": ["Fixture Checks"],
+                                                           "commit": OTHER}), ("red", "main-unlock"))
+        self.assertEqual(self.go("main-unlock"), ("released", "main-wait"))
+
+        self.assertNotIn(LOCK_REF, self.forge.refs())
+        self.assertEqual(steps(UNIT)["main-wait"]["on"]["again"], "main")
+        self.assertEqual(steps(UNIT)["main"]["on"]["green"], "lock")
+        self.assertEqual(self.release("main-red"), ("main-red", "main-red"))
+        self.assertEqual(self.forge.refs().get(LOCK_REF), None)
+
+    def test_only_an_unlock_leads_to_the_polls_of_the_checks_a_landing_makes_while_it_holds_the_lock(self):
+        """`retake` and `policy` poll the pull request's checks for minutes: each is entered from an unlock, never under
+        the lock `recheck` and `merge-state` were read under."""
+        table = steps(UNIT)
+        for waiting, unlock in (("retake", "retake-unlock"), ("policy", "policy-unlock")):
+            with self.subTest(waiting):
+                before = {step["id"] for step in table.values() if waiting in step["on"].values()}
+                self.assertEqual(before, {unlock})
+                self.assertEqual(table[unlock]["subcommand"], "unlock")
+                self.assertEqual(table[waiting]["on"]["green"], "main")  # and the lock is taken again after the green
 
 
 class SyncUnlockStepsTest(Walk):

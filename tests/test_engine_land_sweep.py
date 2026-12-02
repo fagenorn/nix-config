@@ -19,7 +19,7 @@ import sys
 import unittest
 
 from agent_tools.delivery import land_tally
-from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery.engine_core import Done, Stop
 from tests.engine_land_replay import (FINDINGS, H1, H2, H3, REVIEW, SYNCED, LandReplay, fix_reply, lock_held, published,
                                       read, republished)
 from tests.engine_look_support import edges_of
@@ -32,7 +32,7 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "opened", "undraft", "probe",
           "gate", "main", "main-wait", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
           "policy", "sync-unlock", "resync-unlock", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
-          "merge-fix", "merge-fixed")
+          "merge-fix", "merge-fixed", "retake-unlock", "policy-unlock", "main-unlock")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
 
@@ -73,7 +73,8 @@ def scenarios() -> tuple:
                 ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
 
     quiet = [("fresh", "clean"), ("head", "pushed"), ("recheck", "held")]
-    retaken = [("recheck", "retaken"), ("retake", "green", GREEN), ("fresh", "clean"), ("head", "pushed")]
+    retaken = [("recheck", "retaken"), ("retake-unlock", "released"), ("retake", "green", GREEN), ("main", "green"),
+               lock_held(H1), ("fresh", "clean"), ("head", "pushed")]
     conflicted = [lock_held(H1), ("fresh", "conflicted"), ("sync-unlock", "released"),
                   ("lock-sync", "conflicted"), ("resolve-unlock", "released"),
                   ("resolve", "done"), REVIEW, *FIXING_UNTESTED]
@@ -81,7 +82,8 @@ def scenarios() -> tuple:
                   ("sync-unlock", "released")]
     third_behind = [*HELD, *quiet, *behind_again(), *behind_again(), *refused("behind"),
                     ("resync-unlock", "released")]
-    second_policy = [*HELD, *quiet, *refused("blocked"), ("policy", "green", GREEN), ("head", "pushed"),
+    second_policy = [*HELD, *quiet, *refused("blocked"), ("policy-unlock", "released"), ("policy", "green", GREEN),
+                     ("main", "green"), lock_held(H1), ("fresh", "clean"), ("head", "pushed"),
                      ("recheck", "held"), *refused("blocked")]
     second_retake = [*HELD, *quiet[:2], *retaken, ("recheck", "retaken")]
     lost_lock = [*HELD, *quiet[:2], ("recheck", "contended"), ("relock", "contended"), ("lock-wait", "spent")]
@@ -143,6 +145,31 @@ class RedMainTest(Replayed):
                               fixing, lock_held(H1))
 
         self.assertEqual(edges_of(result)[-2:], [("main", "fixing"), ("lock", "held")])
+
+    def test_a_main_that_went_red_while_the_landing_waited_for_the_lock_frees_it_and_reads_main_again_before_the_lock(self):
+        red = ("fresh", "red", {"verdict": "red", "failing": ["Fixture Checks"], "commit": H3})
+        steps = [*published(), *read(), lock_held(H1), red, ("main-unlock", "released"), ("main-wait", "again"),
+                 ("main", "green"), lock_held(H1), ("fresh", "clean"), ("head", "pushed"), ("recheck", "held"),
+                 ("merge-pr", "ok"), ("merged", "merged")]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(result.action, Done())
+        walk = edges_of(result)
+        self.assert_in_order(walk, ("lock", "held"), ("fresh", "red"), ("main-unlock", "released"), ("main-wait", "again"),
+                             ("main", "green"), ("lock", "held"), ("fresh", "clean"), ("merged", "merged"))
+
+    def test_a_main_that_stays_red_under_the_lock_spends_the_waits_and_stops_main_red_with_the_lock_free(self):
+        red = ("fresh", "red", {"verdict": "red", "failing": ["Fixture Checks"], "commit": H3})
+        steps = [*published(), *read(), lock_held(H1), red, ("main-unlock", "released"), ("main-wait", "spent")]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(result.action, Stop("main-red", "retry", "renew"))
+        holder = self.ledger(steps)
+        forge = self.forge(None)
+        self.assertEqual(self.released(holder, "main-red")["verdict"], "main-red")
+        self.assertEqual(forge.refs(), {})
 
 
 if __name__ == "__main__":

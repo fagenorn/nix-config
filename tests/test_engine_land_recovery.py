@@ -155,6 +155,7 @@ BOUNDS = {
     "lock-wait": (12, "land-contended"), "relock": (3, "land-contended"), "retake": (1, "land-contended"),
     "merge-state": (6, "merge"), "policy": (1, "merge"), "resync": (2, "merge"),
     "sync-unlock": (12, "sync"), "resync-unlock": (6, "sync"), "main": (22, "main-red"), "main-wait": (22, "main-red"),
+    "retake-unlock": (1, "land-contended"), "policy-unlock": (1, "merge"), "main-unlock": (12, "unreleased-lock"),
 }
 
 STOP_TARGETS = {
@@ -176,6 +177,8 @@ STOP_TARGETS = {
     "policy": ("head-moved", "merge", "land"), "resync": ("sync", "merge"),
     "sync-unlock": ("unreleased-lock", "sync"), "resync-unlock": ("unreleased-lock", "sync"),
     "main": ("land", "main-red"), "main-wait": ("land", "main-red"),
+    "retake-unlock": ("unreleased-lock", "land-contended"), "policy-unlock": ("unreleased-lock", "merge"),
+    "main-unlock": ("unreleased-lock",),
 }
 
 
@@ -187,8 +190,11 @@ class ShapeTest(unittest.TestCase):
                 self.assertEqual(steps[step].get("max_visits"), bound)
                 self.assertEqual(steps[step]["on"]["exhausted"], stop)
 
-    def test_checks_read_green_after_the_lock_was_retaken_are_compared_with_main_again_at_fresh(self):
-        self.assertEqual(steps_of("land-attempt")["retake"]["on"]["green"], "fresh")
+    def test_checks_read_green_after_the_lock_was_retaken_are_followed_by_main_and_the_lock_again(self):
+        steps = steps_of("land-attempt")
+        self.assertEqual(steps["retake"]["on"]["green"], "main")
+        self.assertEqual(steps["policy"]["on"]["green"], "main")
+        self.assertEqual(steps["main"]["on"]["green"], "lock")
 
     def test_every_counted_step_is_a_step_of_the_attempt(self):
         look_only = {land_tally.ATTEMPT, "required"}

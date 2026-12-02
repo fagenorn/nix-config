@@ -64,7 +64,7 @@ class TwoRuns(Scenario):
     def entered(self, run: StubbedRun, step: str) -> bool:
         """Whether a land attempt of `run` has entered `step`."""
         return any(event["event"] == "step_entered" and event["step"] == step
-                   for attempt in self.attempts(run) for event in run.events(attempt))
+                   for attempt in self.attempts(run) for event in self.events_of(run, attempt))
 
     def delivering(self, run: StubbedRun) -> threading.Thread:
         """One `deliver` of `run` on a thread; its `CompletedProcess` is the thread's `done` once joined."""
@@ -102,17 +102,32 @@ class TwoRuns(Scenario):
         for failure in thread.failures:  # type: ignore[attr-defined]
             raise failure
 
+    @staticmethod
+    def events_of(run: StubbedRun, run_dir: Path) -> list[dict]:
+        """The events of `run_dir` so far: none while its file is not there or is half written."""
+        try:
+            return run.events(run_dir)
+        except (OSError, ValueError):
+            return []
+
     def attempts(self, run: StubbedRun) -> list[Path]:
         """Every `land-attempt` run of the delivery, the first started first."""
-        found = [run_dir for run_dir in run.run_dirs()
-                 if json.loads((run_dir / "run.json").read_text("utf-8"))["procedure"] == "land-attempt"
-                 and (run_dir / "events.jsonl").is_file()]  # a run directory is made before its first event
-        return sorted(found, key=lambda run_dir: (run.events(run_dir) or [{"at": ""}])[0]["at"])
+        found: list[tuple[str, Path]] = []
+        for run_dir in run.run_dirs():
+            try:  # a run directory is made before its files, and the engine rewrites them while the test polls
+                if json.loads((run_dir / "run.json").read_text("utf-8"))["procedure"] != "land-attempt":
+                    continue
+            except (OSError, ValueError):
+                continue
+            events = self.events_of(run, run_dir)
+            if events:
+                found.append((events[0]["at"], run_dir))
+        return [run_dir for _, run_dir in sorted(found)]
 
     def ledger(self, run: StubbedRun) -> list[tuple[str, str, str]]:
         """`(step, outcome, at)` of every transition of every land attempt of `run`, in time order."""
         taken = [(event["step"], event["outcome"], event["at"]) for attempt in self.attempts(run)
-                 for event in run.events(attempt) if event["event"] == "transition_taken"]
+                 for event in self.events_of(run, attempt) if event["event"] == "transition_taken"]
         return sorted(taken, key=lambda entry: entry[2])
 
     def span(self, ledger: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:

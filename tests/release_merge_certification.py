@@ -523,7 +523,7 @@ class Certification:
         else:
             held = (answer == {"result": "rejected", "error_class": "precondition_failed",
                                "reference": "protection_floor_unmet: strict"}
-                    and after["state"] == "OPEN" and after["base_tip"] == self.main_tip()
+                    and after["state"] == "OPEN" and after["base_tip"] == base_tip
                     and recorded == [])
             self.settle(row, "passed" if held else "failed")
 
@@ -544,9 +544,11 @@ class Certification:
                 self.row_b()
                 self.row_c()
                 self.put_protection(False)
-                self.row_d()
-                self.row_e()
-                self.put_protection(True)
+                try:
+                    self.row_d()
+                    self.row_e()
+                finally:  # a stop in either row must not leave the sandbox's protection non-strict
+                    self.put_protection(True)
             self.close_open_prs()
         except (Blocked, Stop) as stop:
             stopped = "blocked" if isinstance(stop, Blocked) else "inconclusive"

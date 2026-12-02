@@ -16,7 +16,8 @@ reads the push run of the merge commit `<sha>` that merged the pull request into
 `MAIN_RUN_POLL_SECONDS` for at most `MAIN_RUN_BOUND_SECONDS` (under this command's wall bound): `green` when each check the
 contract declares as required has a completed passing run on it, `red` (`failing`, the names, `commit`, `branch`, and `named`,
 one `{finding: <check>, restates: a red push run on <i> at <sha>}` each, which the stop names in the run table) as soon as one
-failed, `pending` when the bound passes with a check still without a completed run. A pending run goes on unreported.
+failed unless `landing main` reads `<i>` green (a later commit's passing run has superseded the red one, so a retry after
+the fix gets past it), `pending` when the bound passes with a check still without a completed run. A pending run goes on unreported.
 
 `worktree --repo-root <path> --worktree-path <w>` runs `git worktree remove <w>` with no
 `--force`: `removed` (removed now, or `<w>` is no worktree of the repository) or `dirty` (git
@@ -186,7 +187,11 @@ def read(args: argparse.Namespace) -> dict:
 def main_run(args: argparse.Namespace) -> dict:
     started = landing.monotonic()
     while True:
-        state, failing = landing.push_run(args.repo_root, args.repo, args.merge_commit)
+        state, failing = landing.push_run(args.repo_root, args.repo, args.merge_commit, args.integration_branch)
+        if state == "red" and landing.main_red(argparse.Namespace(
+                repo_root=args.repo_root, repo=args.repo, integration_branch=args.integration_branch,
+                head=args.merge_commit))["verdict"] == "green":
+            return {"verdict": "green", "commit": args.merge_commit}  # a newer passing run of each check supersedes it
         if state == "red":
             return {"verdict": "red", "failing": failing, "commit": args.merge_commit, "branch": args.integration_branch,
                     "named": [{"finding": name,

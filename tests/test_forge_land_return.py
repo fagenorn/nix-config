@@ -44,6 +44,26 @@ class ReturnPlaceTest(base.QueueTest):
             code, out = run(*land("release", A, "--keep-place", "--since", str(EPOCH)))
         return code, out, spawn
 
+    def test_a_release_whose_freed_lock_another_caller_took_before_the_read_back_still_starts_the_beater(self):
+        self.world.set_ref(REF, A)
+        self.forge_time(100)
+        self.now = 100
+        swapped = land_lock.fm.cas_ref
+
+        def freed_then_taken(*args, **kwargs):
+            failure = swapped(*args, **kwargs)
+            self.world.set_ref(REF, B)  # 12 creates the free lock between the delete and the read-back
+            return failure
+
+        with mock.patch.object(land_lock.fm, "cas_ref", freed_then_taken), \
+                mock.patch.object(land_lock, "spawn_keeper", return_value=4343) as spawn:
+            code, out = run(*land("release", A, "--keep-place", "--since", str(EPOCH)))
+
+        self.assertEqual((code, out["verdict"], out["place"], out["pid"]), (0, "released", {"since": EPOCH, "pr": 11}, 4343))
+        self.assertEqual(spawn.call_count, 1)  # without a keeper the registration lapses and a later waiter jumps ahead
+        self.assertEqual(self.world.refs().get(REF), B)
+        self.assertEqual(self.returned(), {f"{EPOCH}-11-{EPOCH + 100}": A, f"freed-11-{EPOCH + 100}": A})
+
     def test_a_landing_that_freed_the_lock_to_sync_asks_again_first_and_holds_off_a_later_waiter_only_within_its_bound(self):
         code, out, spawn = self.free_it()
         self.assertEqual((code, out["verdict"], out["place"]), (0, "released", {"since": EPOCH, "pr": 11}))
@@ -90,6 +110,16 @@ class ReturnPlaceTest(base.QueueTest):
         self.assertGreaterEqual(out["waited_s"], land_lock.HOLD_BOUND)
         self.assertLess(out["waited_s"], land_lock.HOLD_BOUND + land_lock.POLL + 1)
         self.assertEqual(len(self.attempts()), 3)
+
+    def test_a_waiter_registered_in_the_same_second_as_the_returning_places_since_is_behind_it_whatever_the_numbers(self):
+        self.free_it()
+        self.register(9, 0, 100)  # pull request 9 registers at the forge's second 0, the `since` of 11's place, later than it
+
+        clock = self.clock(self.beating(0), offset=100)
+        code, out = self.wait(clock)
+
+        self.assertEqual((code, out["verdict"], out["since"], out["position"], out["ahead"]), (0, "acquired", EPOCH, 1, []))
+        self.assertEqual(self.world.refs()[REF], A)
 
     def test_a_second_keep_place_release_of_the_same_pull_request_changes_nothing(self):
         self.free_it()

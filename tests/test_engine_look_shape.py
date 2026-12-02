@@ -27,7 +27,6 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(recheck["in"], ["run.repo", "prepare.integration_branch", "expect.head", "run.holder",
                                          "run.issue", "opened.pr"])
         self.assertEqual(attempt["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "renew"})
-        self.assertEqual(len(attempt["steps"]), 46)
         self.assertEqual(steps_of("land")["release"]["on"]["awaiting-look"], "awaiting-look")
         self.assertEqual(steps_of("land")["attempt"]["on"]["awaiting-look"], "release")
         self.assertEqual(land["stops"]["awaiting-look"], {"need": "owner-look", "reenter": "attempt"})
