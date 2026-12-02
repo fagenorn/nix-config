@@ -1031,6 +1031,132 @@ class OutlineCommandsTest(unittest.TestCase):
             self.assertNotIn(foreign, report["diff"])
         self.assertEqual(report["commits"], [{"sha": earlier, "subject": "slice one"}])
 
+    def two_lanes(self):
+        """Store the approved outline of two disjoint lanes; the issue worktree holds one commit of its own."""
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        return tuple(self.worktree.parent / f"{self.worktree.name}-lane-d-{k}" for k in (1, 2))
+
+    def merge_main_into_issue_branch(self):
+        git = self.world.git
+        git(self.worktree, "fetch", "--quiet", "origin", "main")
+        git(self.worktree, "-c", "commit.gpgsign=false", "merge", "--quiet", "--no-ff", "-m", "main in", "origin/main")
+
+    def test_outline_slice_of_a_lane_that_predates_the_issue_branchs_sync_gives_only_the_lanes_own_slices(self):
+        git = self.world.git
+        lane_one, lane_two = self.two_lanes()
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue())[1]["verdict"], "several")
+        (lane_one / "a.py").write_text("earlier slice\n", encoding="utf-8")
+        git(lane_one, "add", "a.py")
+        git(lane_one, "commit", "--quiet", "-m", "slice one")
+        self.push_main_file("main-only.txt", "main\n")
+        self.merge_main_into_issue_branch()  # the issue branch moved on; the lane keeps its old head
+
+        for item in ("1", "2"):  # slice 1 is a lane's first slice: the lane holds no earlier slice yet
+            code, report = self.command("outline-slice", *self.holder_issue(), "--item", item)
+            self.assertEqual((code, report["verdict"]), (0, "read"), report)
+            self.assertNotIn("main-only.txt", report["diff"], item)
+        self.assertIn("earlier slice", self.command("outline-slice", *self.holder_issue(), "--item", "1")[1]["diff"])
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "2")[1]["diff"], "")
+
+    def test_outline_slice_of_a_lane_and_an_issue_branch_that_both_took_the_same_main_in_gives_only_the_lanes_own_slices(self):
+        git = self.world.git
+        lane_one, lane_two = self.two_lanes()
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue())[1]["verdict"], "several")
+        (lane_two / "b.py").write_text("lane two\n", encoding="utf-8")
+        git(lane_two, "add", "b.py")
+        git(lane_two, "commit", "--quiet", "-m", "slice two")
+        self.push_main_file("main-only.txt", "main\n")
+        self.merge_main_into_issue_branch()
+        git(lane_two, "fetch", "--quiet", "origin", "main")
+        git(lane_two, "-c", "commit.gpgsign=false", "merge", "--quiet", "--no-ff", "-m", "take main in", "origin/main")
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "2")
+
+        self.assertEqual((code, report["verdict"]), (0, "read"), report)
+        self.assertIn("lane two", report["diff"])
+        for foreign in ("main-only.txt", "fixture/one.txt"):
+            self.assertNotIn(foreign, report["diff"])
+        self.assertEqual([c["subject"] for c in report["commits"]], ["slice two"])
+
+    def test_outline_lanes_leaves_the_issue_branch_alone_when_every_lane_to_build_already_has_its_worktree(self):
+        git = self.world.git
+        self.two_lanes()
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue())[1]["verdict"], "several")
+        before = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.push_main_file("fixture/one.txt", "main's one\n")  # would clash with the issue branch's own commit
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), before)
+
+    def test_outline_lanes_refuses_to_merge_main_into_a_branch_other_than_the_issue_branch(self):
+        git = self.world.git
+        self.two_lanes()
+        git(self.worktree, "checkout", "--quiet", "-b", "unrelated")
+        self.push_main_file("main-only.txt", "main\n")
+        before = git(self.worktree, "rev-parse", "HEAD").strip()
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report["verdict"], report["error"]), (1, "error", "branch_mismatch"), report)
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), before)
+        self.assertNotIn("-lane-", git(self.root, "worktree", "list"))
+
+    def test_outline_lanes_does_not_abort_a_merge_the_owner_has_in_progress(self):
+        git = self.world.git
+        self.two_lanes()
+        self.push_main_file("fixture/one.txt", "main's one\n")
+        git(self.worktree, "fetch", "--quiet", "origin", "main")
+        with self.assertRaises(subprocess.CalledProcessError):  # the owner's merge, left half-done on its conflict
+            git(self.worktree, "merge", "--quiet", "origin/main")
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report["verdict"], report["error"]), (1, "error", "merge_failed"), report)
+        merge_head = git(self.worktree, "rev-parse", "--git-path", "MERGE_HEAD").strip()
+        self.assertTrue(os.path.exists(os.path.join(self.worktree, merge_head)), "the owner's merge was aborted")
+        self.assertIn("<<<<<<<", (self.worktree / "fixture" / "one.txt").read_text(encoding="utf-8"))
+
+    def test_outline_lanes_names_a_conflicting_file_with_a_space_in_its_name_once(self):
+        git = self.world.git
+        self.two_lanes()
+        (self.worktree / "a b.txt").write_text("issue\n", encoding="utf-8")
+        git(self.worktree, "add", "a b.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "spaced")
+        self.push_main_file("a b.txt", "main\n")
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report["verdict"], report["files"]), (0, "conflict", ["a b.txt"]), report)
+
+    def test_outline_lanes_fetches_main_into_its_tracking_ref_whatever_the_remotes_fetch_refspec(self):
+        git = self.world.git
+        branch, path = "issue-7-restricted-refspec", self.world.tmp / "restricted-issue-worktree"
+        git(self.root, "worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
+        self.push_main_commits(2)
+        git(self.root, "config", "remote.origin.fetch", "+refs/heads/elsewhere:refs/remotes/origin/elsewhere")
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]
+        self.record = {**self.record, "branch": branch, "worktree_path": str(path), "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+        head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual(head, git(self.root, "ls-remote", "origin", "refs/heads/main").split()[0])
+
+    def test_outline_lanes_marks_a_failed_fetch_transient(self):
+        git = self.world.git
+        self.two_lanes()
+        git(self.root, "remote", "set-url", "origin", str(self.world.tmp / "no-such-remote"))
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report["error"], report["transient"]), (1, "git_failed", True), report)
+
     def test_outline_read_renders_the_latest_outline_with_no_length_refusal(self):
         reply = {**REPLY, "approach": "x" * (issue_setup.PLAN_LIMIT + 1)}
         self.tree.result(self.run_dir, "outline", 1, reply)

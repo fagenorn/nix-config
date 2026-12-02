@@ -89,19 +89,22 @@ approved record's, never derived again.
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
 `<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
 branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
-and only when at least one lane is still to make, it fetches `origin/<integration>` and, when the issue worktree's HEAD
+and only when at least one lane to build has no worktree, branch or path yet (a lane that exists is reused at its own
+head, so a retry never moves the issue branch under it), it checks that the issue worktree is on the approved branch
+(else `error` `branch_mismatch`, nothing merged), fetches `origin/<integration>` into its tracking ref and, when the issue worktree's HEAD
 is a strict ancestor of it (the branch holds no commit of its own and is behind), fast-forwards HEAD with
 `git merge --ff-only`, so every lane starts from a head that holds current main. A branch that already contains
 origin/<integration> is left as it is. A branch that is behind it and has commits of its own takes it in with
 `git merge --no-ff` (the message `Merge origin/<integration> into <branch>`). When that merge leaves unmerged paths it is
 aborted (`git merge --abort`), so the issue worktree is clean at its pre-merge head, no lane worktree or branch is made,
 and the step prints `{verdict: "conflict", against: "origin/<integration>", files}`; a merge that fails without an
-unmerged path is `error` `merge_failed`, with any MERGE_HEAD aborted. The build ends at the `slice-conflict` stop, which
+unmerged path is `error` `merge_failed`, with the MERGE_HEAD it left aborted; a merge already in progress in the issue
+worktree (the owner's, on a conflict) is never started over or aborted: `error` `merge_failed`. The build ends at the `slice-conflict` stop, which
 re-enters `lanes`, and what the owner does before continuing depends on the stop's output. A conflict with main (it carries
 `against`): in the issue worktree run `git merge origin/<integration>`, resolve the named files and commit, then
 `engine deliver <issue>`; the re-entered step finds main contained (a no-op) and makes the lanes from that head. A conflict
 between slices (it carries `slice` and `lane`, from `outline-merge`): merge the named slice's lane branch into the issue
-branch by hand and resolve it, then continue. A failed fetch is `error` `git_failed` (transient), which ends at the
+branch by hand and resolve it, then continue. A failed fetch is `error` `git_failed` (transient true), which ends at the
 `setup` route. An existing lane worktree is reused only when it is on its lane branch, else `error` `lane_mismatch`.
 
 `outline-lane --holder <h> --issue <n> --item <k>` prints `{verdict: "read", slices}`, the numbers of the slices of the
@@ -126,9 +129,10 @@ route_detail, reads, diff, commits}` from the approved record (`diff` is `git di
 the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
 With several lanes `worktree_path` and `branch` are those of slice `k`'s lane and `commits` are the lane's own non-merge
 commits that are in neither the issue branch nor origin/<integration>: the lane's earlier slices only. `diff` is taken in
-the lane worktree against a base tree, `git merge-tree --write-tree <issue branch> <merge-base of HEAD and
-origin/<integration>>` (the issue branch plus the main the lane took in): a lane that took no newer main gets the issue
-branch's own tree, and a lane that merged main shows no main change. When that merge-tree conflicts, `diff` is the patches
+the lane worktree against a base tree, the merge (`git merge-tree --write-tree`) of the merge bases of HEAD and the
+issue branch with the merge base of HEAD and origin/<integration> (where the lane forked plus the main it took in; the
+issue branch's own head is not used, for it may have taken in main since the lane forked): a lane that took no newer main gets the tree it forked
+from, and a lane that merged main shows no main change. When that merge-tree conflicts, `diff` is the patches
 of the lane's own non-merge commits.
 
 `open-findings --holder <h> --issue <n>` prints `{verdict: "read", findings, text?}` for the revise step of a plan or outline
@@ -731,6 +735,14 @@ def _lane_worktree(record: Mapping, k: int) -> None:
         _git(issue_path, "worktree", "add", "--no-track", "-b", branch, path, _issue_head(record))
 
 
+def _lane_present(record: Mapping, k: int) -> bool:
+    """Whether lane `k` already has a worktree, a branch or a path: `_lane_worktree` reuses (or refuses) it, never makes it."""
+    path, branch = _lane_names(record, k)
+    issue_path = record["worktree_path"]
+    return (os.path.realpath(path) in {entry["real"] for entry in _worktrees(issue_path)} or Path(path).exists()
+            or _rev(issue_path, f"refs/heads/{branch}") is not None)
+
+
 def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
@@ -738,11 +750,20 @@ def _issue_head(record: Mapping) -> str:
 def _sync_issue_branch(record: Mapping) -> dict | None:
     """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
 
-    A branch that already contains origin/<integration> is left alone; one that holds no commit of its own is
-    fast-forwarded to it, and one with commits of its own takes it in with `git merge --no-ff`.
+    The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
+    already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
+    and one with commits of its own takes it in with `git merge --no-ff`.
     """
-    path, remote = record["worktree_path"], f"origin/{record['integration_branch']}"
-    _git(path, "fetch", "--quiet", "origin", record["integration_branch"])
+    path, integration = record["worktree_path"], record["integration_branch"]
+    remote = f"origin/{integration}"
+    checked_out = _git(path, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    if checked_out != f"refs/heads/{record['branch']}":
+        raise Failure("branch_mismatch", f"the issue worktree {path} is on {checked_out or 'a detached HEAD'}, "
+                                         f"not on its branch {record['branch']}")
+    try:  # explicit destination: a restricted fetch refspec would otherwise leave the tracking ref stale or absent
+        _git(path, "fetch", "--quiet", "origin", f"+refs/heads/{integration}:refs/remotes/{remote}")
+    except Failure as failure:
+        raise Failure(failure.code, failure.detail, True) from None
     if _rev(path, remote) is None or _contains(path, remote):
         return None
     ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
@@ -764,7 +785,8 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
         return {"verdict": "one"}
     built = outline_record.built(run, record["digest"])
     unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
-    if unbuilt and (conflict := _sync_issue_branch(record)):
+    # a lane that already exists is reused at its own head, so main is taken in only for a lane still to be made
+    if any(not _lane_present(record, k) for k in unbuilt) and (conflict := _sync_issue_branch(record)):
         return conflict
     for k in unbuilt:
         _lane_worktree(record, k)
@@ -780,21 +802,41 @@ def outline_lane(args: argparse.Namespace) -> dict:
     return {"verdict": "read", "slices": [s["n"] for s in lane]}
 
 
+def _entitled_tree(path: str, issue_branch: str, remote: str) -> str | None:
+    """The tree a lane may hold before its own slices: where it forked from the issue branch, plus the main it took in.
+
+    The fork points are the merge bases of HEAD and the issue branch (more than one when both took in the same main),
+    and the merge base of HEAD and `remote`; their trees are merged (`git merge-tree`). The issue branch's head is not
+    one of them, for it may have moved on since the lane forked. None when that merge conflicts.
+    """
+    bases = _git(path, "merge-base", "--all", "HEAD", issue_branch).stdout.split()
+    bases.append(_git(path, "merge-base", "HEAD", remote).stdout.strip())
+    bases = list(dict.fromkeys(bases))
+    tree, commit = None, bases[0]
+    for other in bases[1:]:
+        merged = _git(path, "merge-tree", "--write-tree", commit, other, check=False)
+        if merged.returncode == 1:
+            return None
+        if merged.returncode != 0:
+            raise Failure("git_failed", merged.stderr.strip())
+        tree = merged.stdout.split()[0]
+        commit = _git(path, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", commit, "-p", other,
+                      "-m", "entitled").stdout.strip()
+    return tree or _git(path, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+
 def _lane_view(path: str, issue_branch: str, remote: str) -> tuple[str, list[dict]]:
     """(diff, commits) of the lane worktree `path`: its own earlier slices, and no main it took in.
 
     The commits are the lane's non-merge commits in neither the issue branch nor `remote`. The diff is taken against
-    the issue branch with the main the lane took in merged on (`git merge-tree`), so a lane that took no newer main
-    diffs against the issue branch's own tree; when that merge conflicts, it is the patches of those commits.
+    the tree the lane was entitled to (`_entitled_tree`), whatever the issue branch took in after the lane forked;
+    when that merge conflicts, it is the patches of those commits.
     """
     own = [f"{issue_branch}..HEAD", f"^{remote}", "--no-merges"]
     commits = _commit_list(path, *own) or []
-    base = _git(path, "merge-base", "HEAD", remote).stdout.strip()
-    merged = _git(path, "merge-tree", "--write-tree", issue_branch, base, check=False)
-    if merged.returncode == 0:
-        return _git(path, "diff", merged.stdout.split()[0], "HEAD").stdout, commits
-    if merged.returncode != 1:
-        raise Failure("git_failed", merged.stderr.strip())
+    base = _entitled_tree(path, issue_branch, remote)
+    if base is not None:
+        return _git(path, "diff", base, "HEAD").stdout, commits
     return _git(path, "log", "--reverse", "--patch", "--format=", *own).stdout, commits
 
 
@@ -847,10 +889,13 @@ def _merge(path: str, *args: str) -> list[str]:
     A conflict is aborted, so the worktree is back at its pre-merge head. A failure with no unmerged path (the signing
     of its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed`.
     """
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:  # not ours to abort
+        raise Failure("merge_failed", f"a merge is already in progress in {path}: conclude or abort it first")
     done = _git(path, "merge", "--no-ff", *args, check=False)
     if done.returncode == 0:
         return []
-    conflicting = _git(path, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+    conflicting = [name for name in _git(path, "diff", "--name-only", "-z", "--diff-filter=U", check=False)
+                   .stdout.split("\0") if name]
     if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
         _git(path, "merge", "--abort")
     if conflicting:
