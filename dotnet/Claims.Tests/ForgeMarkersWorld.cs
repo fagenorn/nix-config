@@ -8,7 +8,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>A stateful comment store behind <see cref="IGh"/>, as the comment store of tests/forge_world.py: one issue's
-/// comments, served for the listing and changed by POST, PATCH and DELETE, ids assigned in post order, every argv recorded.</summary>
+/// comments, served for the listing and changed by POST, PATCH and DELETE, ids assigned in post order, every argv recorded.
+/// An optional schedule (<c>post:holder=...</c>, <c>list</c>) forces the order of named store operations across concurrent
+/// callers: an operation matching an entry past the cursor waits until the cursor reaches it, and one matching no entry at or
+/// past the cursor runs unscheduled. A wait past <see cref="Wait"/> fails the call as Python's fake does, exit 66.</summary>
 public sealed class ForgeMarkersWorld : IGh
 {
     public const string Slug = "octo/widgets";
@@ -24,16 +27,22 @@ public sealed class ForgeMarkersWorld : IGh
     private readonly object gate = new();
     private readonly List<JsonObject> comments;
     private readonly List<IReadOnlyList<string>> calls = [];
+    private readonly List<string> schedule;
     private BigInteger nextId;
+    private int cursor;
 
-    public ForgeMarkersWorld(IEnumerable<JsonObject>? comments = null, int nextId = 100)
+    public ForgeMarkersWorld(IEnumerable<JsonObject>? comments = null, int nextId = 100, IEnumerable<string>? schedule = null)
     {
         this.comments = [.. comments ?? []];
         this.nextId = nextId;
+        this.schedule = [.. schedule ?? []];
         Forge = new Forge(this, NullLogger<Forge>.Instance);
     }
 
     public Forge Forge { get; }
+
+    /// <summary>How long a scheduled operation waits for its turn before it fails.</summary>
+    public static TimeSpan Wait { get; } = TimeSpan.FromSeconds(10);
 
     public IReadOnlyList<IReadOnlyList<string>> Calls
     {
@@ -76,14 +85,56 @@ public sealed class ForgeMarkersWorld : IGh
     public IReadOnlyList<IReadOnlyList<string>> CommentPosts() =>
         [.. Calls.Where(argv => argv.Take(4).SequenceEqual(["api", "-X", "POST", $"repos/{Slug}/issues/{Issue}/comments"]))];
 
-    public Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+    public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        var deadline = DateTime.UtcNow + Wait;
+        int? waitingFor;
+        do
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (gate)
+            {
+                var matches = Enumerable.Range(cursor, Math.Max(0, schedule.Count - cursor)).Where(i => Matches(schedule[i], argv)).ToList();
+                if (matches.Count == 0 || matches[0] == cursor)
+                {
+                    if (matches.Count > 0)
+                    {
+                        cursor++;
+                    }
+
+                    calls.Add([.. argv]);
+                    return Answer(argv);
+                }
+
+                waitingFor = matches[0];
+            }
+
+            await Task.Delay(2, cancellationToken);
+        }
+        while (DateTime.UtcNow <= deadline);
+
         lock (gate)
         {
             calls.Add([.. argv]);
-            return Task.FromResult(Answer(argv));
         }
+
+        return new ProcessResult(66, "", $"fake gh: schedule entry {waitingFor} never reached", false);
+    }
+
+    // A "list" entry is the listing; "post:TEXT" is a comment POST whose first body line contains TEXT.
+    private static bool Matches(string entry, IReadOnlyList<string> argv)
+    {
+        var comments_ = $"repos/{Slug}/issues/{Issue}/comments";
+        if (entry == "list")
+        {
+            return argv.SequenceEqual(List);
+        }
+
+        return entry.StartsWith("post:", StringComparison.Ordinal)
+            && argv is ["api", "-X", "POST", var path, "-f", var field]
+            && path == comments_
+            && field.StartsWith("body=", StringComparison.Ordinal)
+            && field["body=".Length..].Split('\n', 2)[0].Contains(entry["post:".Length..], StringComparison.Ordinal);
     }
 
     private ProcessResult Answer(IReadOnlyList<string> argv)
