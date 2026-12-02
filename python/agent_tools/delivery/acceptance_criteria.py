@@ -21,7 +21,8 @@ read, so a caller can tell an issue whose criteria are written without the check
 `measure_clause(text)` is what follows the first `measured:` or `measure:` (any case) in a criterion's text, or None;
 `command_clause(text)` is the `command:` part of a criterion's measure clause with its shape (issue 2183): an
 `id` (a backticked or bare token of an id's characters, `just <id>` read as `<id>`) or `prose` (anything else, a
-backticked shell line included), or None when the clause has no such part. Its rows are the shared table
+backticked shell line included), or None when the clause has no such part. The part ends where the next field of the
+clause (`, threshold:`, `, expiry:`, `, trigger:`, a semicolon in place of the comma too) begins. Its rows are the shared table
 `tests/fixtures/command_clause_cases.json`, which the Workflow program's port reads as well.
 `posted_measures(criteria)` is the criteria whose measure clause asks to post a result: it holds the word `post`,
 `posted` or `posting` (not as part of a hyphenated word, as in `post-deploy`), so
@@ -44,6 +45,7 @@ _KIND = re.compile(r"\[(code|evidence|human|note)\]\s*(.*)$")
 _MEASURE = re.compile(r"\bmeasured?\s*:\s*(.*)$", re.IGNORECASE)
 _PLAIN = re.compile(r"^\s*(?:[-*+][ \t]+)?(?:\*\*|__)?(AC\d+)\b(?!\s*\])", re.IGNORECASE)
 _COMMAND = re.compile(r"\bcommand\s*:\s*(.*)$", re.IGNORECASE)
+_NEXT_FIELD = re.compile(r"\s*[,;]\s*(?:threshold|expiry|expires|trigger)\s*:.*$", re.IGNORECASE)
 _COMMAND_ID = re.compile(r"(?:just\s+)?([A-Za-z0-9][\w.-]*)")
 _POST = re.compile(r"(?<![\w-])post(?:ed|ing)?(?![\w-])", re.IGNORECASE)
 
@@ -204,7 +206,7 @@ def command_clause(text: str) -> CommandClause | None:
     found = _COMMAND.search(clause) if clause is not None else None
     if found is None:
         return None
-    command = found.group(1).strip().rstrip(".").strip()
+    command = _NEXT_FIELD.sub("", found.group(1)).strip().rstrip(".").strip()
     if len(command) > 1 and command.startswith("`") and command.endswith("`"):
         command = command[1:-1].strip()
     command = " ".join(command.split())

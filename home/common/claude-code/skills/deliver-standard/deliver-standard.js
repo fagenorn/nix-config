@@ -1050,12 +1050,13 @@ const PR_TESTS = `Run no test and no command the project declares: ${RUN_LATER}.
 const SYNC_TESTS = (wt, int, from) => `For a clean merge that changes none of the pull request's files (no path that git -C ${wt} diff --no-renames --name-only ${from} HEAD prints is among the paths git -C ${wt} diff --no-renames --name-only origin/${int}...HEAD prints), run no test and, of the commands the project declares, ${ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands ${LOCAL_CMDS} as well.`
 // The `command:` part of a criterion's measure clause and its shape, `id` or `prose`, or null when it has none: the port
 // of acceptance_criteria.command_clause, whose rows are the shared table tests/fixtures/command_clause_cases.json. Backticks
-// around the whole command are stripped, a trailing period is dropped and `just <id>` is read as `<id>`.
+// around the whole command are stripped, a trailing period is dropped and `just <id>` is read as `<id>`; the command ends where
+// the next field of the clause (`, threshold:`, `, expiry:`, `, trigger:`, or the same after a semicolon) begins.
 const commandClause = text => {
   const measure = /\bmeasured?\s*:\s*(.*)$/i.exec(typeof text === 'string' ? text : '')
   const found = measure ? /\bcommand\s*:\s*(.*)$/i.exec(measure[1].trim()) : null
   if (!found) return null
-  let command = found[1].trim().replace(/\.+$/, '').trim()
+  let command = found[1].replace(/\s*[,;]\s*(?:threshold|expiry|expires|trigger)\s*:.*$/i, '').trim().replace(/\.+$/, '').trim()
   if (command.length > 1 && command.startsWith('`') && command.endsWith('`')) command = command.slice(1, -1).trim()
   command = command.split(/\s+/).filter(Boolean).join(' ')
   if (!command) return null

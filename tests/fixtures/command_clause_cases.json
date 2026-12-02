@@ -9,6 +9,9 @@
   {"text": "Sign-in works. measured: a stubbed run; command: smoke.", "command": "smoke", "shape": "id"},
   {"text": "Sign-in works. measured: a build; command: `nix build .#host --check`", "command": "nix build .#host --check", "shape": "prose"},
   {"text": "Sign-in works. Measured: a walk-through; Command: open the page and read the banner.", "command": "open the page and read the banner", "shape": "prose"},
+  {"text": "Sign-in works. measured: after deployment, command: lnt, threshold: exit 0, expiry: 7 days", "command": "lnt", "shape": "id"},
+  {"text": "Sign-in works. measured: after deployment; command: `just lint`; threshold: exit 0; expiry: 7 days", "command": "lint", "shape": "id"},
+  {"text": "Sign-in works. measured: a held check, command: open the page, read the banner, Threshold: it says ok, Expiry: 7 days", "command": "open the page, read the banner", "shape": "prose"},
   {"text": "Sign-in works. measured: a stubbed engine run", "command": null, "shape": null},
   {"text": "Sign-in works. command: just test", "command": null, "shape": null},
   {"text": "Sign-in works.", "command": null, "shape": null}
