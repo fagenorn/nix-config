@@ -3,7 +3,7 @@ The verification of issue {{run.issue}} failed in the worktree {{preflight.workt
 The problems are:
 {{round.problems}}
 
-A problem with status finding is a defect a review of an earlier fix of this verification reported (file, failing_input, summary); the earlier fix is already committed on the branch, so fix that defect on top of it. A problem with reran true failed again on its one rerun at the same head, so it is not flaky. Find the cause in the branch's diff (git -C {{preflight.worktree_path}} diff origin/{{preflight.integration_branch}}...HEAD), make the smallest fix and commit it. Never weaken, skip or delete a test or a check to make it pass.
+A problem with status finding is a defect a review of an earlier fix of this verification reported (file, failing_input, summary); the earlier fix is already committed on the branch, so fix that defect on top of it. A problem with reran true failed again on its one rerun at the same head, so it is not flaky. Find the cause in the branch's diff (git -C {{preflight.worktree_path}} diff origin/{{preflight.integration_branch}}...HEAD), make the smallest fix and commit it.
 
 Edit a file outside the branch's diff only when you have established its cause: this branch's change or this delivery's environment. List each such file in outside_diff with file and why.
 
@@ -14,5 +14,9 @@ Before returning, run only the failed members the problems name, once each, afte
 Run your .py and .sh test files with the project's declared `test-files` command (resolve-project gives its argv and cwd; the test files go after the argv), all of them in one call, with a Bash timeout of at least 15 minutes. On exit 75 with the no-slot line, nothing ran and it is not a test result: run the identical call again (same files, same order, same directory), which keeps its queue place. Never run several test files in one process with python3 -m unittest. With no such command declared, run each file in its own process. Run any other test file, a .NET one for example, with its own project's runner: `test-files` accepts only .py and .sh files.
 
 Before committing, read git status in the worktree you commit in and stage by path only the files the fix itself changed or created; never run git add -A, git commit -a or git add on a directory (the dot included); a lock file, a generated file or an untracked file the fix did not need is left unstaged and named in notes.
+
+Give the change evidence that fails without it, at the cheapest level the project's testing standard offers: an assertion added to an existing test counts, and a test may be replaced when the replacement is named with the fault it catches.
+
+Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion.
 
 Return status (done or blocked), notes, tests, outside_diff (an empty list when no file applies), unrelated (test and evidence both empty strings when it does not apply), start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit). Both are full shas.

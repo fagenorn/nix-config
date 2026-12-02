@@ -9,11 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_reply, engine_session, issue_setup, procedure_check
+from agent_tools.delivery import brief_evidence, engine_core, engine_reply, engine_session, issue_setup, procedure_check
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
-from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, UNNAMED, load, save, step
+from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
 
@@ -169,6 +169,27 @@ class DirectProcedureTest(unittest.TestCase):
             "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
             "escalated-rereview": "reviewer-lite", "full-rereview": "reviewer-lite",
             "full-review": "reviewer", "escalated": "reviewer"})
+
+    def test_every_builder_and_fix_brief_asks_for_failing_evidence_at_the_cheapest_level(self):
+        evidence, keep = brief_evidence.SENTENCES
+        builders = ("direct-implement", "outline-slice")
+        fixes = ("direct-fix-lite", "direct-fix-full", "direct-fix-escalated", "verify-fix", "land-ci-fix",
+                 "land-sync-fix", "look-fix")
+        for name in builders + fixes:
+            with self.subTest(name):
+                text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
+                self.assertIn(evidence, text.splitlines())
+        for name in fixes:
+            with self.subTest(f"{name} keep"):
+                text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
+                self.assertIn(keep, text.splitlines())
+                self.assertIn("named replacement", keep)
+                self.assertNotRegex(text, r"(?i)weaken, skip or delete a test or")
+        skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
+        for path in [*PROCEDURES.glob("*.md"), skill]:
+            with self.subTest(path.name):
+                self.assertNotIn("higher seams", path.read_text(encoding="utf-8"))
+        self.assertTrue(any("cheapest level" in line for line in skill.read_text(encoding="utf-8").splitlines()))
 
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {

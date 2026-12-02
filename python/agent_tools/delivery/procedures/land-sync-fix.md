@@ -8,4 +8,8 @@ The program pushes this fix to the open pull request next, so before committing 
 
 Before committing, read git status in the worktree you commit in and stage by path only the files the fix itself changed or created; never run git add -A, git commit -a or git add on a directory (the dot included); a lock file, a generated file or an untracked file the fix did not need is left unstaged and named in notes.
 
+Give the change evidence that fails without it, at the cheapest level the project's testing standard offers: an assertion added to an existing test counts, and a test may be replaced when the replacement is named with the fault it catches.
+
+Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion.
+
 Return status, notes, declines (an empty list when you declined nothing), tests, start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit). Both are full shas.
