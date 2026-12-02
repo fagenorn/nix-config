@@ -1,0 +1,15 @@
+[
+  {"text": "[evidence] Sign-in works for a new account. measured: a held check; command: a sign-up and a second sign-in with an owner-controlled Google account",
+   "command": "a sign-up and a second sign-in with an owner-controlled Google account", "shape": "prose"},
+  {"text": "Sign-in works. measured: the lint; command: `build`", "command": "build", "shape": "id"},
+  {"text": "Sign-in works. measured: the lint; command: `just test`", "command": "test", "shape": "id"},
+  {"text": "Sign-in works. measured: the lint; command: just test", "command": "test", "shape": "id"},
+  {"text": "Sign-in works. measure: the smoke run; command:   just   lint  ", "command": "lint", "shape": "id"},
+  {"text": "Sign-in works. measured: a stubbed run; command: smoke", "command": "smoke", "shape": "id"},
+  {"text": "Sign-in works. measured: a stubbed run; command: smoke.", "command": "smoke", "shape": "id"},
+  {"text": "Sign-in works. measured: a build; command: `nix build .#host --check`", "command": "nix build .#host --check", "shape": "prose"},
+  {"text": "Sign-in works. Measured: a walk-through; Command: open the page and read the banner.", "command": "open the page and read the banner", "shape": "prose"},
+  {"text": "Sign-in works. measured: a stubbed engine run", "command": null, "shape": null},
+  {"text": "Sign-in works. command: just test", "command": null, "shape": null},
+  {"text": "Sign-in works.", "command": null, "shape": null}
+]
