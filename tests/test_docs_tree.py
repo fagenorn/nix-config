@@ -740,6 +740,21 @@ class DocsTreeTest(unittest.TestCase):
         self.assertTrue(records)
         self.assertEqual(found, [])
 
+    def test_delivery_record_034_keeps_the_record_form_and_amends_026(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        found = sorted(directory.glob("034-*.md"))
+        self.assertEqual(len(found), 1)
+        text = found[0].read_text(encoding="utf-8")
+        self.assertEqual(
+            [violation.text() for violation in record_violations(found[0].relative_to(REPO_ROOT).as_posix(), found[0].read_bytes())], [])
+        self.assertTrue(text.startswith("# ADR-delivery-034 — "))
+        self.assertRegex(text, r"(?i)issue 2168")
+        (older,) = directory.glob("026-*.md")
+        self.assertRegex(older.read_text(encoding="utf-8"), r"[Aa]mended by ADR-delivery-034")
+        context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
+        self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
+        self.assertIn("ADR-delivery-034", context)
+
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [
             p for p in sorted((REPO_ROOT / "docs/areas/console/adr").glob("[0-9][0-9][0-9]-*.md"))
