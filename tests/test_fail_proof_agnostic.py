@@ -15,11 +15,10 @@ from agent_tools.delivery import fail_proof
 TIER = "fast"  # reads a few source files and scans text; standard library only
 
 PROCEDURES = Path(fail_proof.__file__).parent / "procedures"
-# The prove and prove-answer procedure prompts join the scan once they exist (slices 4 and 6).
 SOURCES = (Path(fail_proof.__file__), PROCEDURES / "prove.md", PROCEDURES / "prove-answer.md")
 
 WORDS = ("python", "pytest", "unittest", "dotnet", "xunit", "nunit", "jest", "vitest", "node",
-         "npm", "cargo", "go test", "rspec")
+         "npm", "cargo", "go test", "rspec", "test-files", "suite-runner")  # the last two: this repository's own commands
 SUFFIXES = ("py", "cs", "ts")
 NAMES = re.compile(
     r"\b(?:" + "|".join(re.escape(word).replace(r"\ ", r"\s+") for word in WORDS) + r")\b"
@@ -27,7 +26,7 @@ NAMES = re.compile(
 
 PLANTED = """\
 runs python, then pytest or unittest, dotnet, xunit, nunit, jest, vitest, node, npm, cargo,
-go  test and rspec on tests/test_a.py, Tests.cs and a.test.ts
+go  test and rspec, test-files and suite-runner on tests/test_a.py, Tests.cs and a.test.ts
 """
 PLANTED_NAMES = {name.lower() for name in WORDS} | {f".{suffix}" for suffix in SUFFIXES}
 NOT_NAMES = "a nodes list, pythonic, the cargoes, a gotest-free run, a pie.cst and .tsv column"
