@@ -10,6 +10,9 @@ normalization the recorder stores); values never count. The sources it reads:
   `preflight.branch` is `--branch`), and a `check` taking its step's members;
 - `engine_runs`: the `forge-claim` call of `engine_runs.py`, found in its syntax tree;
 - `deliver-standard.js` and `deliver-batch.js`: the command strings of their prompts;
+- `landing.py`: the `_land_lock` and `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
+  is `--wait`, a `since=` is `--keep-place --since`), each the CLI form with `--repo --branch --sha`;
+- `release_lock.py`: its `ACTIONS`, each the CLI form with `--repo --branch --sha`, `acquire` also with `--release`;
 - `skills` and `standards`: the `SKILL.md` files and the agent-skills standards;
 - `nix`: `claude-code/default.nix` and `verify-pending`.
 
@@ -18,7 +21,14 @@ or a call of `owner-actions` in a skill is reported with its call site, not drop
 
 In text a `forge-claim` call is `forge-claim <verb>` followed by at least one `--flag`: a mention without a flag
 (`run forge-claim release`, "what forge-claim status posts") refers to a call whose flags the prose
-gave elsewhere, so it is no form of its own; an `owner-actions` verb stands alone. A flag takes the one word after it as its value, a `<placeholder with spaces>` counting as one word.
+gave elsewhere, so it is no form of its own; an `owner-actions` verb stands alone. A flag takes the one word after it as its value, a `<placeholder with spaces>` counting as one word,
+unless that word is another `--flag`: then it takes none (`--release --wait --follow-head`).
+
+A command template's conditional tail, `${x ? ' --flag' : ''}` or ``${x ? ` --flag ${v}` : ''}``, is read
+independently both with and without its flag, so a template with n such tails yields 2^n forms (`LAND_ACQUIRE`'s
+`--wait` and `--lease` tails give four forms, `LEASE_HOLD`'s `--seconds` tail two). A tail outside the template
+text, such as `${LEASE_HOLD(sha)} --detach`, is not read. The resume form `acquire --release --wait` of
+`ship-release` is written only as prose ("resume form drops `--follow-head`"), so no extractor reads it.
 """
 import ast
 import json
@@ -43,7 +53,10 @@ SKILL_FILES = ("home/common/agent-skills/skills/*/SKILL.md", "home/common/claude
 STANDARD_FILES = ("home/common/agent-skills/standards/*.md",)
 NIX_FILES = ("home/common/claude-code/default.nix", "home/common/verify-pending/*.nix",
              "home/common/verify-pending/*.sh")
-SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "skills", "standards", "nix")
+LANDING = REPO / "python" / "agent_tools" / "delivery" / "landing.py"
+RELEASE_LOCK = REPO / "python" / "agent_tools" / "release" / "release_lock.py"
+SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "landing.py", "release_lock.py",
+           "skills", "standards", "nix")
 
 # Any verb is read, so a verb the corpus has no case for is reported rather than dropped.
 FORGE_CLAIM = re.compile(r"forge-claim\s+((?:owner-action\s+|land\s+)?[a-z][a-z-]*)\b((?:(?!forge-claim)[^\n])*)")
@@ -53,6 +66,9 @@ OWNER_LAUNCHED = re.compile(r"(?:\bowner-actions\}|@ownerActions@\"?)\s+([a-z][a
 OWNER_PLAIN = re.compile(r"(?<![\w${}.-])owner-actions\s+([a-z][a-z-]*)\b([^\n]*)")
 OWNER_VERBS = ("refresh", "statusline")
 FLAG = re.compile(r"`?(--[a-z][a-z-]*)[`,.;:)\"']*")
+# A conditional tail of a command template: `${x ? ' --flag' : ''}` or `${x ? ` --flag ${v}` : ''}`.
+CONDITIONAL = re.compile(r"\$\{\w+ \? (?:' (--[a-z][a-z-]*)'|` (--[a-z][a-z-]*)(?: \$\{\w+\})?`) : ''\}")
+OPTIONAL = "?"  # prefixes a flag `flags_of` read from a conditional tail
 WORD = re.compile(r"(?:<[^>\n]*>|\$\{[^}\n]*\}|\S)+")  # a placeholder with spaces in it is one word
 
 
@@ -73,15 +89,29 @@ def site(command: str, words: list[str], flags: list[str], source: str, where: s
 
 
 def flags_of(tail: str) -> list[str]:
-    """The flags a call's remaining words name, in order; a flag takes the one word after it."""
+    """The flags a call's remaining words name, in order; a flag takes the one word after it, unless that is
+    another flag. A conditional tail's flag is read with `OPTIONAL` before it."""
+    tail = CONDITIONAL.sub(lambda m: f" {OPTIONAL}{m.group(1) or m.group(2)} ", tail)
     found, words, i = [], WORD.findall(tail), 0
     while i < len(words):
-        flag = FLAG.fullmatch(words[i])
+        flag = FLAG.fullmatch(words[i].removeprefix(OPTIONAL))
         if not flag:
             break
-        found.append(flag.group(1))
-        i += 2
+        found.append(OPTIONAL * words[i].startswith(OPTIONAL) + flag.group(1))
+        follows = i + 1 < len(words) and FLAG.fullmatch(words[i + 1].removeprefix(OPTIONAL))
+        i += 1 if follows or words[i].startswith(OPTIONAL) else 2
     return found
+
+
+def with_and_without(flags: list[str]) -> list[list[str]]:
+    """Every combination of `flags`' optional members, each read both with and without its flag."""
+    forms: list[list[str]] = [[]]
+    for flag in flags:
+        if flag.startswith(OPTIONAL):
+            forms = [[*form, *tail] for form in forms for tail in ([], [flag.removeprefix(OPTIONAL)])]
+        else:
+            forms = [[*form, flag] for form in forms]
+    return forms
 
 
 def text_sites(text: str, source: str, where: str, command_pattern: re.Pattern, command: str) -> list[Site]:
@@ -92,7 +122,7 @@ def text_sites(text: str, source: str, where: str, command_pattern: re.Pattern, 
         flags = flags_of(found.group(2))
         bare = command == "owner-actions" and (command_pattern is OWNER_LAUNCHED or found.group(1) in OWNER_VERBS)
         if flags or bare:
-            sites.append(site(command, found.group(1).split(), flags, source, where))
+            sites += [site(command, found.group(1).split(), form, source, where) for form in with_and_without(flags)]
     return sites
 
 
@@ -137,6 +167,38 @@ def engine_runs_sites(path: Path) -> list[Site]:
     return sites
 
 
+LAND_ARGS = ["--repo", "--branch", "--sha"]
+
+
+def landing_sites(path: Path) -> list[Site]:
+    """The `_land_lock(<action>, args, wait=...)` and `_lock_call(<action>, repo, branch, sha, wait=, since=)`
+    calls of `landing.py` with a constant action: the CLI form each makes in process."""
+    sites = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("_land_lock", "_lock_call") and node.args
+                and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            continue
+        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+        wait = keywords.get("wait")
+        flags = LAND_ARGS + (["--wait"] if isinstance(wait, ast.Constant) and wait.value is True else [])
+        flags += ["--keep-place", "--since"] if "since" in keywords else []
+        sites.append(site("forge-claim", ["land", node.args[0].value], flags, path.name, path.name))
+    return sites
+
+
+def release_lock_sites(path: Path) -> list[Site]:
+    """The one-shot calls of `release_lock.py`: each of its `ACTIONS`, an `acquire` also with `--release`."""
+    sites = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ACTIONS" for t in node.targets)
+                and isinstance(node.value, ast.Tuple)):
+            for action in node.value.elts:
+                flags = LAND_ARGS + (["--release"] if action.value == "acquire" else [])
+                sites.append(site("forge-claim", ["land", action.value], flags, path.name, path.name))
+    return sites
+
+
 def files(patterns: tuple[str, ...], root: Path) -> list[Path]:
     return sorted(path for pattern in patterns for path in root.glob(pattern))
 
@@ -151,6 +213,7 @@ def all_text_sites(text: str, source: str, where: str) -> list[Site]:
 def repository_sites(root: Path = REPO) -> list[Site]:
     """Every call site of the repository, `land` included."""
     sites = procedure_sites(root / PROCEDURES.relative_to(REPO)) + engine_runs_sites(root / ENGINE_RUNS.relative_to(REPO))
+    sites += landing_sites(root / LANDING.relative_to(REPO)) + release_lock_sites(root / RELEASE_LOCK.relative_to(REPO))
     for name in ("deliver-standard.js", "deliver-batch.js"):
         path = root / PROGRAMS.relative_to(REPO) / name
         sites += all_text_sites(path.read_text(encoding="utf-8"), name, name)
@@ -188,6 +251,25 @@ class CallFormCoverageTest(unittest.TestCase):
         self.assertTrue(recorded_forms(), "the corpus holds no case")
         missing = uncovered(sites, recorded_forms())
         self.assertEqual(missing, {}, "call forms with no recorded case in tests/fixtures/claims-parity:\n" + report(missing))
+
+    def test_every_land_caller_form_is_read(self):
+        found: dict[str, set[str]] = {}
+        for one in repository_sites():
+            if one.land:
+                found.setdefault(one.form, set()).add(one.source)
+        shown = lambda extra: " ".join(sorted(["--branch", "--repo", "--sha", *extra.split()]))  # noqa: E731
+        expected = {f"land {verb} {shown(extra)}".replace("  ", " ") for verb, extra in (
+            ("acquire", ""), ("acquire", "--wait"), ("acquire", "--lease"), ("acquire", "--lease --wait"),
+            ("acquire", "--release"), ("acquire", "--follow-head --release --wait"),
+            ("release", ""), ("release", "--keep-place --since"), ("status", ""), ("refresh", ""),
+            ("hold", ""), ("hold", "--seconds"))}
+        self.assertEqual(set(found), expected)
+        for form in ("land acquire --branch --lease --repo --sha", "land acquire --branch --lease --repo --sha --wait"):
+            self.assertTrue({"deliver-standard.js", "deliver-batch.js"} <= found[form], form)
+        self.assertIn("landing.py", found["land release --branch --keep-place --repo --sha --since"])
+        self.assertIn("landing.py", found["land status --branch --repo --sha"])
+        self.assertIn("release_lock.py", found["land acquire --branch --release --repo --sha"])
+        self.assertIn("release_lock.py", found["land release --branch --repo --sha"])
 
     def test_a_synthetic_uncovered_form_is_reported_by_name(self):
         recorded = recorded_forms()
