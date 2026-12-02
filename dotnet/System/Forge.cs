@@ -26,6 +26,59 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
             [404],
             cancellationToken);
 
+    /// <summary>The forge's current time: the <c>Date</c> header of a free <c>rate_limit</c> call.</summary>
+    public async Task<DateTimeOffset> ServerNowAsync(CancellationToken cancellationToken)
+    {
+        string[] argv = ["api", "--include", "rate_limit"];
+        var stdout = await RunAsync(argv, cancellationToken);
+        var lines = HeaderEnd().Split(stdout, 2)[0].ReplaceLineEndings("\n").Split('\n');
+        foreach (var line in lines.Skip(1))
+        {
+            var colon = line.IndexOf(':', StringComparison.Ordinal);
+            if (colon < 0 || !line[..colon].Trim().Equals("date", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (DateTimeOffset.TryParse(
+                line[(colon + 1)..].Trim(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var parsed))
+            {
+                return parsed.ToUniversalTime();
+            }
+
+            break;
+        }
+
+        throw Fail("payload_invalid", "no readable Date header", argv);
+    }
+
+    /// <summary>Creates the label; HTTP 422 means it already exists.</summary>
+    public async Task EnsureLabelAsync(string slug, string name, string color, CancellationToken cancellationToken) =>
+        await RunAllowingAsync(
+            ["api", "-X", "POST", $"repos/{slug}/labels", "-f", $"name={name}", "-f", $"color={color}"],
+            [422],
+            cancellationToken);
+
+    public async Task AddLabelAsync(string slug, BigInteger issue, string name, CancellationToken cancellationToken) =>
+        await RunAsync(
+            ["api", "-X", "POST", string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/labels"), "-f", $"labels[]={name}"],
+            cancellationToken);
+
+    /// <summary>Removes the label; HTTP 404 means it is not there.</summary>
+    public async Task RemoveLabelAsync(string slug, BigInteger issue, string name, CancellationToken cancellationToken) =>
+        await RunAllowingAsync(
+            [
+                "api",
+                "-X",
+                "DELETE",
+                string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/labels/{Uri.EscapeDataString(name)}"),
+            ],
+            [404],
+            cancellationToken);
+
     public async Task<JsonElement> GetAsync(string path, CancellationToken cancellationToken) =>
         await JsonAsync(["api", path], cancellationToken);
 
@@ -148,7 +201,7 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
 
         if (result.TimedOut)
         {
-            throw Fail("gh_timeout", string.Join(" ", argv), argv);
+            throw Fail("gh_timeout", string.Join(" ", argv), argv, transient: true);
         }
 
         if (result.ExitCode != 0)
@@ -156,7 +209,7 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
             var status = HttpStatus().Match(result.Stderr);
             if (!status.Success || !allowed.Contains(int.Parse(status.Groups[1].Value, CultureInfo.InvariantCulture)))
             {
-                throw Fail("gh_failed", result.Stderr.Trim(), argv);
+                throw Fail("gh_failed", result.Stderr.Trim(), argv, Transport().IsMatch(result.Stderr));
             }
         }
 
@@ -166,9 +219,19 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
     [GeneratedRegex(@"\(HTTP ([0-9]{3})\)")]
     private static partial Regex HttpStatus();
 
-    private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv)
+    // forge_api.TRANSPORT: an HTTP 5xx or a connection failure.
+    [GeneratedRegex(
+        @"\bHTTP 5\d\d\b|error connecting to|dial tcp|network is unreachable|connection refused"
+        + "|connection reset|no such host|i/o timeout|TLS handshake timeout|unexpected EOF",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex Transport();
+
+    [GeneratedRegex(@"\r?\n\r?\n")]
+    private static partial Regex HeaderEnd();
+
+    private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv, bool transient = false)
     {
         logger.LogWarning("gh {Argv} failed: {Code}", string.Join(" ", argv), code);
-        return new ForgeError(code, detail);
+        return new ForgeError(code, detail, transient);
     }
 }
