@@ -20,7 +20,8 @@ The rubric, five defects only:
 - scope beyond the issue;
 - a slice whose change persists state between runs or rounds but whose `carries` is empty, or whose `carries` names no invalidation.
 Anything about how the code will look is not a finding: no style notes, naming, structure or implementation advice. Do not edit anything.
-Return verdict pass when every earlier finding is resolved and the revision added none, else verdict findings with each remaining or new defect as a finding naming the slice or criterion it concerns. Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
+Return verdict pass when every earlier finding is resolved and the revision added none, else verdict findings with each remaining or new defect as a finding naming the slice or criterion it concerns. Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable, costly-test or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
+Report a test that costs more than the fault needs, of kind costly-test: one at the wrong level, a duplicate of an existing test, or broader than the decision it proves, judged against the project's testing standard.
 
 Before the build there is no diff, no implementer evidence and no test run: read a test the plan or outline proposes as a proposal, and apply the next sentence to what the branch already holds.
 

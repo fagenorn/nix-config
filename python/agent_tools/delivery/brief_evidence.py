@@ -21,4 +21,9 @@ EVIDENCE = ("Give the change evidence that fails without it, at the cheapest lev
 # A fix brief keeps its ban on weakening a test, without forbidding a named replacement.
 KEEP = ("Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion.")
 
-SENTENCES = (EVIDENCE, KEEP)
+# A review brief asks for a finding on a test that costs more than the fault needs.
+COSTLY_TEST = ("Report a test that costs more than the fault needs, of kind costly-test: one at the wrong level, "
+               "a duplicate of an existing test, or broader than the decision it proves, judged against the "
+               "project's testing standard.")
+
+SENTENCES = (EVIDENCE, KEEP, COSTLY_TEST)

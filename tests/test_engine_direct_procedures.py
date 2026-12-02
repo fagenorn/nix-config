@@ -171,7 +171,7 @@ class DirectProcedureTest(unittest.TestCase):
             "full-review": "reviewer", "escalated": "reviewer"})
 
     def test_every_builder_and_fix_brief_asks_for_failing_evidence_at_the_cheapest_level(self):
-        evidence, keep = brief_evidence.SENTENCES
+        evidence, keep = brief_evidence.EVIDENCE, brief_evidence.KEEP
         builders = ("direct-implement", "outline-slice")
         fixes = ("direct-fix-lite", "direct-fix-full", "direct-fix-escalated", "verify-fix", "land-ci-fix",
                  "land-sync-fix", "look-fix")
