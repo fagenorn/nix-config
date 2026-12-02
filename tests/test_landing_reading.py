@@ -5,16 +5,19 @@ Run: just agent-workflow-tests
 import contextlib
 import io
 import json
+import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from agent_tools.claims import forge_markers as fm
-from agent_tools.claims import landing_reading
 from agent_tools.delivery import look_marker as lm
+from agent_tools.verification import landing_reading
 from tests.test_verify_checks import committed_mode
 
 TIER = "fast"
+ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ("home/common/verify-pending/checks/land-queue-syncs",
            "home/common/verify-pending/checks/land-queue-ci-runs")
 SLUG = "o/r"
@@ -224,6 +227,15 @@ class ScriptsTest(unittest.TestCase):
     def test_the_scripts_are_committed_executable(self):
         for path in SCRIPTS:
             self.assertEqual("100755", committed_mode(path), path)
+
+    def test_the_scripts_run_the_verification_module(self):
+        for path in SCRIPTS:
+            self.assertIn("agent_tools.verification.landing_reading", (ROOT / path).read_text(), path)
+            self.assertNotIn("agent_tools.claims.landing_reading", (ROOT / path).read_text(), path)
+            done = subprocess.run([str(ROOT / path), "--help"], cwd=ROOT, capture_output=True,
+                                  text=True, timeout=60)
+            self.assertEqual(0, done.returncode, (path, done.stderr))
+        self.assertFalse((ROOT / "python/agent_tools/claims/landing_reading.py").exists())
 
 
 if __name__ == "__main__":
