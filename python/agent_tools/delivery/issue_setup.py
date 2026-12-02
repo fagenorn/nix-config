@@ -88,7 +88,12 @@ approved record's, never derived again.
 `lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane: the
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
 `<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
-branch head. A lane whose slices are all built under the approved digest gets none made. An existing lane worktree is
+branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
+and only when at least one lane is still to make, it fetches `origin/<integration>` and, when the issue worktree's HEAD
+is a strict ancestor of it (the branch holds no commit of its own and is behind), fast-forwards HEAD with
+`git merge --ff-only`, so every lane starts from a head that holds current main. A branch that already contains
+origin/<integration>, or that has commits of its own and is behind it, is left as it is. A failed fetch is
+`error` `git_failed` (transient), which ends at the `setup` route. An existing lane worktree is
 reused only when it is on its lane branch, else `error` `lane_mismatch`.
 
 `outline-lane --holder <h> --issue <n> --item <k>` prints `{verdict: "read", slices}`, the numbers of the slices of the
@@ -718,6 +723,22 @@ def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
 
+def _sync_issue_branch(record: Mapping) -> None:
+    """Fetch origin and fast-forward the issue branch to origin/<integration> when it holds no commit of its own.
+
+    A branch that already contains origin/<integration>, or that has commits of its own and is behind it, is left alone.
+    """
+    path, remote = record["worktree_path"], f"origin/{record['integration_branch']}"
+    _git(path, "fetch", "--quiet", "origin", record["integration_branch"])
+    if _rev(path, remote) is None or _contains(path, remote):
+        return
+    ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
+    if ahead.returncode > 1:
+        raise Failure("git_failed", ahead.stderr.strip())
+    if ahead.returncode == 0:
+        _git(path, "merge", "--ff-only", "--quiet", remote)
+
+
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     """Split the approved slices into lanes and make the worktree of each lane that still has a slice to build."""
     run = outline_record.root_run(args.holder, args.issue)
@@ -726,9 +747,11 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     if len(lanes) < 2:
         return {"verdict": "one"}
     built = outline_record.built(run, record["digest"])
-    for k, lane in enumerate(lanes, 1):
-        if not all(_is_built(record, built, s["n"]) for s in lane):
-            _lane_worktree(record, k)
+    unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
+    if unbuilt:
+        _sync_issue_branch(record)
+    for k in unbuilt:
+        _lane_worktree(record, k)
     return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes]}
 
 

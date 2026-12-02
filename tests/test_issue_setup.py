@@ -908,6 +908,39 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertIn("fixture/latin.txt", report["diff"])
         self.assertIn("caf", report["diff"])
 
+    def push_main_commits(self, count):
+        """`count` new commits on origin's main, pushed from another clone so the checkout does not hold them."""
+        git = self.world.git
+        other = self.world.tmp / "main-pusher"
+        git(self.world.tmp, "clone", "--quiet", git(self.root, "remote", "get-url", "origin").strip(), str(other))
+        for n in range(count):
+            (other / f"main-{n}.txt").write_text(f"{n}\n", encoding="utf-8")
+            git(other, "add", f"main-{n}.txt")
+            git(other, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", f"main {n}")
+        git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+
+    def test_outline_lanes_fast_forwards_an_issue_branch_behind_main_and_makes_every_lane_from_that_head(self):
+        git = self.world.git
+        branch, path = "issue-7-no-commits-of-its-own", self.world.tmp / "bare-issue-worktree"
+        git(self.root, "worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
+        old = git(path, "rev-parse", "HEAD").strip()
+        self.push_main_commits(3)
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "branch": branch, "worktree_path": str(path),
+                       "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+        head = git(path, "rev-parse", "HEAD").strip()
+        self.assertEqual(head, git(path, "rev-parse", "origin/main").strip())
+        self.assertNotEqual(head, old)
+        for k in (1, 2):
+            self.assertEqual(git(path, "rev-parse", f"{branch}-lane-d-{k}").strip(), head, k)
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
+        self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
+
     def test_outline_read_renders_the_latest_outline_with_no_length_refusal(self):
         reply = {**REPLY, "approach": "x" * (issue_setup.PLAN_LIMIT + 1)}
         self.tree.result(self.run_dir, "outline", 1, reply)
