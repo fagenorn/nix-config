@@ -288,7 +288,8 @@
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
       "fix-range": ["read", "unread", "uncommitted", "error"],
       "retested": ["done", "untested", "dirty", "cut", "committed", "error"],
-      "early": ["current", "moved", "none", "error"]
+      "early": ["current", "moved", "none", "error"],
+      "verified": ["current", "moved", "none", "error"]
     }
   },
   "verify-slot": null

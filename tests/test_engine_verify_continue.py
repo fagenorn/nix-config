@@ -18,7 +18,7 @@ import sys
 import unittest
 
 from agent_tools.delivery import engine_core
-from agent_tools.delivery.engine_core import Done, RunCall, Stop
+from agent_tools.delivery.engine_core import Done, RunCall, RunCommand, Stop
 from tests.engine_look_support import HOLDER, edges_of, events_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -75,19 +75,23 @@ class VerifyTest(Verification, Replayed):
 
     def test_a_continued_run_that_skips_verification_after_a_clean_sync_still_lands(self):
         stopped = engine_core.replay(DELIVER, HOLDER, events_of(STOPPED))
-        self.assertEqual(stopped.action, Stop("checks-fix", "owner-decision", "verification"))
+        self.assertEqual(stopped.action, Stop("checks-fix", "owner-decision", "reverified"))
         events = events_of(STOPPED)
-        events.append({"type": "continued", "step": "verification",
-                       "visit": engine_core.result_visits(DELIVER, HOLDER, events)["verification"]})
+        events.append({"type": "continued", "step": "reverified", "visit": None})
 
         continued = engine_core.replay(DELIVER, HOLDER, events)
 
-        self.assertEqual(continued.action.step, "verification")
-        self.assertIsInstance(continued.action, RunCall)
+        self.assertEqual(continued.action.step, "reverified")
+        self.assertIsInstance(continued.action, RunCommand)
+        moved = [("reverified", "moved", {"head": "a" * 40, "commit": "b" * 40})]  # the clean sync moved the head
+        reverified = engine_core.replay(DELIVER, HOLDER, [*events, *events_of(moved)])
+        self.assertEqual(reverified.action.step, "verification")
+        self.assertIsInstance(reverified.action, RunCall)
         landing = [("verification", "done", ended("done")), ("landing", "done", ended("done"))]
-        landed = engine_core.replay(DELIVER, HOLDER, [*events, *events_of(landing)])
+        landed = engine_core.replay(DELIVER, HOLDER, [*events, *events_of([*moved, *landing])])
         self.assertEqual(landed.action.step, "closing")
-        self.assertEqual(edges_of(landed)[-3:], [("verification", "done"), ("look-gate", "unmarked"), ("landing", "done")])
+        self.assertEqual(edges_of(landed)[-4:], [("reverified", "moved"), ("verification", "done"), ("look-gate", "unmarked"),
+                                                 ("landing", "done")])
 
 
 if __name__ == "__main__":
