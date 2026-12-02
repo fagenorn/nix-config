@@ -20,6 +20,8 @@ public sealed class ForgeClaimTakeoverTests
 
     private static ForgeClaim ClaimOf(ForgeClaimWorld world, Host host) => new(world.Forge, host);
 
+    private static global::System.Text.Json.Nodes.JsonObject Stamped(int id, string body) => ForgeMarkersWorld.Comment(id, body);
+
     private static AcquireRequest Request(string? branch = null) => new(Slug, Issue, Me, branch);
 
     // A takeover report as a value that compares: its uncommitted paths are a list, which a record compares by reference.
@@ -103,6 +105,22 @@ public sealed class ForgeClaimTakeoverTests
         Assert.Equal(1, host.WorktreeReads);
         Assert.Equal(1, world.Mutations().Count(argv => argv.SequenceEqual(Post(EndBody(5, "handover", F("successor", Me), F("sprint", Sprint))))));
         Assert.Contains("took=5", world.Live().Single().Body);
+    }
+
+    [Fact]
+    public async Task ARetryAfterTheHandoversReplacementLostItsReplyStillReportsTheHandover()
+    {
+        // The handover's end and release edit landed, and so did the replacement claim; only its reply was lost.
+        var world = new ForgeClaimWorld(
+            Stamped(5, ClaimBody(Parked, F("branch", "topic"), F("sprint", Sprint), F("stopped", "plan-blocked"), F("released", "handover"))),
+            ForgeMarkersWorld.Comment(41, EndBody(5, "handover", F("successor", Me), F("sprint", Sprint))),
+            ForgeMarkersWorld.Comment(42, ClaimBody(Me, F("branch", "topic"), F("session", Caller), F("sprint", Sprint), F("took", "5"))));
+        var host = new Host(readings: SessionReading.Unreadable, report: new WorktreeReport("/w/topic", []));
+
+        var (result, exit) = await ClaimOf(world, host).RunAsync(Request(), Token);
+
+        Assert.Equal((0, "already_held", (BigInteger?)42), (exit, result.Verdict, result.CommentId));
+        Assert.Equal(Report(5, Parked, "topic", "/w/topic", [], "handover"), Shape(result.Acquire!.Takeover));
     }
 
     [Fact]

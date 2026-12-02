@@ -809,7 +809,11 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
                 await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
             }
 
-            return (winner, ReportOf(former, known, branch, TakeoverReason), markers);
+            // A claim taken in place was never ended; a replaced one was ended `handover` or `holder-gone`, and the first end says which.
+            var reason = !ReferenceEquals(former, winner) && FirstEnd(markers, former.CommentId) is { } ended && Field(ended, "reason") == HandoverReason
+                ? HandoverReason
+                : TakeoverReason;
+            return (winner, ReportOf(former, known, branch, reason), markers);
         }
 
         if (!await QualifiesAsync(request.Repo, winner, cancellationToken))
