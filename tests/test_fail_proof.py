@@ -94,7 +94,7 @@ class FailProofTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def prove(self, tests, expect=0):
+    def prove(self, tests, expect=0, documents=None):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
@@ -102,7 +102,8 @@ class FailProofTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
                                     "--integration-branch", "main", "--head", self.head,
-                                    "--run-dir", str(self.run_dir)])
+                                    "--run-dir", str(self.run_dir),
+                                    *([] if documents is None else ["--documents", json.dumps(documents)])])
         self.assertEqual(code, expect, out.getvalue())
         return json.loads(out.getvalue())
 
@@ -137,6 +138,13 @@ class FailProofTests(unittest.TestCase):
         self.assertEqual((result["verdict"], result["measured"], result["reason"], result["tests"]),
                          ("unmeasured", False, "no tests declaration", []))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_a_document_with_a_blank_behaviour_documents_nothing(self):
+        for behaviour in ("", "  \n"):
+            result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": behaviour}])
+            self.assertEqual((result["verdict"], result["passing"]), ("passing", ["tests/indep.sh"]))
+        result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": "it already held"}])
+        self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
 
     def test_every_test_failing_without_the_change_is_proved(self):
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")

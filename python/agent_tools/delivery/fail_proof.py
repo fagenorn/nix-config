@@ -40,7 +40,8 @@ step reported is model text, which never rides this command's line.
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
-   It reaches the command on standard input (`stdin_args`), since it is model text. A malformed list is an `error`.
+   It reaches the command on standard input (`stdin_args`), since it is model text. A malformed list is an `error`; an
+   entry whose `test` or `behaviour` is blank documents nothing, so its test is still undocumented.
 7. The verdict is `proved` when every test fails without the change or is documented, else `passing` with the names
    of the tests that still pass, undocumented, in `passing` and, as `named`, the restated findings the engine's stop
    `test-passes` names. A documented test that passes without the change keeps `fails_without_change` false and
@@ -241,9 +242,9 @@ def read_documents(raw: object) -> dict[str, str]:
     """The behaviour each documented test covers, by test name; a list that is not `{test, behaviour}` strings is a `ProofError`."""
     if not (isinstance(raw, list) and all(
             isinstance(one, dict) and set(one) == {"test", "behaviour"}
-            and all(isinstance(one[key], str) and one[key] for key in one) for one in raw)):
+            and all(isinstance(one[key], str) for key in one) for one in raw)):
         raise ProofError("--documents is not a list of {test, behaviour} texts")
-    return {one["test"]: one["behaviour"] for one in raw}
+    return {one["test"]: one["behaviour"] for one in raw if one["test"].strip() and one["behaviour"].strip()}
 
 
 def unmeasured(reason: str) -> dict:
