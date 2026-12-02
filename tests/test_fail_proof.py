@@ -29,6 +29,9 @@ ADAPTER = """#!/bin/sh
 printf '%s\\n' "$*" >> "$PROOF_LOG"
 base="$1"; shift
 mkdir -p out
+had=0
+[ -f artifact ] && had=1
+touch artifact
 seconds=0.1
 [ -f src/feature.txt ] && seconds=$(cat src/feature.txt)
 sep=''
@@ -36,6 +39,7 @@ printf '{"tests": [' > out/results.json
 for file in "$@"; do
   case "$file" in
     tests/dep.sh) if [ -f src/feature.txt ]; then passed=true; else passed=false; fi ;;
+    tests/art.sh) if [ "$had" = 0 ]; then passed=true; else passed=false; fi ;;
     *) passed=true ;;
   esac
   [ "$file" = tests/gone.sh ] && [ ! -f src/feature.txt ] && continue
@@ -142,15 +146,40 @@ class FailProofTests(unittest.TestCase):
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []))
         self.assertEqual([row["name"] for row in result["tests"]], ["tests/dep.sh"])
 
-    def test_a_test_the_removed_run_does_not_report_counts_as_failing_without_the_change(self):
+    def test_a_test_the_removed_run_does_not_report_is_an_error_not_a_proof(self):
         self.write("tests/gone.sh", "gone\n")
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")
         git(self.root, "add", ".")
         git(self.root, "commit", "-q", "-m", "gone")
         self.head = git(self.root, "rev-parse", "HEAD")
+        result = self.prove(self.declared(), expect=1)
+        self.assertEqual((result["verdict"], result["measured"]), ("error", False))
+        self.assertIn("tests/gone.sh", result["reason"])
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+
+    def test_the_run_without_the_change_starts_from_a_clean_checkout(self):
+        # Run one leaves `artifact` untracked in its checkout; tests/art.sh passes only where none was there at the start.
+        self.write("tests/art.sh", "art\n")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "art")
+        self.head = git(self.root, "rev-parse", "HEAD")
         result = self.prove(self.declared())
-        self.assertEqual(result["verdict"], "proved")
-        self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
+        art = next(row for row in result["tests"] if row["name"] == "tests/art.sh")
+        self.assertFalse(art["fails_without_change"], result)
+
+    def test_a_results_file_through_a_linked_parent_is_an_error_and_deletes_nothing_outside(self):
+        victim = self.root.parent / "victim"
+        victim.mkdir()
+        (victim / "results.json").write_text("keep", encoding="utf-8")
+        (self.root / "out").symlink_to(victim)
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", "linked parent")
+        self.head = git(self.root, "rev-parse", "HEAD")
+        result = self.prove(self.declared(), expect=1)
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("symbolic link", result["reason"])
+        self.assertEqual((victim / "results.json").read_text(encoding="utf-8"), "keep")
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
 
     def test_a_run_that_writes_no_form_is_an_error_and_nothing_survives(self):
         self.write("adapter.sh", EMPTY_ADAPTER)

@@ -33,11 +33,11 @@ step reported is model text, which never rides this command's line.
    variable names its entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through. It gives
    each test's `seconds` and whether it passes with the change. The non-test part is then removed with git alone:
    `git checkout <base> -- <path>` for a path the base had, `git rm` for a path the change added.
-   Run two is the same command on that tree.
-5. A test the second run does not report counts as failing without the change. A run whose results
-   cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
-   whatever its exit status, and a test that does not pass with the change, are an `error`: a
-   command that fails to start can never read as a proof.
+   Run two is the same command on a second, clean checkout of the head, so nothing run one built or edited reaches it.
+5. A run whose results cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
+   whatever its exit status, a test that does not pass with the change, and a test of run one that run two does not
+   report, are an `error`: a command that fails to start, or a run cut short, can never read as a proof. A results
+   file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
    It reaches the command on standard input (`stdin_args`), since it is model text. A malformed list is an `error`.
@@ -107,6 +107,10 @@ def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
     done = git(root, "--literal-pathspecs", "diff", "--name-status", "--no-renames", "-z", base, head)
     fields = done.stdout.split("\0")
     return [(fields[index][0], fields[index + 1]) for index in range(0, len(fields) - 1, 2)]
+
+
+def add_checkout(root: Path, checkout: Path, head: str) -> None:
+    git(root, "worktree", "add", "--detach", "--force", str(checkout), head)
 
 
 def remove_checkout(root: Path, checkout: Path) -> None:
@@ -188,6 +192,17 @@ def read_form(raw: bytes, what: str, exit_code: int) -> dict[str, dict]:
     return found
 
 
+def results_file(checkout: Path, declared: dict, what: str) -> Path:
+    """The declared results file in the checkout; a symbolic link anywhere on its path is a `ProofError`, so that neither
+    the deletion nor the read leaves the checkout."""
+    here = checkout
+    for part in Path(declared["results"]["file"]).parts:
+        here = here / part
+        if here.is_symlink():
+            raise ProofError(f"{what}'s results file {declared['results']['file']} goes through a symbolic link")
+    return here
+
+
 def results_of(checkout: Path, root: Path, snapshot: dict, declared: dict, what: str,
                exit_code: int) -> dict[str, dict]:
     commands = snapshot["bindings"]["commands"]
@@ -196,11 +211,7 @@ def results_of(checkout: Path, root: Path, snapshot: dict, declared: dict, what:
         raw, code = run_command(checkout, root, commands[results["command"]], [],
                                 f"{what}'s results command")
         return read_form(raw, f"{what}'s results command", code)
-    here = checkout
-    for part in Path(results["file"]).parts:
-        here = here / part
-        if here.is_symlink():
-            raise ProofError(f"{what}'s results file {results['file']} goes through a symbolic link")
+    here = results_file(checkout, declared, what)
     try:
         if here.stat().st_size > MAX_FORM_BYTES:
             raise ProofError(f"{what}'s results file is over {MAX_FORM_BYTES // 1024 // 1024} MiB")
@@ -210,10 +221,10 @@ def results_of(checkout: Path, root: Path, snapshot: dict, declared: dict, what:
     return read_form(raw, f"{what}'s results file", exit_code)
 
 
-def clear_results_file(checkout: Path, declared: dict) -> None:
+def clear_results_file(checkout: Path, declared: dict, what: str) -> None:
     """A results file an earlier run left must not be read as this run's."""
     if "file" in declared["results"]:
-        (checkout / declared["results"]["file"]).unlink(missing_ok=True)
+        results_file(checkout, declared, what).unlink(missing_ok=True)
 
 
 def remove_change(checkout: Path, base: str, paths: list[tuple[str, str]]) -> None:
@@ -263,19 +274,25 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     checkout = fail_proof_dir / f"checkout-{head}"
     fail_proof_dir.mkdir(parents=True, exist_ok=True)
     try:
-        git(root, "worktree", "add", "--detach", "--force", str(checkout), head)
-        clear_results_file(checkout, declared)
+        add_checkout(root, checkout, head)
+        clear_results_file(checkout, declared, "the run with the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
                                  "the run with the change")
         with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code)
         failing = sorted(name for name, row in with_change.items() if not row["passed"])
         if failing:
             raise ProofError(f"{', '.join(failing)} does not pass with the change")
+        # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
+        remove_checkout(root, checkout)
+        add_checkout(root, checkout, head)
         remove_change(checkout, base, non_test)
-        clear_results_file(checkout, declared)
+        clear_results_file(checkout, declared, "the run without the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
                                  "the run without the change")
         without = results_of(checkout, root, snapshot, declared, "the run without the change", code)
+        unreported = sorted(set(with_change) - set(without))
+        if unreported:
+            raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
     finally:
         remove_checkout(root, checkout)
         try:
@@ -283,7 +300,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         except OSError:
             pass
     tests = [{"name": name, "passes_with_change": True,
-              "fails_without_change": not (name in without and without[name]["passed"]),
+              "fails_without_change": not without[name]["passed"],
               "seconds": row["seconds"]} for name, row in sorted(with_change.items())]
     for row in tests:
         if not row["fails_without_change"] and row["name"] in documented:
