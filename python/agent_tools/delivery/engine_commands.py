@@ -42,12 +42,16 @@ runs and checks it before a refusal is returned: a stop raises `Stopped` there, 
 graded.
 
 Model text (issue 2165) is a value an agent step wrote; the caller names the argument paths that carry it (`model`). It never
-rides a command line, which the guard reads as text. For a platform id that is not `POSITIONAL`, `invocation` leaves each
-such argument out of argv, ends argv with the one word `--stdin-args` and puts the arguments, as one JSON list of
+rides a command line, which the guard reads as text. `STDIN_ARGS` names the platform ids whose module expands
+`--stdin-args` (`stdin_args.expand`). For such an id `invocation` leaves out of argv each argument that is model text
+and each argument whose word holds a `SHELL_ACTIVE` character, whichever step wrote it: a command step relays model
+text too (an issue's criteria, a builder's acceptance), and a word the builder would have to single-quote is one the
+guard may refuse. It ends argv with the one word `--stdin-args` and puts those arguments, as one JSON list of
 `[flag, word]` pairs, in `Invocation.stdin`; `run` feeds that to the child's standard input through
 `engine_stop.communicate` (`stdin_args` reads it there), and a run with no payload keeps its standard input at DEVNULL.
-For a lifecycle, project or `POSITIONAL` id `invocation` raises `ModelTextInArgument`, and `run` answers `refused` with no
-guard call and no process, the injected lifecycle path included. """
+For any other id (a lifecycle id, a project id, a platform id outside `STDIN_ARGS`) nothing moves: marked model text
+makes `invocation` raise `ModelTextInArgument`, and `run` answers `refused` with no guard call and no process, the
+injected lifecycle path included; an unmarked word stays in argv and the guard judges it. """
 
 from __future__ import annotations
 
@@ -92,6 +96,7 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
 LIFECYCLE_WALL_SECONDS = 600
 SLOT_RE = re.compile(r"^\{(\d+)\}$")
 POSITIONAL: frozenset[str] = frozenset({"diff-scope"})
+STDIN_ARGS: frozenset[str] = frozenset({"closing", "independent-review", "issue-setup", "landing"})
 PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "closing": 1200,
     "diff-scope": 300,
@@ -189,23 +194,24 @@ class CommandTable:
     def invocation(self, command: str, subcommand: str | None,
                    args: Sequence[tuple[str, object]],
                    model: frozenset[str] = frozenset()) -> Invocation:
-        marked = [(path, value) for path, value in args if path in model]
-        if marked and (command in LIFECYCLE_ARGV or command in POSITIONAL
-                       or (command not in self.platform and command in self.project)):
+        expands = command in self.platform and command in STDIN_ARGS
+        marked = [path for path, _ in args if path in model]
+        if marked and not expands and (command in self.platform or command in LIFECYCLE_ARGV
+                                       or command in self.project):
             raise ModelTextInArgument(
-                f"{command}: {marked[0][0]} holds model text, which a command line of this command cannot carry")
+                f"{command}: {marked[0]} holds model text, which a command line of this command cannot carry")
         words = tuple(argument(value) for _, value in args)
         if command in self.platform:
             stdin = None
             if command not in POSITIONAL:
-                def flag(path: str) -> str:
-                    return "--" + path.split(".", 1)[1].replace("_", "-")
-                words = tuple(word for path, value in args if path not in model
-                              for word in (flag(path), argument(value)))
-                if marked:
+                flagged = [("--" + path.split(".", 1)[1].replace("_", "-"), word,
+                            expands and (path in model or bool(SHELL_ACTIVE.intersection(word))))
+                           for (path, _), word in zip(args, words)]
+                pairs = [[flag, word] for flag, word, off in flagged if off]
+                words = tuple(each for flag, word, off in flagged if not off for each in (flag, word))
+                if pairs:
                     words += ("--stdin-args",)
-                    stdin = json.dumps([[flag(path), argument(value)] for path, value in marked],
-                                       separators=(",", ":")).encode("utf-8")
+                    stdin = json.dumps(pairs, separators=(",", ":")).encode("utf-8")
             return Invocation(
                 (*sibling_argv(self.platform[command]),
                  *([subcommand] if subcommand else []), *words),

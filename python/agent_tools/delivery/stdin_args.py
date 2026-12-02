@@ -2,12 +2,13 @@
 
 The engine passes a value an agent step wrote to a platform command as one JSON list of `[flag, word]` pairs on that
 command's standard input, behind the one word `--stdin-args` in argv, so model text never reaches a command line the
-lifecycle guard reads. `expand` replaces that word with the pairs, flag then word, before `parse_args` runs: argparse
-types and required checks answer exactly as they do for flags given in argv.
+lifecycle guard reads. `expand` replaces that word with the pairs, each as the one word `flag=word`, before
+`parse_args` runs: argparse types and required checks answer exactly as they do for flags given in argv, and a word
+that starts with `--` (or is `--` alone) is still read as the flag's value.
 
-A payload that is not a JSON list of two-string lists, or a flag that appears twice (in the payload, or there and
-in the rest of argv), is a usage error: `expand` calls the parser's own `error`, so each module answers as it
-answers any usage error.
+A payload that is not a JSON list of two-string lists, a flag that is not `--` then a name with no `=`, or a flag that
+appears twice (in the payload, or there and in the rest of argv), is a usage error: `expand` calls the parser's own
+`error`, so each module answers as it answers any usage error.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ def expand(argv: Sequence[str] | None, parser: argparse.ArgumentParser) -> list[
         parser.error(f"{FLAG} needs standard input holding a JSON list of [flag, word] pairs")
     if not isinstance(payload, list) or not all(
             isinstance(pair, list) and len(pair) == 2 and all(isinstance(word, str) for word in pair)
+            and pair[0].startswith("--") and len(pair[0]) > 2 and "=" not in pair[0]
             for pair in payload):
         parser.error(f"{FLAG} needs standard input holding a JSON list of [flag, word] pairs")
     rest = words[:at] + words[at + 1:]
@@ -40,4 +42,4 @@ def expand(argv: Sequence[str] | None, parser: argparse.ArgumentParser) -> list[
     for flag in dict.fromkeys(flags):
         if flags.count(flag) > 1 or flag in named:
             parser.error(f"{FLAG} names {flag} twice")
-    return words[:at] + [word for pair in payload for word in pair] + words[at + 1:]
+    return words[:at] + [f"{flag}={word}" for flag, word in payload] + words[at + 1:]

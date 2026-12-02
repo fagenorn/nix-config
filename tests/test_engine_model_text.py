@@ -1,8 +1,9 @@
 """Contract tests for model text on an engine command step (issue 2165).
 
-A value an agent step wrote never rides a command line: for a platform id it leaves argv and goes, as one JSON list of
-`[flag, word]` pairs, to the child's standard input behind `--stdin-args`; for a lifecycle, project or positional id the
-builder refuses it, and `run` answers `refused` with no guard call and no process.
+A value an agent step wrote never rides a command line: for a platform id of `STDIN_ARGS` it leaves argv and goes, as
+one JSON list of `[flag, word]` pairs, to the child's standard input behind `--stdin-args`, and so does any word that
+holds a shell-active character, whichever step wrote it; for any other id the builder refuses marked text, and `run`
+answers `refused` with no guard call and no process.
 """
 
 from __future__ import annotations
@@ -10,21 +11,27 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_commands, engine_core
 from agent_tools.delivery.engine_commands import (
-    PLATFORM_MODULES, CommandTable, ModelTextInArgument, run)
+    PLATFORM_MODULES, STDIN_ARGS, CommandTable, ModelTextInArgument, command_text, run)
 from agent_tools.delivery.engine_guard import Hook, Verdict
 from agent_tools.system.siblings import sibling_argv
+from tests.engine_guards import real_guard
 
 TIER = "integration"
 
 PROCEDURES = Path(engine_commands.__file__).parent / "procedures"
 
 MARK = "marked `git push` with $HOME and a \"quote\""
+RELAYED = "ran `git push origin main` after the fix"   # text a command step relays: a backticked command
+QUOTED = "a command substitution inside a quoted word cannot be validated"
+NO_STDIN_ARGS = frozenset({"diff-scope", "forge-claim", "look-approval", "resolve-project", "verified-tree",
+                           "verify-rounds"})
 
 
 def table(root: str = "/root") -> CommandTable:
@@ -41,9 +48,13 @@ class BuilderTest(unittest.TestCase):
             invocation.argv)
         self.assertNotIn(MARK, "\n".join(invocation.argv))
         self.assertEqual([["--notes", MARK]], json.loads(invocation.stdin))
-        plain = table().invocation("landing", "fixed", args)
+        self.assertEqual(invocation, table().invocation("landing", "fixed", args))   # unmarked: its word is shell-active
+        plain = table().invocation("landing", "fixed", (("looked.notes", "plain words"),))
         self.assertIsNone(plain.stdin)
-        self.assertIn(MARK, plain.argv)
+        self.assertEqual(("--notes", "plain words"), plain.argv[-2:])
+        kept = table().invocation("verify-rounds", "early", (("early.notes", MARK),))   # no `--stdin-args` there
+        self.assertIsNone(kept.stdin)
+        self.assertEqual(("--notes", MARK), kept.argv[-2:])
 
         cases = {
             "git-push": (None, (("run.worktree", "/w"), ("agent.notes", MARK))),
@@ -51,6 +62,7 @@ class BuilderTest(unittest.TestCase):
                                  ("run.title", "t"), ("agent.body", MARK))),
             "a-project-id": (None, (("agent.notes", MARK),)),
             "diff-scope": (None, (("agent.range", MARK),)),
+            "verify-rounds": ("early", (("run.holder", "h"), ("agent.notes", MARK))),
         }
         guard = Hook("/nonexistent-guard", 5)
         for command, (subcommand, case_args) in cases.items():
@@ -128,6 +140,48 @@ class ShippedStepsTest(unittest.TestCase):
                     self.assertEqual(len(model), len(payload))
                     self.assertTrue(all(word == MARK for _, word in payload))
         self.assertGreaterEqual(steps, 12)
+
+    def test_a_backticked_command_in_any_step_output_passes_the_real_guard_on_every_shipped_platform_step(self):
+        """Every input a platform step reads from another step holds a backticked command, whatever kind of step
+        wrote it. A command that expands `--stdin-args` passes the real guard; one of `NO_STDIN_ARGS` keeps the text
+        in its argv and the guard refuses it."""
+        self.assertEqual(NO_STDIN_ARGS, frozenset(PLATFORM_MODULES) - STDIN_ARGS)
+        refused: list[str] = []
+        passed = kept = 0
+        with tempfile.TemporaryDirectory() as raw:
+            guard = Hook(str(real_guard(Path(raw) / "guard-fixture")), 30)
+            verdicts: dict[str, Verdict] = {}
+            for path in sorted(PROCEDURES.glob("*.json")):
+                procedure = json.loads(path.read_text(encoding="utf-8"))
+                by_id = {step["id"]: step for step in procedure.get("steps", [])}
+                for step in by_id.values():
+                    if step["kind"] != "command" or step["command"] not in PLATFORM_MODULES:
+                        continue
+                    if all(item.startswith("run.") for item in step["in"]):
+                        continue
+                    args = tuple((item, "x" if item.startswith("run.") else RELAYED) for item in step["in"])
+                    invocation = table(raw).invocation(step["command"], step.get("subcommand"), args,
+                                                       engine_core.model_paths(step, by_id))
+                    text = command_text(invocation.argv)
+                    if text not in verdicts:
+                        verdicts[text] = engine_commands.engine_guard.judge(guard, text, invocation.cwd)
+                    verdict = verdicts[text]
+                    if step["command"] in NO_STDIN_ARGS:
+                        with self.subTest(procedure=path.name, step=step["id"]):
+                            self.assertIsNone(invocation.stdin)
+                            self.assertNotIn("--stdin-args", invocation.argv)
+                            self.assertFalse(verdict.allowed)
+                            self.assertIn(QUOTED, verdict.reason)
+                        kept += 1
+                    elif verdict.allowed:
+                        self.assertNotIn(RELAYED, "\n".join(invocation.argv))
+                        passed += 1
+                    else:
+                        refused.append(f"{path.name}:{step['id']}")
+        self.maxDiff = None
+        self.assertEqual([], refused)
+        self.assertGreaterEqual(passed, 60)
+        self.assertGreaterEqual(kept, 10)
 
 
 if __name__ == "__main__":

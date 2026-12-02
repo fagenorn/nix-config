@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import engine_commands, engine_core
-from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable, run
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable, command_text, run
 from agent_tools.delivery.engine_guard import Hook
 from tests.engine_guards import real_guard
 from tests.guard_policy_world import REAL_GIT
@@ -59,10 +59,12 @@ class OwnerFixedNotesTest(unittest.TestCase):
                       on_start=lambda pid: None, timeout=60, model=model)
             self.assertEqual("committed", ran.outcome, ran.result)
 
-            before = run(table, step["command"], step["subcommand"], args, guard=guard,
-                         on_start=lambda pid: None, timeout=60)
-            self.assertEqual("refused", before.outcome)
-            self.assertIn("a command substitution inside a quoted word cannot be validated", str(before.result))
+            built = table.invocation(step["command"], step["subcommand"], args, model)
+            self.assertNotIn(NOTES, built.argv)
+            before = engine_commands.engine_guard.judge(
+                guard, command_text([*built.argv[:-1], "--notes", NOTES]), str(worktree))   # the notes in argv
+            self.assertFalse(before.allowed)
+            self.assertIn("a command substitution inside a quoted word cannot be validated", before.reason)
 
 
 if __name__ == "__main__":

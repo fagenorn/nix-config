@@ -8,12 +8,14 @@ reads the pairs before `parse_args`, so a flag answers exactly as it does when i
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 import unittest
 from unittest import mock
 
 from agent_tools.delivery import closing, independent_review, issue_setup, landing
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, STDIN_ARGS
 
 TIER = "fast"
 
@@ -80,8 +82,35 @@ class StdinArgsTest(unittest.TestCase):
                               [("--issue", "7"), ("--acceptance", json.dumps([{"id": "AC1", "text": NOTES}]))])
         self.assertEqual([[{"id": "AC1", "text": NOTES}]] * 2, seen)
 
+    def test_a_word_that_starts_with_two_dashes_is_read_as_the_value_of_its_flag(self):
+        for word in ("--head=abc", "--", "--evidence", "-x", ""):
+            with self.subTest(word=word):
+                posted: list[str] = []
+
+                def gh(argv):
+                    posted.append(argv[-1])
+                    return 0, json.dumps({"id": 41})
+
+                with mock.patch.object(issue_setup.forge_api, "run_gh", gh):
+                    status, out = call(issue_setup.main, ["note", "--repo", "o/n", "--issue", "7", "--stdin-args"],
+                                       pairs(("--evidence", word)))
+                self.assertEqual((0, {"verdict": "posted", "comment_id": 41}), (status, json.loads(out)))
+                self.assertEqual([f"body={word}"], posted)
+
+    def test_every_module_the_engine_hands_stdin_args_expands_it(self):
+        self.assertEqual({"closing", "independent-review", "issue-setup", "landing"}, set(STDIN_ARGS))
+        for name in sorted(STDIN_ARGS):
+            with self.subTest(command=name):
+                module = importlib.import_module(f"agent_tools.{PLATFORM_MODULES[name]}")
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    status, out = call(module.main, ["--stdin-args"], "not json")
+                self.assertEqual(2, status)
+                self.assertIn("--stdin-args needs standard input", out + said.getvalue())
+
     def test_a_malformed_payload_or_a_duplicate_flag_is_a_usage_error(self):
         for stdin in ("not json", json.dumps({"--notes": "x"}), json.dumps([["--notes"]]), json.dumps([["--notes", 1]]),
+                      pairs(("notes", "a")), pairs(("--notes=a", "b")), pairs(("--", "a")),
                       pairs(("--notes", "a"), ("--notes", "b"))):
             with self.subTest(stdin=stdin):
                 status, out = call(landing.main, ["fixed", "--stdin-args"], stdin)
