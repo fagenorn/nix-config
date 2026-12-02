@@ -8,6 +8,7 @@ for a project command (agent-helpers rule 5).
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -37,6 +38,7 @@ TIER = "fast"
 HEARTBEAT = "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.05)\n"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+GUARD_SOURCE = REPO_ROOT / "home/common/claude-code/lifecycle_guard.py"
 STANDIN = REPO_ROOT / "tests/fixtures/engine-deliver/standin.py"
 
 
@@ -164,6 +166,27 @@ class LifecycleTest(unittest.TestCase):
                 self.assertEqual(invocation, Invocation(argv, "/root"))
                 self.assertEqual(command_text(invocation.argv), text)
                 self.assertEqual(shlex.split(command_text(argv)), list(argv))
+
+    def test_run_rerun_is_the_guards_pull_request_rerun_form(self):
+        args = (("unrelated.run", 123), ("run.repo", "example/fixture"))
+        invocation = table().invocation("run-rerun", None, args)
+        argv = ("gh", "run", "rerun", "123", "--failed", "--repo", "example/fixture")
+        self.assertEqual(invocation, Invocation(argv, "/root"))
+        text = command_text(invocation.argv)
+        self.assertEqual(shlex.split(text), list(argv))
+        spec = importlib.util.spec_from_file_location("lifecycle_guard_source", GUARD_SOURCE)
+        guard_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard_module)
+        self.assertEqual(guard_module.pull_request_rerun_form(text), ("example/fixture", 123))
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            refusing = Hook(str(standin_guard(tmp, "g", "refuse", str(tmp / "g.log"), "lifecycle guard: no.")), 5)
+            on_start = mock.Mock()
+            with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as popen:  # the guard's own spawn runs
+                ran = run(table(), "run-rerun", None, args, guard=refusing, on_start=on_start)
+            self.assertNotIn("gh", [call.args[0][0] for call in popen.call_args_list])
+            on_start.assert_not_called()
+            self.assertEqual(ran.outcome, "refused")
 
     def test_a_lifecycle_id_with_a_subcommand_or_a_missing_slot_is_unknown(self):
         with self.assertRaises(UnknownCommand):
