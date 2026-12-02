@@ -27,7 +27,7 @@ Read on demand when writing acceptance criteria (`to-issues`), mapping them in a
 
 A `human` check uses an `ask` or `act` run and a `reason` (R3).
 
-The unattended runner runs a command check only when its command id is in `workflow.verification`; any other declared command lints as valid but stays pending as `command_not_verification`, so a check that must complete without a person uses a member of that list, a script or a probe.
+The unattended runner runs a command check only when its command id is in `workflow.verification`. Any other declared command lints as valid and is held, and once its trigger fires the runner asks the owner once, on the held issue, to perform the check by hand; an accept records `pass` and the command never runs (ADR-verification-011). Prefer a member of that list, a script or a probe when the check must complete without a person. An `[evidence]` criterion whose `command:` is prose is written as a `human` check with an `ask` run and a reason, and the owner is asked for it the same way; a command id the contract does not declare is refused (`not_declared`).
 
 ## Linting a hold
 
