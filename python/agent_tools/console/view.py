@@ -568,6 +568,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                                                  "read_at": "<ISO time>" | null}, ...],
                                    "nudged_at": "<time>" | null, "base_at": "<ISO time>",
                                    "issues": [<int>], "engine": {"moving": <bool>, "waits": [<wait kind>]},
+                                   "engine_issues": [<int>],
                                    "waits": {"ci_at", "commit_at", "release_at", "lock_at":
                                              "<ISO time>" | null}}}
     <message entry> = {"id": <int>, "kind": "approved" | "changes" | "text" | "stop" | "answer",
@@ -682,7 +683,9 @@ wait. An engine run of the sprint's issues (`engine_runs.sprint_engine`) moves i
 once and with no window; a run reading not running, stopped or done adds nothing at once, and the run's session ids
 (`RunState.sessions`) are left out of the session signals while a manager's own session counts as before. For an issue an engine
 run carries (`SprintEngine.issues`) the forge's pulls, the branches, the land locks and the queue places are not read, the run's
-open wait event being its wait; the release reading is read whatever the issues. `movement.engine` is the sprint's engine
+open wait event being its wait; the release reading is read whatever the issues. An engine run the sprint's manager session
+started (`RunState.starter`) is the sprint's even when the report does not name its issue (issue 2166): it is read and shown
+like the others, and `movement.engine_issues` lists the issues of the runs the sprint reads. `movement.engine` is the sprint's engine
 reading. The state's `quiet`, the ball's `nobody` and the now-sentence's `last seen` prefix are all this one reading, and
 none decides movement itself.
 The state is the first that holds: `stopped_at` is set, `stopped` ("stopped by you"); `stop_at` is
@@ -861,7 +864,7 @@ from agent_tools.console.event_log import (
     Event, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
-from agent_tools.console.manager import Wait, plain_reason, quota_wait, session_name
+from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.console.sessions import (
     ENDED,
@@ -1997,6 +2000,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                          for m in own],
             "nudged_at": state.idle_nudged_at,
             "issues": sorted(sprint_issue_numbers(state)), "engine": waits.engine.as_json(),
+            "engine_issues": sorted(waits.engine.issues),
             "waits": {"ci_at": None if waits.ci_ms is None else _utc(waits.ci_ms),
                       "commit_at": None if waits.commit_ms is None else _utc(waits.commit_ms),
                       "release_at": None if waits.release_ms is None else _utc(waits.release_ms),
@@ -2041,7 +2045,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               (sprint_waits or {}).get(s.sprint_id, ()), waits_of,
                               prompted=s.sprint_id in prompted,
                               engine=engine_runs_module.sprint_engine(
-                                  engine_states, s.project_id, sprint_issue_numbers(s), now_ms),
+                                  engine_states, s.project_id, sprint_issue_numbers(s), now_ms,
+                                  lambda session, sprint=s: is_manager_session(sprint, session)),
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held)

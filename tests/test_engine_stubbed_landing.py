@@ -261,7 +261,8 @@ class CutCiFixTest(Replayed):
         commit = git("rev-parse", "HEAD")
         red = ("red", "fix", {"verdict": "fix", "failing": ["Fixture Checks"], "behind": False})
         cut = ("ci-fix", "out-of-bounds", {"bound": "wall-time"})
-        before = [*published(head), ("probe", "clean"), GATE_RED, red, ("fix-unlock", "released"), cut]
+        before = [*published(head), ("probe", "clean"), GATE_RED, red, ("unrelated", "related"), ("fix-unlock", "released"),
+                  cut]
         holder = self.ledger(before)
 
         fixed = self.command("land-attempt", "ci-fixed", holder,
@@ -288,7 +289,7 @@ class CutCiFixTest(Replayed):
     def test_a_ci_fix_that_replies_done_with_a_commit_and_no_tests_stops_at_checks_fix(self):
         red = ("red", "fix", {"verdict": "fix", "failing": ["Fixture Checks"], "behind": False})
         reply = {"status": "done", "start_head": H1, "commit": H2, "notes": "fixed it", "tests": []}
-        before = [*published(H1), ("probe", "clean"), GATE_RED, red, ("fix-unlock", "released"),
+        before = [*published(H1), ("probe", "clean"), GATE_RED, red, ("unrelated", "related"), ("fix-unlock", "released"),
                   ("ci-fix", "done", reply)]
         holder = self.ledger(before)
 
