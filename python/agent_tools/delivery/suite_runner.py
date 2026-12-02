@@ -169,6 +169,12 @@ so a comparison of two reports sees growth the table's rounding hides. The file 
 file in its directory, and the parent directories are created. Members do not inherit the
 variable. An unwritable path raises, and an empty or unset value writes nothing.
 
+Results file (issue 2139). `--results <path>`, relative to the working directory, writes the common results
+form of the fail proof, `{"tests": [{"name", "passed", "seconds"}]}`, after the report: one entry per run member, its
+name the member as given (a case keeps its `::`), `passed` its verdict and `seconds` its full-precision wall time.
+Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
+with nothing changed) writes `{"tests": []}`; an interrupted run writes none.
+
 Exits. 0 means every member passed and 1 that one failed. 2 is a usage error, raised before
 anything starts: a bad `--jobs`, no members, a duplicate, a member that is missing, is not a
 file or lies outside the working directory, a suffix other than `.py` or `.sh`, a case of a
@@ -966,6 +972,12 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
     return report
 
 
+def results_form(results: Sequence[MemberResult]) -> dict:
+    """The common results form of the fail proof (issue 2139): one entry per member, in member order."""
+    return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds}
+                      for result in sorted(results, key=lambda result: result.index)]}
+
+
 def write_report(path: Path, report: dict) -> None:
     """Write `report` to `path` whole: the parent directories are created and the JSON goes
     to a temporary file beside `path`, which replaces it."""
@@ -984,7 +996,8 @@ def write_report(path: Path, report: dict) -> None:
 
 def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               timings: Mapping[str, float] | None = None,
-              shard: tuple[int, int] | None = None) -> int:
+              shard: tuple[int, int] | None = None,
+              results_path: Path | None = None) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
     `unit_order`, serial runs start whole members in list order.
@@ -1003,7 +1016,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     When `REPORT_ENV` is non-empty, its value is resolved against the working directory
     before the first member starts, and after the report lines `write_report` writes the
     timing report there, with `shard` recorded in it when given; an `OSError` propagates
-    (issue 1385).
+    (issue 1385). With `results_path`, `results_form` of the members' results is written there after the
+    report (issue 2139).
     """
     output = _Output(out)
     report_value = os.environ.get(REPORT_ENV, "")
@@ -1057,6 +1071,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
         if report_path is not None:
             write_report(report_path, timing_report(
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
+        if results_path is not None:
+            write_report(results_path, results_form(results))
         return 0 if all(result.passed for result in results) else 1
 
 
@@ -1083,6 +1099,10 @@ def _parser() -> argparse.ArgumentParser:
         "--changed-since", metavar="REF", default=None,
         help="run the test cases (a method, a class, or a whole file when they cannot be named) "
              "that the working tree changed since REF, ahead of any named members")
+    parser.add_argument(
+        "--results", metavar="PATH", default=None,
+        help="write each member's name, verdict and seconds to PATH, relative to the working directory, "
+             "as the fail proof's common results form")
     parser.add_argument(
         "members", nargs="*", metavar="member",
         help="a test file (.py, run by unittest) or a shell script (.sh, run by bash), "
@@ -1136,6 +1156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.jobs = default_jobs(os.cpu_count(), os.environ, declared_suite_jobs)
         except UsageError as error:
             parser.error(str(error))
+    results_path = None if args.results is None else Path.cwd() / args.results
     try:
         args.members = expand(args.members, directory_listing(Path.cwd()))
         if args.changed_since is not None:
@@ -1144,6 +1165,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stdout.buffer.write(_line(
                     f"{PREFIX} no test case changed since {args.changed_since}"))
                 sys.stdout.buffer.flush()
+                if results_path is not None:
+                    write_report(results_path, results_form([]))
                 return 0
             args.members = with_changed(selected, args.members)
         validate_members(args.members, Path.cwd())
@@ -1165,7 +1188,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"shard {index} of {count} has no member")
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
-                         timings=timings, shard=shard)
+                         timings=timings, shard=shard, results_path=results_path)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 
