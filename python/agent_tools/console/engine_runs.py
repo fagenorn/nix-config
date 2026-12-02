@@ -34,9 +34,12 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
   manager session (`sprint_engine`'s `is_manager`) is the sprint's too, whether or not its report names the run's issue:
   it is read and shown like the others, and `sprint_started` gives the issues of such runs.
 - P11. A run's `delivery_reruns` (not in `as_json`) are the reruns its land attempts' own `ci-rerun` steps started (issue
-  2166): each `unrelated` visit of a child `land-attempt` run graded `rerun` whose next `ci-rerun` visit graded `ok` is one,
-  `DeliveryRerun(head, run, members)` read from that visit's stored result (`results/unrelated.<visit>.json`). The permit
-  counts them toward a head's two reruns (ADR-console-108); a result that cannot be read is reported as unreadable and skipped.
+  2166): each `unrelated` visit of a child `land-attempt` run graded `rerun` whose next `ci-rerun` visit graded `ok` starts a
+  run, read from that visit's stored result (`results/unrelated.<visit>.json`); the runs of one delivery (root run) at one
+  head are one `DeliveryRerun(head, run, members)` (its first run, the members of them all), because the delivery's rerun
+  is once per head. The shown run (the issue's newest root) holds the reruns of every delivery of the issue, the earlier
+  ones' included, listed oldest delivery first. The permit counts them toward a head's two reruns (ADR-console-108); a
+  result that cannot be read is reported as unreadable and skipped.
 - P10. A shown run that ended (read done, or stopped with need `nothing`) is logged once as `engine_run.ended`
   (`ENGINE_RUN_ENDED`, project column the run's project, payload `{"run_id", "issue", "stage", "done"}`), so the digest
   names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
@@ -297,6 +300,16 @@ def _root_of(name: str, parents: dict[str, str]) -> str:
     return name
 
 
+def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
+    """One `DeliveryRerun` for each head of one delivery's: its first run, and the members of all its runs (P11)."""
+    merged: dict[str, DeliveryRerun] = {}
+    for rerun in found:
+        first = merged.get(rerun.head)
+        merged[rerun.head] = rerun if first is None else DeliveryRerun(
+            rerun.head, first.run, tuple(dict.fromkeys((*first.members, *rerun.members))))
+    return list(merged.values())
+
+
 class EngineRuns:
     def __init__(self, root: Path, alive: Callable[[int, str], bool] = engine_ledger.process_alive,
                  opener: Callable[[Path], BinaryIO] = _open_binary):
@@ -314,6 +327,7 @@ class EngineRuns:
         unreadable: list[tuple[str, str]] = []
         self._documents = {name: doc for name, doc in self._documents.items() if name in names}
         newest: dict[tuple[str, int], tuple[tuple[int, str], str]] = {}
+        issue_of: dict[str, tuple[str, int]] = {}
         parents: dict[str, str] = {}
         for name in names:
             document = self._document(name, unreadable)
@@ -323,31 +337,37 @@ class EngineRuns:
                 parents[name] = document[engine_ledger.PARENT_MEMBER]
                 continue
             key = (document["project"], document["issue"])
+            issue_of[name] = key
             order = (document["sequence"], name)
             if key not in newest or order > newest[key][0]:
                 newest[key] = (order, name)
         chosen = {name for _, name in newest.values()}
-        descendants = {name: root for name in parents if (root := _root_of(name, parents)) in chosen}
+        descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
         for cache in (self._tails, self._states):
             for name in [name for name in cache if name not in chosen and name not in descendants]:
                 del cache[name]
         for name in sorted(chosen):
             self._fold(name, unreadable)
         child_sessions: dict[str, list[str]] = {}
-        child_reruns: dict[str, list[DeliveryRerun]] = {}
+        delivered: dict[str, list[DeliveryRerun]] = {}
         for name, root in sorted(descendants.items()):
             events = self._child_events(name, unreadable)
-            child_sessions.setdefault(root, []).extend(
-                event["session"] for event in events
-                if event["event"] in ("session_starting", "session_resuming", "session_answered"))
-            child_reruns.setdefault(root, []).extend(self._delivery_reruns(name, events, unreadable))
-        for name in child_sessions:
+            if root in chosen:
+                child_sessions.setdefault(root, []).extend(
+                    event["session"] for event in events
+                    if event["event"] in ("session_starting", "session_resuming", "session_answered"))
+            delivered.setdefault(root, []).extend(self._delivery_reruns(name, events, unreadable))
+        child_reruns: dict[str, list[DeliveryRerun]] = {}
+        for root in sorted(delivered, key=lambda root: (newest[issue_of[root]][1], root)):
+            # an earlier delivery of the issue counts for the run the poll shows, as the delivery's one rerun of a head
+            child_reruns.setdefault(newest[issue_of[root]][1], []).extend(_one_per_head(delivered[root]))
+        for name in chosen:
             if name in self._states:
                 known = self._states[name].sessions
                 self._states[name] = replace(
-                    self._states[name], delivery_reruns=tuple(child_reruns[name]),
+                    self._states[name], delivery_reruns=tuple(child_reruns.get(name, ())),
                     sessions=known + tuple(dict.fromkeys(
-                        session for session in child_sessions[name] if session not in known)))
+                        session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
                         key=lambda state: (state.project, state.issue))
         return EnginePoll(tuple(states), tuple(sorted(unreadable)))

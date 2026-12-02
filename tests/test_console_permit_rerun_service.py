@@ -245,21 +245,21 @@ class EngineRunRerunTest(PermitCase):
         engine_ledger.append_event(run, {"event": "outcome_graded", "at": AT, "step": step, "visit": number,
                                          "outcome": outcome})
 
-    def start_with_runs(self, *, starter, rerun):
-        """A console whose sprint reports issue 12 with no delivery of its own, over an engine run of issue 12 that
-        `starter` started, whose land attempt holds the delivery's rerun when `rerun`."""
+    def start_with_runs(self, *, starter, deliveries=()):
+        """A console whose sprint reports issue 12 with no delivery of its own, over the engine runs of issue 12 that
+        `starter` started, oldest first: each delivery's land attempt holds one rerun of the head per run it lists."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         runs = Path(tmp.name) / "runs"
         runs.mkdir()
-        if starter is not None:
-            root = self.ledger(runs, "deliver", starter=starter, token="a111")
-            attempt = self.ledger(runs, "land-attempt", parent=root, token="b111")
-            if rerun:
-                self.visit(attempt, "unrelated", 1, "rerun", {
-                    "verdict": "rerun", "run": 201, "runs": [201], "members": ["tests/test_a.py"],
+        for number, reruns in enumerate(deliveries if starter is not None else (), 1):
+            root = self.ledger(runs, "deliver", starter=starter, token=f"r{number}00")
+            attempt = self.ledger(runs, "land-attempt", parent=root, token=f"t{number}00")
+            for visit, run in enumerate(reruns, 1):
+                self.visit(attempt, "unrelated", visit, "rerun", {
+                    "verdict": "rerun", "run": run, "runs": list(reruns), "members": [f"tests/test_{run}.py"],
                     "touched": [], "head": SHA})
-                self.visit(attempt, "ci-rerun", 1, "ok", {"verdict": "ok"})
+                self.visit(attempt, "ci-rerun", visit, "ok", {"verdict": "ok"})
         svc = self.start(
             launcher=support.Launches(), session_poll_seconds=3600, slug_of=lambda root: SLUG,
             merge_binding_of=lambda root: ("merge", True), permit_forge=(fake := FakeForge()).forge(),
@@ -282,26 +282,37 @@ class EngineRunRerunTest(PermitCase):
 
     def test_rerun_of_an_engine_runs_pull_request_is_the_sprints_own_and_counts_its_rerun(self):
         with self.subTest("no engine run: not the sprint's own"):
-            svc, sid = self.boot_runs(starter=None, rerun=False)
+            svc, sid = self.boot_runs(starter=None)
             verdict = self.judge(svc, sid, self.RERUN)
             self.assertEqual((verdict.decision, verdict.verb, verdict.reason),
                              ("deny", "rerun", permit.NOT_OWN_RUN.format(run=55)))
         with self.subTest("an engine run another session started"):
-            svc, sid = self.boot_runs(starter="s-9", rerun=False)
+            svc, sid = self.boot_runs(starter="s-9", deliveries=[[201]])
             self.assertEqual(self.judge(svc, sid, self.RERUN).decision, "deny")
         with self.subTest("an engine run of the manager's session"):
-            svc, sid = self.boot_runs(starter="s-1", rerun=False)
+            svc, sid = self.boot_runs(starter="s-1", deliveries=[[]])
             verdict = self.judge(svc, sid, self.RERUN)
             self.assertEqual((verdict.decision, verdict.verb, verdict.target["count"]), ("allow", "rerun", 1))
         with self.subTest("the delivery's rerun counts"):
-            svc, sid = self.boot_runs(starter="s-1", rerun=True)
+            svc, sid = self.boot_runs(starter="s-1", deliveries=[[201]])
             self.fake.run = {**self.fake.run, "members": ["tests/test_b.py"]}
             first = self.judge(svc, sid, self.RERUN, call="t-1")
             self.assertEqual((first.decision, first.verb, first.target["count"]), ("allow", "rerun", 2))
             second = self.judge(svc, sid, self.RERUN, call="t-2")
             self.assertEqual((second.decision, second.reason), ("deny", permit.RERUN_LIMIT.format(
-                pr=7, head=SHA, reruns="run 201 (failing: tests/test_a.py) and "
+                pr=7, head=SHA, reruns="run 201 (failing: tests/test_201.py) and "
                                        "run 55 (failing: tests/test_b.py)")))
+
+    def test_one_delivery_rerunning_several_workflows_counts_one_rerun_of_the_head(self):
+        svc, sid = self.boot_runs(starter="s-1", deliveries=[[201, 202, 203]])
+        first = self.judge(svc, sid, self.RERUN, call="t-1")
+        self.assertEqual((first.decision, first.target["count"]), ("allow", 2))
+
+    def test_the_rerun_of_an_earlier_delivery_of_the_same_issue_and_head_still_counts(self):
+        svc, sid = self.boot_runs(starter="s-1", deliveries=[[201], [301]])
+        verdict = self.judge(svc, sid, self.RERUN, call="t-1")
+        self.assertEqual((verdict.decision, verdict.reason), ("deny", permit.RERUN_LIMIT.format(
+            pr=7, head=SHA, reruns="run 301 (failing: tests/test_301.py) and run 201 (failing: tests/test_201.py)")))
 
 
 if __name__ == "__main__":
