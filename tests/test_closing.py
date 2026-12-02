@@ -408,6 +408,11 @@ class HoldGateTest(HoldTest):
             "verdict": "ready", "split": [], "block": holding.block_of([EVIDENCE], self.merge()),
             "held": [{"id": "AC2", "kind": "evidence", "text": "The greeting reads well in production."}]}))
 
+    def test_hold_gate_holds_a_declared_command_outside_the_verification_ids(self):
+        declared = {**EVIDENCE, "run": {"command": "codex-diff-review"}}
+        status, gate = self.gate([{"ac": "AC2", "check": json.dumps(declared)}])
+        self.assertEqual((status, gate["verdict"]), (0, "ready"))
+
     def test_hold_gate_prints_the_gates_refusal(self):
         outside = {**EVIDENCE, "run": {"command": "deploy"}}
         status, gate = self.gate([{"ac": "AC2", "check": json.dumps(outside)}])

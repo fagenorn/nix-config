@@ -69,7 +69,10 @@ approved, else none).
 
 `hold-gate --repo-root <path> --issue <n> --merge-commit <sha> --criteria <json> --posted <json> --blocks
 <json> --answered <json> --written <json>` prints the `holding.gate` dict as is: `ready` or the refusal
-verdict (`missing-checks`, `human-checks`, `unattended`, `owner-checks`, `script-checks`, `note-checks`).
+verdict (`missing-checks`, `human-checks`, `unattended`, `owner-checks`, `script-checks`, `note-checks`). The gate is
+given the contract's declared command ids (`bindings.commands`, resolved at `--repo-root`): `unattended` names only
+a command id the contract does not declare, so a declared command outside `workflow.verification` is held, and
+`human-checks` admits a kind human `ask` check for an evidence criterion whose command is prose (issue 2183).
 
 `hold-lint --repo-root <path> --repo <owner/name> --issue <n> --pr-head <sha> --pr-branch <b> --workflows
 <json> --blocks <json> --answered <json> --block <json> --split <json>` prints `valid` or `invalid` with
@@ -374,7 +377,7 @@ def hold_look(args: argparse.Namespace) -> dict:
 def hold_gate(args: argparse.Namespace) -> dict:
     return holding.gate(criteria=args.criteria, posted=args.posted, blocks=args.blocks, answered=args.answered,
                         written=args.written, merge=args.merge_commit, issue=args.issue,
-                        verification=holding.verification(args.repo_root))
+                        declared=holding.declared(args.repo_root))
 
 
 def hold_lint(args: argparse.Namespace) -> dict:

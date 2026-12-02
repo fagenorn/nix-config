@@ -7,15 +7,21 @@ arguments and call no forge and no subprocess.
 
 The program is `home/common/claude-code/skills/deliver-standard/deliver-standard.js`; the line ranges
 below are its. `criteria` reads the acceptance section of an issue body (`console.inbox`); `asks_owner`
-(1049), `command_outside` (1038-1042) and `script_run` (1054-1058) are its helpers of those names.
+(1049) and `script_run` (1054-1058) are its helpers of those names. `command_undeclared` is the program's
+`commandOutside` (1038-1042) with its test changed (issue 2183, ADR-verification-011): the program still refuses a
+command outside `workflow.verification` until its slice follows this port.
 
 `gate` refuses in this order, the first refusal winning (1170-1231, 1274-1285):
 
 1. `missing-checks`: an open (evidence or human) criterion with no written check, or a human one whose
    check does not ask the owner;
 2. `human-checks`: a code or evidence criterion named by a check that asks the owner, written or posted;
-3. `unattended`: a written check, or a check of this issue's own posted fence, running a command outside
-   the verification ids;
+   a kind human `ask` check for an evidence criterion whose `command:` part is prose
+   (`acceptance_criteria.command_clause`) is admitted, because only a person can perform it and the
+   runner asks for it once its trigger fires;
+3. `unattended`: a written check, or a check of this issue's own posted fence, running a command the
+   contract does not declare (`declared`, the ids of `bindings.commands`). A declared command outside
+   `workflow.verification` is held, because the runner asks the owner for it;
 4. `owner-checks`: a human criterion named by a non-owner check of a posted fence, or left in this
    issue's own fence without an owner check;
 5. `script-checks` (1203-1224): an evidence criterion held with a committed script that a posted fence
@@ -48,7 +54,7 @@ from collections.abc import Sequence
 from agent_tools.claims import forge_markers
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import inbox
-from agent_tools.delivery import landing, look_marker
+from agent_tools.delivery import acceptance_criteria, landing, look_marker
 from agent_tools.delivery.landing import Failure
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
@@ -92,14 +98,27 @@ def asks_owner(check: object) -> bool:
     return check.get("kind") == "human" or (run is not None and ("ask" in run or "act" in run))
 
 
-def command_outside(check: object, verification: Sequence[str]) -> bool:
+def asks_only(check: object) -> bool:
+    """Whether `check` is a kind human check whose run asks the owner (an `ask`, not an `act`)."""
+    run = _run(check)
+    return _object(check) and check.get("kind") == "human" and run is not None and "ask" in run
+
+
+def prose_evidence(item: dict) -> bool:
+    """Whether `item` is an evidence criterion whose `command:` part is prose, a check only a person can perform."""
+    found = acceptance_criteria.command_clause(item["text"]) if isinstance(item.get("text"), str) else None
+    return item["kind"] == "evidence" and found is not None and found.shape == "prose"
+
+
+def command_undeclared(check: object, declared: Sequence[str]) -> bool:
+    """Whether `check` runs a command (or an act's `then` command) the contract does not declare."""
     run = _run(check)
     if run is None or check.get("kind") != "evidence":
         return False
     then = run.get("then")
     command = run["command"] if isinstance(run.get("command"), str) else (
         then["command"] if _object(then) and isinstance(then.get("command"), str) else None)
-    return command is not None and command not in verification
+    return command is not None and command not in declared
 
 
 def script_run(check: object, merge: str) -> str | None:
@@ -158,8 +177,15 @@ def _ids_for(checks: list, items: list[dict], owner: bool) -> list:
             if any(_names(check, item) and asks_owner(check) == owner for check in checks)]
 
 
+def _refused_asks(checks: list, items: list[dict]) -> list:
+    """The code or evidence items named by a check that asks the owner, bar a kind human `ask` for a prose evidence one."""
+    return [item["id"] for item in items
+            if any(_names(check, item) and asks_owner(check) and not (prose_evidence(item) and asks_only(check))
+                   for check in checks)]
+
+
 def gate(*, criteria: list[dict], posted: list[dict], blocks: list, answered: list[str], written: list[dict],
-         merge: str, issue: int, verification: Sequence[str]) -> dict:
+         merge: str, issue: int, declared: Sequence[str]) -> dict:
     gone = {_up(name) for name in answered}
     acceptance = [item for item in criteria if _up(item["id"]) not in gone]
     open_items = _of_kind(acceptance, *OPEN_KINDS)
@@ -176,13 +202,13 @@ def gate(*, criteria: list[dict], posted: list[dict], blocks: list, answered: li
         return _refusal("missing-checks", lacking, criteria)
 
     given = [*chosen, *(check for entry in posted for check in entry["checks"])]
-    asked = _ids_for(given, machine, True)
+    asked = _refused_asks(given, machine)
     if asked:
-        holds = [entry["issue"] for entry in posted if _ids_for(entry["checks"], machine, True)]
+        holds = [entry["issue"] for entry in posted if _refused_asks(entry["checks"], machine)]
         return _refusal("human-checks", asked, criteria, posted_holds=holds)
 
     outside = [check["ac"] for check in [*chosen, *(own["checks"] if own else [])]
-               if _object(check) and isinstance(check.get("ac"), str) and command_outside(check, verification)]
+               if _object(check) and isinstance(check.get("ac"), str) and command_undeclared(check, declared)]
     if outside:
         return _refusal("unattended", outside, criteria)
 
@@ -377,6 +403,14 @@ def pr_facts(repo: str, pr: int) -> dict:
     names = {item["workflowName"] for item in rollup
              if _object(item) and isinstance(item.get("workflowName"), str) and item["workflowName"]}
     return {"pr_head": view["headRefOid"], "pr_branch": view["headRefName"], "workflows": sorted(names)}
+
+
+def declared(repo_root: str) -> list[str]:
+    """The resolved contract's declared command ids (`bindings.commands`), refused as a `Failure` when it does not resolve."""
+    found = landing._resolve(repo_root)["bindings"]["commands"]
+    if not isinstance(found, dict) or not all(isinstance(item, str) for item in found):
+        raise Failure("payload_invalid", "the contract's commands is not a map of ids")
+    return list(found)
 
 
 def verification(repo_root: str) -> list[str]:

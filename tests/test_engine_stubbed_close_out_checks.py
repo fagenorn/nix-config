@@ -43,7 +43,7 @@ JUDGED = ("read", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade
 STEPS = StepCoverage(PROCEDURES, ("close-out",), only=JUDGED)
 
 CRITERIA = holding.criteria(EVIDENCE_BODY)
-VERIFICATION = ["lint", "test"]
+DECLARED = ["lint", "test", "smoke"]
 POSTED_NOTHING = {"split", "hold-post", "hold-label", "once-run", "remove", "close"}
 
 
@@ -51,7 +51,7 @@ class CloseOutChecksTest(CloseOutWalk):
     def gated(self, draft: dict) -> dict:
         """What `closing hold-gate` answers for the drafted checks `draft` on the evidence criterion."""
         return holding.gate(criteria=CRITERIA, posted=[], blocks=[], answered=[], written=draft["written"],
-                            merge=MERGE, issue=ISSUE, verification=VERIFICATION)
+                            merge=MERGE, issue=ISSUE, declared=DECLARED)
 
     def refused(self, draft: dict, verdict: str) -> None:
         gate = self.gated(draft)
@@ -70,7 +70,7 @@ class CloseOutChecksTest(CloseOutWalk):
 
         self.refused(drafted(ask), "human-checks")
 
-    def test_a_drafted_command_outside_the_verification_ids_stops_hold_posting_nothing(self):
+    def test_a_drafted_command_the_contract_does_not_declare_stops_hold_posting_nothing(self):
         self.refused(drafted(dict(EVIDENCE_CHECK, run={"command": "deploy"})), "unattended")
 
     def test_a_criterion_left_without_a_drafted_check_stops_hold_posting_nothing(self):
