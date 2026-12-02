@@ -1153,14 +1153,9 @@ class GuestWriteDocsTest(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, contract)
         adr = ROOT / "docs/areas/console/adr"
-        (new,) = adr.glob("107-the-colleague-who-starts-a-sprint-answers-every-card-of-it.md")
-        record = " ".join(new.read_text().split())
-        for part in ("ADR-console-074", "ADR-console-100 D3", "ADR-console-097", "`/api/stop`",
-                     "tracker item", "permission", "Retry", "sprint drops", "scrub"):
-            with self.subTest(part=part):
-                self.assertIn(part, record)
-        (old,) = adr.glob("074-*.md")
-        self.assertIn("Superseded by ADR-console-107", " ".join(old.read_text().split()))
-        (card,) = adr.glob("100-*.md")
-        text = " ".join(card.read_text().split())
-        self.assertIn("and ADR-console-107 (D3)", text)
+        # A decision record is prose: this test names the records the contract rests on and
+        # leaves their wording unpinned (standard:P14).
+        for pattern in ("107-the-colleague-who-starts-a-sprint-answers-every-card-of-it.md",
+                        "074-*.md", "100-*.md"):
+            with self.subTest(record=pattern):
+                self.assertEqual(len(list(adr.glob(pattern))), 1)
