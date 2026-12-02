@@ -161,6 +161,21 @@ public sealed class ForgeTests
     }
 
     [Fact]
+    public async Task DeleteCommentToleratesHttp404AndNoOtherFailure()
+    {
+        string[] delete = ["api", "-X", "DELETE", "repos/octo/widgets/issues/comments/5"];
+
+        gh.Respond(delete, exit: 1, stderr: "gh: Not Found (HTTP 404)");
+        await forge.DeleteCommentAsync("octo/widgets", new BigInteger(5), Token);
+
+        gh.Respond(delete, exit: 1, stderr: "gh: Server Error (HTTP 500)");
+        var error = await Failure(() => forge.DeleteCommentAsync("octo/widgets", new BigInteger(5), Token));
+
+        Assert.Equal("gh_failed", error.Code);
+        Assert.Equal(new[] { delete, delete }, gh.Calls);
+    }
+
+    [Fact]
     public async Task GraphQlPassesTheQueryAndEachVariableAsAField()
     {
         gh.Respond(["api", "graphql", "-f", "query=q", "-f", "owner=o", "-f", "name=r"], stdout: "{\"data\":{}}");
