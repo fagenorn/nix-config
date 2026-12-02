@@ -185,7 +185,8 @@ names branch protection's up-to-date rule, the minutes waited and a merge queue 
 decision for the project lead and owner; `none` has no `waits`. Each carries `gate_minutes` and `lock_minutes` and ends its
 `report` with them, so the engine's summary shows the minutes of every landing (issue 1999). A ledger that cannot be read is `error`.
 
-`fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
+`fixed --status X --start-head S --commit C --tests T --notes N --head H` (its members may come on standard input as
+`--stdin-args` and a JSON list of `[flag, word]` pairs, as `stdin_args` reads them) reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
@@ -229,7 +230,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, touched_tests
+from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
+                                  touched_tests)
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
@@ -1370,7 +1372,8 @@ def _apply_bound() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     _apply_bound()
     try:
         emit(COMMANDS[args.command](args))

@@ -95,7 +95,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import engine_reply, engine_session
+from agent_tools.delivery import engine_reply, engine_session, stdin_args
 from agent_tools.delivery.engine_commands import PLATFORM_WALL_SECONDS
 from agent_tools.delivery.codex_review_effort import EFFORT
 from agent_tools.delivery.issue_setup import REPOSITORY_ENV
@@ -593,7 +593,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     if args.command == "guard":
         return guard(args.pgid)
     try:
