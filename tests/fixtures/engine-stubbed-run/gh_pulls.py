@@ -27,9 +27,13 @@ a landing makes from the state file, against the bare `origin` the state names, 
                            `rollup`/`rollups` choice as `statusCheckRollup`, registering the head): `name`,
                            lower-cased `status` and `conclusion`, `started_at` and `completed_at` from
                            `startedAt`, and `app.id` from the entry's `appId` (default `FIXTURE_APP`, 1)
+                           A <sha> of `main` that no pull request has as its head answers `main_runs_at` instead, and
+                           registers no head: the `main_runs` sequence given per run, one entry per read of the newest
+                           commit (a landing's `main` reading, issue 1999)
   api --paginate --slurp repos/S/commits/<sha>/statuses?per_page=100   one page: that rollup's
                            `StatusContext` entries as `{context, state (lower-cased), updated_at}`
   api graphql (the closingIssuesReferences query of a pull request: its body's `Closes #<n>` lines)
+  api --include rate_limit   with the state's `clock` true: the forge's clock, a `date` header of the host's time
 
 The state is `{"slug", "bare", "git", "next", "pulls", "rollup", "events", "rollups",
 "rollup_heads", "advance", "advanced", "main_change", "main_moves", "merge_behind", "merge_policy",
@@ -60,6 +64,13 @@ and each of the next `merge_policy` merges fails with the policy refusal and mak
 `mergeStateStatus` answer `BLOCKED`, once; a refused merge changes no pull request. Every commit
 runs with `commit.gpgsign=false` and a fixed identity.
 
+Two runs of one fake forge (`tests/engine_two_runs.py`) share this state, one bare and one ref store: a run whose
+environment names
+`FORGE_REFS_WORLD` has its ref calls (the land lock's) answered from that tracker fake's state directory, and one whose
+environment names `FORGE_ISSUE_WORLDS` (a JSON object of issue number to tracker fake state directory) has each call about
+one of those issues (its comments, the claim's) answered from that issue's directory, so a landing that reads the claim of
+the run holding the lock finds it.
+
 The tracker fake answers a read of the issue from one fixed response; once the tracker fake's store
 holds the issue closed, this front lays that state over the read's `state` and `state_reason`.
 """
@@ -71,6 +82,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from pathlib import Path
 
 PLAN_GATED = ('{"message":"Upgrade to GitHub Pro or make this repository public to enable this '
@@ -211,6 +224,28 @@ def check_runs_at(state: dict, sha: str) -> dict:
     return {"total_count": len(runs), "check_runs": runs}
 
 
+def is_main_commit(state: dict, sha: str) -> bool:
+    """Whether `sha` is a commit of the bare's `main` that no pull request has as its head."""
+    if any(head_of(state, pull) == sha for pull in state["pulls"]):
+        return False
+    done = subprocess.run([state["git"], "-C", state["bare"], "merge-base", "--is-ancestor", sha, "refs/heads/main"],
+                          capture_output=True, text=True)
+    return done.returncode == 0
+
+
+def main_runs_at(state: dict, sha: str) -> dict:
+    """The check-runs page of a commit of `main` (issue 1999): `main_runs` answers the newest commit, the i-th read of it
+    with `main_runs[min(i, len(main_runs) - 1)]` (a run is `{name, status, conclusion, started_at, completed_at}`), and
+    every older commit of `main` has no run. With `main_runs` null the newest commit has one green `Fixture Checks` run."""
+    runs = state.get("main_runs") or [[{"name": "Fixture Checks", "status": "completed", "conclusion": "success",
+                                        "started_at": "2026-11-06T09:00:00Z", "completed_at": "2026-11-06T09:05:00Z"}]]
+    if sha != tip(state, "main"):
+        return {"total_count": 0, "check_runs": []}
+    reads = state["main_reads"] = state.get("main_reads", 0) + 1
+    found = [{**run, "app": {"id": FIXTURE_APP}} for run in runs[min(reads - 1, len(runs) - 1)]]
+    return {"total_count": len(found), "check_runs": found}
+
+
 def statuses_at(state: dict, sha: str) -> list[dict]:
     """The statuses page of `sha`: the `StatusContext` entries of the rollup answered at that head."""
     return [{"context": e["context"], "state": e["state"].lower(), "updated_at": e["startedAt"]}
@@ -303,7 +338,7 @@ def fire(state: dict, read: dict) -> None:
 
 def set_lock(sha: str | None) -> None:
     """Move the land lock of `main` in the tracker fake's ref store to `sha`; None deletes it."""
-    forge = Path(os.environ["FORGE_WORLD"])
+    forge = Path(os.environ.get("FORGE_REFS_WORLD") or os.environ["FORGE_WORLD"])
     with open(forge / "refs.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         store = json.loads((forge / "refs.json").read_text("utf-8"))
@@ -413,7 +448,10 @@ def api(state: dict, path: str, paged: bool = False) -> object:
             "parameters": {"required_status_checks": state["forge_required"]}}]
         return [page] if paged else page
     if len(rest_of) == 3 and rest_of[0] == "commits" and rest_of[2] in ("check-runs", "statuses"):
-        page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
+        if is_main_commit(state, rest_of[1]):
+            page = main_runs_at(state, rest_of[1]) if rest_of[2] == "check-runs" else []
+        else:
+            page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
         return [page] if paged else page
     if len(rest_of) == 4 and rest_of[0] == "branches" and rest_of[2:] == ["protection", "required_status_checks"]:
         return {"checks": [], "contexts": []}
@@ -475,6 +513,9 @@ def handle(state: dict, argv: list[str]) -> bool:
         print(json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
             "nodes": [{"number": int(n)} for n in closes]}}}}}))
         return True
+    if state.get("clock") and argv == ["api", "--include", "rate_limit"]:
+        print(f"HTTP/2.0 200 OK\ndate: {format_datetime(datetime.now(timezone.utc), usegmt=True)}\n\n{{}}")
+        return True
     paged = argv[:3] == ["api", "--paginate", "--slurp"] and len(argv) == 4
     if (paged and re.search(r"/(pulls/\d+/commits|rules/branches/[^/?]+|commits/[^/?]+/(check-runs|statuses))\?", argv[3])
             or len(argv) == 2 and argv[0] == "api"):
@@ -506,6 +547,25 @@ def issue_read(state: dict, forge: str, argv: list[str]) -> bool:
     return True
 
 
+def ref_call(slug: str, argv: list[str]) -> bool:
+    """Whether `argv` is a call the tracker fake answers from its ref store (the land lock's refs)."""
+    if argv[:1] != ["api"] or len(argv) < 2:
+        return False
+    return (any(word.startswith(f"repos/{slug}/git/") for word in argv[1:])
+            or argv[1:] == [f"repos/{slug}", "--jq", ".node_id"]
+            or (argv[1] == "graphql" and any("updateRefs(" in word for word in argv)))
+
+
+def issue_world(slug: str, argv: list[str]) -> str | None:
+    """The tracker fake's state directory of the issue `argv` is about, when `FORGE_ISSUE_WORLDS` names it."""
+    worlds = json.loads(os.environ.get("FORGE_ISSUE_WORLDS") or "{}")
+    for word in argv[1:]:
+        match = re.fullmatch(rf"repos/{re.escape(slug)}/issues/(\d+)(?:/.*)?", word.partition("?")[0])
+        if match and match.group(1) in worlds:
+            return worlds[match.group(1)]
+    return None
+
+
 def main() -> None:
     state_path, forge, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
@@ -522,6 +582,10 @@ def main() -> None:
                 scratch_file.write_text(json.dumps(state), encoding="utf-8")
                 os.replace(scratch_file, state_path)
     if not handled and not issue_read(state, forge, argv):
+        if os.environ.get("FORGE_REFS_WORLD") and ref_call(state["slug"], argv):
+            os.environ["FORGE_WORLD"] = os.environ["FORGE_REFS_WORLD"]
+        elif issue_world(state["slug"], argv):
+            os.environ["FORGE_WORLD"] = issue_world(state["slug"], argv)
         os.execv(forge, [forge, *argv])
 
 

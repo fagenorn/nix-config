@@ -53,6 +53,21 @@ yet): the fake refuses to merge a draft until `gh pr ready` marks it ready.
 The issue read answers the issue's `repository_url`, so the engine reads it as the repository's own;
 `edit_issue(body=, state=)` changes the body and/or state every later read of it answers, as an owner's edit would.
 
+`shared` is another run of the same fake forge (`tests/engine_two_runs.py`): this run's checkout has that run's bare
+as its `origin`, its `gh` front answers over that run's pull requests and `main`, and its ref calls (the land lock's)
+go to that run's tracker fake, so the two runs contend for one lock; its issue, comments and claim stay its own.
+`meet(other)` has each run's front answer a call about the other's issue from the other's tracker fake (a landing that
+is refused the lock reads the claim of the pull request that holds it). `forge_clock` (default False) makes the front answer the forge's clock (`rate_limit`'s `date` header, the host's time),
+which the land lock's queue reads; without it the queue is never read. `holds` is a set of numbers n: the push of the
+(n + 1)th distinct head of this run's branch to the bare origin waits in the bare's `pre-receive` hook
+(`tests/fixtures/engine-stubbed-run/push_hold.py`) until `release_hold(n)`, so a test holds a run just before its gate
+(0 holds its first push, 1 the push after a sync); no forge call waits, so none meets its timeout.
+
+`main_runs` is the check runs of `main` a landing's `main` step reads (issue 1999): one list of check-run dicts
+(`name`, `status`, `conclusion`, `started_at`, `completed_at`) for each read of `main`'s newest commit, the last one
+standing for every later read; none (the default) is one green `Fixture Checks` run. After a merge `main`'s newest commit
+is the merge commit, so the close-out's `main-run` reads the next of the sequence (`tests/test_engine_close_out_main_red.py`).
+
 `forge_required` is the rulesets' required checks (`{"context", "integration_id"}` entries; none by
 default): the fake forge's rules read answers them and its check-run and status reads answer the
 rollup of the head asked about, so `verify_checks.pr_green_state` runs against the world. Compare and
@@ -95,6 +110,7 @@ from tests.guard_policy_world import REAL_GIT, REPO_ROOT, GuardPolicyWorld
 from tests.test_issue_setup import gh_only
 
 STUB = REPO_ROOT / "tests/fixtures/engine-stubbed-run/claude_stub.py"
+PUSH_HOLD = REPO_ROOT / "tests/fixtures/engine-stubbed-run/push_hold.py"
 COMPANION = REPO_ROOT / "tests/fixtures/engine-stubbed-run/codex_companion_stub.py"
 GH_PULLS = REPO_ROOT / "tests/fixtures/engine-stubbed-run/gh_pulls.py"
 GUARD_GIT = REPO_ROOT / "tests/fixtures/engine-stubbed-run/guard_git.py"
@@ -166,7 +182,9 @@ class StubbedRun:
                  merge_policy: int = 0, strict: bool = True, blocks=(), fail_once=(),
                  forge_required: Sequence[dict] = (), draft_pull: bool = False,
                  fixtures: AdoptedFixtures | None = None,
-                 extra_files: Mapping[str, str] | None = None) -> None:
+                 extra_files: Mapping[str, str] | None = None, shared: StubbedRun | None = None,
+                 forge_clock: bool = False, holds: Sequence[int] = (),
+                 main_runs: Sequence[Sequence[dict]] | None = None) -> None:
         self.test = test_case
         self.issue = issue
         self.title = title
@@ -181,6 +199,8 @@ class StubbedRun:
             options["extra_files"] = dict(extra_files)
         self.fixture = (FixtureProject(test_case, self.world, **options) if fixtures is None
                         else fixtures.project(test_case, self.world, **options))
+        if shared is not None:  # one bare origin: this checkout pushes and fetches where the first run's do
+            self.world.git(self.fixture.root, "remote", "set-url", "origin", shared.bare)
         self.forge = ForgeWorld(test_case)
         slug = self.fixture.slug
         self.forge.comment_store(slug, issue, comments, labels=list(labels), fail_once=list(fail_once))
@@ -216,11 +236,18 @@ class StubbedRun:
         self.env.update(RUNNER_IDENTITY)
         self.stolen_sha: str | None = (hashlib.sha1(b"steal-lock").hexdigest() if any(
             name in forge_events for name in ("steal-lock", "steal-lock-at-head")) else None)
+        self.hold_files = {after: self.tmp / f"hold-{after}" for after in holds}
+        self.hold_state = self.tmp / "push-holds.json"
+        if self.hold_files:
+            self._install_push_hold(shared or self)
         pulls_bin = self._install_pulls(
             forge_gh, slug, GREEN if rollup is None else rollup, forge_events,
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
              "merge_behind": merge_behind, "merge_policy": merge_policy, "strict": strict,
-             "forge_required": [dict(entry) for entry in forge_required]}, draft_pull)
+             "forge_required": [dict(entry) for entry in forge_required], "clock": forge_clock,
+             "main_runs": None if main_runs is None else [[dict(run) for run in read] for read in main_runs]}, draft_pull, shared)
+        if shared is not None:
+            self.env["FORGE_REFS_WORLD"] = str(shared.forge.state)
         self.env["PATH"] = os.pathsep.join(
             [str(stub_bin), str(pulls_bin), str(forge_gh.parent), self.world.env["PATH"]])
         self.env["FORGE_WORLD"] = str(self.forge.state)
@@ -229,11 +256,16 @@ class StubbedRun:
         self._install_home(pulls_bin / "gh", slug)
 
     def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict,
-                       draft_pull: bool = False) -> Path:
-        """The directory of the `gh` front that answers pull-request calls over the bare origin."""
+                       draft_pull: bool = False, shared: StubbedRun | None = None) -> Path:
+        """The directory of the `gh` front that answers pull-request calls over the bare origin. A run that
+        `shared` another's has a front of its own over that run's state (its pull requests, its `main`)."""
         root = self.fixture.root
         git = self.world.git
         git(root, "remote", "set-head", "origin", "main")
+        if shared is not None:
+            self.pulls_state = shared.pulls_state
+            return script(self.tmp / "pulls-bin" / "gh", sys.executable, str(GH_PULLS),
+                          str(self.pulls_state), str(forge_gh)).parent
         self.pulls_state = self.tmp / "pulls.json"
         sha = self.stolen_sha
         pulls = [{"number": 1, "state": "OPEN", "baseRefName": "main", "headRefName": self.branch,
@@ -247,6 +279,31 @@ class StubbedRun:
             encoding="utf-8")
         return script(self.tmp / "pulls-bin" / "gh", sys.executable, str(GH_PULLS),
                       str(self.pulls_state), str(forge_gh)).parent
+
+    def meet(self, other: StubbedRun) -> None:
+        """Make each of the two runs' fake forges answer the calls about the other's issue from the other's tracker fake."""
+        worlds = json.dumps({str(run.issue): str(run.forge.state) for run in (self, other)})
+        self.env["FORGE_ISSUE_WORLDS"] = other.env["FORGE_ISSUE_WORLDS"] = worlds
+
+    def _install_push_hold(self, owner: StubbedRun) -> None:
+        """The bare's `pre-receive` hook, which holds each push a run's `holds` name; `owner`'s directory keeps the
+        state of the holds of every run that shares the bare."""
+        state = self.hold_state = owner.tmp / "push-holds.json"
+        entries = json.loads(state.read_text(encoding="utf-8")) if state.is_file() else []
+        entries += [{"branch": self.branch, "path": str(path), "after": after, "seen": []}
+                    for after, path in self.hold_files.items()]
+        state.write_text(json.dumps(entries), encoding="utf-8")
+        script(Path(self.bare) / "hooks" / "pre-receive", sys.executable, str(PUSH_HOLD), str(state))
+
+    def holding(self, after: int) -> bool:
+        """Whether the push the hold `after` holds has reached the hook and still waits."""
+        entries = json.loads(self.hold_state.read_text(encoding="utf-8")) if self.hold_state.is_file() else []
+        return any(entry["branch"] == self.branch and entry["after"] == after and len(entry["seen"]) > after
+                   for entry in entries) and not self.hold_files[after].exists()
+
+    def release_hold(self, after: int) -> None:
+        """Let the push the hold `after` holds go on."""
+        self.hold_files[after].write_text("go\n", encoding="utf-8")
 
     def answer(self, step: str, entry: dict) -> None:
         """Answer `step` with `entry` from the next delivery on, every other entry unchanged."""

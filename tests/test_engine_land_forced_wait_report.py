@@ -45,7 +45,8 @@ class ForcedWaitReportTest(MovedMain):
         for part in ("required_status_checks.strict", "minutes", "merge queue"):
             self.assertIn(part, line["detail"])
         self.assertNotIn("merge queue", plain["detail"])
-        self.assertEqual(plain["detail"], "The deliver procedure reached done after 1 step visit.")
+        self.assertEqual(plain["detail"], "The deliver procedure reached done after 1 step visit. "
+                                          "This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock.")
 
 
 if __name__ == "__main__":

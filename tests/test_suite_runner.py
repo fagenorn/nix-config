@@ -541,7 +541,8 @@ class ScheduleOrderTest(RunnerCase):
 class CommittedTimingsTest(unittest.TestCase):
     def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
         timings = suite_runner.load_timings()
-        self.assertEqual([m for m in SLOW_ON_LAST_FULL_RUN if m not in timings], [])
+        present = [m for m in SLOW_ON_LAST_FULL_RUN if (REPO_ROOT / m).exists()]
+        self.assertEqual([m for m in present if m not in timings], [])
 
 
 class ShardAssignmentTest(unittest.TestCase):

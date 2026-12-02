@@ -128,10 +128,11 @@ class LookLandTest(LedgerMaker, Replayed):
 
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", PR, H2), answer)
         self.assertEqual(answer["lock"]["verdict"], "already_held")
-        again = [*published(H2), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("lock", "held")]
+        again = [*published(H2), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held")]
         attempt = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": H1}), ("settled", "unmerged"),
-                   *published(H1), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
-                   ("lock-sync", "done"), ("merge-of", "clean"), *again, ("fresh", "clean"), ("head", "pushed"),
+                   *published(H1), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("main", "green"), ("lock", "held"),
+                   ("fresh", "forced"),
+                   ("sync-unlock", "released"), ("lock-sync", "done"), ("merge-of", "clean"), *again, ("fresh", "clean"), ("head", "pushed"),
                    ("recheck", "look")]
 
         result = self.walk("land-attempt", *attempt)

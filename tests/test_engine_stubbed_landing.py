@@ -199,7 +199,9 @@ class LandWaitTest(unittest.TestCase):
         steps = {s["id"]: s for s in json.loads((PROCEDURES / "land-attempt.json").read_text("utf-8"))["steps"]}
 
         self.assertEqual((steps["gate"]["wait"], steps["lock"]["wait"]), ("checks", "lock"))
-        self.assertEqual(steps["gate"]["on"]["green"], "lock")
+        # A green gate reads `main` before the lock (issue 1999, ADR-delivery-033); that reading declares no wait.
+        self.assertEqual((steps["gate"]["on"]["green"], steps["main"]["on"]["green"]), ("main", "lock"))
+        self.assertNotIn("wait", steps["main"])
 
 
 class SettledTest(Replayed):

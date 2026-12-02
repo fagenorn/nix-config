@@ -33,6 +33,7 @@
     "head-moved": {"need": "owner-decision", "reenter": "verification"},
     "checks": {"need": "owner-decision", "reenter": "verification"},
     "land-contended": {"need": "retry", "reenter": "verification"},
+    "main-red": {"need": "retry", "reenter": "verification"},
     "sync-contention": {"need": "retry", "reenter": "verification"},
     "sync": {"need": "owner-decision", "reenter": "verification"},
     "sync-review": {"need": "owner-decision", "reenter": "verification"},
@@ -44,7 +45,8 @@
     "unreleased-lock": {"need": "owner-decision", "reenter": "landing", "pinned": true},
     "close-out": {"need": "owner-decision", "reenter": "closing", "pinned": true},
     "hold": {"need": "owner-decision", "reenter": "closing", "pinned": true},
-    "code-unmet": {"need": "owner-decision", "reenter": "closing", "pinned": true}
+    "code-unmet": {"need": "owner-decision", "reenter": "closing", "pinned": true},
+    "close-main-red": {"need": "owner-decision", "reenter": "closing", "pinned": true}
   },
   "steps": [
     {"id": "criteria", "stage": "setup", "kind": "command", "command": "issue-setup", "subcommand": "criteria-form", "holds": "run",
@@ -146,9 +148,10 @@
             "head-moved": "head-moved", "checks": "checks", "checks-pending": "checks-pending",
             "checks-fix": "checks-fix", "checks-fix-review": "checks-fix-review", "sync": "sync",
             "sync-contention": "sync-contention", "sync-review": "sync-review", "sync-fix": "sync-fix",
-            "land-contended": "land-contended", "merge": "merge", "unreleased-lock": "unreleased-lock",
+            "land-contended": "land-contended", "main-red": "main-red", "merge": "merge", "unreleased-lock": "unreleased-lock",
             "awaiting-look": "looking", "exhausted": "awaiting-look"}},
     {"id": "closing", "stage": "closing out", "kind": "call", "procedure": "close-out", "holds": "run",
-     "on": {"done": "done", "close-out": "close-out", "hold": "hold", "code-unmet": "code-unmet"}}
+     "on": {"done": "done", "close-out": "close-out", "hold": "hold", "code-unmet": "code-unmet",
+            "main-red": "close-main-red"}}
   ]
 }

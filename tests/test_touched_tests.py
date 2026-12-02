@@ -26,7 +26,7 @@ from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    parse_assignments, compare, select, selection)
+    parse_assignments, compare, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
@@ -299,7 +299,7 @@ class TouchedTestsTest(unittest.TestCase):
                           "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
                           "rules": {"build_when": [], "covers": {}, "dotnet_inputs": {},
                                     "dotnet_tests": False, "pairs": {}, "source_roots": ["python"],
-                                    "suite_file": "justfile"}})
+                                    "suite_file": "justfile"}, "unmatched": []})
 
     def test_the_selection_file_carries_the_rules_exactly_as_the_flags_gave_them(self):
         out = self.root / "selection.json"
@@ -361,6 +361,20 @@ class TouchedTestsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(document["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
         self.assertEqual(document["rules"]["cover_table"], self.TABLE)
+
+    def test_a_cover_table_glob_that_matches_no_file_is_reported_unmatched_and_the_selection_succeeds(self):
+        table = {"steps": {"land": {"sources": ["python/pkg/alpha.py", "python/pkg/gone_*.py"],
+                                    "members": ["tests/test_beta.py", "tests/test_gone_*.py"]}},
+                 "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_alpha.py"]}}
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, err = self.run_main("--base", "HEAD~1", "--cover-table",
+                                         self.table_file(json.dumps(table)))
+        document = json.loads(out.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(document["unmatched"], ["python/pkg/gone_*.py", "tests/test_gone_*.py"])
+        self.assertEqual(document["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertIn("python/pkg/gone_*.py", err)
 
     def test_a_missing_bad_or_malformed_cover_table_is_a_usage_error(self):
         malformed = [json.dumps({"steps": {}}),
@@ -1353,15 +1367,27 @@ class RecipeTest(unittest.TestCase):
     def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
         selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
         land = self.step_members("land")
-        self.assertIn("tests/test_engine_" + "look_land.py", land)
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
-        for stem in ("land_lock", "land_sweep", "stubbed_landing", "stubbed_landing_stops", "look_shape"):
-            with self.subTest(required=stem):  # names are assembled so no engine member's diff names this file
-                self.assertIn(f"tests/test_engine_{stem}.py", selected)
         self.assertEqual(selected & self.step_members("verify", "outline"), set())
         self.assertEqual((selected & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
+
+    def test_a_land_procedure_selects_the_land_members_of_a_table_whatever_the_files_are_called(self):
+        """The routing the shipped table relies on, over a fixture: a test file renamed in the repository changes the
+        table's globs, not this requirement (issue 1999, AC10)."""
+        table = {"steps": {"land": {"sources": [f"{DELIVERY}/procedures/land-attempt.json"],
+                                    "members": ["tests/test_engine_land_*.py", "tests/test_engine_look_land*.py"]},
+                           "verify": {"sources": [f"{DELIVERY}/procedures/verify.json"],
+                                      "members": ["tests/test_engine_verify_*.py"]}},
+                 "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_engine_everything.py"]}}
+        members = ["tests/test_engine_land_a.py", "tests/test_engine_look_land_b.py", "tests/test_engine_look_c.py",
+                   "tests/test_engine_verify_d.py", "tests/test_engine_everything.py"]
+
+        chosen = selection([f"{DELIVERY}/procedures/land-attempt.json"], members, lambda path: "",
+                           cover_table=table)["selected"]
+
+        self.assertEqual(sorted(chosen), ["tests/test_engine_land_a.py", "tests/test_engine_look_land_b.py"])
 
     def test_the_engine_core_and_a_new_engine_file_select_every_engine_test(self):
         engine_tests = self.engine_tests()
@@ -1401,18 +1427,18 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual((REPO_ROOT / paths[0]).parent, REPO_ROOT / DELIVERY)
         self.assertTrue((REPO_ROOT / DELIVERY / "suite_patterns.py").is_file())
 
-    def test_every_glob_of_the_step_table_matches_an_existing_file(self):
+    def test_a_step_table_glob_that_matches_no_file_is_reported_not_failed(self):
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
         tests = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").rglob("*")
                  if p.is_file() and "__pycache__" not in p.parts]
         tracked = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True,
                                  text=True, check=True).stdout.splitlines()
         existing = sorted(set(tracked) | set(tests))
-        for name, group in {**table["steps"], "catch_all": table["catch_all"]}.items():
-            for kind in ("sources", "members"):
-                for glob in group[kind]:
-                    with self.subTest(group=name, kind=kind, glob=glob):
-                        self.assertTrue(any(fnmatch.fnmatchcase(p, glob) for p in existing))
+        groups = [*table["steps"].values(), table["catch_all"]]
+        globs = dict.fromkeys(g for group in groups for kind in ("sources", "members") for g in group[kind])
+        found = {g for g in globs if any(fnmatch.fnmatchcase(p, g) for p in existing)}
+        reported = unmatched_globs(table, existing)
+        self.assertEqual(reported, [g for g in globs if g not in found])
 
     def test_a_diff_to_any_engine_tier_member_does_not_select_this_file(self):
         for member in sorted(self.engine_tests()):
