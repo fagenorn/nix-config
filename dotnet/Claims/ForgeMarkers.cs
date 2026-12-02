@@ -164,6 +164,148 @@ public static partial class ForgeMarkers
         ];
     }
 
+    /// <summary>Every REST comment object of the issue, ascending comment id; a comment whose id is no integer sorts first.</summary>
+    public static async Task<IReadOnlyList<JsonElement>> ListCommentsAsync(
+        Forge forge,
+        string slug,
+        BigInteger issue,
+        CancellationToken cancellationToken)
+    {
+        var pages = await forge.PagesAsync($"{CommentsPath(slug, issue)}?per_page=100", cancellationToken);
+        if (pages.Any(page => page.ValueKind != JsonValueKind.Array))
+        {
+            throw new ForgeError("payload_invalid", "comment listing is not an array of pages");
+        }
+
+        return
+        [
+            .. pages
+                .SelectMany(page => page.EnumerateArray())
+                .Where(comment => comment.ValueKind == JsonValueKind.Object)
+                .OrderBy(comment => Integer(Member(comment, "id")) ?? BigInteger.MinusOne),
+        ];
+    }
+
+    /// <summary>Every parseable marker on the issue, ascending comment id. With <paramref name="associations"/> a comment
+    /// whose <c>author_association</c> is not in it is dropped before parsing, <c>end</c> markers included.</summary>
+    public static async Task<IReadOnlyList<Marker>> ListMarkersAsync(
+        Forge forge,
+        string slug,
+        BigInteger issue,
+        IReadOnlyCollection<string>? associations,
+        CancellationToken cancellationToken)
+    {
+        var comments = await ListCommentsAsync(forge, slug, issue, cancellationToken);
+        return
+        [
+            .. comments
+                .Where(comment => associations is null
+                    || (Member(comment, "author_association") is { ValueKind: JsonValueKind.String } association
+                        && associations.Contains(JsonText.String(association)!)))
+                .Select(Parse)
+                .OfType<Marker>()
+                .OrderBy(marker => marker.CommentId),
+        ];
+    }
+
+    /// <summary>Posts a comment; the new comment's id.</summary>
+    public static async Task<BigInteger> PostAsync(Forge forge, string slug, BigInteger issue, string body, CancellationToken cancellationToken) =>
+        PostedId(await forge.PostCommentAsync(slug, issue, body, cancellationToken));
+
+    /// <summary>Ends marker <paramref name="of"/> by appending an <c>end</c> marker (D9); the target is never touched.</summary>
+    public static Task<BigInteger> EndAsync(
+        Forge forge,
+        string slug,
+        BigInteger issue,
+        BigInteger of,
+        string reason,
+        IEnumerable<KeyValuePair<string, string>>? extra = null,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(forge, slug, issue, EndBody(of, reason, extra), cancellationToken);
+
+    public static Task EditAsync(Forge forge, string slug, BigInteger commentId, string body, CancellationToken cancellationToken) =>
+        forge.EditCommentAsync(slug, commentId, body, cancellationToken);
+
+    /// <summary>Deletes a comment; HTTP 404 means it is already gone.</summary>
+    public static Task DeleteAsync(Forge forge, string slug, BigInteger commentId, CancellationToken cancellationToken) =>
+        forge.DeleteCommentAsync(slug, commentId, cancellationToken);
+
+    /// <summary>Posts a marker and settles contention for it (D2): the winner is the smallest live comment id of
+    /// <paramref name="kind"/> matching <paramref name="match"/> in the re-read plus this write's own comment, and a loser
+    /// deletes its own comment. One post, at most one delete, no retry. <paramref name="match"/> must be contained in
+    /// <paramref name="fields"/>, and with <paramref name="accept"/> this write's own marker must satisfy it
+    /// (<see cref="ArgumentException"/> otherwise, before anything is posted); only markers it admits are contested.</summary>
+    public static async Task<WriteResult> WriteAsync(
+        Forge forge,
+        string slug,
+        BigInteger issue,
+        string kind,
+        IReadOnlyList<KeyValuePair<string, string>> fields,
+        string sentence,
+        IReadOnlyList<KeyValuePair<string, string>> match,
+        string extra = "",
+        IReadOnlyCollection<string>? associations = null,
+        Func<Marker, bool>? accept = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (fields.Select(pair => pair.Key).Distinct().Count() != fields.Count)
+        {
+            throw new ArgumentException("a marker's fields repeat no key");
+        }
+
+        if (match.Any(want => !fields.Contains(want)))
+        {
+            throw new ArgumentException("match pairs must be contained in the marker's fields");
+        }
+
+        var body = Render(kind, fields, sentence, extra);
+        if (accept is not null && !accept(Parse(Synthetic(0, body, "\"1970-01-01T00:00:00Z\""))!))
+        {
+            throw new ArgumentException("the marker to write is not one `accept` admits");
+        }
+
+        var posted = await forge.PostCommentAsync(slug, issue, body, cancellationToken);
+        var ownId = PostedId(posted);
+        var reread = await ListMarkersAsync(forge, slug, issue, associations, cancellationToken);
+        if (reread.All(marker => marker.CommentId != ownId))
+        {
+            var stamp = Member(posted, "updated_at") is { } at && Truthy(at) ? at.GetRawText() : "\"1970-01-01T00:00:00Z\"";
+            reread = [.. reread.Append(Parse(Synthetic(ownId, body, stamp))!).OrderBy(marker => marker.CommentId)];
+        }
+
+        var contested = Contest(reread, kind, match).Where(marker => accept is null || accept(marker)).ToList();
+        if (contested.Count > 0 && contested[0].CommentId == ownId)
+        {
+            return new WriteResult(true, ownId, contested[0]);
+        }
+
+        await DeleteAsync(forge, slug, ownId, cancellationToken);
+        return new WriteResult(false, ownId, contested.FirstOrDefault(marker => marker.CommentId != ownId));
+    }
+
+    private static string CommentsPath(string slug, BigInteger issue) =>
+        string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/comments");
+
+    private static BigInteger PostedId(JsonElement posted) =>
+        (posted.ValueKind == JsonValueKind.Object ? Integer(Member(posted, "id")) : null)
+        ?? throw new ForgeError("payload_invalid", "posted comment has no id");
+
+    // A REST comment object as JSON; the timestamp is given as JSON text.
+    private static JsonElement Synthetic(BigInteger id, string body, string updatedAtJson) =>
+        JsonDocument.Parse(
+            $"{{\"id\":{id.ToString(CultureInfo.InvariantCulture)},\"body\":{JsonSerializer.Serialize(body)},\"updated_at\":{updatedAtJson}}}").RootElement;
+
+    // Python truthiness of a JSON value, for `posted.get("updated_at") or ...`.
+    private static bool Truthy(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.False => false,
+        JsonValueKind.String => value.GetString()!.Length > 0,
+        JsonValueKind.Number => value.GetDouble() != 0,
+        JsonValueKind.Array => value.GetArrayLength() > 0,
+        JsonValueKind.Object => value.EnumerateObject().Any(),
+        _ => true,
+    };
+
     // The kind and ordered fields of a first line, or null when it is no marker or repeats a key.
     private static (string Kind, List<KeyValuePair<string, string>> Fields)? Fields(string line)
     {
@@ -215,7 +357,11 @@ public static partial class ForgeMarkers
         return found;
     }
 
-    private static BigInteger CommentId(JsonElement? id)
+    private static BigInteger CommentId(JsonElement? id) =>
+        Integer(id) ?? throw new ForgeError("payload_invalid", $"comment id {id?.GetRawText() ?? "null"}");
+
+    // A JSON number written as an integer (no fraction or exponent), as Python's isinstance(int) and not bool.
+    private static BigInteger? Integer(JsonElement? id)
     {
         if (id is { ValueKind: JsonValueKind.Number } number)
         {
@@ -226,7 +372,7 @@ public static partial class ForgeMarkers
             }
         }
 
-        throw new ForgeError("payload_invalid", $"comment id {id?.GetRawText() ?? "null"}");
+        return null;
     }
 
     // An ISO 8601 timestamp (a trailing Z accepted) as a UTC instant; a zone-less one is read as UTC.
