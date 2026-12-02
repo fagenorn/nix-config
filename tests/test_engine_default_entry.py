@@ -35,7 +35,7 @@ TIER = "integration"  # the whole delivery builds a repository and runs the engi
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("default.start", "default.issue", "default.lane", "default.plan-preflight", "default.outline",
-          "default.outline-mapped", "default.outline-proven", "default.outline-read", "default.design-review",
+          "default.outline-mapped", "default.outline-proven", "default.outline-tested", "default.outline-read", "default.design-review",
           "default.design-graded", "default.outline-note", "default.route", "default.direct-lane", "default.build",
           "default.verification", "default.look-gate", "default.looking", "default.landing", "default.closing")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
