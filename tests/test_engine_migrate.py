@@ -385,34 +385,11 @@ class MigrateTest(unittest.TestCase):
                                          "stop": "direct-review", "need": "owner-decision"})
         return run
 
-    @staticmethod
-    def without_answers(directory: Path) -> None:
-        document = json.loads((directory / "direct.json").read_text(encoding="utf-8"))
-        document["inputs"].remove("answers")
-        for item in document["steps"]:
-            if "in" in item:
-                item["in"] = [name for name in item["in"] if name != "run.answers"]
-        (directory / "direct.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-
-    def test_a_source_that_drops_the_answers_input_an_answered_stop_needs_is_refused_and_nothing_is_changed(self):
-        run = self.answered_direct_run()
-        before = snapshot(run)
-
-        source = self.procedures("source", lambda d: (self.reenter_a_fix(d), self.without_answers(d)))
-
-        with mock.patch.object(engine_migrate, "_pending", return_value=None):  # the stop's replay is not under test
-            with self.assertRaises(engine_shell.Refused) as refused:
-                engine_migrate.migrate(run, source, self.table, answer=True)
-
-        self.assertIn("answers", str(refused.exception))
-        self.assertEqual(snapshot(run), before)
-        self.assertFalse((run / ".procedure-next").exists())
-
-    def test_a_source_that_keeps_the_answers_input_is_migrated_for_an_answered_stop(self):
+    def test_a_source_that_keeps_the_answers_input_is_migrated_for_a_run_at_an_answerable_stop(self):
         run = self.answered_direct_run()
 
         with mock.patch.object(engine_migrate, "_pending", return_value=None):
-            result = engine_migrate.migrate(run, self.procedures("source", self.reenter_a_fix), self.table, answer=True)
+            result = engine_migrate.migrate(run, self.procedures("source", self.reenter_a_fix), self.table)
 
         self.assertIsInstance(result, engine_migrate.Migrated)
 

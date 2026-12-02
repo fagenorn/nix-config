@@ -183,12 +183,13 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
         failing = {"failing": ["Fixture Checks"]}
 
         attempt = self.attempt(*PUBLISHED, ("gate", "red", {"verdict": "red", **failing}),
-                               ("red", "fix", {"verdict": "fix", **failing}), ("fix-unlock", "released"),
+                               ("red", "fix", {"verdict": "fix", **failing}), ("unrelated", "related"),
+                               ("fix-unlock", "released"),
                                ("ci-fix", "no-reply"))
 
         self.assertEqual(attempt.action, Stop("checks-fix", "owner-decision", "renew"))
-        self.assertEqual(edges_of(attempt)[-4:], [("gate", "red"), ("red", "fix"), ("fix-unlock", "released"),
-                                                  ("ci-fix", "no-reply")])
+        self.assertEqual(edges_of(attempt)[-5:], [("gate", "red"), ("red", "fix"), ("unrelated", "related"),
+                                                  ("fix-unlock", "released"), ("ci-fix", "no-reply")])
         self.unreached(attempt, "recheck", "merge-pr")
 
         result = self.stop("checks-fix")

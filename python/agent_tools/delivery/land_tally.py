@@ -21,8 +21,15 @@ Rules, each with the program line it ports:
   a fix or a sync between them resets nothing. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
-  `CHECK_STEPS` poll after it but the last is pending and the last is red. A green `GATE` read that the
+  `CHECK_STEPS` poll after it but the last is pending and the last is red. The `(UNRELATED, "rerun-done")` transition (the
+  delivery's own rerun of the failed runs, issue 2166) is a rerun marker like `ci-fixed` `unchanged`/`silent`. A green `GATE` read that the
   `REQUIRED` read follows is the first half of that one poll, so it is not a poll of its own.
+- `ci_rerun_visits(holder)`, `rerun_set(holder)`, `reruns_before_set(holder)` and `rerun_done(holder)` (issue 2166): the record
+  of the delivery's own rerun of a red head's failed runs, read across the counting runs in ledger order. `ci_rerun_visits`
+  is the graded outcome of every entered `CI_RERUN` visit (`""` for one never graded: the rerun may have started), `rerun_set`
+  the stored result of the first `UNRELATED` visit graded `rerun` (the head, the runs, the members and the touched paths of
+  the set; None when none), `reruns_before_set` the `CI_RERUN` visits before that visit (all of them with no set) and
+  `rerun_done` whether an `UNRELATED` visit graded `rerun-done`. The rerun is never invalidated within a delivery.
 - `lock_answers(run_dir)`: each graded visit of a `LOCK_WAIT_STEPS` step in order; a `contended` one adds its
   stored `lock` answer to the open run of waits, a `held` one closes the run.
 - `lock_budget(runs)` (`deliver-standard.js:3048-3059`): the waited seconds of every answer of every run (at
@@ -87,6 +94,10 @@ EXPECT = "expect"
 SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
                        ("ci-review", "pass")})
 RERUN_FROM = "ci-fixed"
+UNRELATED = "unrelated"
+CI_RERUN = "ci-rerun"
+# The `(step, outcome)` transitions after which only the next poll may answer stale: a rerun of the failed jobs.
+RERUN_MARKS = frozenset({(RERUN_FROM, "unchanged"), (RERUN_FROM, "silent"), (UNRELATED, "rerun-done")})
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
 LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
@@ -229,7 +240,7 @@ def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the read now is the first poll after a rerun, and it is red."""
     reruns = [index for index, (step, outcome) in enumerate(trans)
-              if step == RERUN_FROM and outcome in ("unchanged", "silent")]
+              if (step, outcome) in RERUN_MARKS]
     if not reruns:
         return False
     after = trans[reruns[-1] + 1:]
@@ -261,6 +272,46 @@ def stored(run_dir: Path, step: str, visit: int) -> dict:
 def _graded(run_dir: Path) -> list[tuple[str, int, str]]:
     return [(event["step"], event["visit"], event["outcome"]) for event in _events(run_dir)
             if event["event"] == "outcome_graded"]
+
+
+def _trail(holder: str, root: Path | None) -> list[tuple[str, str, Path, int]]:
+    """`(step, graded outcome or "", run, visit)` of every entered `UNRELATED` and `CI_RERUN` visit of the delivery's
+    counting runs, in ledger order."""
+    found: list[tuple[str, str, Path, int]] = []
+    for run in counting(holder, root):
+        graded = {(step, visit): outcome for step, visit, outcome in _graded(run)}
+        found.extend((event["step"], graded.get((event["step"], event["visit"]), ""), run, event["visit"])
+                     for event in _events(run)
+                     if event["event"] == "step_entered" and event["step"] in (UNRELATED, CI_RERUN))
+    return found
+
+
+def ci_rerun_visits(holder: str, root: Path | None = None) -> list[str]:
+    """The graded outcome of every `CI_RERUN` visit of the delivery's counting runs, in order (`""` when never graded)."""
+    return [outcome for step, outcome, _, _ in _trail(holder, root) if step == CI_RERUN]
+
+
+def rerun_set(holder: str, root: Path | None = None) -> dict | None:
+    """The stored result of the delivery's first `UNRELATED` visit graded `rerun`, else None."""
+    for step, outcome, run, visit in _trail(holder, root):
+        if step == UNRELATED and outcome == "rerun":
+            return stored(run, step, visit)
+    return None
+
+
+def reruns_before_set(holder: str, root: Path | None = None) -> int:
+    """The `CI_RERUN` visits before the first `UNRELATED` visit graded `rerun` (all of them when there is none)."""
+    count = 0
+    for step, outcome, _, _ in _trail(holder, root):
+        if step == UNRELATED and outcome == "rerun":
+            break
+        count += step == CI_RERUN
+    return count
+
+
+def rerun_done(holder: str, root: Path | None = None) -> bool:
+    """Whether an `UNRELATED` visit of the delivery graded `rerun-done`."""
+    return any(step == UNRELATED and outcome == "rerun-done" for step, outcome, _, _ in _trail(holder, root))
 
 
 def lock_answers(run_dir: Path) -> list[list[dict]]:

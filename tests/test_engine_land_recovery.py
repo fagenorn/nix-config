@@ -150,7 +150,8 @@ BOUNDS = {
     "merge-review": (4, "sync-review"), "merge-fixes": (4, "sync-review"), "merge-fix": (1, "sync-review"),
     "merge-fixed": (1, "sync-fix"), "merge-rereview": (1, "sync-review"),
     "pending": (12, "checks-pending"), "red": (12, "checks"), "stale": (1, "checks"),
-    "presync": (2, "sync-contention"), "fix-unlock": (2, "checks"), "ci-fix": (1, "checks"),
+    "presync": (2, "sync-contention"), "unrelated": (12, "checks"), "ci-rerun": (12, "checks"),
+    "rerun-unlock": (2, "checks"), "fix-unlock": (2, "checks"), "ci-fix": (1, "checks"),
     "ci-fixed": (1, "checks-fix"), "ci-review": (1, "checks-fix-review"),
     "lock-wait": (12, "land-contended"), "relock": (3, "land-contended"), "retake": (1, "land-contended"),
     "merge-state": (6, "merge"), "policy": (1, "merge"), "resync": (2, "merge"),
@@ -169,7 +170,8 @@ STOP_TARGETS = {
     "merge-fixes": ("sync-review", "land"), "merge-fix": ("sync-fix", "sync-review"),
     "merge-fixed": ("sync-fix",), "merge-rereview": ("sync-review",),
     "pending": ("checks-pending", "land"), "red": ("checks", "land"), "stale": ("checks",),
-    "presync": ("sync", "sync-contention"), "fix-unlock": ("unreleased-lock", "checks"),
+    "presync": ("sync", "sync-contention"), "unrelated": ("checks",), "ci-rerun": ("checks",),
+    "rerun-unlock": ("unreleased-lock", "checks"), "fix-unlock": ("unreleased-lock", "checks"),
     "ci-fix": ("checks-fix", "checks"), "ci-fixed": ("checks-fix", "land"),
     "ci-review": ("checks-fix-review",),
     "lock-wait": ("land-contended", "land"), "relock": ("land-contended", "land"),
@@ -205,7 +207,9 @@ class ShapeTest(unittest.TestCase):
         into = [(step, outcome) for step, body in steps.items() for outcome, target in body["on"].items()
                 if target == "ci-fix"]
         self.assertEqual(into, [("fix-unlock", "released")])
-        self.assertEqual(steps["red"]["on"]["fix"], "fix-unlock")
+        self.assertEqual(steps["red"]["on"]["fix"], "unrelated")  # the delivery reads the failure before a fix (2166)
+        for outcome in ("related", "unread", "rerun-seen", "spent"):
+            self.assertEqual(steps["unrelated"]["on"][outcome], "fix-unlock")
 
     def test_every_end_of_the_attempt_is_released_by_the_wrapper(self):
         wrapper, attempt = procedure("land"), procedure("land-attempt")
@@ -270,7 +274,7 @@ class ShapeTest(unittest.TestCase):
                 with self.subTest(procedure=name, step=step["id"]):
                     if step["kind"] == "agent":
                         self.assertEqual(step["holds"], "run")
-                    elif step.get("command") in ("git-push", "pr-create", "pr-merge"):
+                    elif step.get("command") in ("git-push", "pr-create", "pr-merge", "run-rerun"):
                         self.assertEqual(step["holds"], "run")
                     else:
                         self.assertEqual(step["holds"], "live")
