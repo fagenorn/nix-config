@@ -28,11 +28,11 @@ to `run.json` or given to a child run:
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
 
-Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` of `ANSWERABLE_STOPS`, and
-`refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written): no open run, a run
-this call replaces, a run not at such a stop and a run whose copy of the procedure the stop re-enters (the run's own, the one a
-`call` step it re-enters runs; for a `decide` step it re-enters, every step that step can route to must receive it)
-declares no `answers` input.
+Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
+`owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
+no open run, a run this call replaces, and a run not at such a stop (a `retry` or `nothing` stop included). The answer
+rides on the `run_continued` the continue appends; a procedure that declares no `answers` input, or a step that never
+reads it, does not refuse it.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
@@ -52,7 +52,6 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 
 LEDGER_INPUTS = ("answers", "rounds")
-ANSWERABLE_STOPS = ("direct-review", "direct-fix", "plan-refused", "split-slice")
 
 
 def _now() -> str:
@@ -114,52 +113,19 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
     return found
 
 
-def refuse_answer(open_runs: Sequence[Path], replaced: Path | None, directory: Path | None = None) -> None:
+def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
     """Raise `Refused` unless `--answer` may continue the issue's open run: it exists, this call does not replace
-    it, its last event (a `procedure_migrated` or `procedure_reentered` aside) is a `stop_reached` of `ANSWERABLE_STOPS`, and the procedure
-    that stop re-enters declares `answers` (in `directory` when given: a staged copy, else the run's own)."""
+    it, and its last event (a `procedure_migrated` or `procedure_reentered` aside) is a `stop_reached` whose recorded
+    `need` is `owner-decision`. What the procedure declares does not matter: an answer no step reads is allowed."""
     if not open_runs:
         raise engine_runs.Refused("--answer has no open run of the issue to continue")
     run_dir = open_runs[0]
     if replaced is not None:
         raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: this call replaces it")
     ledger = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] not in ("procedure_migrated", "procedure_reentered")]
-    if not ledger or ledger[-1]["event"] != "stop_reached" or ledger[-1]["stop"] not in ANSWERABLE_STOPS:
-        raise engine_runs.Refused(f"--answer needs a run stopped at {' or '.join(ANSWERABLE_STOPS)}, and "
+    if not ledger or ledger[-1]["event"] != "stop_reached" or ledger[-1].get("need") != "owner-decision":
+        raise engine_runs.Refused(f"--answer needs a run stopped at a stop that needs your decision, and "
                                   f"{run_dir.name} is not")
-    if not _consumes_answers(run_dir, ledger[-1]["stop"], directory):
-        raise engine_runs.Refused(f"--answer would be dropped: the procedure of {run_dir.name} that the stop "
-                                  f"{ledger[-1]['stop']} re-enters does not declare the input answers")
-
-
-def _consumes_answers(run_dir: Path, stop: str, directory: Path | None = None) -> bool:
-    """Whether the procedure the answered stop re-enters declares `answers`: the run's own procedure, or the one a
-    `call` step it re-enters runs; a `decide` step it re-enters is followed to every step it can route to, each of
-    which must receive it (`_branch_consumes`: a branch that does not would drop the answer when it is the one
-    taken; a sibling copy that declares the input, and is not on that path, gives nothing)."""
-    try:
-        directory = directory or run_dir / "procedure"
-        procedure = engine_runs.load(directory / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
-        steps = {s["id"]: s for s in procedure["steps"]}
-        reentered = steps[procedure["stops"][stop]["reenter"]]
-        if reentered["kind"] == "decide":
-            return all(_branch_consumes(directory, procedure, steps.get(target))
-                       for target in reentered["on"].values())
-        if reentered["kind"] == "call":
-            procedure = engine_runs.load(directory / f"{reentered['procedure']}.json")
-        return "answers" in procedure.get("inputs", [])
-    except (OSError, ValueError, KeyError, StopIteration, TypeError, AttributeError, engine_ledger.LedgerError):
-        return False
-
-
-def _branch_consumes(directory: Path, procedure: Mapping, step: Mapping | None) -> bool:
-    """Whether the step a `decide` branch leads to receives `answers`: a `call` step whose procedure declares the
-    input, or a step of the run's own procedure, which declares it, that lists `run.answers` among its `in`."""
-    if step is None:
-        return False
-    if step["kind"] == "call":
-        return "answers" in engine_runs.load(directory / f"{step['procedure']}.json").get("inputs", [])
-    return "answers" in procedure.get("inputs", []) and "run.answers" in step.get("in", [])
 
 
 def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:

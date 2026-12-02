@@ -141,8 +141,7 @@ entered is renamed or gone) does not stop the run while the source has its proce
 step, a mutating one checked first. A migration that is `Moved` (the source lacks the run's procedure, or no step of it
 survives, or the ledger reaches another pending action through it) ends a root run at the engine's own stop `procedure-moved` (need `owner-decision`, exit 3, a history line) at its
 last entered step, its copy untouched and every later continue trying again; a child's raises `EngineStop`; each ends
-the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). A
-`--answer` the staged copy would drop is refused before the swap. The command
+the leftover process groups of its run family first (a stop request the holder accepted ends the root instead). The command
 outcomes and code are never pinned, they are the running process's. A walk that ends at `engine-updated` (an installed
 file changed since the process started, `engine_reloading`; a command step that does not mutate and ended while one
 changed records no result) is continued by `engine deliver`, which execs the active
@@ -163,12 +162,12 @@ A stop that declares `round` is continued by the engine itself, in the same walk
 rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
 from the run's ledger (never written to `run.json`, never given to a child).
 
-An `answer` (`engine deliver --answer`) continues a run stopped at `engine_rounds.ANSWERABLE_STOPS` and rides on the
+An `answer` (`engine deliver --answer`) continues a run stopped at a stop whose recorded `need` is `owner-decision` and rides on the
 `run_continued` that continue appends, so a kill leaves the answer and the continue or neither, and a second answer is
 refused once one is recorded (the run is no longer at the stop). `engine_rounds.refuse_answer` refuses, under the
 creation lock and before anything is written, a call with no open run, one whose open run's last event is not such a
-stop, one that replaces the open run, and one whose copy of the procedure the stop re-enters declares no `answers`. A
-continue given an answer that appends no `run_continued` is a `Fault`.
+stop (a `retry` or `nothing` stop included), and one that replaces the open run; a procedure that declares no `answers`
+input does not refuse it. A continue given an answer that appends no `run_continued` is a `Fault`.
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
@@ -509,12 +508,12 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 recorded = engine_ledger.read_run(run_dir)
                 _adopt_started(run_dir, holder)
                 held.append(_take_run_lock(run_dir, holder["started"]))
-                if answer is not None:  # after the swap is finished: the answer reads the copy the stop re-enters
+                if answer is not None:  # after the swap is finished: the run's last event is the stop it answers
                     engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
-                except ProcedureRefused:  # the copy it records is checked; a staged copy must take the answer too
-                    moved = engine_migrate.migrate(run_dir, procedures_dir, table, answer=answer is not None)
+                except ProcedureRefused:  # the copy it records is checked
+                    moved = engine_migrate.migrate(run_dir, procedures_dir, table)
                     if isinstance(moved, engine_migrate.Kept):
                         raise
                     moved = moved if isinstance(moved, engine_migrate.Moved) else None

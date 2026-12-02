@@ -116,7 +116,7 @@ def finish(run_dir: Path) -> None:
         _swap(run_dir, last[0]["from"])
 
 
-def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = False) -> Kept | Migrated | Moved:
+def migrate(run_dir: Path, source: Path, table: CommandTable) -> Kept | Migrated | Moved:
     from agent_tools.delivery import engine_shell  # engine_shell imports this module
     finish(run_dir)
     run, copy, staged = engine_ledger.read_run(run_dir), run_dir / "procedure", run_dir / STAGED
@@ -144,8 +144,6 @@ def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = Fal
         else:
             if before != reached and not (isinstance(before, engine_core.Stop) and _same_continue(run_dir, copy, staged, run)):
                 raise engine_core.CoreError("the ledger reaches another pending action through the source")
-        if answer:  # an answer the staged copy would drop is refused before the swap is committed
-            engine_rounds.refuse_answer([run_dir], None, staged)
     except BaseException as error:
         shutil.rmtree(staged, ignore_errors=True)
         if isinstance(error, (engine_core.CoreError, KeyError)):  # KeyError: a grade the source's groups do not hold
