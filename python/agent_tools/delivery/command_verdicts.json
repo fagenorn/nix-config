@@ -97,6 +97,7 @@
       "criteria-form": [
         "clear",
         "plain",
+        "undeclared",
         "error"
       ],
       "note": [
