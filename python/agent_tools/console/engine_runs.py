@@ -45,6 +45,9 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
   names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
   a run already hidden a day after it ended is never logged.
 
+- P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
+  the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
@@ -107,8 +110,16 @@ def wait_text(state: RunState) -> str | None:
     return WAIT_TEXT[state.wait["wait"]] if reading(state) == "waiting" else None  # type: ignore[index]
 
 
+UNREAD_TEXT = "your instruction was not read by any step"
+
+
 def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage."""
+    """The run's one line; the run has a stage. It ends with `UNREAD_TEXT` while the run's answer was read by no step."""
+    text = _line_reading(state)
+    return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
+
+
+def _line_reading(state: RunState) -> str:
     kind = reading(state)
     if kind == "done":
         return "done"

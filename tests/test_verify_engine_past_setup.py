@@ -414,6 +414,7 @@ class LedgerContractTest(unittest.TestCase):
             "claim_handover": {"claim": 7, "holder": "host/run-1"},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
+            "answer_unread": {"stop": "x"},
             "run_done": {},
         }
         self.assertEqual(set(valid), set(engine_ledger.EVENT_MEMBERS))
@@ -423,7 +424,8 @@ class LedgerContractTest(unittest.TestCase):
         named = [{"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}]
         samples += [(kind, {"event": kind, "at": at, **valid[kind], **extra}) for kind, extra in (
             ("run_continued", {"answer": "A"}), ("stop_reached", {"named": named}),
-            ("transition_taken", {"named": named}), ("review_round", {"findings": [{"summary": "s"}]}))]
+            ("transition_taken", {"named": named}), ("review_round", {"findings": [{"summary": "s"}]}),
+            ("process_started", {"answered": True}))]
         samples += [("call", {"event": "call", "at": at, **valid["call"], "index": 1}),
                     ("run_continued", {"event": "run_continued", "at": at, "visit": 1}),
                     ("wait_started", {"event": "wait_started", "at": at, "wait": "lock", "until": None})]

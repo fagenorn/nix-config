@@ -740,6 +740,16 @@ class DocsTreeTest(unittest.TestCase):
         self.assertTrue(records)
         self.assertEqual(found, [])
 
+    def test_delivery_record_035_keeps_the_record_form_and_the_context_cites_it(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        found = sorted(directory.glob("035-*.md"))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(
+            [violation.text() for violation in record_violations(found[0].relative_to(REPO_ROOT).as_posix(), found[0].read_bytes())], [])
+        context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
+        self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
+        self.assertIn("ADR-delivery-035", context)
+
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [
             p for p in sorted((REPO_ROOT / "docs/areas/console/adr").glob("[0-9][0-9][0-9]-*.md"))

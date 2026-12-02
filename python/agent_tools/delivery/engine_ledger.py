@@ -39,7 +39,10 @@ grader named restated findings (a re-review finding that restates an earlier one
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
-non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated`
+non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `process_started` of
+an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
+reached the brief it delivered. `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
+appended just before the root run's next `stop_reached` or `run_done`. `procedure_migrated`
 (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
 longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
 re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at
@@ -131,12 +134,14 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "claim_handover": frozenset(("claim", "holder")),
     "review_round": frozenset(("stop", "findings")),
     "issue_read": frozenset(("state", "digest")),
+    "answer_unread": frozenset(("stop",)),
     "run_done": frozenset(),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
+    "process_started": frozenset(("answered",)),
     "stop_reached": frozenset(("named",)),
     "run_continued": frozenset(("step", "visit", "answer")),
 }
@@ -464,6 +469,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
+    elif key == "answered":
+        if value is not True:
+            raise LedgerError("answered must be true")
     elif key == "findings":
         if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
             raise LedgerError("findings must be a list of objects")
@@ -816,6 +824,7 @@ class RunState:
     engine_alive: bool = False
     fanout: dict | None = None
     sessions: tuple[str, ...] = field(default=(), hash=False)
+    answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
 
@@ -824,7 +833,8 @@ class RunState:
                 "stage": self.stage, "step": self.step, "wait": self.wait,
                 "stop": self.stop, "done": self.done, "last_event": self.last_event,
                 "process": self.process, "alive": self.alive, "engine": self.engine,
-                "engine_alive": self.engine_alive, "fanout": self.fanout}
+                "engine_alive": self.engine_alive, "fanout": self.fanout,
+                "answer_unread": self.answer_unread}
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
@@ -833,7 +843,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;
-    `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order.
+    `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order;
+    `answer_unread` is the stop of an `answer_unread` that no later answered `run_continued` follows, else None.
     """
     stage = step = last_event = fanout = None
     wait = stop = None
@@ -844,6 +855,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     current: tuple[str, int] | None = None
     open_waits: list[tuple[dict, str]] = []
     sessions: list[str] = []
+    answer_unread = None
 
     def close_waits(at: str, kind: str | None) -> None:
         """Close the first open wait of `kind`, or every open wait when `kind` is None."""
@@ -894,8 +906,12 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                 wait = None
         elif kind == "stop_reached":
             stop = {"name": event["stop"], "need": event["need"]}
+        elif kind == "answer_unread":
+            answer_unread = event["stop"]
         elif kind == "run_continued":
             wait = stop = None
+            if "answer" in event:
+                answer_unread = None
             close_waits(event["at"], None)
         elif kind == "run_reloaded":
             stop = None
@@ -923,7 +939,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     last_event=last_event, process=process, alive=running,
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
-                    sessions=tuple(sessions), starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
+                    sessions=tuple(sessions), answer_unread=answer_unread,
+                    starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
 
 
 def process_alive(pid: int, started: str) -> bool:

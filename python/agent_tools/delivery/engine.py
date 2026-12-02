@@ -91,11 +91,11 @@ one `forge-claim owner-action post --reason conflict` (never a second), otherwis
 - exit 3: some row is not `done`;
 - exit 4: another batch process holds the batch's lock.
 
-`--answer <file>` continues a run stopped at `direct-review`, `direct-fix`, `plan-refused` or `split-slice` with the owner's binding answer,
-the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the next fix and re-review steps
-(a plan-refused run's `open-findings` then revise step, a split-slice run's planner) read it as `run.answers`. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
-continue already left included), a call that replaces the open run and a run whose procedure copy declares no `answers`
-input are exit 2 with nothing written (`engine_shell` is the contract).
+`--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` with the owner's binding answer,
+the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
+among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
+continue already left, and a run at a `retry` or `nothing` stop, included) and a call that replaces the open run
+are exit 2 with nothing written (`engine_shell` is the contract).
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
