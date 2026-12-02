@@ -82,8 +82,12 @@ again, which is never `held`), `contended`, `no-pull` or `error`. A lock is free
 `held` takes the optional `--holder <h>`, `--issue <n>` and `--pr <n>`: when the lock reading is `held`, `--holder`
 is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
 `--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
-and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdict or a forge failure answers
-`look-refused` (`look`, `detail`). An unmarked delivery reads no look.
+and `head`; `needed` first runs the own-files carry once (`look_approval.carry_own_files`: a head moved only by merges
+of the integration branch that changed none of the pull request's own files records the `look-carry` line) and, on
+`carried`, reads the look again, so `held` follows only an `approved` reading, the one the merge guard and `tick`
+judge by; every other carry verdict (`needed`, `moved`, `unmarked`, ...) and a `needed` reading answer `look` (`pr`,
+`head`, `lock`); any other look verdict or a forge failure, the carry's included, answers `look-refused` (`look`,
+`detail`). An unmarked delivery reads no look.
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
@@ -590,6 +594,13 @@ def held(args: argparse.Namespace) -> dict:
         look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
     except forge_api.ForgeError as error:
         return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
+    if look["verdict"] == "needed":
+        try:
+            carried = look_approval.carry_own_files(args.repo, args.issue, args.pr, args.head)
+            if carried["verdict"] == "carried":
+                look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
+        except forge_api.ForgeError as error:
+            return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
     if look["verdict"] == "approved":
         return {**reading, "pr": args.pr, "head": args.head}
     if look["verdict"] == "needed":
