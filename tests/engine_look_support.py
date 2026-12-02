@@ -43,7 +43,7 @@ FIRST_READ = [("renew", "renewed"), ("looked", "first", PLACED),
               ("refresh", "unchanged"), OPENED]
 
 
-HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r"}
+HOLDER = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "root_dir": "/run"}
 
 
 def assert_in_order(test: unittest.TestCase, walk: list, *edges: tuple[str, str]) -> None:

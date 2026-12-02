@@ -847,10 +847,11 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                 continue
             step = walk.transitions[-1].step
             named = engine_rounds.stop_names(run_dir, ledger, walk.transitions[-1])
+            look = engine_rounds.stop_look(run_dir, ledger, walk.transitions[-1])
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
-                         + engine_rounds.named_sentence(named), stop, named)
+                         + engine_rounds.named_sentence(named), stop, named, look)
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
@@ -951,7 +952,8 @@ def _record_core_transitions(run_dir: Path, ledger: list[dict], walk: engine_cor
 
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
-                requested: bool, named: list[dict] | None = None) -> tuple[int, dict]:
+                requested: bool, named: list[dict] | None = None,
+                look: dict | None = None) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
@@ -963,18 +965,21 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
     detail += engine_rounds.unread_sentence(None if name == procedure_terms.ENGINE_UPDATED else engine_rounds.record_unread(run_dir))
     engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
                                          "stop": name, "need": need,
-                                         **({"named": named} if named and not requested else {})})
+                                         **({"named": named} if named and not requested else {}),
+                                         **({"look": look} if look is not None and not requested else {})})
     if requested:
         engine_stop.clear(run_dir)
-    return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name}
+    return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name,
+                       **({"look": look} if look is not None and not requested else {})}
 
 
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
-          stop: Callable[[], bool], named: list[dict] | None = None) -> tuple[int, dict]:
+          stop: Callable[[], bool], named: list[dict] | None = None,
+          look: dict | None = None) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop(), named)
+        return _record_stop(run_dir, step, name, need, detail, stop(), named, look)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:

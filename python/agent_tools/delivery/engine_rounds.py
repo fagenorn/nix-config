@@ -27,6 +27,7 @@ to `run.json` or given to a child run:
 - `answers`: `[{"stop", "text", "named"}]`, one per `run_continued` that carries an `answer`, oldest first, taken
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
+- `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
 `owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
@@ -49,7 +50,11 @@ Named findings. A transition whose grader names restated findings (`Transition.n
 `named_sentence`. A stop reached through a `call` step names the findings of the last `stop_reached` of each
 child run that call visit started (`stop_names`), so the line printed at the root names the finding. A stop reached
 from a command step names the `named` list that step's stored result holds (`verify-rounds` stores the failures a
-round repeats), so the `verify` stop names a repeated failure once, in its `stop_reached.named`."""
+round repeats), so the `verify` stop names a repeated failure once, in its `stop_reached.named`.
+
+Look (issue 2169). A stop reached from a command step whose stored result holds `look`, or through a `call` step
+whose last child stop carries one, records it as `stop_reached.look` (`stop_look`); a stop with none records no
+member, and a request-made stop never carries one."""
 
 from __future__ import annotations
 
@@ -60,7 +65,7 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
-LEDGER_INPUTS = ("answers", "rounds")
+LEDGER_INPUTS = ("answers", "root_dir", "rounds")
 ENGINE_UPDATED = "engine-updated"
 
 
@@ -98,15 +103,20 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
     return [{key: value for key, value in one.items() if key != "arrival"} for one in found]
 
 
-def _root_ledger(run_dir: Path) -> list[dict]:
-    """The events of the root run of `run_dir`: the run itself, or the run its `parent` members lead up to."""
+def _root_run(run_dir: Path) -> Path:
+    """The root run of `run_dir`: the run itself, or the run its `parent` members lead up to."""
     seen = set()
     while (parent := engine_ledger.read_run(run_dir).get(engine_ledger.PARENT_MEMBER)) is not None:
         if parent in seen:
             raise engine_ledger.LedgerError(f"run {run_dir.name} has a parent that leads back to itself")
         seen.add(parent)
         run_dir = engine_ledger.runs_root() / parent
-    return engine_ledger.replay(run_dir / "events.jsonl")
+    return run_dir
+
+
+def _root_ledger(run_dir: Path) -> list[dict]:
+    """The events of the root run of `run_dir`."""
+    return engine_ledger.replay(_root_run(run_dir) / "events.jsonl")
 
 
 def _answers(ledger: Sequence[Mapping]) -> list[dict]:
@@ -221,7 +231,8 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
     if declared:
         ledger = engine_ledger.replay(Path(run_dir) / "events.jsonl")
         values = {"rounds": lambda: _visible_rounds(ledger),
-                  "answers": lambda: _answers(_root_ledger(Path(run_dir)))}
+                  "answers": lambda: _answers(_root_ledger(Path(run_dir))),
+                  "root_dir": lambda: str(_root_run(Path(run_dir)).resolve())}
         inputs.update({name: values[name]() for name in declared})
     return inputs
 
@@ -247,6 +258,27 @@ def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core
         stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
                  if e["event"] == "stop_reached"]
         found += stops[-1].get("named", []) if stops else []
+    return found
+
+
+def stop_look(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.Transition) -> dict | None:
+    """The `look` the stop reached by `transition` carries (issue 2169), or None: the `look` its command step stored,
+    or, when it is a call step's, the `look` of the last `stop_reached` of the last child run that visit's `call`
+    events name that holds one. The ledger refuses a malformed one when the stop is recorded."""
+    stored = next((e["result"] for e in ledger if e["event"] == "result_stored"
+                   and (e["step"], e["visit"]) == (transition.step, transition.visit)), None)
+    if stored is not None:
+        held = engine_runs.load(Path(run_dir) / stored).get("look")
+        if held is not None:
+            return held
+    children = sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
+                      and (e["step"], e["visit"]) == (transition.step, transition.visit))
+    found = None
+    for _, child in children:
+        stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
+                 if e["event"] == "stop_reached"]
+        if stops and "look" in stops[-1]:
+            found = stops[-1]["look"]
     return found
 
 

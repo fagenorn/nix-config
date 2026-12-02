@@ -3,6 +3,8 @@
 import unittest
 from pathlib import Path
 
+from agent_tools.console import sprints
+
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "fast"
@@ -41,17 +43,13 @@ class EngineDeliveryContractTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, sentence)
 
-    def test_a_look_issue_releases_the_engine_claim_before_any_fallback(self) -> None:
+    def test_a_look_issue_stays_on_the_engine_and_is_handled_at_its_awaiting_look_stop(self) -> None:
         step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
-        for needle in (
-            "`look-not-on-engine`",
-            "`forge-claim release --repo <slug> --issue <n> --holder <host>/<run>`",
-            "`deliver-standard`",
-            "`lane: direct`",
-        ):
+        for needle in ("stays on the engine", "stops at `awaiting-look`", "A look before merge"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, step)
-        self.assertLess(step.index("`forge-claim release"), step.index("`deliver-batch`"))
+        self.assertNotIn("look-not-on-engine", self.text)
+        self.assertNotIn("lane: direct", step)
 
     def test_the_manager_never_starts_the_engine_on_a_declared_issue(self) -> None:
         step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
@@ -78,6 +76,44 @@ class EngineDeliveryContractTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, live)
         self.assertNotIn("deliver-batch", live)
+
+    def look_step(self) -> str:
+        look = self.text.partition("## A look before merge")[2].partition("\n## ")[0]
+        return _flat(look.partition("\n2. ")[2].partition("\n3. ")[0])
+
+    def test_a_look_stop_puts_its_pictures_on_the_card_and_is_read_from_the_engine_status(self) -> None:
+        step = self.look_step()
+        for needle in (
+            "`engine status <issue>`",
+            "a batch row carries no `look`",
+            "`look.pictures`",
+            "the before, the after and each unpaired one",
+            "`look.head`",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+
+    def test_a_look_stop_with_a_reason_or_none_has_the_manager_take_the_pictures_and_name_the_reason(self) -> None:
+        """The card the contract tells the manager to send is one `sprint ask` takes: a look card needs both its
+        pictures, so a reason travels in `context`, and a look card with no pictures is refused."""
+        step = self.look_step()
+        for needle in ("`reason`", "take them yourself", "in the card's `context`", "has none to give"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+        self.assertNotIn("in place of pictures", step)
+        self.assertNotIn("take none yourself", step)
+        reason = "the before run exited 3: browser missing"
+        look = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this head"}
+        pair = [{"picture": "1" * 64, "line": "before", "pair": "before"},
+                {"picture": "2" * 64, "line": "after", "pair": "after"}]
+        card = {"question": "Does the settings page look right?", "context": f"The project's screenshot command failed: {reason}",
+                "blocks": "the settings slice", "options": ["Approve this head", "Ask for changes"],
+                "recommended": "Approve this head", "look": look}
+        kept = sprints.checked_round({"questions": [{**card, "pictures": pair}]})["questions"][0]
+        self.assertEqual((kept["context"], kept["look"]["head"]), (card["context"], "a" * 40))
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_round({"questions": [card]})
+        self.assertEqual(str(caught.exception), sprints.LOOK_PAIR.format(n=1))
 
 
 if __name__ == "__main__":

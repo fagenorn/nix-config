@@ -36,6 +36,8 @@ step that reports one, the worktree `head`. `transition_taken` carries `dropped`
 `<step>:<place>` of each and the criteria it named. `transition_taken` and `stop_reached` carry `named` when the transition's
 grader named restated findings (a re-review finding that restates an earlier one, `engine_graders.restated`): each is
 `{finding, restates, file, summary}`, and a stop reached through a call carries those of its child runs' stops.
+`stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a
+non-empty list of `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
@@ -142,7 +144,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered",)),
-    "stop_reached": frozenset(("named",)),
+    "stop_reached": frozenset(("named", "look")),
     "run_continued": frozenset(("step", "visit", "answer")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger
@@ -151,6 +153,7 @@ APPEND_REQUIRED: Mapping[str, frozenset[str]] = {
     "run_continued": frozenset(("step",)),
 }
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
 DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
@@ -422,6 +425,19 @@ def _is_named(one: object) -> bool:
             and isinstance(one["file"], str) and isinstance(one["summary"], str))
 
 
+def _is_look(value: object) -> bool:
+    """A `stop_reached.look` (issue 2169): `{head, pictures}` with a non-empty list of `{kind, path}` strings, or
+    `{head, reason}` with a non-empty string, `head` a full 40-hex commit id, and nothing else."""
+    if not isinstance(value, dict) or not isinstance(value.get("head"), str) \
+            or not LOOK_HEAD_RE.fullmatch(value["head"]):
+        return False
+    if set(value) == {"head", "reason"}:
+        return isinstance(value["reason"], str) and bool(value["reason"])
+    return (set(value) == {"head", "pictures"} and isinstance(value["pictures"], list) and bool(value["pictures"])
+            and all(isinstance(one, dict) and set(one) == {"kind", "path"}
+                    and all(isinstance(one[k], str) and one[k] for k in one) for one in value["pictures"]))
+
+
 def _check_member(event: Mapping[str, object], key: str) -> None:
     value = event[key]
     kind = event["event"]
@@ -466,6 +482,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "named":
         if not isinstance(value, list) or not value or not all(_is_named(one) for one in value):
             raise LedgerError("named must be a non-empty list of restated findings")
+    elif key == "look":
+        if not _is_look(value):
+            raise LedgerError("look must be {head, pictures} or {head, reason}")
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
@@ -905,7 +924,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             if wait is not None and wait["wait"] == event["wait"]:
                 wait = None
         elif kind == "stop_reached":
-            stop = {"name": event["stop"], "need": event["need"]}
+            stop = {"name": event["stop"], "need": event["need"],
+                    **({"look": event["look"]} if "look" in event else {})}
         elif kind == "answer_unread":
             answer_unread = event["stop"]
         elif kind == "run_continued":

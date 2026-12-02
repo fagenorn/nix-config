@@ -69,8 +69,8 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual((steps["kept"]["on"]["clear"], steps["kept"]["on"]["conflicted"]), ("done", "prepare"))
         self.assertEqual(steps["reasked"]["on"]["unanswered"], "standing")
         self.assertEqual((steps["standing"]["on"]["clear"], steps["standing"]["on"]["conflicted"]),
-                         ("awaiting-look", "prepare"))
-        self.assertEqual(steps["answer"]["on"]["needed"], "awaiting-look")
+                         ("reshoot", "prepare"))
+        self.assertEqual(steps["answer"]["on"]["needed"], "shoot")
         self.assertEqual(steps["gate"]["on"]["green"], "required")
         self.assertEqual(steps["gate"]["on"]["pending"], "stalled")
         self.assertEqual(steps["required"]["on"]["pending"], "stalled")
@@ -86,6 +86,25 @@ class LookShapeTest(unittest.TestCase):
         # a pending read that found the branch behind counts as a wait before it syncs
         self.assertEqual((steps["unsettled"]["subcommand"], steps["unsettled"]["on"]["wait"],
                           steps["unsettled"]["on"]["spent"]), ("pending", "presync", "checks-pending"))
+
+    def test_the_look_shoots_its_pictures_before_it_stops_at_awaiting_look(self):
+        look = procedure("look")
+        steps = steps_of("look")
+        self.assertIn("root_dir", look["inputs"])
+        for name, branch, head in (("shoot", "prepare", "expect"), ("reshoot", "looked", "looked")):
+            with self.subTest(step=name):
+                self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-shoot", "shoot"))
+                self.assertEqual(steps[name]["in"], ["run.repo_root", f"{branch}.integration_branch",
+                                                     f"{head}.head", "run.root_dir"])
+                self.assertEqual(steps[name]["on"],
+                                 {"shot": "awaiting-look", "failed": "awaiting-look", "none": "awaiting-look",
+                                  "error": "look", "refused": "look", "exhausted": "look"})
+        # the shoot follows the answer's `needed` and the standing check's `clear`, and nothing else reaches the stop
+        # from them, so each `awaiting-look` stop records the look of the shoot that reached it
+        reaching = {(step["id"], outcome) for step in look["steps"] for outcome, target in step["on"].items()
+                    if target == "awaiting-look"}
+        self.assertEqual(reaching, {(name, outcome) for name in ("shoot", "reshoot")
+                                    for outcome in ("shot", "failed", "none")})
 
     def test_every_look_stop_maps_to_the_deliver_stop_of_the_same_name(self):
         looking = steps_of("deliver")["looking"]

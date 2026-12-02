@@ -18,6 +18,7 @@
         "python/agent_tools/delivery/procedures/look*",
         "python/agent_tools/delivery/landing.py",
         "python/agent_tools/delivery/look_approval.py",
+        "python/agent_tools/delivery/look_shoot.py",
         "tests/engine_look_support.py"
       ],
       "members": [
