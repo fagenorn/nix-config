@@ -35,6 +35,7 @@ import hashlib
 import json
 import shlex
 import os
+import re
 import subprocess
 import sys
 import time
@@ -206,9 +207,21 @@ def run_case(case: dict, prefix: list[str]) -> dict:
         sandbox.doCleanups()
 
 
+def _argparse_neutral(stdout):
+    """`stdout` with the wording argparse changed between Python releases made equal: the quotes round
+    the choices of `(choose from 'a', 'b')`, and where help and usage text wraps. A stdout that is not
+    argparse's usage or help, or an error line carrying that wording, is returned unchanged."""
+    if not isinstance(stdout, str):
+        return stdout
+    stdout = re.sub(r"\(choose from ([^)]*)\)", lambda m: "(choose from " + m.group(1).replace("'", "") + ")", stdout)
+    return " ".join(stdout.split()) if stdout.startswith("usage:") else stdout
+
+
 def differences(recorded: dict, got: dict) -> list[str]:
     parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"))
-    return [name for name, key in parts if recorded.get(key) != got.get(key)]
+    return [name for name, key in parts
+            if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
+                else recorded.get(key) != got.get(key))]
 
 
 def load_corpus(directory: Path) -> list[tuple[str, dict]]:

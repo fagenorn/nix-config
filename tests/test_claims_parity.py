@@ -4,6 +4,7 @@
 its command line, by default the Python source entries. A stand-in that prints a different line is
 reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen.
 """
+import importlib.util
 import re
 import subprocess
 import sys
@@ -56,6 +57,24 @@ for path in Path(os.environ["HOME"], ".agents", "state", "owner-actions").rglob(
     path.write_bytes(path.read_bytes().replace(b"\\n", b"\\r\\n"))
 sys.exit(done.returncode)
 '''
+
+
+# The wording of Python 3.11's argparse, whose output the recorded 3.13 corpus must still match.
+OLD_CHOICES = ('{"detail": "argument command: invalid choice: \'steal\' (choose from \'acquire\', \'renew\', '
+               '\'land\')", "error": "usage"}\n')
+NEW_CHOICES = ('{"detail": "argument command: invalid choice: \'steal\' (choose from acquire, renew, '
+               'land)", "error": "usage"}\n')
+OLD_USAGE = ("usage: forge-claim park [-h] --repo REPO --issue ISSUE --holder HOLDER --stop\n"
+             "                        STOP\n\noptions:\n  -h, --help       show this help message and exit\n")
+NEW_USAGE = ("usage: forge-claim park [-h] --repo REPO --issue ISSUE --holder HOLDER\n"
+             "                        --stop STOP\n\noptions:\n  -h, --help       show this help message and exit\n")
+
+
+def harness():
+    spec = importlib.util.spec_from_file_location("claims_parity_under_test", HARNESS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def replay(*args: str) -> tuple[int, str]:
@@ -133,6 +152,16 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual([line for line in rest if line.endswith(": same")], rest)
         self.assertTrue(all(line.startswith("owner-actions/refresh/") or line.startswith("owner-actions/fleet-refresh/")
                             for line in differing), out)
+
+    def test_argparse_wording_that_differs_between_pythons_is_not_a_difference(self):
+        differences = harness().differences
+        self.assertEqual(differences({"stdout": NEW_CHOICES}, {"stdout": OLD_CHOICES}), [])
+        self.assertEqual(differences({"stdout": NEW_USAGE}, {"stdout": OLD_USAGE}), [])
+        self.assertEqual(differences({"stdout": NEW_CHOICES}, {"stdout": OLD_CHOICES.replace("renew", "extend")}),
+                         ["stdout"])
+        self.assertEqual(differences({"stdout": NEW_USAGE}, {"stdout": OLD_USAGE.replace("--stop", "--halt")}),
+                         ["stdout"])
+        self.assertEqual(differences({"stdout": '{"a": 1}\n'}, {"stdout": '{"a":  1}\n'}), ["stdout"])
 
     def test_a_cache_written_with_crlf_line_endings_differs(self):
         with tempfile.TemporaryDirectory() as tmp:
