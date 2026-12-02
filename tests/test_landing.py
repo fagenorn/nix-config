@@ -671,6 +671,78 @@ class ChecksTest(unittest.TestCase):
         self.assertGreaterEqual(waited, landing.CHECK_BOUND_SECONDS)
 
 
+class MergeableTest(unittest.TestCase):
+    """`mergeable`: the one-shot conflict read of a look that never runs `checks`, over `CHECKS_VIEW`'s fields."""
+
+    def polled(self, mergeable: str | None, rollup: list, head: str = SHA) -> tuple[dict, int, float]:
+        """`mergeable` over a view with `mergeable` (none when absent), `monotonic` moving `CHECK_POLL_SECONDS` per
+        `sleep`: the answer, the reads made and the patched seconds waited."""
+        land = LandingWorld(self, fixtures=FIXTURES)
+        view = {"headRefOid": head, "statusCheckRollup": rollup}
+        land.forge.respond_json("gh", CHECKS_VIEW, view if mergeable is None else {**view, "mergeable": mergeable})
+        now = [0.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        args = ("mergeable", "--repo", SLUG, "--pr", "7", "--head", SHA)
+        with mock.patch.dict(os.environ, land.env), mock.patch.object(landing, "sleep", sleep), \
+                mock.patch.object(landing, "monotonic", lambda: now[0]):
+            status, answer = lock_main(self, *args)
+        self.assertEqual(status, 0, answer)
+        return answer, sum(argv == CHECKS_VIEW for argv in land.forge.argvs("gh")), now[0]
+
+    def test_mergeable_answers_conflicted_at_once_for_a_conflicting_pull_request(self):
+        answer, reads, waited = self.polled("CONFLICTING", [check_run("Fixture Checks")])
+        self.assertEqual((answer, reads, waited), ({"verdict": "conflicted"}, 1, 0))
+
+    def test_mergeable_answers_conflicted_for_no_check_run_while_mergeability_is_unknown_once_the_grace_has_passed(self):
+        answer, reads, waited = self.polled("UNKNOWN", [])
+        self.assertEqual((answer, reads, waited), ({"verdict": "conflicted"}, 11, landing.NO_RUN_GRACE_SECONDS))
+
+    def test_mergeable_answers_clear_for_a_check_run_that_exists_after_re_reading_unknown_for_the_grace(self):
+        answer, reads, waited = self.polled("UNKNOWN", [check_run("Fixture Checks", status="IN_PROGRESS",
+                                                                  conclusion=None)])
+        self.assertEqual((answer, reads, waited), ({"verdict": "clear"}, 11, landing.NO_RUN_GRACE_SECONDS))
+
+    def test_mergeable_answers_clear_at_once_for_a_clean_merge_with_no_check_run(self):
+        answer, reads, waited = self.polled("MERGEABLE", [])
+        self.assertEqual((answer, reads, waited), ({"verdict": "clear"}, 1, 0))
+
+    def test_mergeable_answers_clear_at_once_for_a_view_with_no_mergeable_field(self):
+        answer, reads, waited = self.polled(None, [])
+        self.assertEqual((answer, reads, waited), ({"verdict": "clear"}, 1, 0))
+
+    def test_mergeable_answers_moved_for_a_view_of_another_head(self):
+        answer, reads, _ = self.polled("CONFLICTING", [], head=OTHER)
+        self.assertEqual((answer, reads), ({"verdict": "moved", "remote": OTHER}, 1))
+
+    def test_mergeable_stops_re_reading_at_a_bound_below_the_grace_and_a_zero_bound_reads_once(self):
+        for bound, reads in ((0, 1), (60, 3)):
+            with self.subTest(bound=bound):
+                land = LandingWorld(self, fixtures=FIXTURES)
+                land.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "mergeable": "UNKNOWN",
+                                                            "statusCheckRollup": []})
+                now = [0.0]
+
+                def sleep(seconds: float) -> None:
+                    now[0] += seconds
+
+                with mock.patch.dict(os.environ, {**land.env, "LANDING_BOUND_SECONDS": str(bound)}), \
+                        mock.patch.object(landing, "sleep", sleep), mock.patch.object(landing, "monotonic",
+                                                                                      lambda: now[0]):
+                    status, answer = lock_main(self, "mergeable", "--repo", SLUG, "--pr", "7", "--head", SHA)
+                self.assertEqual((status, answer), (0, {"verdict": "clear"}))
+                self.assertEqual(sum(argv == CHECKS_VIEW for argv in land.forge.argvs("gh")), reads)
+
+    def test_mergeable_reports_a_forge_failure_as_an_error(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        land.forge.not_found("gh", CHECKS_VIEW)
+        with mock.patch.dict(os.environ, land.env):
+            status, answer = lock_main(self, "mergeable", "--repo", SLUG, "--pr", "7", "--head", SHA)
+        self.assertEqual((status, answer["verdict"]), (1, "error"), answer)
+
+
 class RequiredTest(unittest.TestCase):
     """`required`: the green read by the forge-required checks and their apps (`pr_green_state`)."""
 

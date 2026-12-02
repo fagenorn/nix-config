@@ -40,6 +40,7 @@ from unittest import mock
 from agent_tools.delivery import engine_commands, engine_core, engine_ledger, engine_session, engine_shell, look_approval
 from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
+from agent_tools.delivery import landing
 from agent_tools.system import forge_api
 from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, in_order, replayed,
                                        sessions_along, step_argv)
@@ -47,12 +48,12 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.land_ledger_support import LedgerMaker
-from tests.test_landing import ISSUE, SLUG, lock_main
+from tests.test_landing import CHECKS_VIEW, ISSUE, SLUG, lock_main
 from tests.test_look_approval import BODY, comment
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
+JUDGED = ("renew", "looked", "reread", "reasked", "standing", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened", "gate",
           "required", "probe", "answer", "presync", "merge-of", "resolve", "merge-review", "merge-fixes", "merge-fix",
           "merge-fixed", "merge-rereview", "unsettled", "stalled", "pending", "reverify")
 
@@ -160,6 +161,39 @@ class LookSyncTest(LedgerMaker, unittest.TestCase):
         # no lock ref is left: no look step runs `landing lock`, the one command that takes the land lock
         self.assertEqual([step["id"] for step in LOOK["steps"] if step.get("subcommand") in ("lock", "relock")], [])
         self.assertEqual(sessions_along(replayed, *steps), [("presync", 1)])
+
+    def test_a_conflicting_pull_request_is_synced_before_the_look_is_asked_for_or_carried(self):
+        forge = ForgeWorld(self)
+        forge.answer_in_process(forge_api)
+        forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": HEAD, "mergeable": "CONFLICTING", "statusCheckRollup": []})
+        self.enterContext(mock.patch.object(landing, "_resolve", return_value={"bindings": {"vcs": {"merge": {}}}}))
+        self.enterContext(mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")))
+        gate = step_argv(LOOK, "gate", {"run.repo_root": "/r", "run.repo": SLUG, "opened.pr": PR, "expect.head": HEAD})
+        standing = step_argv(LOOK, "standing", {"run.repo": SLUG, "looked.pr": PR, "looked.head": HEAD})
+
+        # both reads, run in process at the shipped steps' arguments, answer conflicted
+        self.assertEqual(lock_main(self, *gate), (0, {"verdict": "conflicted"}))
+        self.assertEqual(lock_main(self, *standing), (0, {"verdict": "conflicted"}))
+
+        # a first look: the gate hands the sync before any `answer` visit
+        first = self.replay(*FIRST_READ, ("gate", "conflicted"))
+        self.assertEqual((type(first.action), first.action.step, first.action.visit), (StartSession, "presync", 1))
+        self.assertNotIn("answer", {step for step, _ in edges_of(first)})
+
+        # a carried look is handed the first look's chain, not the stop
+        asked = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": None, "words": None}),
+                 ("standing", "conflicted")]
+        carried = self.replay(*asked)
+        in_order(edges_of(carried), ("reread", "needed"), ("reasked", "unanswered"), ("standing", "conflicted"))
+        self.assertEqual((type(carried.action), carried.action.step), (RunCommand, "prepare"))
+
+        # walked on, it reaches the sync with every input the core needs
+        walk = [*asked, ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": HEAD}), ("push", "ok"),
+                ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
+                ("opened", "open", {"pr": PR}), ("gate", "conflicted")]
+        result = self.replay(*walk)
+        self.assertEqual((type(result.action), result.action.step, result.action.visit), (StartSession, "presync", 1))
+        self.assertEqual(sessions_along(replayed, *walk), [("presync", 1)])
 
     def test_a_pending_read_on_a_behind_branch_spends_a_wait_before_the_sync(self):
         read = [("gate", "pending"), ("stalled", "clean")]

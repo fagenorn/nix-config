@@ -67,7 +67,9 @@ class LookShapeTest(unittest.TestCase):
         for name in ("reread", "answer"):
             self.assertEqual((steps[name]["on"]["unmarked"], steps[name]["on"]["error"], steps[name]["on"]["approved"]),
                              ("look", "look", "done"), name)
-        self.assertEqual(steps["reasked"]["on"]["unanswered"], "awaiting-look")
+        self.assertEqual(steps["reasked"]["on"]["unanswered"], "standing")
+        self.assertEqual((steps["standing"]["on"]["clear"], steps["standing"]["on"]["conflicted"]),
+                         ("awaiting-look", "prepare"))
         self.assertEqual(steps["answer"]["on"]["needed"], "awaiting-look")
         self.assertEqual(steps["gate"]["on"]["green"], "required")
         self.assertEqual(steps["gate"]["on"]["pending"], "stalled")

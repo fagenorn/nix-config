@@ -106,12 +106,17 @@ class MigrateTest(unittest.TestCase):
 
     @staticmethod
     def before_conflicted_edit(directory: Path) -> None:
-        """The shipped set as it was before `landing checks` answered `conflicted`: no step maps that verdict."""
+        """The shipped set as it was before `landing checks` answered `conflicted`: no step maps that verdict, and the
+        look's `reasked` hands an unanswered look to the `awaiting-look` stop, with no `standing` step before it."""
         for name in ("land-attempt", "look"):
             document = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
             for item in document["steps"]:
                 if item.get("subcommand") == "checks":
                     del item["on"]["conflicted"]
+                if name == "look" and item["id"] == "reasked":
+                    item["on"]["unanswered"] = "awaiting-look"
+            if name == "look":
+                document["steps"] = [item for item in document["steps"] if item["id"] != "standing"]
             (directory / f"{name}.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
     def test_a_copy_saved_before_the_conflicted_verdict_is_migrated_with_the_four_checks_steps_changed(self):
@@ -130,8 +135,59 @@ class MigrateTest(unittest.TestCase):
         self.assertIn("conflicted", text)
         self.assertEqual(result, engine_migrate.Migrated(
             from_digest, sums_digest(source),
-            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/gate")))
+            ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake", "look/gate", "look/reasked",
+             "look/standing")))
         self.assertEqual(snapshot(run / f"procedure-{from_digest}"), before)
+
+    def look_child(self, name: str, walked: list[tuple]) -> Path:
+        """A `look` run on the copy saved before the conflicted verdict, its ledger `walked`: `(step, outcome, result)`
+        visits of command steps (the core grades a decide step itself, so the ledger holds none)."""
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure="look", procedures_dir=self.procedures(
+                f"{name}-before", self.before_conflicted_edit), platform_revision="revision", host="host",
+            inputs=INPUTS, now=datetime(2026, 11, 29, tzinfo=timezone.utc), token=name, root=self.base / "runs")
+        seen: dict[str, int] = {}
+        for step, outcome, result in walked:
+            seen[step] = visit = seen.get(step, 0) + 1
+            engine_ledger.append_event(run, {"event": "step_entered", "at": NOW, "step": step, "visit": visit,
+                                             "stage": "awaiting look"})
+            engine_ledger.store_result(run, step=step, visit=visit, result=result, at=NOW, wall_seconds=0, turns=0,
+                                       tokens=dict(NO_TOKENS), spend_usd=0)
+            for event, extra in (("outcome_graded", {}), ("transition_taken", {"to": "next"})):
+                engine_ledger.append_event(run, {"event": event, "at": NOW, "step": step, "visit": visit,
+                                                 "outcome": outcome, **extra})
+        return run
+
+    def test_a_look_child_stopped_at_its_first_look_answer_is_migrated_and_one_whose_reasked_graded_unanswered_is_moved(
+            self):
+        placed = {"worktree_path": "/w", "branch": "b", "integration_branch": "main"}
+        head = "a" * 40
+        first = [("renew", "renewed", {}), ("looked", "first", placed),
+                 ("prepare", "ready", {**placed, "title": "t", "body": "b"}), ("expect", "clean", {"head": head}),
+                 ("push", "ok", {}), ("pushed", "pushed", {}), ("find-pull", "open", {"pr": 7}),
+                 ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("gate", "green", {}),
+                 ("required", "green", {}), ("probe", "clean", {}),
+                 ("answer", "needed", {"verdict": "needed", "pr": 7, "head": head})]
+        carried = [("renew", "renewed", {}), ("looked", "open", {**placed, "pr": 7, "head": head}),
+                   ("reread", "needed", {"answer": None, "words": None})]
+        source = self.procedures("source")
+
+        stopped = self.look_child("ab12", first)
+        from_digest = hashlib.sha256((stopped / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        result = engine_migrate.migrate(stopped, source, self.table)
+
+        self.assertEqual(result, engine_migrate.Migrated(
+            from_digest, sums_digest(source), ("land-attempt/gate", "land-attempt/policy", "land-attempt/retake",
+                                               "look/gate", "look/reasked", "look/standing")))
+
+        graded = self.look_child("cd34", carried)
+        before = snapshot(graded)
+        result = engine_migrate.migrate(graded, source, self.table)
+
+        self.assertIsInstance(result, engine_migrate.Moved)
+        self.assertIn("reaches another pending action", result.reason)
+        self.assertEqual(snapshot(graded), before)
+        self.assertFalse((graded / ".procedure-next").exists())
 
     def test_a_copy_that_checks_is_kept_and_nothing_is_written(self):
         run = self.run_of(self.procedures("current"))

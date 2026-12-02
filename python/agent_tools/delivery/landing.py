@@ -102,6 +102,13 @@ entry and every entry naming it green; with none declared every entry counts and
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
 
+`mergeable --repo <owner/name> --pr <n> --head <sha>` is the conflict read of a look that never runs `checks` (a
+carried look, asked about again): it reads the same fields and judges them as `checks` does. `moved` (another head,
+`remote`), `conflicted` (`CONFLICTING`, or no check run while `UNKNOWN` once `NO_RUN_GRACE_SECONDS` have passed since the
+read began), else `clear`, after re-reading an `UNKNOWN` mergeability every `CHECK_POLL_SECONDS` for at most
+`NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero `LANDING_BOUND_SECONDS` answers after one read);
+a forge failure is `error`.
+
 `required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
 checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
 app-bound check met only by that app's run); land's procedure does not use it. It reads the pull request's REST state
@@ -771,13 +778,36 @@ def _conflict(view: dict, waited: float) -> bool:
     return _conflicting(view) or _unrun(view, waited)
 
 
+def _check_view(args: argparse.Namespace) -> dict:
+    """The pull request read with `CHECK_FIELDS`, one that names a head."""
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])
+    if not isinstance(view, dict) or not isinstance(view.get("headRefOid"), str):
+        raise Failure("payload_invalid", "the pull request has no head")
+    return view
+
+
+def mergeable(args: argparse.Namespace) -> dict:
+    """One read of whether the pull request conflicts, for a look that never runs `checks`: `moved`, `conflicted` (by
+    `_conflict`) or `clear`, re-reading an `UNKNOWN` mergeability every `CHECK_POLL_SECONDS` for at most
+    `NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero bound reads once)."""
+    started = monotonic()
+    while True:
+        view = _check_view(args)
+        if view["headRefOid"] != args.head:
+            return {"verdict": "moved", "remote": view["headRefOid"]}
+        waited = monotonic() - started
+        if _conflict(view, waited):
+            return {"verdict": "conflicted"}
+        if view.get("mergeable") != "UNKNOWN" or waited >= min(NO_RUN_GRACE_SECONDS, CHECK_BOUND_SECONDS):
+            return {"verdict": "clear"}
+        sleep(CHECK_POLL_SECONDS)
+
+
 def checks(args: argparse.Namespace) -> dict:
     declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
     started = monotonic()
     while True:
-        view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])
-        if not isinstance(view, dict) or not isinstance(view.get("headRefOid"), str):
-            raise Failure("payload_invalid", "the pull request has no head")
+        view = _check_view(args)
         if view["headRefOid"] != args.head:
             return {"verdict": "moved", "remote": view["headRefOid"]}
         if _conflict(view, monotonic() - started):
@@ -1121,6 +1151,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("mergeable")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
     sub = commands.add_parser("required")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -1129,7 +1163,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
-            "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
+            "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
