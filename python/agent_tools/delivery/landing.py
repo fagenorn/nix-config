@@ -798,9 +798,10 @@ def mergeable(args: argparse.Namespace) -> dict:
         waited = monotonic() - started
         if _conflict(view, waited):
             return {"verdict": "conflicted"}
-        if view.get("mergeable") != "UNKNOWN" or waited >= min(NO_RUN_GRACE_SECONDS, CHECK_BOUND_SECONDS):
+        spent = min(NO_RUN_GRACE_SECONDS, CHECK_BOUND_SECONDS)
+        if view.get("mergeable") != "UNKNOWN" or waited >= spent:
             return {"verdict": "clear"}
-        sleep(CHECK_POLL_SECONDS)
+        sleep(min(CHECK_POLL_SECONDS, spent - waited))
 
 
 def checks(args: argparse.Namespace) -> dict:
@@ -817,9 +818,10 @@ def checks(args: argparse.Namespace) -> dict:
             return {"verdict": "red", "failing": failing}
         if verdict == "green":
             return {"verdict": "green", "head": args.head}
-        if monotonic() - started >= CHECK_BOUND_SECONDS:
+        waited = monotonic() - started
+        if waited >= CHECK_BOUND_SECONDS:
             return {"verdict": "pending"}
-        sleep(CHECK_POLL_SECONDS)
+        sleep(min(CHECK_POLL_SECONDS, CHECK_BOUND_SECONDS - waited))  # never past the bound, so no grace is read past it
 
 
 def required(args: argparse.Namespace) -> dict:
