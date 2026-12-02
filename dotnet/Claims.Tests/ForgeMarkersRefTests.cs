@@ -114,6 +114,112 @@ public sealed class ForgeMarkersRefTests
         Assert.Equal("payload_invalid", error.Code);
     }
 
+    [Fact]
+    public async Task CasMovesOnlyFromTheObservedOid()
+    {
+        var world = new ForgeRefsWorld([KeyValuePair.Create(Ref, OidA)]);
+
+        Assert.Equal("gh_failed", (await ForgeMarkers.CasRefAsync(world.Forge, Slug, ForgeRefsWorld.Node, Ref, OidB, OidB, Token))?.Code);
+        Assert.Equal(new Dictionary<string, string> { [Ref] = OidA }, world.Refs());
+        Assert.Null(await ForgeMarkers.CasRefAsync(world.Forge, Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token));
+        Assert.Equal(new Dictionary<string, string> { [Ref] = OidB }, world.Refs());
+        Assert.Equal(
+            ["api", "graphql", "-f", $"query={ForgeMarkers.UpdateRefs}", "-f", $"repositoryId={ForgeRefsWorld.Node}", "-f", $"name={Ref}", "-f", $"before={OidA}", "-f", $"after={OidB}"],
+            world.Calls[^1]);
+        Assert.Contains("force: true", ForgeMarkers.UpdateRefs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CasDeleteOnlyFromTheObservedOid()
+    {
+        var world = new ForgeRefsWorld([KeyValuePair.Create(Ref, OidA)]);
+
+        Assert.Equal("gh_failed", (await Cas(world, OidB, ForgeMarkers.ZeroOid))?.Code);
+        Assert.Equal(new Dictionary<string, string> { [Ref] = OidA }, world.Refs());
+        Assert.Null(await Cas(world, OidA, ForgeMarkers.ZeroOid));
+        Assert.Empty(world.Refs());
+        Assert.Equal("gh_failed", (await Cas(world, OidA, ForgeMarkers.ZeroOid))?.Code);
+    }
+
+    [Fact]
+    public async Task ALyingCasReportsFailureButApplied()
+    {
+        var world = new ForgeRefsWorld([KeyValuePair.Create(Ref, OidA)], casLies: 1);
+
+        Assert.Equal("gh_failed", (await Cas(world, OidA, OidB))?.Code);
+        Assert.Equal(OidB, await ForgeMarkers.ReadRefAsync(world.Forge, Slug, Ref, Token));
+    }
+
+    [Fact]
+    public async Task CasKeepsTheFailureCode()
+    {
+        string[] swap =
+        [
+            "api", "graphql", "-f", $"query={ForgeMarkers.UpdateRefs}", "-f", $"repositoryId={ForgeRefsWorld.Node}", "-f", $"name={Ref}",
+            "-f", $"before={OidA}", "-f", $"after={OidB}",
+        ];
+        var gh = new InMemoryGh();
+        var forge = new Forge(gh, NullLogger<Forge>.Instance);
+
+        gh.Respond(swap, exit: 1, stderr: "gh: Unprocessable Entity (HTTP 422)");
+        var failed = await ForgeMarkers.CasRefAsync(forge, Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token);
+        Assert.Equal(("gh_failed", false), (failed?.Code, failed?.Transient));
+
+        gh.TimeOut(swap);
+        var timedOut = await ForgeMarkers.CasRefAsync(forge, Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token);
+        Assert.Equal(("gh_timeout", true), (timedOut?.Code, timedOut?.Transient));
+
+        gh.Unstartable = true;
+        var missing = await Failure(() => ForgeMarkers.CasRefAsync(forge, Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token));
+        Assert.Equal("gh_missing", missing.Code);
+    }
+
+    [Theory]
+    [InlineData("{\"data\":{\"updateRefs\":{\"clientMutationId\":null}},\"errors\":[{\"message\":\"x\"}]}")]
+    [InlineData("{\"data\":{\"updateRefs\":null}}")]
+    public async Task CasAnsweringErrorsWithExitZeroIsNotApplied(string payload)
+    {
+        var gh = new InMemoryGh();
+        gh.Respond(
+            ["api", "graphql", "-f", $"query={ForgeMarkers.UpdateRefs}", "-f", $"repositoryId={ForgeRefsWorld.Node}", "-f", $"name={Ref}", "-f", $"before={OidA}", "-f", $"after={OidB}"],
+            stdout: payload);
+
+        var failure = await ForgeMarkers.CasRefAsync(new Forge(gh, NullLogger<Forge>.Instance), Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token);
+
+        Assert.Equal(("gh_failed", false), (failure?.Code, failure?.Transient));
+    }
+
+    [Fact]
+    public async Task NoRefDeleteThroughRest()
+    {
+        var world = new ForgeRefsWorld([KeyValuePair.Create(Ref, OidA)]);
+
+        await Cas(world, OidA, ForgeMarkers.ZeroOid);
+
+        Assert.DoesNotContain(world.Calls, argv => argv.Contains("DELETE") && argv.Any(part => part.Contains("git/refs", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ACasTransportFailureIsReturnedWithItsClass()
+    {
+        var world = new ForgeRefsWorld([KeyValuePair.Create(Ref, OidA)]);
+        var gh = new InMemoryGh();
+        gh.Respond(
+            ["api", "graphql", "-f", $"query={ForgeMarkers.UpdateRefs}", "-f", $"repositoryId={ForgeRefsWorld.Node}", "-f", $"name={Ref}", "-f", $"before={OidA}", "-f", $"after={OidB}"],
+            exit: 1,
+            stderr: "gh: Bad Gateway (HTTP 502)\n");
+
+        var failure = await ForgeMarkers.CasRefAsync(new Forge(gh, NullLogger<Forge>.Instance), Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token);
+        Assert.Equal(("gh_failed", true), (failure?.Code, failure?.Transient));
+        Assert.Equal(new Dictionary<string, string> { [Ref] = OidA }, world.Refs());
+
+        var refused = await Cas(world, OidB, OidB); // the fake's GraphQL error answer: not a transport error
+        Assert.Equal(("gh_failed", false), (refused?.Code, refused?.Transient));
+    }
+
+    private static Task<ForgeError?> Cas(ForgeRefsWorld world, string before, string after) =>
+        ForgeMarkers.CasRefAsync(world.Forge, Slug, ForgeRefsWorld.Node, Ref, before, after, Token);
+
     // Not in RefTest: commit_parent and try_create_ref are read from the Python source.
     [Fact]
     public async Task CommitParentIsTheFirstParentAndTryCreateRefReturnsAForgeFailure()

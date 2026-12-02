@@ -11,6 +11,15 @@ namespace AgentTools.Claims;
 /// of the Python module.</summary>
 public static partial class ForgeMarkers
 {
+    /// <summary>The oid that names no object: a compare-and-swap to it deletes the ref.</summary>
+    public const string ZeroOid = "0000000000000000000000000000000000000000";
+
+    /// <summary>The compare-and-swap mutation: it moves the ref only while it still points at <c>$before</c>.</summary>
+    public const string UpdateRefs =
+        "mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) "
+        + "{ updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) "
+        + "{ clientMutationId } }";
+
     /// <summary>The sha a full ref name (<c>refs/...</c>) points at; null when HTTP 404 says it is absent.</summary>
     public static async Task<string?> ReadRefAsync(Forge forge, string slug, string reference, CancellationToken cancellationToken)
     {
@@ -90,6 +99,45 @@ public static partial class ForgeMarkers
         }
 
         return null;
+    }
+
+    /// <summary>Moves <paramref name="reference"/> from <paramref name="before"/> to <paramref name="after"/> (<see cref="ZeroOid"/>
+    /// deletes) through <c>updateRefs</c>. Null means gh reported the swap applied. Any other outcome returns its failure
+    /// (<c>gh_timeout</c> or <c>gh_failed</c>, its transport class kept) without throwing: a failed swap, a timeout and a
+    /// swap that applied while reporting failure look alike, so the caller re-reads the ref. <c>gh_missing</c> and
+    /// <c>payload_invalid</c> throw. A ref is never deleted through REST.</summary>
+    public static async Task<ForgeError?> CasRefAsync(
+        Forge forge,
+        string slug,
+        string repositoryId,
+        string reference,
+        string before,
+        string after,
+        CancellationToken cancellationToken)
+    {
+        JsonElement payload;
+        try
+        {
+            payload = await forge.GraphQlAsync(
+                UpdateRefs,
+                [
+                    KeyValuePair.Create("repositoryId", repositoryId),
+                    KeyValuePair.Create("name", reference),
+                    KeyValuePair.Create("before", before),
+                    KeyValuePair.Create("after", after),
+                ],
+                cancellationToken);
+        }
+        catch (ForgeError error) when (error.Code is "gh_timeout" or "gh_failed")
+        {
+            return error;
+        }
+
+        var applied = payload.ValueKind == JsonValueKind.Object
+            && Member(payload, "errors") is null
+            && Member(payload, "data") is { ValueKind: JsonValueKind.Object } data
+            && Member(data, "updateRefs") is { ValueKind: not JsonValueKind.Null };
+        return applied ? null : new ForgeError("gh_failed", "updateRefs reported no update");
     }
 
     /// <summary>The first parent of commit <paramref name="sha"/>; null for a root commit.</summary>
