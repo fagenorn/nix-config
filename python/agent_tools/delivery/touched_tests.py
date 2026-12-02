@@ -492,12 +492,14 @@ def package_of(path: str, source_roots: Sequence[str]) -> str:
     return names[0] if posixpath.basename(path) == "__init__.py" else names[0].rpartition(".")[0]
 
 
-def _import_base(node: ast.ImportFrom, package: str) -> str | None:
-    """The module a `from` statement names, a relative one resolved against `package`; None when it climbs too far."""
+def import_base(node: ast.ImportFrom, package: str) -> str | None:
+    """The module a `from` statement names, a relative one resolved against `package`.
+
+    None when it climbs to or past the top of the package: Python raises ImportError there."""
     if node.level == 0:
         return node.module
     parts = package.split(".") if package else []
-    if node.level - 1 > len(parts):
+    if node.level - 1 >= len(parts):
         return None
     parts = parts[:len(parts) - (node.level - 1)] + (node.module.split(".") if node.module else [])
     return ".".join(parts)
@@ -516,7 +518,7 @@ def _imported(text: str, package: str = "") -> set[str]:
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            base = _import_base(node, package)
+            base = import_base(node, package)
             if base is None:
                 continue
             if base:
