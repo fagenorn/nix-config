@@ -227,12 +227,12 @@ class EngineRunRerunTest(PermitCase):
     PROJECT = "owner/p01"
     RERUN = f"gh run rerun 55 --failed --repo {SLUG}"
 
-    def ledger(self, runs, procedure, *, parent=None, starter=None, token="a111"):
+    def ledger(self, runs, procedure, *, parent=None, starter=None, token="a111", issue=12):
         procedures = runs.parent / "procedures"
         procedures.mkdir(exist_ok=True)
         (procedures / f"{procedure}.json").write_text("{}", encoding="utf-8")
         return engine_ledger.create_run(
-            project=self.PROJECT, issue=12, procedure=procedure, procedures_dir=procedures,
+            project=self.PROJECT, issue=issue, procedure=procedure, procedures_dir=procedures,
             platform_revision="0" * 40, host="host-a", inputs={}, now=RUN_NOW, token=token, starter=starter,
             parent=None if parent is None else parent.name, root=runs)
 
@@ -245,13 +245,16 @@ class EngineRunRerunTest(PermitCase):
         engine_ledger.append_event(run, {"event": "outcome_graded", "at": AT, "step": step, "visit": number,
                                          "outcome": outcome})
 
-    def start_with_runs(self, *, starter, deliveries=()):
+    def start_with_runs(self, *, starter, deliveries=(), strangers=()):
         """A console whose sprint reports issue 12 with no delivery of its own, over the engine runs of issue 12 that
-        `starter` started, oldest first: each delivery's land attempt holds one rerun of the head per run it lists."""
+        `starter` started, oldest first: each delivery's land attempt holds one rerun of the head per run it lists. The report
+        also names each issue of `strangers`, of which another session started an engine run."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         runs = Path(tmp.name) / "runs"
         runs.mkdir()
+        for issue in strangers:
+            self.ledger(runs, "deliver", starter="s-9", token=f"x{issue % 100:02d}0", issue=issue)
         for number, reruns in enumerate(deliveries if starter is not None else (), 1):
             root = self.ledger(runs, "deliver", starter=starter, token=f"r{number}00")
             attempt = self.ledger(runs, "land-attempt", parent=root, token=f"t{number}00")
@@ -267,7 +270,7 @@ class EngineRunRerunTest(PermitCase):
         self.fake = fake
         sid = self.sprint(svc, "make the importer resumable")
         self.seen(svc, sid, "s-1")
-        svc.send_report(sid, self.secret(sid), issues_report(12))
+        svc.send_report(sid, self.secret(sid), issues_report(12, *strangers))
         svc.poll_engine_runs()
         return svc, sid
 
@@ -302,6 +305,17 @@ class EngineRunRerunTest(PermitCase):
             self.assertEqual((second.decision, second.reason), ("deny", permit.RERUN_LIMIT.format(
                 pr=7, head=SHA, reruns="run 201 (failing: tests/test_201.py) and "
                                        "run 55 (failing: tests/test_b.py)")))
+
+    def test_the_merge_of_an_engine_runs_pull_request_is_the_sprints_own_and_another_sessions_is_refused(self):
+        svc, sid = self.boot_runs(starter="s-1", deliveries=[[]], strangers=(13,))
+        merge = MERGE.replace("merge 7 ", "merge {} ")
+        for number, branch, decision, reason in ((7, "issue-12-x", "allow", ""),
+                                                 (8, "issue-13-x", "deny", permit.NOT_OWN_PR.format(pr=8))):
+            with self.subTest(pr=number):
+                self.fake.pr = {**self.fake.pr, "branch": branch}
+                verdict = self.judge(svc, sid, merge.format(number), call=f"t-{number}")
+                self.assertEqual((verdict.decision, verdict.verb, verdict.reason), (decision, "merge", reason))
+                self.assertEqual(verdict.target["pr"] if decision == "allow" else number, number)
 
     def test_one_delivery_rerunning_several_workflows_counts_one_rerun_of_the_head(self):
         svc, sid = self.boot_runs(starter="s-1", deliveries=[[201, 202, 203]])
