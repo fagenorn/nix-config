@@ -1,4 +1,5 @@
-"""The cross-host land lock: `forge-claim land acquire|release|status|refresh|hold`.
+"""The cross-host land lock: `forge-claim land acquire|release|status|refresh|hold`
+(`keep` is the beater that `release --keep-place` starts, D12).
 
 The lock serialises landings on one branch across hosts. Each action takes `--repo <owner/name>`,
 `--branch <name>` and `--sha <40 hex>`; `--wait` and `--release` exist on `acquire` only, as does
@@ -214,6 +215,28 @@ they find one, exactly as before, they are never held back by the queue, and a r
 waiter is held back by them only as it always was, by the lock they hold. Against them only the
 first in line competes, with a poll six times as fast.
 
+A landing that frees the lock to sync keeps its place (issue 1999, ADR-claims-013). `acquire --wait`
+answers `since` too: its registration's `<since>`, or the forge's clock of the poll that took a free
+lock (`null` when the queue was never read). `release --sha S --keep-place --since T` (both or
+neither, else a usage error) first writes the return registration
+`refs/agent-locks/land-return/<branch>/<T>-<pr>-<beat>` at `S` and, beside it,
+`refs/agent-locks/land-return/<branch>/freed-<pr>-<time>`, the forge's clock when the lock was freed;
+`<pr>` is the open pull request headed at `S`, and none, a failed write or a lock not at `S`
+writes nothing and releases as ever (`place` `null`). It then deletes the lock and starts `land
+keep`, a detached beater owned as `hold --detach` is, which rewrites the registration's `<beat>`
+every `LEASE_BEAT` seconds and ends by itself at `HOLD_BOUND` seconds, when the registration is
+gone or when its owner is. A second `--keep-place` release of the same pull request writes nothing
+and starts no second beater. A waiter's queue read lists these registrations with the waiters: one
+whose pull request is open, whose `<beat>` is within `LEASE_LAPSE` of the forge's clock (and not
+`QUEUE_SKEW` ahead of it) and whose free was less than `HOLD_BOUND` ago is live and counts at its
+`<since>` like a waiter; one past either bound is dead and deleted by whoever lists it. A live
+return registration ahead of the waiter keeps it from creating a free lock, whatever `FREE_GRACE`
+says, and its poll comes when the registration lapses or expires. The returning `acquire --wait` of
+that pull request adopts the registration's `<since>` like a waiting one, and when it ends with
+the lock it deletes the registration and its free time, which ends the beater. A landing that
+never returns leaves a registration that lapses after `LEASE_LAPSE`. It grants nothing: the lock
+is still granted only by D1's create and swap.
+
 D13, the lease (ADR-claims-005). A delivery whose pull request is green and, when it
 needs one, approved holds the lock until its merge, so a landing waits behind nobody's CI. It says
 so with `acquire --lease` (not with `--release`): after a holding verdict it writes the lease, the
@@ -274,8 +297,10 @@ from agent_tools.system.siblings import sibling_argv
 LOCK_PREFIX = "refs/agent-locks/land/"
 BEAT_PREFIX = "refs/agent-locks/land-beat/"
 WAIT_PREFIX = "refs/agent-locks/land-wait/"
+RETURN_PREFIX = "refs/agent-locks/land-return/"
 LEASE_PREFIX = "refs/agent-locks/land-lease/"
 WAITER = re.compile(r"(\d+)-(\d+)-(\d+)")  # D12: <since>-<pr>-<beat>, a lease's name too (D13)
+FREED = re.compile(r"freed-(\d+)-(\d+)")  # D12: freed-<pr>-<time>, beside a return registration
 CREATE_ROUNDS = 3
 READBACK_RETRIES = 3
 READBACK_DELAY = 1.0
@@ -296,7 +321,7 @@ HOLD_BOUND = 2400
 LEASE_BEAT = 60  # D13: `hold` rewrites the beat of its lease this often
 LEASE_LAPSE = 180  # D13: a lease whose beat is this far behind the forge's clock has lapsed
 HOLD_MAX = BOUND  # D13: the largest `hold --seconds`
-ACTIONS = ("acquire", "release", "status", "refresh", "hold")
+ACTIONS = ("acquire", "release", "status", "refresh", "hold", "keep")
 
 monotonic = time.monotonic
 sleep = time.sleep
@@ -348,6 +373,10 @@ def lease_prefix(branch: str) -> str:
     return LEASE_PREFIX + branch + "/"
 
 
+def return_prefix(branch: str) -> str:
+    return RETURN_PREFIX + branch + "/"
+
+
 class Waiter(NamedTuple):
     since: int
     pr: int
@@ -360,13 +389,15 @@ class Queue:
     """D12: one waiter's view of the waiters of a branch, and its own registration among them."""
 
     def __init__(self, slug: str, branch: str, node: Callable[[], str]) -> None:
-        self.slug, self.prefix, self.node = slug, wait_prefix(branch), node
+        self.slug, self.branch, self.prefix, self.node = slug, branch, wait_prefix(branch), node
         self.key: tuple[int, int] | None = None  # (since, pull request): the caller's place
         self.mine: tuple[str, str] | None = None  # the caller's registration: ref and oid
         self.ghosts: list[tuple[str, str]] = []  # its pull request's, found by the first read
         self.sha, self.now, self.beaten = "", 0, 0.0
         self.position: int | None = None
         self.ahead: list[int] = []
+        self.returns: dict[int, int] = {}  # ADR-claims-013: live return registrations ahead, pull request to wake
+        self.returning = False  # the first read found a return registration of the caller's pull request
 
     def look(self, pr: int, sha: str) -> None:
         """One poll: read the forge's clock and the registrations, and order them."""
@@ -377,30 +408,60 @@ class Queue:
             if match:
                 listed.append(Waiter(int(match[1]), int(match[2]), int(match[3]), ref, oid))
         live = [w for w in listed if -QUEUE_SKEW <= self.now - w.beat <= QUEUE_LIVE]
+        regs, freed = read_returns(self.slug, self.branch)
+        freed_at = {f.pr: f.beat for f in freed}
+        wake: dict[int, int] = {}  # a live return registration's pull request: seconds until it lapses or expires
+        for r in regs:
+            when = freed_at.get(r.pr)
+            if (when is not None and -QUEUE_SKEW <= self.now - r.beat <= LEASE_LAPSE
+                    and -QUEUE_SKEW <= self.now - when < HOLD_BOUND):
+                live.append(r)
+                wake[r.pr] = min(wake.get(r.pr, HOLD_BOUND), r.beat + LEASE_LAPSE + 1 - self.now,
+                                 when + HOLD_BOUND - self.now)
         if self.key is None or self.key[1] != pr:
-            # The place a wait of this pull request left behind is adopted; what it left is
-            # deleted when this wait ends, and until then only what this process created.
+            # The place a wait of this pull request left behind is adopted, the return registration of a
+            # landing that freed the lock to sync included; what it left is deleted when this wait ends,
+            # and until then only what this process created.
             self.key = (min((w.since for w in live if w.pr == pr), default=self.now), pr)
             self.ghosts = [(w.ref, w.oid) for w in listed if w.pr == pr and (self.mine is None or w.ref != self.mine[0])]
+            self.returning = any(r.pr == pr for r in regs)
         place: dict[int, int] = {}
-        for w in listed:
+        for w in listed + regs:
             if w.pr == pr:
                 continue
             if w in live:
                 place[w.pr] = min(w.since, place.get(w.pr, w.since))
-            else:
-                self._drop(w.ref, w.oid)
+            elif not (w in regs and -QUEUE_SKEW <= self.now - w.beat <= LEASE_LAPSE and w.pr not in freed_at):
+                self._drop(w.ref, w.oid)  # a return registration whose free time is not written yet is left
+                if w in regs and w.pr not in wake:
+                    for f in freed:
+                        if f.pr == w.pr:
+                            self._drop(f.ref, f.oid)
+        for f in freed:
+            if f.pr != pr and not any(r.pr == f.pr for r in regs) and self.now - f.beat > LEASE_LAPSE:
+                self._drop(f.ref, f.oid)
         ahead = sorted((n for n in place if (place[n], n) < self.key), key=lambda n: (place[n], n))
         while ahead and not fm.pull_open(self.slug, ahead[0]):
-            for w in listed:
-                if w.pr == ahead[0] and w in live:
+            for w in listed + regs + freed:
+                if w.pr == ahead[0] and (w in live or w in freed):
                     self._drop(w.ref, w.oid)
             ahead.pop(0)
         self.ahead, self.position = ahead, len(ahead) + 1
+        self.returns = {n: wake[n] for n in ahead if n in wake}
 
     def lost(self) -> None:
         """A read of the queue failed: until one succeeds the caller is not ordered."""
-        self.ahead, self.position = [], None
+        self.ahead, self.position, self.returns = [], None, {}
+
+    def give_up_return(self) -> None:
+        """The caller holds the lock: delete its return registration and its free time, which ends the beater."""
+        if not self.returning or self.key is None:
+            return
+        regs, freed = read_returns(self.slug, self.branch)
+        for w in regs + freed:
+            if w.pr == self.key[1]:
+                self._drop(w.ref, w.oid)
+        self.returning = False
 
     def stay(self) -> None:
         """The poll `look` read did not give the caller the lock: register it, or refresh it."""
@@ -438,6 +499,20 @@ def read_leases(slug: str, branch: str) -> list[Waiter]:
         if match:
             found.append(Waiter(int(match[1]), int(match[2]), int(match[3]), ref, oid))
     return found
+
+
+def read_returns(slug: str, branch: str) -> tuple[list[Waiter], list[Waiter]]:
+    """ADR-claims-013: the return registrations of `branch` as `(<since>, <pr>, <beat>)`, and the free
+    times beside them as `(0, <pr>, <time>)`, from one listing."""
+    prefix = return_prefix(branch)
+    regs, freed = [], []
+    for ref, oid in fm.matching_refs(slug, prefix).items():
+        name = ref[len(prefix):]
+        if match := WAITER.fullmatch(name):
+            regs.append(Waiter(int(match[1]), int(match[2]), int(match[3]), ref, oid))
+        elif match := FREED.fullmatch(name):
+            freed.append(Waiter(0, int(match[1]), int(match[2]), ref, oid))
+    return regs, freed
 
 
 def trusted(leases: list[Waiter], now: int) -> list[Waiter]:
@@ -485,11 +560,12 @@ def drop_leases(slug: str, node: Callable[[], str], leases: Collection[Waiter]) 
 
 
 def write_lease(slug: str, branch: str, node: Callable[[], str], pr: int, sha: str,
-                since: int | None, old: list[Waiter], now: int) -> dict[str, int]:
+                since: int | None, old: list[Waiter], now: int, prefix: str | None = None) -> dict[str, int]:
     """D13: a lease of `pr` at `sha` whose beat is `now`, in place of `old`, the pull request's
-    leases as they were read; `since` None starts the hold at `now`."""
+    leases as they were read; `since` None starts the hold at `now`. With a `prefix` it writes a
+    return registration there instead (ADR-claims-013), named the same way."""
     since = now if since is None else since
-    name = f"{lease_prefix(branch)}{since}-{pr}-{now}"
+    name = f"{prefix or lease_prefix(branch)}{since}-{pr}-{now}"
     if not any(w.ref == name and w.oid == sha for w in old) and not fm.create_ref(slug, name, sha):
         raise forge_api.ForgeError("gh_failed", f"lease {name} not created")
     left = drop_leases(slug, node, [w for w in old if w.ref != name])
@@ -734,6 +810,9 @@ def wait_acquire(args: Any, node: Callable[[], str],
         consult()
         if not queue.ahead:
             return False
+        if lock is None and queue.returns:  # ADR-claims-013: no grace creates the lock a returning landing frees
+            poll[3] = float(max(1, min(queue.returns.values())))
+            return True
         since, grace = watch[1], FREE_GRACE
         if lock is not None:
             if closed[0] != lock:
@@ -828,10 +907,14 @@ def wait_acquire(args: Any, node: Callable[[], str],
                     if outcome.took_over in ("lapsed", "bound"):
                         drop_leases(args.repo, node, taken)
                     moved = {"head_moved": sha != args.sha} if _follows(args) else {}
+                    try:
+                        queue.give_up_return()
+                    except forge_api.ForgeError:
+                        pass  # ADR-claims-013: it lapses by itself
                     return 0, result(args, outcome.verdict, lock_sha=outcome.lock_sha, pr=outcome.pr,
                                      took_over=outcome.took_over, waited_s=int(monotonic() - start),
                                      waited_on=sorted(waited_on), position=queue.position,
-                                     ahead=queue.ahead, **moved)
+                                     ahead=queue.ahead, since=queue.key[0] if queue.key else None, **moved)
                 consult()
                 try:
                     if queue.position is not None:
@@ -1034,6 +1117,17 @@ def spawn_beater(args: Any, seconds: int, owner: tuple[int, str] | None = None) 
     Returns its pid."""
     argv = [*sibling_argv("claims.forge_claim"), "land", "hold", "--repo", args.repo, "--branch", args.branch,
             "--sha", args.sha, "--seconds", str(seconds)]
+    return _spawn(argv, owner)
+
+
+def spawn_keeper(args: Any, pr: int, since: int, seconds: int, owner: tuple[int, str] | None = None) -> int:
+    """Start `keep` for the return registration of `pr` as `spawn_beater` starts `hold` (ADR-claims-013)."""
+    argv = [*sibling_argv("claims.forge_claim"), "land", "keep", "--repo", args.repo, "--branch", args.branch,
+            "--sha", args.sha, "--pr", str(pr), "--since", str(since), "--seconds", str(seconds)]
+    return _spawn(argv, owner)
+
+
+def _spawn(argv: list[str], owner: tuple[int, str] | None) -> int:
     if owner is not None:
         argv += ["--owner", str(owner[0]), "--owner-start", owner[1]]
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1094,23 +1188,112 @@ def _hold(args: Any) -> tuple[int, dict[str, Any]]:
         sleep(min(LEASE_BEAT, left))
 
 
+def _own_pr(args: Any) -> int | None:
+    """The open pull request on the branch whose head is `--sha` (the smallest number), as D6 reads it."""
+    heads = [p for p in fm.commit_pulls(args.repo, args.sha)
+             if p.state == "open" and p.base_ref == args.branch and p.head_sha == args.sha]
+    heads = heads or fm.open_pulls_headed(args.repo, args.branch, args.sha)
+    return min((p.number for p in heads), default=None)
+
+
+def _keep_place(args: Any, node_id: str) -> tuple[dict[str, int] | None, bool]:
+    """ADR-claims-013: write the return registration and its free time before the lock is deleted. Answers
+    the place kept (None for none) and whether this call wrote it, so the caller starts the beater. A lock
+    not at `--sha` writes nothing and answers the registration already there, which is what makes a second
+    `--keep-place` release change nothing; a failed write answers no place."""
+    try:
+        pr = _own_pr(args)
+        if pr is None:
+            return None, False
+        now = forge_now()
+        regs, freed = read_returns(args.repo, args.branch)
+        mine = trusted([w for w in regs if w.pr == pr], now)
+        if fm.read_ref(args.repo, lock_ref(args.branch)) != args.sha:
+            kept = effective(mine)
+            return ({"since": kept.since, "pr": pr} if kept else None), False
+        before = [f for f in freed if f.pr == pr]
+        when = min((f.beat for f in before), default=now)
+        name = f"{return_prefix(args.branch)}freed-{pr}-{when}"
+        if not before and not fm.create_ref(args.repo, name, args.sha):
+            raise forge_api.ForgeError("gh_failed", f"free time {name} not created")
+        write_lease(args.repo, args.branch, lambda: node_id, pr, args.sha, args.since, mine, now,
+                    prefix=return_prefix(args.branch))
+        return {"since": args.since, "pr": pr}, True
+    except forge_api.ForgeError:
+        return None, False
+
+
+def _forget_place(args: Any, node_id: str, pr: int) -> None:
+    try:
+        regs, freed = read_returns(args.repo, args.branch)
+        drop_leases(args.repo, lambda: node_id, [w for w in regs + freed if w.pr == pr])
+    except forge_api.ForgeError:
+        pass
+
+
+def _start_keeper(args: Any, place: dict[str, int]) -> int | None:
+    try:
+        return spawn_keeper(args, place["pr"], place["since"], HOLD_BOUND, find_owner())
+    except OSError:
+        return None  # the registration lapses after LEASE_LAPSE instead
+
+
 def _release(args: Any) -> tuple[int, dict[str, Any]]:
+    keeping = bool(getattr(args, "keep_place", False))
+    if keeping != (getattr(args, "since", None) is not None):
+        return 2, result(args, "error", error="usage", detail="--keep-place and --since go together")
     ref = lock_ref(args.branch)
     node_id = fm.repo_node_id(args.repo)
+    place, wrote = _keep_place(args, node_id) if keeping else (None, False)
     failure = fm.cas_ref(args.repo, node_id, ref, args.sha, fm.ZERO_OID)
     after = fm.read_ref(args.repo, ref)
     try:  # D13: the leases at the released sha go with the lock
         drop_leases(args.repo, lambda: node_id, [w for w in read_leases(args.repo, args.branch) if w.oid == args.sha])
     except forge_api.ForgeError:
         pass
-    if after is None:
-        return 0, result(args, "released")
     if after == args.sha:
+        if wrote and place:
+            _forget_place(args, node_id, place["pr"])
         raise forge_api.ForgeError(failure.code if failure else "gh_failed",
                             "compare-and-swap delete left the lock at the caller's sha",
                             transient=failure is not None and failure.transient)
+    if after is None:
+        extra: dict[str, Any] = {}
+        if keeping:
+            extra["place"] = place
+            extra["pid"] = _start_keeper(args, place) if wrote and place else None
+        return 0, result(args, "released", **extra)
     pr = _pr_of(args.repo, args.branch, after)
     return 3, result(args, "not_held", lock_sha=after, pr=pr, by=holder(args.repo, pr))
+
+
+def _keep(args: Any) -> tuple[int, dict[str, Any]]:
+    """ADR-claims-013: rewrite the beat of the return registration of `--pr` every `LEASE_BEAT` seconds for
+    `--seconds`, until it is gone or its owner is."""
+    cached: list[str] = []
+
+    def node() -> str:
+        if not cached:
+            cached.append(fm.repo_node_id(args.repo))
+        return cached[0]
+
+    owner = getattr(args, "owner", None)
+    start = monotonic()
+    while True:
+        if owner is not None and not owner_alive(owner, getattr(args, "owner_start", None)):
+            return 0, result(args, "abandoned", pr=args.pr)
+        now = forge_now()
+        regs, _ = read_returns(args.repo, args.branch)
+        mine = trusted([w for w in regs if w.pr == args.pr and w.oid == args.sha], now)
+        if not mine:
+            return 0, result(args, "ended", pr=args.pr)
+        prior = effective(mine)
+        write_lease(args.repo, args.branch, node, args.pr, args.sha, prior.since, mine, now,
+                    prefix=return_prefix(args.branch))
+        left = args.seconds - (monotonic() - start)
+        if left <= 0:
+            return 0, result(args, "kept", pr=args.pr, since=prior.since)
+        sleep(min(LEASE_BEAT, left))
 
 
 def _readback(slug: str, ref: str, before: str | None, failure: forge_api.ForgeError | None) -> str | None:
@@ -1177,4 +1360,5 @@ def run(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str, Any
     """Run the parsed action; a caller that retries `acquire` passes the same `attempts` each try."""
     if args.action == "acquire":
         return _acquire(args, attempts)
-    return {"release": _release, "status": _status, "refresh": _refresh, "hold": _hold}[args.action](args)
+    return {"release": _release, "status": _status, "refresh": _refresh, "hold": _hold,
+            "keep": _keep}[args.action](args)
