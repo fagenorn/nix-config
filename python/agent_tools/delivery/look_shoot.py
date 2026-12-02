@@ -36,7 +36,6 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 """
 
 import argparse
-import json
 import os
 import re
 import shutil
