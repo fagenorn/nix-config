@@ -235,8 +235,17 @@ def load_corpus(directory: Path) -> list[tuple[str, dict]]:
     return cases
 
 
-def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
+def only_prefixes(only: str) -> tuple[str, ...]:
+    """The prefixes `--only` names; an omitted option names the empty prefix every case starts with, and an
+    empty element of a list (`acquire,`) is refused, since it would select every case."""
     starts = tuple(only.split(","))
+    if only and "" in starts:
+        raise ValueError(f"--only names an empty prefix: {only!r}")
+    return starts
+
+
+def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
+    starts = only_prefixes(only)
     cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
     differing = 0
     for command, case in cases:
@@ -754,6 +763,10 @@ def main() -> int:
     if not any(args.corpus.glob("*.json")):
         print(f"no corpus under {args.corpus}", file=sys.stderr)
         return 2
+    try:
+        only_prefixes(args.only)
+    except ValueError as error:
+        parser.error(str(error))
     return replay(args.corpus, prefixes, args.only)
 
 

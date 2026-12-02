@@ -4,7 +4,10 @@
 its command line, by default the Python source entries. A stand-in that prints a different line is
 reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen.
 """
+import contextlib
 import importlib.util
+import io
+import json
 import re
 import subprocess
 import sys
@@ -113,14 +116,28 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual(len(lines) - 1, count)
 
     def test_only_accepts_several_prefixes(self):
-        code, out = replay("--only", "acquire,usage")
-        lines = out.splitlines()
-        self.assertEqual(code, 0, out)
-        self.assertEqual(lines[-1], "parity: 28 cases, 0 differ", out)
-        names = [line.split(":")[0] for line in lines[:-1]]
-        self.assertEqual(len([name for name in names if name.startswith("acquire/")]), 10, out)
-        self.assertEqual(len([name for name in names if name.startswith("usage/")]), 18, out)
-        self.assertEqual(len(names), 28, out)
+        module = harness()
+        module.run_case = lambda case, prefix: case["result"]  # every case replays same, with no subprocess
+        result = {"exit": 0, "stdout": "", "gh": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            names = ["acquire/one", "acquire/two", "usage/one", "status/one"]
+            document = {"command": "forge-claim", "cases": [{"name": name, "result": result} for name in names]}
+            (Path(tmp) / "forge-claim.json").write_text(json.dumps(document), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = module.replay(Path(tmp), {"forge-claim": []}, "acquire,usage")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().splitlines(),
+                         ["acquire/one: same", "acquire/two: same", "usage/one: same", "parity: 3 cases, 0 differ"])
+
+    def test_only_refuses_an_empty_prefix_instead_of_selecting_every_case(self):
+        code, out = replay("--only", "acquire,")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out, "")
+        self.assertEqual(harness().only_prefixes(""), ("",))
+        self.assertEqual(harness().only_prefixes("acquire,usage"), ("acquire", "usage"))
+        with self.assertRaises(ValueError):
+            harness().only_prefixes(",")
 
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")
