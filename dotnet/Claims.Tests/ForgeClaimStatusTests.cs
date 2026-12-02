@@ -349,6 +349,30 @@ public sealed class ForgeClaimStatusTests
     }
 
     [Fact]
+    public async Task ARetriedHonourFinishesAReleaseWhoseEndLostItsReply()
+    {
+        // The claim's end for the box landed and its reply was lost: the retry finds the claim ended, finishes the release
+        // (the claim's `released` field, the box's end), reports it and takes the in-progress label off.
+        var world = new ForgeClaimWorld(
+            Stamped(5, ClaimBody(Other), Old),
+            ForgeMarkersWorld.Comment(30, OwnerActionBody(5, Other, ticked: true)),
+            ForgeMarkersWorld.Comment(31, EndBody(5, "owner-action")));
+
+        var (result, exit) = await Status(world);
+
+        Assert.Equal((0, "free"), (exit, result.Verdict));
+        Assert.Equal([(BigInteger)5], result.Status!.ReleasedByOwner);
+        Assert.Equal(
+            [
+                Patch(5, ClaimBody(Other, F("released", "owner-action"))),
+                Post(EndBody(30, "released")),
+                Remove,
+                OwnerActionRemove,
+            ],
+            world.Mutations());
+    }
+
+    [Fact]
     public async Task ATickReadBeforeTheHolderRenewedReleasesNothing()
     {
         // Acquire reads the stale claim and the ticked box, then OTHER renews (ending the box) before acquire writes; the

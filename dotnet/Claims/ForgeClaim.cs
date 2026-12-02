@@ -393,6 +393,24 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             }
 
             var (claim, verdict, moments) = await Judge(current, markers);
+            if (verdict == "released"
+                && claim is not null
+                && !released.Contains(claim.CommentId)
+                && FirstEnd(markers, claim.CommentId) is { } ended
+                && Field(ended, "reason") == "owner-action")
+            {
+                // An earlier try ended the claim for this box and lost the rest (or its reply): finish that release, so the
+                // claim reads released and the in-progress label is settled with the others.
+                if (Field(claim, "released") is null)
+                {
+                    await ForgeMarkers.EditAsync(forge, slug, claim.CommentId, ForgeMarkers.WithFields(claim, [KeyValuePair.Create("released", "owner-action")]), cancellationToken);
+                }
+
+                await ForgeMarkers.EndAsync(forge, slug, issue, current.CommentId, "released", cancellationToken: cancellationToken);
+                released.Add(claim.CommentId);
+                continue;
+            }
+
             if (verdict == "stale")
             {
                 // The snapshot can be old: a renewal ends the box and moves the claim. The branch activity was read after
