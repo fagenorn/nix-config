@@ -87,12 +87,27 @@ and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdi
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
-names), `pending`, `moved` (the rollup was read at another head, `remote`) or `error`. A `CheckRun`
+names), `pending`, `moved` (the rollup was read at another head, `remote`), `conflicted` or `error`. The forge's
+`mergeable` is read in the same call: once the head is the asked one, `CONFLICTING` answers `conflicted` at once, before
+the rollup is judged and with no wait (a pull request that conflicts runs no workflow, so its rollup never settles);
+`UNKNOWN` and `MERGEABLE` are judged by the rollup as before, and every poll reads the field again. A pull request
+that cannot be merged runs no workflow either, so a head with no check run at all (an empty rollup) answers `conflicted`
+too once `NO_RUN_GRACE_SECONDS` (300, ten polls) have passed since the read began, but only while `mergeable` is still
+`UNKNOWN`, the forge not having computed a merge. `MERGEABLE` with no run is left to `pending`: the forge has computed a
+clean merge, so a missing run is a workflow that did not trigger, and a sync would merge nothing and push no head; a view
+with no `mergeable` field is likewise never judged so. A bound below the grace answers `pending` first. A `CheckRun`
 is green when it is `COMPLETED` with conclusion `SUCCESS`, `SKIPPED` or `NEUTRAL`, a `StatusContext`
 when its state is `SUCCESS`. With required checks declared in the contract each must be named by an
 entry and every entry naming it green; with none declared every entry counts and one is needed. A check is judged
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
+
+`mergeable --repo <owner/name> --pr <n> --head <sha>` is the conflict read of a look that never runs `checks` (a
+carried look, asked about again): it reads the same fields and judges them as `checks` does. `moved` (another head,
+`remote`), `conflicted` (`CONFLICTING`, or no check run while `UNKNOWN` once `NO_RUN_GRACE_SECONDS` have passed since the
+read began), else `clear`, after re-reading an `UNKNOWN` mergeability every `CHECK_POLL_SECONDS` for at most
+`NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero `LANDING_BOUND_SECONDS` answers after one read);
+a forge failure is `error`.
 
 `required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
 checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
@@ -219,7 +234,8 @@ GIT_TIMEOUT = 120
 CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
-CHECK_FIELDS = "headRefOid,statusCheckRollup"
+NO_RUN_GRACE_SECONDS = 300
+CHECK_FIELDS = "headRefOid,mergeable,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
 PROTECTION_PATH = ".github/branch-protection.json"  # the committed protection `main` reads its required checks from
 MAIN_COMMITS = 5  # `main`: the newest first-parent commits of the integration branch it reads
@@ -786,23 +802,66 @@ def _rollup_reading(rollup: object, declared: list[str]) -> tuple[str, list[str]
     return ("green" if settled else "pending"), []
 
 
+def _conflicting(view: dict) -> bool:
+    """Whether the forge reports the pull request in `view` (read with `mergeable`) as conflicting with its base."""
+    return view.get("mergeable") == "CONFLICTING"
+
+
+def _unrun(view: dict, waited: float) -> bool:
+    """Whether the head has no check run (an empty rollup) after the grace while the forge still reports `UNKNOWN`."""
+    return (view.get("statusCheckRollup") == [] and view.get("mergeable") == "UNKNOWN"
+            and waited >= NO_RUN_GRACE_SECONDS)
+
+
+def _conflict(view: dict, waited: float) -> bool:
+    """Whether `view`, read `waited` seconds into a poll, is a pull request that conflicts with its base."""
+    return _conflicting(view) or _unrun(view, waited)
+
+
+def _check_view(args: argparse.Namespace) -> dict:
+    """The pull request read with `CHECK_FIELDS`, one that names a head."""
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])
+    if not isinstance(view, dict) or not isinstance(view.get("headRefOid"), str):
+        raise Failure("payload_invalid", "the pull request has no head")
+    return view
+
+
+def mergeable(args: argparse.Namespace) -> dict:
+    """One read of whether the pull request conflicts, for a look that never runs `checks`: `moved`, `conflicted` (by
+    `_conflict`) or `clear`, re-reading an `UNKNOWN` mergeability every `CHECK_POLL_SECONDS` for at most
+    `NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero bound reads once)."""
+    started = monotonic()
+    while True:
+        view = _check_view(args)
+        if view["headRefOid"] != args.head:
+            return {"verdict": "moved", "remote": view["headRefOid"]}
+        waited = monotonic() - started
+        if _conflict(view, waited):
+            return {"verdict": "conflicted"}
+        spent = min(NO_RUN_GRACE_SECONDS, CHECK_BOUND_SECONDS)
+        if view.get("mergeable") != "UNKNOWN" or waited >= spent:
+            return {"verdict": "clear"}
+        sleep(min(CHECK_POLL_SECONDS, spent - waited))
+
+
 def checks(args: argparse.Namespace) -> dict:
     declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
     started = monotonic()
     while True:
-        view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])
-        if not isinstance(view, dict) or not isinstance(view.get("headRefOid"), str):
-            raise Failure("payload_invalid", "the pull request has no head")
+        view = _check_view(args)
         if view["headRefOid"] != args.head:
             return {"verdict": "moved", "remote": view["headRefOid"]}
+        if _conflict(view, monotonic() - started):
+            return {"verdict": "conflicted"}
         verdict, failing = _rollup_reading(view.get("statusCheckRollup"), declared)
         if verdict == "red":
             return {"verdict": "red", "failing": failing}
         if verdict == "green":
             return {"verdict": "green", "head": args.head}
-        if monotonic() - started >= CHECK_BOUND_SECONDS:
+        waited = monotonic() - started
+        if waited >= CHECK_BOUND_SECONDS:
             return {"verdict": "pending"}
-        sleep(CHECK_POLL_SECONDS)
+        sleep(min(CHECK_POLL_SECONDS, CHECK_BOUND_SECONDS - waited))  # never past the bound, so no grace is read past it
 
 
 def _run_pages(repo: str, sha: str) -> list[dict]:
@@ -1266,6 +1325,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("mergeable")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
     sub = commands.add_parser("required")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -1274,8 +1337,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
-            "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
-            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "unlock": free, "release": release, "main": main_red, "main-wait": main_wait,
+            "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
+            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "unlock": free, "release": release,
+            "main": main_red, "main-wait": main_wait,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head, "body": body, "ready": ready}
