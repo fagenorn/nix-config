@@ -1,0 +1,188 @@
+"""look-shoot (issue 2169): shoot a look's before and after pictures with the project's screenshot command.
+
+A project that declares `bindings.workflow.screenshot` (`{command, output}`) names a command of
+`bindings.commands` that writes PNG files into the repository-relative folder `output`. Every call
+prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `failed` and `none`,
+1 for `error`, 2 for usage.
+
+    look-shoot shoot --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path>
+
+1. With no screenshot binding, `shoot` prints `{"verdict": "none"}`.
+2. Otherwise it runs the command twice, for `before` (the integration branch tip: `origin/<name>`
+   when the remote-tracking ref exists, else the local branch) and then `after` (`--head`). Each run
+   is in its own throwaway checkout, `<run-dir>/look/checkout-<sha>`, made with
+   `git worktree add --detach`, so the project's own worktree is never touched. A checkout a killed
+   run left there is removed first, and the checkout is always removed on exit (`worktree remove
+   --force`, then `worktree prune`).
+3. In a checkout `output` is refused when the commit tracks files under it, removed and created
+   again, so only files this run writes are read. The command runs with its argv, its `cwd` moved
+   from the project root onto the checkout, stdin closed, only the environment variable names its
+   entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through, and `RUN_SECONDS` as its
+   bound.
+4. A run's pictures are the regular `*.png` files the run left in `output`, sorted by name. The
+   first of the before run is kind `before`, the first of the after run kind `after`, and every
+   other file kind `picture` (the before run's, then the after run's). They are copied, before the
+   checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
+   `<run-dir>/look/<head>/` whole and never merges with it.
+5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
+   absolute. A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
+   "reason"}}` and leaves `look/<head>/` as it was. A refusal of the contract or a git failure is
+   `{"verdict": "error"}`.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from agent_tools.delivery import never_rise
+from agent_tools.project_contract import resolve_project
+
+RUN_SECONDS = 900
+GIT_SECONDS = 120
+KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
+HEAD = re.compile(r"[0-9a-f]{40}")
+
+
+class ShootFailed(Exception):
+    """A run that gave no picture; its message is the reason a look card shows."""
+
+
+class ShootError(Exception):
+    """A git step that could not run."""
+
+
+def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    env = {key: value for key, value in os.environ.items()
+           if key not in never_rise.SELECTION_VARIABLES}
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                              timeout=GIT_SECONDS, env=env, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ShootError(f"git {args[0]}: {error}") from None
+    if check and done.returncode != 0:
+        raise ShootError(f"git {args[0]}: {done.stderr.strip() or done.returncode}")
+    return done
+
+
+def tip_of(root: Path, branch: str) -> str:
+    for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+        done = git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+        if done.returncode == 0 and HEAD.fullmatch(done.stdout.strip()):
+            return done.stdout.strip()
+    raise ShootError(f"the integration branch {branch!r} names no commit")
+
+
+def remove_checkout(root: Path, checkout: Path) -> None:
+    git(root, "worktree", "remove", "--force", str(checkout), check=False)
+    shutil.rmtree(checkout, ignore_errors=True)
+    git(root, "worktree", "prune", check=False)
+
+
+def command_env(entry: dict) -> dict[str, str]:
+    names = (*KEPT_ENV, *entry.get("env", ()))
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def pictures_of(output: Path) -> list[Path]:
+    return sorted((path for path in output.iterdir()
+                   if path.name.endswith(".png") and path.is_file() and not path.is_symlink()),
+                  key=lambda path: path.name)
+
+
+def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: str,
+                    run: str, staging: Path) -> list[Path]:
+    """Shoot `sha` in `checkout` and copy its pictures into `staging`; the copies, sorted by name."""
+    remove_checkout(root, checkout)
+    git(root, "worktree", "add", "--detach", str(checkout), sha)
+    try:
+        tracked = git(checkout, "--literal-pathspecs", "ls-files", "-z", "--", output)
+        if tracked.stdout.strip("\0"):
+            raise ShootFailed(f"the {run} run's output {output} holds tracked files at {sha}")
+        target = checkout / output
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        cwd = checkout / Path(entry["cwd"]).relative_to(root)
+        try:
+            done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry),
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=RUN_SECONDS, check=False)
+        except subprocess.TimeoutExpired:
+            raise ShootFailed(f"the {run} run timed out after {RUN_SECONDS} s") from None
+        except OSError as error:
+            raise ShootFailed(f"the {run} run could not start: {error}") from None
+        if done.returncode != 0:
+            raise ShootFailed(f"the {run} run exited {done.returncode}")
+        found = pictures_of(target)
+        if not found:
+            raise ShootFailed(f"the {run} run wrote no PNG")
+        staging.mkdir(parents=True)
+        for path in found:
+            shutil.copyfile(path, staging / path.name)
+        return [staging / path.name for path in found]
+    finally:
+        remove_checkout(root, checkout)
+
+
+def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> dict:
+    snapshot = resolve_project.resolve(repo_root)
+    screenshot = snapshot["bindings"]["workflow"].get("screenshot")
+    if screenshot is None:
+        return {"verdict": "none"}
+    root = Path(snapshot["project"]["root"])
+    entry = snapshot["bindings"]["commands"][screenshot["command"]]
+    look = Path(os.path.abspath(run_dir)) / "look"
+    final, staging = look / head, look / f"staging-{head}"
+    shutil.rmtree(staging, ignore_errors=True)
+    runs = (("before", tip_of(root, integration_branch)), ("after", head))
+    try:
+        copied = {run: run_in_checkout(root, look / f"checkout-{sha}", sha, entry,
+                                       screenshot["output"], run, staging / run)
+                  for run, sha in runs}
+        shutil.rmtree(final, ignore_errors=True)
+        staging.rename(final)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    items = [{"kind": run, "path": str(final / run / copied[run][0].name)} for run, _ in runs]
+    items += [{"kind": "picture", "path": str(final / run / path.name)}
+              for run, _ in runs for path in copied[run][1:]]
+    return {"verdict": "shot", "look": {"head": head, "pictures": items}}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="look-shoot", description="Shoot a look's pictures with the project's screenshot command.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    sub = commands.add_parser("shoot", help="shoot the before and after pictures of a head")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--head", required=True, type=lambda text: text if HEAD.fullmatch(text)
+                     else parser.error("--head must be 40 lowercase hex"))
+    sub.add_argument("--run-dir", required=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = shoot(args.repo_root, args.integration_branch, args.head, args.run_dir)
+    except resolve_project.ContractError as error:
+        resolve_project.emit_json({"verdict": "error", "error": {
+            "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})
+        return 1
+    except ShootFailed as failure:
+        result = {"verdict": "failed", "look": {"head": args.head, "reason": str(failure)}}
+    except ShootError as error:
+        resolve_project.emit_json({"verdict": "error", "error": str(error)})
+        return 1
+    resolve_project.emit_json(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
