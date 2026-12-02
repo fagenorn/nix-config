@@ -38,6 +38,7 @@ DOTNET_STEPS = [
     "Build the .NET package",
     "Run the .NET tests",
     "Run the built executable",
+    "Replay the claims parity corpus",
     "Root the build outputs and inputs",
     "Prove the formatter fails an unformatted file",
 ]
@@ -84,6 +85,15 @@ DOTNET_RUNS = {
         '          HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
         '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
         '          grep -qx commands "$RUNNER_TEMP/commands.txt"',
+    ],
+    "Replay the claims parity corpus": [
+        "      - name: Replay the claims parity corpus",
+        "        run: |",
+        "          exe=\"$(nix build --no-link --print-out-paths "
+        "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+        "          python3 tests/claims_parity.py "
+        "--only acquire,renew,release,park,status,usage,help "
+        "--forge-claim \"$exe forge-claim\"",
     ],
     "Root the build outputs and inputs": [
         "      - name: Root the build outputs and inputs",
