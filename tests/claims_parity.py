@@ -771,7 +771,106 @@ def owner_actions_cases() -> list[tuple[str, dict]]:
     return cases + [oa_case(f"help/{name}", argv) for name, argv in helps]
 
 
-CASES = forge_cases() + owner_action_cases() + owner_actions_cases()
+BRANCH, DEFAULT = "main", "stable"  # the locked integration branch and the repository's default branch
+A, B = "a" * 40, "b" * 40
+LOCK, LEASES, RETURNS = (f"refs/agent-locks/{kind}/{BRANCH}" for kind in ("land", "land-lease", "land-return"))
+FORGE_NOW = 1793959200  # SERVER_DATE in seconds: the forge's clock, which a lease and a registration are named by
+# The closing-issues query forge-claim asks, byte for byte: a changed query is a changed call.
+CLOSING = ("query($owner: String!, $name: String!, $number: Int!) { "
+           "repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
+           "closingIssuesReferences(first: 5) { nodes { number } } } } }")
+
+
+def pull(number: int, sha: str, state: str = "open", merged: bool = False, release: bool = False) -> dict:
+    """A pull request as the forge lists it: a release pull request is headed by the locked branch itself."""
+    repo = {"full_name": SLUG}
+    return {"number": number, "state": state, "merged_at": RECENT if merged else None,
+            "base": {"ref": DEFAULT if release else BRANCH, "repo": repo},
+            "head": {"ref": BRANCH if release else f"issue-{number}-x", "sha": sha, "repo": repo}}
+
+
+def listed(argv: list[str], payload) -> dict:
+    return {"argv": argv, "stdout": json.dumps(payload)}
+
+
+def commit_lookup(sha: str, *pulls: dict) -> dict:
+    return listed(["api", f"repos/{SLUG}/commits/{sha}/pulls?per_page=100"], list(pulls))
+
+
+def listings(open_based=(), closed_based=(), from_branch=()) -> list[dict]:
+    """The three listings `forge-claim land` reads behind the commit lookup, each in its own call."""
+    base = f"repos/{SLUG}/pulls?state=%s&base={BRANCH}&sort=updated&direction=desc&per_page=100&page=1"
+    return [listed(["api", base % "open"], list(open_based)), listed(["api", base % "closed"], list(closed_based)),
+            listed(["api", f"repos/{SLUG}/pulls?state=all&head=octo:{BRANCH}&sort=updated&direction=desc&per_page=100"],
+                   list(from_branch))]
+
+
+def closing(number: int, *issues: int) -> dict:
+    return listed(["api", "graphql", "-f", f"query={CLOSING}", "-f", "owner=octo", "-f", "name=widgets",
+                   "-F", f"number={number}"],
+                  {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                      "nodes": [{"number": i} for i in issues]}}}}})
+
+
+def land_case(name: str, argv: list[str], refs=None, gh=(), comments=(), changes=()) -> tuple[str, dict]:
+    """One land case: the forge's git refs, the registered `gh` replies and, for a holder's `by`, the
+    comments of the closing issue."""
+    arrange = {"repo": SLUG, "issue": ISSUE, "store": bool(comments), "comments": list(comments), "next_id": 40,
+               "clock": CLOCK, "labels": False, "gh": list(gh), "refs": {"refs": refs or {}, "changes": list(changes)}}
+    return "forge-claim", {"name": f"land/{name}", "argv": ["land", *argv], "stdin": None, "env": {},
+                           "arrange": arrange}
+
+
+def land_cases() -> list[tuple[str, dict]]:
+    """The one-shot cases of `forge-claim land`: the verbs of the programs, each verdict, usage and help."""
+    def at(action: str, sha: str = A, *flags: str) -> list[str]:
+        return [action, "--repo", SLUG, "--branch", BRANCH, "--sha", sha, *flags]
+
+    mine, theirs = pull(11, A), pull(9, B)
+    ahead = [commit_lookup(A, mine)]
+    holding = [commit_lookup(B, theirs), closing(9, ISSUE)]  # B is held by pull request 9, whose issue 7 is claimed
+    gone = lambda *closed: [commit_lookup(B), *listings(closed_based=closed), closing(9, ISSUE)]  # noqa: E731
+    noted = [claim(5, OTHER)]
+    release = pull(21, A, release=True)
+    default = {"argv": ["api", f"repos/{SLUG}", "--jq", ".default_branch"], "stdout": f"{DEFAULT}\n"}
+    ago = lambda seconds: FORGE_NOW - seconds  # noqa: E731
+    cases = [
+        land_case("acquire/free-lock", at("acquire"), gh=ahead),
+        land_case("acquire/at-its-own-sha", at("acquire"), {LOCK: A}, ahead),
+        land_case("acquire/moved-to-a-later-head", at("acquire"), {LOCK: B},
+                  [commit_lookup(A, mine), commit_lookup(B, pull(11, A)), *listings()]),
+        land_case("acquire/takes-over-a-merged-holder", at("acquire"), {LOCK: B},
+                  [*ahead, *gone(pull(9, B, "closed", merged=True))]),
+        land_case("acquire/takes-over-a-closed-holder", at("acquire"), {LOCK: B},
+                  [*ahead, *gone(pull(9, B, "closed"))]),
+        land_case("acquire/held-by-another", at("acquire"), {LOCK: B}, [*ahead, *holding], noted),
+        land_case("acquire/no-open-pull-request", at("acquire"), gh=[commit_lookup(A), *listings()]),
+        land_case("acquire/forge-error", at("acquire"), gh=[{"argv": ahead[0]["argv"], **FORBIDDEN}]),
+        land_case("acquire/lease-on-a-free-lock", at("acquire", A, "--lease"), gh=[*ahead, now_reply()]),
+        land_case("acquire/lease-over-an-existing-lease", at("acquire", A, "--lease"),
+                  {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A}, [*ahead, now_reply()]),
+        land_case("acquire/release-takes-the-lock", at("acquire", A, "--release"), gh=[commit_lookup(A, release), default]),
+        land_case("release/released", at("release"), {LOCK: A}),
+        land_case("release/not-held", at("release"), {LOCK: B}, holding, noted),
+        land_case("release/keep-place-repeated-over-a-return-registration", at("release", A, "--keep-place", "--since", str(ago(300))),
+                  {f"{RETURNS}/{ago(300)}-11-{ago(60)}": A, f"{RETURNS}/freed-11-{ago(200)}": A}, [*ahead, now_reply()]),
+        land_case("status/free", at("status")),
+        land_case("status/held-by", at("status"), {LOCK: B, f"{LEASES}/{ago(500)}-9-{ago(100)}": B}, holding, noted),
+        land_case("status/stale", at("status"), {LOCK: B}, gone(pull(9, B, "closed", merged=True)), noted),
+        land_case("refresh/refreshed", at("refresh"), {LOCK: A}),
+        land_case("refresh/not-held", at("refresh"), {LOCK: B}, holding, noted),
+        land_case("hold/unleased", at("hold"), {LOCK: A}, [now_reply()]),
+        land_case("hold/held", at("hold", A, "--seconds", "120"), {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A},
+                  [now_reply()]),
+        land_case("hold/not-held", at("hold"), {LOCK: B}, holding, noted),
+        land_case("usage/lease-with-release", at("acquire", A, "--lease", "--release")),
+        land_case("usage/follow-head-without-wait", at("acquire", A, "--follow-head")),
+    ]
+    helps = [("land", ["-h"]), *((action, [action, "-h"]) for action in ("acquire", "release", "status", "refresh", "hold"))]
+    return cases + [land_case(f"help/{name}", argv) for name, argv in helps]
+
+
+CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_cases()
 
 
 def prefix_of(option: str | None, command: str) -> list[str]:

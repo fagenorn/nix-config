@@ -156,6 +156,22 @@ class ClaimsParityTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertGreaterEqual(took, REAL_SLEEP)
 
+    def test_land_replays_same_on_python(self):
+        code, out = replay("--only", "land/")
+        lines = out.splitlines()
+        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
+        self.assertIsNotNone(summary, out)
+        count = int(summary.group(1))
+        self.assertGreater(count, 0, "the corpus holds no land case")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(lines) - 1, count)
+        self.assertEqual([line for line in lines[:-1] if line.endswith(": same")], lines[:-1])
+        for part in ("acquire", "release", "status", "refresh", "hold", "usage", "help"):
+            self.assertTrue(any(line.startswith(f"land/{part}/") for line in lines), f"no land/{part}/ case in {out}")
+        recorded = json.loads((CORPUS / "forge-claim.json").read_text(encoding="utf-8"))["cases"]
+        self.assertIn("land acquire --branch --lease --repo --sha",
+                      [case["form"] for case in recorded if case["name"].startswith("land/")])
+
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")
         lines = out.splitlines()
