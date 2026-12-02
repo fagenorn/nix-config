@@ -4,6 +4,8 @@
 the implementation named on its command line and prints `<case>: same` or `<case>: differs (<what>)`
 per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `gh calls`, `cache`), then
 `parity: <n> cases, <d> differ`. It exits 0 only when `d` is 0 and `n` is above 0.
+`--only` takes one or several comma-separated prefixes (`--only acquire,usage`): a case is replayed
+when its name starts with any of them.
 
 `--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
 `forge-claim` and `owner-actions` (the defaults are the Python source entries,
@@ -234,7 +236,8 @@ def load_corpus(directory: Path) -> list[tuple[str, dict]]:
 
 
 def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
-    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(only)]
+    starts = tuple(only.split(","))
+    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
     differing = 0
     for command, case in cases:
         got = run_case(case, prefixes[command])
@@ -740,7 +743,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Replay (or --record) the claims commands' parity corpus.")
     parser.add_argument("--record", action="store_true", help="record the corpus from the implementation")
     parser.add_argument("--corpus", type=Path, default=CORPUS, help="the corpus directory")
-    parser.add_argument("--only", default="", help="replay only the cases whose name starts with this")
+    parser.add_argument("--only", default="", help="replay only the cases whose name starts with one of these comma-separated prefixes")
     parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
     parser.add_argument("--owner-actions", help="the owner-actions implementation's argv prefix, one string")
     args = parser.parse_args()

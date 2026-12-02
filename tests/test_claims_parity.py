@@ -112,6 +112,16 @@ class ClaimsParityTest(unittest.TestCase):
                          [line for line in lines[:-1] if line not in forge])
         self.assertEqual(len(lines) - 1, count)
 
+    def test_only_accepts_several_prefixes(self):
+        code, out = replay("--only", "acquire,usage")
+        lines = out.splitlines()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(lines[-1], "parity: 28 cases, 0 differ", out)
+        names = [line.split(":")[0] for line in lines[:-1]]
+        self.assertEqual(len([name for name in names if name.startswith("acquire/")]), 10, out)
+        self.assertEqual(len([name for name in names if name.startswith("usage/")]), 18, out)
+        self.assertEqual(len(names), 28, out)
+
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")
         lines = out.splitlines()
