@@ -1078,7 +1078,7 @@ const ACCEPT_KINDS = ['code', 'evidence', 'human', 'note']
 const badKinds = acceptance => acceptance.filter(a => !(a && ACCEPT_KINDS.includes(a.kind))).map(a => (a && a.id) || null)
 const SHA40 = /^[0-9a-f]{40}$/
 const asksOwner = v => !!v && typeof v === 'object' && (v.kind === 'human' || (!!v.run && typeof v.run === 'object' && (Object.prototype.hasOwnProperty.call(v.run, 'ask') || Object.prototype.hasOwnProperty.call(v.run, 'act'))))
-const PROSE_RULE = 'an evidence criterion whose measure clause ends in command: followed by prose (not a command id) is written as a check of kind human with an ask run and a reason, never kind evidence'
+const PROSE_RULE = 'an evidence criterion whose measure clause ends in command: followed by prose (not a command id) is written as a check of kind human with an ask run, a reason from the R3 list and host any, never kind evidence'
 const HUMAN_REFUSED = (ids, issues) => `${ids.join(', ')} ${ids.length === 1 ? 'is a criterion' : 'are criteria'} of kind code or evidence, and a hold never makes one a human check (kind human, an ask or an act run): hold an evidence criterion as a kind evidence check the runner settles by itself (a verification command, a committed script or a probe), or, when its measure clause ends in command: followed by prose, as a kind human ask check` + (issues.length ? `. The verify fence of the hold comment on ${issues.map(n => '#' + n).join(', ')} already holds such a check: remove it from that fence, or delete that comment and remove the needs-verification label, by hand before resuming, since a resume reads the posted fence again` : '') + ', then resume'
 
 // The invocation the runner makes for a check that runs a committed script: the path, the commit it checks out (run.at,

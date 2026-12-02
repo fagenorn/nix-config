@@ -59,6 +59,7 @@ from agent_tools.delivery.landing import Failure
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import verify_block, verify_issues, verify_pending
+from agent_tools.verification.verify_run import RETIRED_HOSTS
 
 LABEL = "needs-verification"
 OPEN_KINDS = ("evidence", "human")
@@ -115,9 +116,17 @@ def split_kind(item: dict) -> bool:
     return item["kind"] == "human" or prose_evidence(item)
 
 
+def retired_only(check: object) -> bool:
+    """Whether `check` is bound only to retired hosts, so no host asks its owner check (ADR-verification-010)."""
+    host = check.get("host") if _object(check) else None
+    names = [host] if isinstance(host, str) else host if isinstance(host, list) and host else None
+    return names is not None and all(name in RETIRED_HOSTS for name in names)
+
+
 def _owner_only(check: object, item: dict) -> bool:
-    """Whether `check` is the kind a person's criterion needs: an owner check, and for a prose evidence one a human `ask`."""
-    return asks_only(check) if prose_evidence(item) else asks_owner(check)
+    """Whether `check` is the kind a person's criterion needs: an owner check, and for a prose evidence one a human `ask`
+    that some host still asks (a retired host's successor takes no ask, so it is bound to `any` or a live host)."""
+    return asks_only(check) and not retired_only(check) if prose_evidence(item) else asks_owner(check)
 
 
 def command_undeclared(check: object, declared: Sequence[str]) -> bool:

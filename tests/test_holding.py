@@ -115,6 +115,15 @@ class GateTest(unittest.TestCase):
         self.assertEqual((verdict["verdict"], verdict["acs"], verdict["posted_holds"]), ("owner-checks", ["AC2"], [41]))
         self.assertEqual(gate([CRITERIA[0], prose], written=written(ask), posted=[fence(41, ask)])["verdict"], "ready")
 
+    def test_a_prose_evidence_ask_bound_only_to_a_retired_host_is_refused_because_no_host_would_ask_it(self):
+        prose = criterion(2, "evidence", "proof. measured: a held check; command: sign up with a Google account")
+        ask = {**ASK, "ac": "AC2"}
+        for host in ("anis-desktop", ["anis-desktop"]):
+            verdict = gate([CRITERIA[0], prose], written=written({**ask, "host": host}))
+            self.assertEqual((verdict["verdict"], verdict["acs"]), ("missing-checks", ["AC2"]))
+        for host in ("any", "mbp", ["anis-desktop", "mbp"]):
+            self.assertEqual(gate([CRITERIA[0], prose], written=written({**ask, "host": host}))["verdict"], "ready")
+
     def test_a_prose_evidence_ask_is_split_when_the_issue_blocks_another_and_stays_when_it_blocks_none(self):
         prose = criterion(2, "evidence", "proof. measured: a held check; command: sign up with a Google account")
         ask = {**ASK, "ac": "AC2"}

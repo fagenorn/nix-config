@@ -11,7 +11,7 @@ from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
 from agent_tools.delivery import acceptance_criteria, holding
 
-from .test_verify_pending import ISSUE, MERGE, line, stored_comment
+from .test_verify_pending import ISSUE, MERGE, RETIRED, line, stored_comment
 from .test_verify_pending_owner import OwnerBase
 
 TIER = "fast"
@@ -51,3 +51,9 @@ class HeldProseEvidenceAskTest(OwnerBase):
                 found = acceptance_criteria.command_clause(row["text"])
                 self.assertEqual(None if found is None else (found.command, found.shape),
                                  None if row["command"] is None else (row["command"], row["shape"]))
+
+    def test_a_prose_ask_bound_to_any_host_is_asked_by_the_successor_of_a_retired_host_in_one_pass(self):
+        self.hold({**ASK, "host": "any"})
+        self.assertEqual(self.run_pass("new-box", retired=RETIRED), [line(0, "AC1", "pending", "owner_asked")])
+        asked, = self.prompts("verify-ask")
+        self.assertEqual(asked.fields["check"], "0")

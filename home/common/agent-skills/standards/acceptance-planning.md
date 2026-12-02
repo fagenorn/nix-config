@@ -21,13 +21,13 @@ Read on demand when writing acceptance criteria (`to-issues`), mapping them in a
 | Part | Block field |
 |---|---|
 | trigger | `when`: `deployed_includes`, `released_includes`, `ci_run_includes`, `not_before` or `days_after` |
-| command | `run`: a command id that is a member of `workflow.verification`, a committed executable script or a built-in probe |
+| command | `run`: a command id declared by the contract (prefer a member of `workflow.verification`, the only ones that run unattended), a committed executable script or a built-in probe |
 | threshold | the run's exit (0 met, 1 not met, 75 not yet) and the optional `expect`; `mode: observe` for metrics (R5) |
 | expiry | `expires_after_days` (default 21) and `on_expire` |
 
 A `human` check uses an `ask` or `act` run and a `reason` (R3).
 
-The unattended runner runs a command check only when its command id is in `workflow.verification`. Any other declared command lints as valid and is held, and once its trigger fires the runner asks the owner once, on the held issue, to perform the check by hand; an accept records `pass` and the command never runs (ADR-verification-011). Prefer a member of that list, a script or a probe when the check must complete without a person. An `[evidence]` criterion whose `command:` is prose is written as a `human` check with an `ask` run and a reason, and the owner is asked for it the same way; a command id the contract does not declare is refused (`not_declared`).
+The unattended runner runs a command check only when its command id is in `workflow.verification`. Any other declared command lints as valid and is held, and once its trigger fires the runner asks the owner once, on the held issue, to perform the check by hand; an accept records `pass` and the command never runs (ADR-verification-011). Prefer a member of that list, a script or a probe when the check must complete without a person. An `[evidence]` criterion whose `command:` is prose is written as a `human` check with an `ask` run (never an `act`, never an evidence check), host `any` and a reason (R3), and the owner is asked for it the same way, so it is held as its own check and under R7 like any human one; a command id the contract does not declare is refused (`not_declared`).
 
 ## Linting a hold
 
