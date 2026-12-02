@@ -1110,9 +1110,35 @@ if __name__ == "__main__":
 
 
 class GuestWriteDocsTest(unittest.TestCase):
-    def test_the_contract_says_which_answers_are_the_owners(self):
-        contract = (ROOT / "python/agent_tools/console/manager-contract.md").read_text()
-        self.assertIn("Only an answer whose `sprint inbox` entry carries no `by` is the owner's.",
-                      contract)
-        self.assertIn("An entry with `by` is a listed colleague's answer, which never answers a look",
-                      contract)
+    def text(self, path):
+        return " ".join((ROOT / path).read_text().split())
+
+    def test_the_contract_says_a_colleagues_sprint_asks_its_starter_once_on_one_card(self):
+        contract = self.text("python/agent_tools/console/manager-contract.md")
+        for sentence in (
+                "On a sprint a listed colleague started, every card (the brief, questions, looks, "
+                "`owner_only` go-aheads, action cards and held checks) goes to the starter. "
+                "The owner sees it too and the first answer wins. Ask each thing once, on one card, "
+                "and never ask the starter a separate question to copy onto another card.",
+                "An entry with `by` is the starter's answer, a look's included, and answers the look "
+                "like the owner's: give it back under this step exactly as the owner's.",
+                "`owner_only` marks a go-ahead, which the starter of the sprint may give."):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, contract)
+        for gone in ("which never answers a look", "Reserve `pair`", "Only the owner approves a look",
+                     "a colleague who started the sprint cannot answer it",
+                     "is an owner's look and a colleague"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, contract)
+        adr = ROOT / "docs/areas/console/adr"
+        (new,) = adr.glob("107-the-colleague-who-starts-a-sprint-answers-every-card-of-it.md")
+        record = " ".join(new.read_text().split())
+        for part in ("ADR-console-074", "ADR-console-100 D3", "ADR-console-097", "`/api/stop`",
+                     "tracker item", "permission", "Retry", "sprint drops", "scrub"):
+            with self.subTest(part=part):
+                self.assertIn(part, record)
+        (old,) = adr.glob("074-*.md")
+        self.assertIn("Superseded by ADR-console-107", " ".join(old.read_text().split()))
+        (card,) = adr.glob("100-*.md")
+        text = " ".join(card.read_text().split())
+        self.assertIn("and ADR-console-107 (D3)", text)
