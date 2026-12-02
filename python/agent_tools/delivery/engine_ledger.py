@@ -817,6 +817,7 @@ class RunState:
     fanout: dict | None = None
     sessions: tuple[str, ...] = field(default=(), hash=False)
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
+    delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,

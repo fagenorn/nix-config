@@ -10,11 +10,13 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import permission, permit
+from agent_tools.delivery import engine_ledger
 
 from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_manager_service import MERGE, NOW, ROOT, SLUG, PermitCase
-from .test_console_permit import HEAD, SHA
+from .land_ledger_support import AT, NOW as RUN_NOW, ZERO_TOKENS
+from .test_console_manager_service import MERGE, NOW, ROOT, SLUG, PermitCase, issues_report
+from .test_console_permit import HEAD, SHA, FakeForge
 
 TIER = "fast"  # a local service on a free port and the standard library
 
@@ -216,6 +218,90 @@ class PermitRerunServiceTest(PermitCase):
             rows = self.rows("permit.judged")
             self.assertEqual(["allow", "allow", "deny"], [row["decision"] for row in rows])
             self.assertEqual([True, True, False], ["rule" in row for row in rows])
+
+
+class EngineRunRerunTest(PermitCase):
+    """A rerun of the pull request an engine run of the manager's session opened is the sprint's own, and the delivery's
+    own rerun of that head counts toward the cap of two (issue 2166, ADR-console-108)."""
+
+    PROJECT = "owner/p01"
+    RERUN = f"gh run rerun 55 --failed --repo {SLUG}"
+
+    def ledger(self, runs, procedure, *, parent=None, starter=None, token="a111"):
+        procedures = runs.parent / "procedures"
+        procedures.mkdir(exist_ok=True)
+        (procedures / f"{procedure}.json").write_text("{}", encoding="utf-8")
+        return engine_ledger.create_run(
+            project=self.PROJECT, issue=12, procedure=procedure, procedures_dir=procedures,
+            platform_revision="0" * 40, host="host-a", inputs={}, now=RUN_NOW, token=token, starter=starter,
+            parent=None if parent is None else parent.name, root=runs)
+
+    @staticmethod
+    def visit(run, step, number, outcome, result):
+        engine_ledger.append_event(run, {"event": "step_entered", "at": AT, "step": step, "visit": number,
+                                         "stage": "landing"})
+        engine_ledger.store_result(run, step=step, visit=number, result=result, at=AT, wall_seconds=0, turns=0,
+                                   tokens=dict(ZERO_TOKENS), spend_usd=0)
+        engine_ledger.append_event(run, {"event": "outcome_graded", "at": AT, "step": step, "visit": number,
+                                         "outcome": outcome})
+
+    def start_with_runs(self, *, starter, rerun):
+        """A console whose sprint reports issue 12 with no delivery of its own, over an engine run of issue 12 that
+        `starter` started, whose land attempt holds the delivery's rerun when `rerun`."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        runs = Path(tmp.name) / "runs"
+        runs.mkdir()
+        if starter is not None:
+            root = self.ledger(runs, "deliver", starter=starter, token="a111")
+            attempt = self.ledger(runs, "land-attempt", parent=root, token="b111")
+            if rerun:
+                self.visit(attempt, "unrelated", 1, "rerun", {
+                    "verdict": "rerun", "run": 201, "runs": [201], "members": ["tests/test_a.py"],
+                    "touched": [], "head": SHA})
+                self.visit(attempt, "ci-rerun", 1, "ok", {"verdict": "ok"})
+        svc = self.start(
+            launcher=support.Launches(), session_poll_seconds=3600, slug_of=lambda root: SLUG,
+            merge_binding_of=lambda root: ("merge", True), permit_forge=(fake := FakeForge()).forge(),
+            branch_pattern_of=lambda root: "issue-<num>-<slug>", engine_runs_root=runs)
+        self.fake = fake
+        sid = self.sprint(svc, "make the importer resumable")
+        self.seen(svc, sid, "s-1")
+        svc.send_report(sid, self.secret(sid), issues_report(12))
+        svc.poll_engine_runs()
+        return svc, sid
+
+    def boot_runs(self, **kwargs):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.store = root / "state/console/events.sqlite3"
+        self.registry = root / "state/fleet/registry.json"
+        support.write_registry(self.registry, support.entries(2))
+        return self.start_with_runs(**kwargs)
+
+    def test_rerun_of_an_engine_runs_pull_request_is_the_sprints_own_and_counts_its_rerun(self):
+        with self.subTest("no engine run: not the sprint's own"):
+            svc, sid = self.boot_runs(starter=None, rerun=False)
+            verdict = self.judge(svc, sid, self.RERUN)
+            self.assertEqual((verdict.decision, verdict.verb, verdict.reason),
+                             ("deny", "rerun", permit.NOT_OWN_RUN.format(run=55)))
+        with self.subTest("an engine run another session started"):
+            svc, sid = self.boot_runs(starter="s-9", rerun=False)
+            self.assertEqual(self.judge(svc, sid, self.RERUN).decision, "deny")
+        with self.subTest("an engine run of the manager's session"):
+            svc, sid = self.boot_runs(starter="s-1", rerun=False)
+            verdict = self.judge(svc, sid, self.RERUN)
+            self.assertEqual((verdict.decision, verdict.verb, verdict.target["count"]), ("allow", "rerun", 1))
+        with self.subTest("the delivery's rerun counts"):
+            svc, sid = self.boot_runs(starter="s-1", rerun=True)
+            self.fake.run = {**self.fake.run, "members": ["tests/test_b.py"]}
+            first = self.judge(svc, sid, self.RERUN, call="t-1")
+            self.assertEqual((first.decision, first.verb, first.target["count"]), ("allow", "rerun", 2))
+            second = self.judge(svc, sid, self.RERUN, call="t-2")
+            self.assertEqual((second.decision, second.reason), ("deny", permit.RERUN_LIMIT.format(
+                pr=7, head=SHA, reruns="run 201 (failing: tests/test_a.py) and "
+                                       "run 55 (failing: tests/test_b.py)")))
 
 
 if __name__ == "__main__":
