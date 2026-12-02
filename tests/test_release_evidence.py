@@ -9,7 +9,7 @@ from agent_tools.canonical import telemetry_digest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SPELLINGS = REPO_ROOT / "tests/fixtures/forge-adapter-spellings.json"
-REPORT_COMMIT = "6b06a4e277ab8885d02cca9cec38e85a6de5dc55"
+REPORT_COMMIT = "77984174720ff19499952cc719ad3ff846c39cb4"
 # The report's path is concatenated so the working-artifact scan in test_docs_tree does not read it as a live file.
 REPORT_PATH = ".agents/" + "artifacts/evidence/release-554-native-certification.json"
 
