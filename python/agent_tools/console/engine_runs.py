@@ -65,7 +65,7 @@ STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fa
              "verify-round": "another round of fixing a failed test", "verify-recheck": "testing the change again",
              "look-not-on-engine": "a check of the pictures it cannot run",
              "standard-not-on-engine": "a task it cannot run",
-             "slice-conflict": "two parts of the work that overlap",
+             "slice-conflict": "work that overlaps other work or main",
              "split-slice": "a part of the work too big for one session, to be split"}
 NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
