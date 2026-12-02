@@ -594,11 +594,16 @@ def held(args: argparse.Namespace) -> dict:
         look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
     except forge_api.ForgeError as error:
         return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
-    if look["verdict"] == "needed":
+    earlier = look["verdict"] == "approved" and look.get("answer") == "approved" and look.get("kept_from") is not None
+    if look["verdict"] == "needed" or earlier:
+        # An approval of an earlier head holds only over a merge of main that left the own files alone: the
+        # issue 1211 look-file rule alone would keep it over a fix that touched no look file.
         try:
             carried = look_approval.carry_own_files(args.repo, args.issue, args.pr, args.head)
-            if carried["verdict"] == "carried":
+            if carried["verdict"] in ("carried", "approved"):
                 look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
+            elif earlier:
+                look = {**look, "verdict": "needed"}
         except forge_api.ForgeError as error:
             return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
     if look["verdict"] == "approved":

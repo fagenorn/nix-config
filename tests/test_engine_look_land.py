@@ -215,14 +215,32 @@ class LookLandTest(LedgerMaker, Replayed):
 
     def test_recheck_keeps_the_approval_over_a_merge_of_main_and_asks_again_after_a_fix_or_an_own_file_resolution(self):
         main_commit = "7" * 40
+        other = "python/agent_tools/console/other.html"
+        docs = "docs/own.md"  # an own file of the pull request outside every look glob
+        unpatched = {"filename": other, "status": "modified"}  # main's change to a look file, its patch left out
+        listing = {"status": "ahead", "files": [unpatched], "total_commits": 0, "commits": []}
+        owned = {f"compare/{BASE}...{H1}": cmp([PAGE, docs], commits=[(H1, [FORK])])}
         merged = {f"compare/{BASE}...{H2}": cmp(commits=[(H1, [FORK]), (H2, [H1, main_commit])]),
                   f"compare/{H1}...{main_commit}": cmp(), f"compare/{main_commit}...{H1}": cmp(),
                   f"compare/{main_commit}...{H2}": cmp()}  # the look-files rule's reads of the merged-in commit
         cases = {
-            # main changed a look file the pull request does not: the issue 1211 rule refuses it, the own-files rule does not
-            "merge": ({**merged, f"compare/{H1}...{H2}": cmp(["python/agent_tools/console/other.html"])}, "held", 1),
+            # main changed a look file the pull request does not, and the forge left its patch out: the issue 1211
+            # rule cannot call the merge clean, the own-files rule does not read patches
+            "merge": ({**merged, f"compare/{H1}...{H2}": listing, f"compare/{H1}...{main_commit}": listing,
+                       f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
+                      "held", 1),
+            # a clean merge by the issue 1211 rule too: the own-files carry still runs and records its line
+            "clean merge": ({**merged, f"compare/{H1}...{H2}": cmp([other]),
+                             f"compare/{H1}...{main_commit}": cmp([other]),
+                             f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
+                            "held", 1),
             "fix": ({f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0),
+            "fix of a test file": ({f"compare/{H1}...{H2}": cmp(["tests/test_greet.py"])}, "look", 0),
             "resolution": ({**merged, f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0),
+            "resolution outside the look files": ({**owned, **merged, f"compare/{H1}...{H2}": cmp([docs]),
+                                                   f"compare/{H1}...{main_commit}": cmp(),
+                                                   f"compare/{main_commit}...{H2}": cmp([docs]),
+                                                   f"compare/{main_commit}...{H1}": cmp()}, "look", 0),
         }
         for name, (compares, verdict, lines) in cases.items():
             with self.subTest(name):
