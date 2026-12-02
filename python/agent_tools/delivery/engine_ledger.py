@@ -39,7 +39,9 @@ grader named restated findings (a re-review finding that restates an earlier one
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
-non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `procedure_migrated`
+non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `step_entered` of an
+agent step carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached that step's
+brief. `procedure_migrated`
 (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
 longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
 re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at
@@ -137,6 +139,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
+    "step_entered": frozenset(("answered",)),
     "stop_reached": frozenset(("named",)),
     "run_continued": frozenset(("step", "visit", "answer")),
 }
@@ -464,6 +467,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
+    elif key == "answered":
+        if value is not True:
+            raise LedgerError("answered must be true")
     elif key == "findings":
         if not isinstance(value, list) or not all(isinstance(one, dict) for one in value):
             raise LedgerError("findings must be a list of objects")

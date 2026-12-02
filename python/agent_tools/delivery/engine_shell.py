@@ -169,6 +169,11 @@ creation lock and before anything is written, a call with no open run, one whose
 stop (a `retry` or `nothing` stop included), and one that replaces the open run; a procedure that declares no `answers`
 input does not refuse it. A continue given an answer that appends no `run_continued` is a `Fault`.
 
+A standing answer (`engine_rounds.standing_answer`, derived from the root run's ledger on each launch) reaches the
+brief of every agent step the root run or a child run launches until the root's next stop or done: the launch appends
+`engine_rounds.answer_section` to the rendered prompt (stored whole as `sessions/<step>.<visit>.prompt.md`), unless the
+step lists `run.answers` among its `in`, and records `answered: true` on the step's `step_entered` either way.
+
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
 history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
@@ -1372,10 +1377,14 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     staged = run_dir / "procedure"
     schema = _load(staged / action.reply)
     if resumed is None:
+        standing = engine_rounds.standing_answer(run_dir)
         engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(), "step": name,
-                                             "visit": visit, "stage": step["stage"]})
+                                             "visit": visit, "stage": step["stage"],
+                                             **({"answered": True} if standing is not None else {})})
         prompt = engine_session.render_prompt(
             (staged / action.prompt).read_text(encoding="utf-8"), action.args)
+        if standing is not None and "run.answers" not in step.get("in", []):  # `{{run.answers}}` carries it already
+            prompt += engine_rounds.answer_section(standing)  # after the fill: the owner's text is never a placeholder
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md",
                                                   role.body.encode("utf-8"))

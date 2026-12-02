@@ -34,6 +34,11 @@ no open run, a run this call replaces, and a run not at such a stop (a `retry` o
 rides on the `run_continued` the continue appends; a procedure that declares no `answers` input, or a step that never
 reads it, does not refuse it.
 
+Standing answer. The answer of the root run's last answered `run_continued` stands until the root run's next
+`stop_reached` (an `engine-updated` stop, which a run continues by reload, excepted) or its `run_done`:
+`standing_answer` derives it from the root ledger on each launch and never caches it, and `answer_section` is the
+paragraph `engine_shell` appends to the brief of every agent step the run, or a child run of it, launches while it stands.
+
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
 Named findings. A transition whose grader names restated findings (`Transition.named`) records them as
@@ -52,6 +57,7 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 
 LEDGER_INPUTS = ("answers", "rounds")
+ENGINE_UPDATED = "engine-updated"
 
 
 def _now() -> str:
@@ -111,6 +117,29 @@ def _answers(ledger: Sequence[Mapping]) -> list[dict]:
                 raise engine_ledger.LedgerError("an answered continue follows no stop")
             found.append({"stop": stop["stop"], "text": event["answer"], "named": stop.get("named", [])})
     return found
+
+
+def standing_answer(run_dir: Path) -> dict | None:
+    """`{"stop", "text"}` of the root run's last answered `run_continued` when no `stop_reached` (other than
+    `engine-updated`) and no `run_done` follows it, else None; a child run's `run_dir` reads its root run's ledger."""
+    standing: dict | None = None
+    stop: str | None = None
+    for event in _root_ledger(run_dir):
+        if event["event"] == "stop_reached":
+            if event["stop"] != ENGINE_UPDATED:
+                standing, stop = None, event["stop"]
+        elif event["event"] == "run_done":
+            standing = None
+        elif event["event"] == "run_continued" and "answer" in event and stop is not None:
+            standing = {"stop": stop, "text": event["answer"]}
+    return standing
+
+
+def answer_section(standing: Mapping) -> str:
+    """The paragraph appended to an agent step's brief while `standing` stands: the stop it answered and the owner's text."""
+    return (f"\n\nThe owner answered this run's stop `{standing['stop']}`. The answer is binding: it settles what it "
+            f"covers, so follow it and do not re-open it. It is the text between the lines BEGIN OWNER ANSWER and "
+            f"END OWNER ANSWER below.\n\nBEGIN OWNER ANSWER\n{standing['text'].rstrip()}\nEND OWNER ANSWER\n")
 
 
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
