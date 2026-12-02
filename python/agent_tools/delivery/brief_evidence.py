@@ -26,4 +26,9 @@ COSTLY_TEST = ("Report a test that costs more than the fault needs, of kind cost
                "a duplicate of an existing test, or broader than the decision it proves, judged against the "
                "project's testing standard.")
 
-SENTENCES = (EVIDENCE, KEEP, COSTLY_TEST)
+# A planner brief asks each part of the plan for the three fields a review reads.
+PLAN_FIELDS = ("Name for each part where its decision is made (decided_in), the existing test it extends or replaces "
+               "or the word none (extends), and a reason when it adds a test at the level the project's testing "
+               "standard calls expensive (expensive_reason, else an empty string).")
+
+SENTENCES = (EVIDENCE, KEEP, COSTLY_TEST, PLAN_FIELDS)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from agent_tools.delivery import brief_evidence, outline_record
 from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
 
@@ -99,6 +100,42 @@ class OutlinePromptTest(unittest.TestCase):
             steps = {s["id"]: s for s in json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))["steps"]}
             for planner in ("outline", "outline-fix", "outline-revise"):
                 self.assertIn("plan-preflight.adopted", steps[planner]["in"], f"{name}.{planner}")
+
+    def test_every_planner_brief_asks_for_the_three_plan_fields_and_every_design_review_reads_them(self):
+        for name in ("outline", "outline-fix", "outline-revise", "plan", "plan-revise"):
+            with self.subTest(name):
+                lines = (PROCEDURES / f"{name}.md").read_text("utf-8").splitlines()
+                self.assertIn(brief_evidence.PLAN_FIELDS, lines)
+        self.assertIn(brief_evidence.PLAN_FIELDS, brief_evidence.SENTENCES)
+        for name in ("design-review", "design-rereview", "plan-review", "plan-rereview"):
+            with self.subTest(name):
+                text = (PROCEDURES / f"{name}.md").read_text("utf-8")
+                for field in ("decided_in", "extends", "expensive_reason"):
+                    self.assertIn(field, text)
+        for name in ("design-review", "design-rereview"):
+            self.assertNotIn("five", (PROCEDURES / f"{name}.md").read_text("utf-8"))
+        for name, member in (("outline", "slices"), ("plan", "tasks")):
+            schema = json.loads((PROCEDURES / f"{name}.reply.json").read_text("utf-8"))
+            item = schema["properties"][member]["items"]
+            for field in ("decided_in", "extends", "expensive_reason"):
+                self.assertEqual(item["properties"][field], {"type": "string"})
+                self.assertNotIn(field, item["required"])
+
+    def test_render_prints_the_three_plan_fields_only_for_a_slice_holding_them(self):
+        base = {"n": 1, "change": "c", "files": ["f.py"], "test": "t.py T.t", "assertion": "a", "carries": ""}
+        outline = {"approach": "ap", "rejected": "rj", "slices": [base], "criteria": [], "risks": [], "questions": []}
+        before = ("# Outline of issue #7\n\n## Approach\nap\n\n## Rejected alternative\nrj\n\n## Slices\n"
+                  "### Slice 1: c\n- Files: f.py\n- Proving test: t.py T.t: a\n- Carries: (empty)\n\n"
+                  "## Acceptance criteria\n\n## Risks\n- none\n\n## Owner questions\n- none\n")
+        self.assertEqual(outline_record.render(7, outline), before)
+        held = dict(base, decided_in="the shell", extends="t.py T.u", expensive_reason="")
+        text = outline_record.render(7, dict(outline, slices=[held]))
+        self.assertEqual(text, before.replace(
+            "- Carries: (empty)\n", "- Carries: (empty)\n- Decided in: the shell\n- Extends: t.py T.u\n"
+            "- Expensive level: (empty)\n"))
+        reasoned = dict(held, expensive_reason="a fault only a run shows")
+        self.assertIn("- Expensive level: a fault only a run shows\n",
+                      outline_record.render(7, dict(outline, slices=[reasoned])))
 
 
 if __name__ == "__main__":

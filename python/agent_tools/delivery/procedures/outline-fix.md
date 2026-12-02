@@ -19,6 +19,8 @@ Setup facts: {{start.details}}
 Merged pull requests that reference the issue, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names: {{plan-preflight.routed}} {{plan-preflight.route_detail}}
 Each slice may carry depends (optional, an array of slice numbers): a slice that needs an earlier slice's code must name it in depends, and leaving it out means the slice builds side by side with any slice it shares no file with. Keep the depends of every slice and fix it when a finding names it.
+Name for each part where its decision is made (decided_in), the existing test it extends or replaces or the word none (extends), and a reason when it adds a test at the level the project's testing standard calls expensive (expensive_reason, else an empty string).
+Keep the three fields of every slice and fill one that is missing.
 Return the same members as the first outline (status planned, approach, rejected, slices, criteria, risks, questions), corrected. When the issue needs a decision only the owner can make, return status blocked with each question in questions.
 
 The adopted branch (what plan-preflight found already on the issue branch: the branch, its merge base with origin/{{plan-preflight.integration_branch}} and the commits beyond it, each with its sha and subject; null when the branch holds none): {{plan-preflight.adopted}}
