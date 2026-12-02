@@ -14,6 +14,7 @@ class RunCommand:
     subcommand: str | None
     args: tuple[tuple[str, object], ...]
     recheck: bool = False
+    model: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

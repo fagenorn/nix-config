@@ -82,8 +82,12 @@ again, which is never `held`), `contended`, `no-pull` or `error`. A lock is free
 `held` takes the optional `--holder <h>`, `--issue <n>` and `--pr <n>`: when the lock reading is `held`, `--holder`
 is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
 `--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
-and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdict or a forge failure answers
-`look-refused` (`look`, `detail`). An unmarked delivery reads no look.
+and `head`; `needed` first runs the own-files carry once (`look_approval.carry_own_files`: a head moved only by merges
+of the integration branch that changed none of the pull request's own files records the `look-carry` line) and, on
+`carried`, reads the look again, so `held` follows only an `approved` reading, the one the merge guard and `tick`
+judge by; every other carry verdict (`needed`, `moved`, `unmarked`, ...) and a `needed` reading answer `look` (`pr`,
+`head`, `lock`); any other look verdict or a forge failure, the carry's included, answers `look-refused` (`look`,
+`detail`). An unmarked delivery reads no look.
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
@@ -190,7 +194,8 @@ names branch protection's up-to-date rule, the minutes waited and a merge queue 
 decision for the project lead and owner; `none` has no `waits`. Each carries `gate_minutes` and `lock_minutes` and ends its
 `report` with them, so the engine's summary shows the minutes of every landing (issue 1999). A ledger that cannot be read is `error`.
 
-`fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
+`fixed --status X --start-head S --commit C --tests T --notes N --head H` (its members may come on standard input as
+`--stdin-args` and a JSON list of `[flag, word]` pairs, as `stdin_args` reads them) reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
@@ -234,7 +239,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval,
+from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
                                   touched_tests, unrelated_red)
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
@@ -600,6 +605,18 @@ def held(args: argparse.Namespace) -> dict:
         look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
     except forge_api.ForgeError as error:
         return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
+    earlier = look["verdict"] == "approved" and look.get("answer") == "approved" and look.get("kept_from") is not None
+    if look["verdict"] == "needed" or earlier:
+        # An approval of an earlier head holds only over a merge of main that left the own files alone: the
+        # issue 1211 look-file rule alone would keep it over a fix that touched no look file.
+        try:
+            carried = look_approval.carry_own_files(args.repo, args.issue, args.pr, args.head)
+            if carried["verdict"] in ("carried", "approved"):
+                look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
+            elif earlier:
+                look = {**look, "verdict": "needed"}
+        except forge_api.ForgeError as error:
+            return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
     if look["verdict"] == "approved":
         return {**reading, "pr": args.pr, "head": args.head}
     if look["verdict"] == "needed":
@@ -1380,7 +1397,8 @@ def _apply_bound() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     _apply_bound()
     try:
         emit(COMMANDS[args.command](args))

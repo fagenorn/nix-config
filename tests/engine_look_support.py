@@ -6,14 +6,17 @@ shipped procedures in process (with `DELIVERED`, a marked delivery's steps up to
 
 from __future__ import annotations
 
+import argparse
+import io
 import json
 import subprocess
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_core, look_marker
-from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
+from agent_tools.delivery import engine_core, look_marker, stdin_args
+from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable, Invocation
 from agent_tools.delivery.engine_core import StartSession
 from agent_tools.system.siblings import sibling_argv
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
@@ -72,12 +75,20 @@ def sessions_along(replay_of: Callable[..., engine_core.Replay], *steps: tuple) 
     return [(action.step, action.visit) for action in actions if isinstance(action, StartSession)]
 
 
+def read_argv(invocation: Invocation, command: str) -> list[str]:
+    """The arguments the platform `command` reads from `invocation`: its argv after the module's words, with the
+    arguments the engine hands over on standard input expanded as the command's own `stdin_args.expand` reads them."""
+    argv = list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[command])):])
+    with mock.patch("sys.stdin", io.StringIO((invocation.stdin or b"").decode("utf-8"))):
+        return stdin_args.expand(argv, argparse.ArgumentParser())
+
+
 def step_argv(document: dict, step: str, values: dict) -> list[str]:
     """The arguments of the shipped `step` of a procedure `document`, built from its `in` list over `values`."""
     spec = {each["id"]: each for each in document["steps"]}[step]
     table = CommandTable(PLATFORM_MODULES, {}, "unused")
     invocation = table.invocation(spec["command"], spec["subcommand"], [(path, values[path]) for path in spec["in"]])
-    return list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
+    return read_argv(invocation, spec["command"])
 
 
 def edges_of(replay: engine_core.Replay) -> list[tuple[str, str]]:

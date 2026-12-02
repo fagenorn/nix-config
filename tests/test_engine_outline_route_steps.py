@@ -36,7 +36,7 @@ from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_core import RunCall, StartSession, Stop
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.system import forge_api
-from agent_tools.system.siblings import sibling_argv
+from tests.engine_look_support import read_argv
 from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE,
                                            SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
@@ -375,7 +375,7 @@ class OutlineRunTest(LedgerMaker, unittest.TestCase):
         known = {"run.repo": SLUG, "run.issue": 7, "run.holder": self.holder, **values}
         table = CommandTable(PLATFORM_MODULES, {}, "unused")
         invocation = table.invocation(spec["command"], spec["subcommand"], [(path, known[path]) for path in spec["in"]])
-        argv = list(invocation.argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
+        argv = read_argv(invocation, spec["command"])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = issue_setup.main(argv)

@@ -699,7 +699,8 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
             events=lambda part: core_events(run_dir, part, computed),
             rerun=lambda pending: engine_commands.run(
                 table, pending.command, pending.subcommand, pending.args, guard=_guard(),
-                on_start=lambda pid: None, timeout=table.wall_seconds(pending.command)))
+                on_start=lambda pid: None, timeout=table.wall_seconds(pending.command),
+                model=pending.model))
 
     def end_waits() -> None:
         for wait in engine_resume.open_waits(ledger):  # no run_continued closes what the killed engine left open
@@ -1100,13 +1101,13 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
     if action.recheck:
         check = step["check"]
         ran = engine_commands.run(table, check["command"], check.get("subcommand"), action.args,
-                                  guard=_guard(), on_start=started,
+                                  guard=_guard(), on_start=started, model=action.model,
                                   timeout=table.wall_seconds(check["command"]), stop=stop)
         if ran.outcome == ABSENT and not ran.timed_out:
             ran = None
     if ran is None:
         ran = engine_commands.run(table, action.command, action.subcommand, action.args,
-                                  guard=_guard(), on_start=started,
+                                  guard=_guard(), on_start=started, model=action.model,
                                   timeout=table.wall_seconds(action.command), stop=stop)
     if wait:
         engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(), "wait": wait})

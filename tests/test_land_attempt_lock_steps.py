@@ -25,8 +25,8 @@ from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import engine_ledger, land_tally, landing
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.system import forge_api
-from agent_tools.system.siblings import sibling_argv
 
+from .engine_look_support import read_argv
 from .engine_procedure_copies import PROCEDURES
 from .forge_world import ForgeWorld
 from .land_ledger_support import LedgerMaker
@@ -85,8 +85,9 @@ class Walk(LedgerMaker, unittest.TestCase):
                   "prepare.integration_branch": "main", "expect.head": self.head, "opened.pr": 7,
                   "attempt.items": json.loads(extra.get("items", "[]"))}
         table = CommandTable(PLATFORM_MODULES, {}, "unused")
-        argv = table.invocation(spec["command"], spec["subcommand"], [(path, values[path]) for path in spec["in"]]).argv
-        return list(argv[len(sibling_argv(PLATFORM_MODULES[spec["command"]])):])
+        invocation = table.invocation(spec["command"], spec["subcommand"],
+                                      [(path, values[path]) for path in spec["in"]])
+        return read_argv(invocation, spec["command"])
 
     def run_command(self, spec: dict, **extra: str) -> dict:
         status, answer = lock_main(self, *self.argv(spec, **extra))
