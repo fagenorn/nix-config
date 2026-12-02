@@ -189,6 +189,61 @@ public sealed class ForgeTests
     }
 
     [Fact]
+    public async Task GraphQlPassesATypedVariableAsAnFField()
+    {
+        gh.Respond(["api", "graphql", "-f", "query=q", "-f", "owner=o", "-f", "name=r", "-F", "number=12"], stdout: "{\"data\":{}}");
+
+        var answer = await forge.GraphQlAsync(
+            "q",
+            [new KeyValuePair<string, string>("owner", "o"), new KeyValuePair<string, string>("name", "r")],
+            [new KeyValuePair<string, string>("number", "12")],
+            Token);
+
+        Assert.Equal(JsonValueKind.Object, answer.GetProperty("data").ValueKind);
+    }
+
+    [Fact]
+    public async Task AnAllowingReadReturnsNullOnAnAllowedStatusAndFailsOnOthers()
+    {
+        string[] read = ["api", "repos/o/r/git/ref/x"];
+
+        gh.Respond(read, stdout: "{\"ref\":\"x\"}");
+        Assert.Equal("x", (await forge.GetAllowingAsync("repos/o/r/git/ref/x", [404], Token))?.GetProperty("ref").GetString());
+
+        gh.Respond(read, exit: 1, stderr: "gh: Not Found (HTTP 404)");
+        Assert.Null(await forge.GetAllowingAsync("repos/o/r/git/ref/x", [404], Token));
+
+        gh.Respond(read, exit: 1, stderr: "gh: Forbidden (HTTP 403)");
+        var error = await Failure(() => forge.GetAllowingAsync("repos/o/r/git/ref/x", [404], Token));
+        Assert.Equal("gh_failed", error.Code);
+    }
+
+    [Fact]
+    public async Task AnAllowingPostReportsWhetherGhExitedZero()
+    {
+        string[] post = ["api", "-X", "POST", "repos/o/r/git/refs", "-f", "ref=r", "-f", "sha=s"];
+        KeyValuePair<string, string>[] fields = [new("ref", "r"), new("sha", "s")];
+
+        gh.Respond(post, stdout: "{}");
+        Assert.True(await forge.PostAllowingAsync("repos/o/r/git/refs", fields, [422], Token));
+
+        gh.Respond(post, exit: 1, stderr: "gh: Unprocessable Entity (HTTP 422)");
+        Assert.False(await forge.PostAllowingAsync("repos/o/r/git/refs", fields, [422], Token));
+
+        gh.Respond(post, exit: 1, stderr: "gh: Server Error (HTTP 500)");
+        var error = await Failure(() => forge.PostAllowingAsync("repos/o/r/git/refs", fields, [422], Token));
+        Assert.Equal("gh_failed", error.Code);
+    }
+
+    [Fact]
+    public async Task AJqReadReturnsTheRawStdout()
+    {
+        gh.Respond(["api", "repos/o/r", "--jq", ".node_id"], stdout: "R_abc\n");
+
+        Assert.Equal("R_abc\n", await forge.JqAsync("repos/o/r", ".node_id", Token));
+    }
+
+    [Fact]
     public void ADetailIsCutTo240Characters()
     {
         var plain = new ForgeError("c", new string('x', 300));

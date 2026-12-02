@@ -86,6 +86,14 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
     public async Task<JsonElement> GraphQlAsync(
         string query,
         IReadOnlyList<KeyValuePair<string, string>> variables,
+        CancellationToken cancellationToken) =>
+        await GraphQlAsync(query, variables, [], cancellationToken);
+
+    /// <summary>GraphQL with string variables (<c>-f</c>) then typed variables (<c>-F</c>), in order after the query.</summary>
+    public async Task<JsonElement> GraphQlAsync(
+        string query,
+        IReadOnlyList<KeyValuePair<string, string>> variables,
+        IReadOnlyList<KeyValuePair<string, string>> typedVariables,
         CancellationToken cancellationToken)
     {
         var argv = new List<string> { "api", "graphql", "-f", $"query={query}" };
@@ -95,8 +103,43 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
             argv.Add($"{key}={value}");
         }
 
+        foreach (var (key, value) in typedVariables)
+        {
+            argv.Add("-F");
+            argv.Add($"{key}={value}");
+        }
+
         return await JsonAsync(argv, cancellationToken);
     }
+
+    /// <summary>One <c>gh api</c> read; null when it failed with an HTTP status in <paramref name="allowed"/>.</summary>
+    public async Task<JsonElement?> GetAllowingAsync(string path, IReadOnlyCollection<int> allowed, CancellationToken cancellationToken)
+    {
+        string[] argv = ["api", path];
+        var result = await RunAllowingAsync(argv, allowed, cancellationToken);
+        return result.ExitCode != 0 ? null : Parse(result.Stdout, argv);
+    }
+
+    /// <summary>A POST with <c>-f</c> fields; whether gh exited 0 (false when it failed with an allowed HTTP status).</summary>
+    public async Task<bool> PostAllowingAsync(
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>> fields,
+        IReadOnlyCollection<int> allowed,
+        CancellationToken cancellationToken)
+    {
+        var argv = new List<string> { "api", "-X", "POST", path };
+        foreach (var (key, value) in fields)
+        {
+            argv.Add("-f");
+            argv.Add($"{key}={value}");
+        }
+
+        return (await RunAllowingAsync(argv, allowed, cancellationToken)).ExitCode == 0;
+    }
+
+    /// <summary>One <c>gh api</c> read filtered by a jq expression; the raw stdout.</summary>
+    public async Task<string> JqAsync(string path, string expression, CancellationToken cancellationToken) =>
+        await RunAsync(["api", path, "--jq", expression], cancellationToken);
 
     // Python's json.loads keeps the last of a duplicated key, so the last member wins here too.
     private static JsonElement? Member(JsonElement element, string name)
@@ -116,6 +159,11 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
     private async Task<JsonElement> JsonAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
     {
         var stdout = await RunAsync(argv, cancellationToken);
+        return Parse(stdout, argv);
+    }
+
+    private JsonElement Parse(string stdout, IReadOnlyList<string> argv)
+    {
         try
         {
             using var document = JsonDocument.Parse(stdout);
