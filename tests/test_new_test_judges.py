@@ -20,6 +20,7 @@ from unittest import mock
 
 from agent_tools.delivery import new_test_judges
 from agent_tools.delivery.suite_runner import suite_members
+from agent_tools.delivery.touched_cases import cases
 from agent_tools.delivery.touched_tests import SELECTION_ENV, compare, main
 
 TIER = "integration"  # VerificationJudgesTest builds a git repository
@@ -135,6 +136,21 @@ class VerificationJudgesTest(FixtureBranch):
                 with self.assertRaises(SystemExit) as stop:
                     self.run_main("--new-test-judges", str(self.root / "bad.json"))
                 self.assertEqual(stop.exception.code, 2)
+
+
+class OneListTest(FixtureBranch):
+    def test_an_entry_added_to_the_list_reaches_the_verification_selection_and_the_builders_changed_since_run(self):
+        extra = "tests/test_alpha.py"
+        self.write(new_test_judges.NEW_TEST_JUDGES, json.dumps([*JUDGES, extra]))
+        self.write("tests/test_new_thing.py", "import unittest\nTIER = 'fast'\n")
+        self.write("suite_timings.json", json.dumps({"test_new_thing.py": 1.0}))
+        self.commit("add a test file and an extra judge")
+        self.assertNotEqual(self.run_main("--new-test-judges", str(self.root / new_test_judges.NEW_TEST_JUDGES)), 2)
+        self.assertIn(extra, self.ran)
+        wholes = {entry["target"]: entry["reason"] for entry in cases(self.root, "main") if isinstance(entry, dict)}
+        for judge in [*JUDGES, extra]:
+            self.assertIn(judge, wholes)
+            self.assertIn("tests/test_new_thing.py", wholes[judge])
 
 
 class ShippedListTest(unittest.TestCase):
