@@ -124,8 +124,12 @@ under the approved outline's digest (a build made under an earlier approved outl
 `{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
 route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in
 the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
-With several lanes `worktree_path` and `branch` are those of slice `k`'s lane, `diff` is `git diff <issue branch>...HEAD` in
-the lane worktree and `commits` those the lane holds beyond the issue branch: the lane's earlier slices only.
+With several lanes `worktree_path` and `branch` are those of slice `k`'s lane and `commits` are the lane's own non-merge
+commits that are in neither the issue branch nor origin/<integration>: the lane's earlier slices only. `diff` is taken in
+the lane worktree against a base tree, `git merge-tree --write-tree <issue branch> <merge-base of HEAD and
+origin/<integration>>` (the issue branch plus the main the lane took in): a lane that took no newer main gets the issue
+branch's own tree, and a lane that merged main shows no main change. When that merge-tree conflicts, `diff` is the patches
+of the lane's own non-merge commits.
 
 `open-findings --holder <h> --issue <n>` prints `{verdict: "read", findings, text?}` for the revise step of a plan or outline
 route: `findings` those of the run's latest review (a first review or a re-review), `[]` when it has none, and, on an
@@ -323,9 +327,9 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
             "merged_refs": merged_refs(pulls, args.issue)}
 
 
-def _commit_list(path: str, span: str) -> list[dict] | None:
-    """The `{sha, subject}` of the commits of `span` (a revision range) in `path`, oldest first; None when git refuses."""
-    log = _git(path, "log", "--reverse", "--format=%H%x00%s", span, check=False)
+def _commit_list(path: str, *span: str) -> list[dict] | None:
+    """The `{sha, subject}` of the commits of `span` (revision arguments) in `path`, oldest first; None when git refuses."""
+    log = _git(path, "log", "--reverse", "--format=%H%x00%s", *span, check=False)
     if log.returncode != 0:
         return None
     return [{"sha": sha, "subject": subject} for sha, _, subject in (line.partition("\0") for line in log.stdout.splitlines())]
@@ -776,6 +780,24 @@ def outline_lane(args: argparse.Namespace) -> dict:
     return {"verdict": "read", "slices": [s["n"] for s in lane]}
 
 
+def _lane_view(path: str, issue_branch: str, remote: str) -> tuple[str, list[dict]]:
+    """(diff, commits) of the lane worktree `path`: its own earlier slices, and no main it took in.
+
+    The commits are the lane's non-merge commits in neither the issue branch nor `remote`. The diff is taken against
+    the issue branch with the main the lane took in merged on (`git merge-tree`), so a lane that took no newer main
+    diffs against the issue branch's own tree; when that merge conflicts, it is the patches of those commits.
+    """
+    own = [f"{issue_branch}..HEAD", f"^{remote}", "--no-merges"]
+    commits = _commit_list(path, *own) or []
+    base = _git(path, "merge-base", "HEAD", remote).stdout.strip()
+    merged = _git(path, "merge-tree", "--write-tree", issue_branch, base, check=False)
+    if merged.returncode == 0:
+        return _git(path, "diff", merged.stdout.split()[0], "HEAD").stdout, commits
+    if merged.returncode != 1:
+        raise Failure("git_failed", merged.stderr.strip())
+    return _git(path, "log", "--reverse", "--patch", "--format=", *own).stdout, commits
+
+
 def outline_slice(args: argparse.Namespace) -> dict:
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
@@ -788,8 +810,7 @@ def outline_slice(args: argparse.Namespace) -> dict:
     lanes = outline_lanes.lanes(record["outline"]["slices"])
     if len(lanes) > 1:  # the lane's own worktree, and only the slices built there before this one
         path, branch = _lane_names(record, _lane_of(lanes, args.item))
-        diff = _git(path, "diff", f"{record['branch']}...HEAD").stdout
-        commits = _commit_list(path, f"{record['branch']}..HEAD") or []
+        diff, commits = _lane_view(path, record["branch"], f"origin/{integration}")
     else:
         diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
         commits = _branch_commits(path, integration)[1]
