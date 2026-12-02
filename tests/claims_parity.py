@@ -6,9 +6,9 @@ per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `g
 `parity: <n> cases, <d> differ`. It exits 0 only when `d` is 0 and `n` is above 0.
 
 `--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
-`forge-claim` and `owner-actions` (the defaults are the Python source entries,
-`python -m agent_tools.claims.forge_claim` and `python -m agent_tools.claims.owner_actions`). The
-case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
+`forge-claim` and `owner-actions` (the defaults are the Python source entries: for `forge-claim` the
+launcher `tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock,
+and `python -m agent_tools.claims.owner_actions`). The case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
 two runs differ, and writes the corpus: it is the one way the corpus changes, and the Python
 changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`, so
 it keeps replaying once the Python is deleted.
@@ -19,6 +19,17 @@ Each case runs in a fresh temporary sandbox, removed after the case: the statefu
 alone, `COLUMNS=80`, `LC_ALL=C.UTF-8`, `TZ=UTC`, a harness `GITHUB_TOKEN` that must never reach `gh`,
 and `CLAUDE_CODE_SESSION_ID` and `CONSOLE_SPRINT_ID` only as the case sets them. The sandbox root
 reads `<ROOT>` in every recorded argv, stdout and `gh` call.
+
+The clock: every case's environment carries `CLAIMS_PARITY_CLOCK`, the fake clock's start in seconds
+(`CLOCK_START`). It is the contract an implementation honours: it reads its time from a clock that starts
+there and that `sleep` advances without waiting. `time` is never patched globally, so a `gh` timeout and
+the fake `gh` itself keep real time. A case run that outlasts `REAL_LIMIT` real seconds (far below the land
+lock's `POLL`) is killed and printed `<case>: refused (waited on real time)`: replay counts it as
+differing and `--record` refuses to record it.
+
+A case's `refs` arrange key serves the repository's git refs (`ForgeWorld.ref_store`): `{"refs": {<ref>:
+<sha>}, "changes": [{"ref": <ref>, "after": <n>, "value": <sha or null>}]}`. After the n-th read of a ref
+it takes the value, and null deletes it, so a `--wait` sees the lock freed on a chosen poll.
 
 An `owner-actions` case arranges the state root under `HOME`: a fleet registry naming sandbox
 checkouts (`<ROOT>/checkouts/<name>`), each with a `.git/config` carrying its `origin`, and cache
@@ -36,6 +47,7 @@ import json
 import shlex
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -49,10 +61,11 @@ from forge_world import ForgeWorld  # noqa: E402 -- after the path line
 
 CORPUS = HERE / "fixtures" / "claims-parity"
 SOURCE_ROOT = HERE.parent / "python"
-SOURCE_ENTRY = {"forge-claim": [sys.executable, "-m", "agent_tools.claims.forge_claim"],
+SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")],
                 "owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
 TOKEN = "harness-token"
-TIMEOUT = 120
+REAL_LIMIT = 30  # real seconds a case run may take: far below the land lock's POLL, far above the slowest case
+CLOCK_START = "1000"  # CLAIMS_PARITY_CLOCK: the fake clock's start, in seconds
 ROOT = "<ROOT>"
 QUERY_MARK = "<QUERY>"
 SLUG, ISSUE = "octo/widgets", 7
@@ -96,6 +109,10 @@ LABEL_ROUTES = [
     ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "labels[]=owner-answered"],
     ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/owner-answered"],
 ]
+
+
+class WaitedOnRealTime(Exception):
+    """A case run outlasted `REAL_LIMIT`: the implementation waits on real time, not on the fake clock."""
 
 
 class _Sandbox(unittest.TestCase):
@@ -173,13 +190,29 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
     if arrange.get("store", True):
         world.comment_store(slug, issue, comments, next_id=arrange.get("next_id", 40),
                             clock=arrange.get("clock", CLOCK))
+    if "refs" in arrange:
+        world.ref_store(slug, arrange["refs"].get("refs"), changes=arrange["refs"].get("changes", ()))
     for response in arrange.get("gh", []):
         world.respond("gh", _replaced(response["argv"], QUERY_MARK, QUERY), exit=response.get("exit", 0),
                       stdout=response.get("stdout", ""), stderr=response.get("stderr", ""))
 
 
+def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
+    """`command` run to completion, or (past `REAL_LIMIT`) killed with its children: `WaitedOnRealTime`."""
+    child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=env, cwd=cwd, start_new_session=True)
+    try:
+        stdout, stderr = child.communicate(stdin, timeout=REAL_LIMIT)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.communicate()
+        raise WaitedOnRealTime from None
+    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
 def run_case(case: dict, prefix: list[str]) -> dict:
-    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls."""
+    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls;
+    `WaitedOnRealTime` when the run outlasts `REAL_LIMIT`."""
     sandbox = _Sandbox()
     try:
         world = ForgeWorld(sandbox)
@@ -193,11 +226,10 @@ def run_case(case: dict, prefix: list[str]) -> dict:
             (world.state.parent / "files" / name).write_text(text, encoding="utf-8")
         env = {"PATH": str(world.bin), "FORGE_WORLD": str(world.state), "HOME": f"{root}/home",
                "COLUMNS": "80", "LC_ALL": "C.UTF-8", "TZ": "UTC", "GITHUB_TOKEN": TOKEN,
-               "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1", "CLAIMS_PARITY_CLOCK": CLOCK_START,
                **{key: value.replace(ROOT, root) for key, value in case.get("env", {}).items()}}
         argv = [arg.replace(ROOT, root) for arg in case["argv"]]
-        done = subprocess.run([*prefix, *argv], input=(case.get("stdin") or "").replace(ROOT, root),
-                              capture_output=True, text=True, env=env, cwd=world.checkout, timeout=TIMEOUT)
+        done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
         result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
         if case["arrange"].get("record_cache"):
@@ -237,7 +269,12 @@ def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> i
     cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(only)]
     differing = 0
     for command, case in cases:
-        got = run_case(case, prefixes[command])
+        try:
+            got = run_case(case, prefixes[command])
+        except WaitedOnRealTime:
+            differing += 1
+            print(f"{case['name']}: refused (waited on real time)", flush=True)
+            continue
         diff = differences(case["result"], got)
         differing += bool(diff)
         print(f"{case['name']}: " + (f"differs ({', '.join(diff)})" if diff else "same"), flush=True)
@@ -255,8 +292,13 @@ def form_of(argv: list[str]) -> str:
 def record(directory: Path, prefixes: dict[str, list[str]]) -> int:
     documents: dict[str, list[dict]] = {}
     for command, case in CASES:
-        first = run_case(case, prefixes[command])
-        if first != run_case(case, prefixes[command]):
+        try:
+            first = run_case(case, prefixes[command])
+            second = run_case(case, prefixes[command])
+        except WaitedOnRealTime:
+            print(f"{case['name']}: refused (waited on real time), not recorded")
+            return 1
+        if first != second:
             print(f"{case['name']}: two runs differ, not recorded")
             return 1
         documents.setdefault(command, []).append({**case, "form": form_of(case["argv"]), "result": first})

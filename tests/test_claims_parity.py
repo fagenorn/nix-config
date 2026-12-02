@@ -4,11 +4,15 @@
 its command line, by default the Python source entries. A stand-in that prints a different line is
 reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen.
 """
+import contextlib
 import importlib.util
+import io
+import json
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,18 +21,26 @@ TIER = "integration"
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "claims_parity.py"
 CORPUS = HERE / "fixtures" / "claims-parity"
-SOURCE_ENTRY = [sys.executable, "-m", "agent_tools.claims.forge_claim"]
+LAUNCHER = HERE / "claims_parity_clock.py"
 VERBS = ("acquire", "renew", "release", "status")
 
-# Runs the real Python entry and changes the one line it prints.
-DIFFERENT = '''\
+# Runs the Python entry on the harness's fake clock (its launcher) and changes the one line it prints.
+DIFFERENT = f'''\
 import subprocess, sys
-done = subprocess.run([sys.executable, "-m", "agent_tools.claims.forge_claim", *sys.argv[1:]],
+done = subprocess.run([sys.executable, {str(LAUNCHER)!r}, *sys.argv[1:]],
                       capture_output=True, text=True)
 sys.stderr.write(done.stderr)
 sys.stdout.write("a different line\\n" + done.stdout)
 sys.exit(done.returncode)
 '''
+
+# Ignores the clock: sleeps for real, then prints the one line the planted case recorded.
+SLEEPS_FOR_REAL = '''\
+import time
+time.sleep(6)
+print("done")
+'''
+REAL_SLEEP, LIMIT = 6, 2
 
 # Runs the real Python entry, then rewrites each cache entry it wrote with another count.
 DIFFERENT_CACHE = '''\
@@ -111,6 +123,38 @@ class ClaimsParityTest(unittest.TestCase):
         self.assertEqual([line for line in lines[:-1] if line not in forge and line.endswith(": same")],
                          [line for line in lines[:-1] if line not in forge])
         self.assertEqual(len(lines) - 1, count)
+
+    def test_a_case_that_waits_on_real_time_is_refused(self):
+        planted = {"name": "land/acquire/waits-on-real-time", "argv": ["land", "status"], "stdin": None, "env": {},
+                   "arrange": {"labels": False, "store": False, "comments": []},
+                   "result": {"exit": 0, "stdout": "done\n", "gh": []}}
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = Path(tmp) / "corpus"
+            corpus.mkdir()
+            (corpus / "forge-claim.json").write_text(
+                json.dumps({"command": "forge-claim", "cases": [planted]}), encoding="utf-8")
+            stand_in = Path(tmp) / "stand_in.py"
+            stand_in.write_text(SLEEPS_FOR_REAL, encoding="utf-8")
+            prefixes = {"forge-claim": [sys.executable, str(stand_in)], "owner-actions": []}
+
+            def run_replay(limit):
+                module, out = harness(), io.StringIO()
+                module.REAL_LIMIT = limit
+                started = time.monotonic()
+                with contextlib.redirect_stdout(out):
+                    code = module.replay(corpus, prefixes)
+                return code, out.getvalue(), time.monotonic() - started
+
+            code, out, took = run_replay(LIMIT)
+            self.assertEqual(out.splitlines(), ["land/acquire/waits-on-real-time: refused (waited on real time)",
+                                                "parity: 1 cases, 1 differ"])
+            self.assertEqual(code, 1)
+            self.assertLess(took, REAL_SLEEP - 1)
+
+            code, out, took = run_replay(REAL_SLEEP * 5)
+            self.assertEqual(out.splitlines(), ["land/acquire/waits-on-real-time: same", "parity: 1 cases, 0 differ"])
+            self.assertEqual(code, 0)
+            self.assertGreaterEqual(took, REAL_SLEEP)
 
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")
