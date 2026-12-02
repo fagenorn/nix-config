@@ -2,6 +2,7 @@ using global::System.Globalization;
 using global::System.Numerics;
 using global::System.Text;
 using global::System.Text.RegularExpressions;
+using static AgentTools.Claims.Argparse;
 
 namespace AgentTools.Claims;
 
@@ -42,7 +43,6 @@ public static class ForgeIssueArguments
 
     private static readonly Regex RepoPattern = new(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant);
     private static readonly Regex NumberPattern = new(@"^[1-9][0-9]*\z", RegexOptions.CultureInvariant);
-    private static readonly Regex NegativeNumber = new(@"^-\d+$|^-\d*\.\d+$", RegexOptions.CultureInvariant);
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public static ParsedArguments Parse(IReadOnlyList<string> argv)
@@ -117,53 +117,6 @@ public static class ForgeIssueArguments
         return new RequestParsed(Request(command, values));
     }
 
-    /// <summary>What a token is to one parser. An ambiguous prefix is a refusal only when the walk reaches it
-    /// (<see cref="Reached"/>).</summary>
-    private static Token Classify(string token, IReadOnlyList<Option> options)
-    {
-        if (token.Length == 0 || token[0] != '-')
-        {
-            return Token.Value;
-        }
-
-        if (Named(options, token) is { } exact)
-        {
-            return new Token(Kind.Option, exact);
-        }
-
-        if (token == "-")
-        {
-            return Token.Value;
-        }
-
-        var at = token.IndexOf('=', StringComparison.Ordinal);
-        var name = at >= 0 ? token[..at] : token;
-        if (at >= 0 && Named(options, name) is { } given)
-        {
-            return new Token(Kind.Option, given, token[(at + 1)..], Separated: true);
-        }
-
-        if (token.Length > 2 && token[1] != '-' && Named(options, token[..2]) is { } cluster)
-        {
-            return new Token(Kind.Option, cluster, token[2..]);
-        }
-
-        var matches = options.SelectMany(option => option.Names).Where(candidate => candidate.StartsWith(name, StringComparison.Ordinal)).ToList();
-        if (matches.Count > 1)
-        {
-            return new Token(Kind.Ambiguous, Explicit: $"ambiguous option: {token} could match {string.Join(", ", matches)}");
-        }
-
-        if (matches.Count == 1)
-        {
-            return new Token(Kind.Option, Named(options, matches[0]), at >= 0 ? token[(at + 1)..] : null, Separated: at >= 0);
-        }
-
-        return NegativeNumber.IsMatch(token) || token.Contains(' ') ? Token.Value : Token.Unknown;
-    }
-
-    private static Option? Named(IReadOnlyList<Option> options, string name) => options.FirstOrDefault(option => option.Names.Contains(name));
-
     private static Dictionary<string, List<string>> ParseSubcommand(Option[] options, string help, string[] argv, List<string> unrecognized)
     {
         var values = new Dictionary<string, List<string>>();
@@ -202,27 +155,6 @@ public static class ForgeIssueArguments
         }
 
         return values;
-    }
-
-    /// <summary>The walk has reached an option token: an ambiguous one is refused, and help ends the parse.</summary>
-    private static void Reached(Token token, string help)
-    {
-        if (token.Kind == Kind.Ambiguous)
-        {
-            throw Refuse(token.Explicit!);
-        }
-
-        if (!ReferenceEquals(token.Option, Help))
-        {
-            return;
-        }
-
-        if (token.Explicit is { } given && (token.Separated || given.StartsWith('-')))
-        {
-            throw Refuse($"argument -h/--help: ignored explicit argument {PythonRepr.Of(given)}");
-        }
-
-        throw new Stop(new HelpRequested(help));
     }
 
     private static void Store(Dictionary<string, List<string>> values, Option option, string value)
@@ -360,28 +292,4 @@ public static class ForgeIssueArguments
         var joined = string.Join('/', path.Split('/').Where(part => part.Length > 0 && part != "."));
         return lead + joined is { Length: > 0 } text ? text : ".";
     }
-
-    private static Stop Refuse(string message) => new(new UsageRefused(message));
-
-    private sealed class Stop(ParsedArguments result) : Exception
-    {
-        public ParsedArguments Result { get; } = result;
-    }
-
-    private enum Kind
-    {
-        Value,
-        Unknown,
-        Option,
-        Ambiguous,
-    }
-
-    private sealed record Token(Kind Kind, Option? Option = null, string? Explicit = null, bool Separated = false)
-    {
-        public static readonly Token Value = new(Kind.Value);
-
-        public static readonly Token Unknown = new(Kind.Unknown);
-    }
-
-    private sealed record Option(string[] Names, string Dest, bool Append = false, bool Required = false);
 }
