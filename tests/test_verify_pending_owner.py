@@ -347,10 +347,37 @@ class ApproveConsumeTest(OwnerBase):
         vr.pass_issue(self.project, "mbp", old, Refs())
         self.assertEqual((self.spawned("verify-ok"), self.consumptions()), (0, []))
 
-    def test_an_approved_command_outside_verification_is_still_refused(self):
-        self.hold(check(effects="live", run={"command": "nix-activate"}))
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "command_not_verification")])
-        self.assertEqual(self.prompts(), [])
+    def test_a_live_or_paid_command_outside_verification_is_asked_never_approved_and_never_run(self):
+        for effects in ("live", "paid"):
+            with self.subTest(effects=effects):
+                self.hold(check(effects=effects, run={"command": "nix-activate"}))
+                self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+                self.assertEqual(self.prompts("verify-approve"), [])
+                asked, = self.prompts("verify-ask")
+                self.assertIn("nix-activate", asked.body)
+                self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_waiting")])
+                self.tick(asked.comment_id, "Accept")
+                self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "owner_answered"))
+                self.assertEqual(self.spawned("verify-ok"), 0)
+
+    def test_a_live_act_then_outside_verification_is_asked_after_the_act(self):
+        self.hold(check(kind="human", reason="hands", effects="live",
+                        run={"act": "Plug it in", "then": {"command": "nix-activate"}}))
+        self.run_pass()
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.prompts("verify-approve"), [])
+        asked, = self.prompts("verify-ask")
+        self.assertIn("nix-activate", asked.body)
+        self.assertEqual(self.spawned("verify-ok"), 0)
+
+    def test_the_manual_ask_names_the_working_directory_and_the_pass_condition(self):
+        expect = {"json": [{"pointer": "/ready", "equals": True}]}
+        self.hold(check(run={"command": "nix-activate"}, expect=expect))
+        self.run_pass()
+        asked, = self.prompts("verify-ask")
+        self.assertIn("Working directory: the contract root", asked.body)
+        self.assertIn("exit 0", asked.body)
+        self.assertIn('{"pointer": "/ready", "equals": true}', asked.body)
 
     def test_a_consumed_box_left_live_by_a_failed_run_is_never_run_again(self):
         live = ok_check(effects="live")

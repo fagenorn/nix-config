@@ -17,7 +17,8 @@ ends a retired host's live prompts and due markers with reason `host_retired`, e
 prompt a retired host posted for a check others can answer: that is renamed in place to the successor,
 its boxes kept; seen and stale follow the effective host, and a taken check
 goes stale only after its successor has reported on the block. A due command check the unattended
-gate stops at `command_not_verification`, a declared command outside `workflow.verification`, is asked of the
+gate stops at `command_not_verification`, a declared command outside `workflow.verification` (a live or paid one
+too: the approval of its effects would never run it), is asked of the
 owner like an `ask` check (issue 2183, ADR-verification-011): one `verify-ask` prompt names the command and the
 fired trigger and says no host runs it unattended, an accept records `pass` and a reject `fail` with nothing
 run, and it waits and lapses like an `ask` check. The runner asks for `ASKED_GATES`, the `OWNER_GATES` and that
@@ -844,7 +845,11 @@ class _Pass:
 
         No host runs it unattended (ADR-verification-003), so the prompt names the command and the
         fired trigger and the owner's answer is recorded without anything running."""
+        cwd = self.command_identity(run)["cwd"]
+        expect = check.get("expect")
+        passes = "exit 0" + (f" and the output meets {json.dumps(expect)}" if expect else "")
         text = (f"Command `{run['command']}`: {self.command_text(run)}\n\n"
+                f"Working directory: {'the contract root' if cwd == '.' else cwd}. It passes when it ends with {passes}.\n\n"
                 "No host runs this command unattended, so perform it by hand and answer below.")
         self.ask(index, check, ac, key, previous, text)
 
@@ -911,6 +916,8 @@ class _Pass:
         contract edited after the prompt needs a new prompt and a new tick. A tick is consumed
         by a `verify-run` marker its winner never deletes, under the check's lease."""
         rest = verify_exec.gate({**check, "effects": "none"}, self.project.bindings["workflow"]["verification"])
+        if rest.reason == "command_not_verification":
+            return self.ask_command(index, check, ac, key, previous, check["run"])  # no tick runs it: a person does
         if not rest.runnable:
             return self.line(index, ac, "pending", rest.reason)
         run = check["run"]
