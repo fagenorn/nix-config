@@ -8,15 +8,16 @@ is open, the inbox entries and the strict wire shapes. It has no command and no 
 
 Rows. `event_log.PROMPT_ASKED` carries exactly `{sprint_id, session_id, command}` plus
 `description` only when it is a str, under the sprint's project; `event_log.PROMPT_ANSWERED`
-carries exactly `{prompt, answer}` (`prompt` is the asked row's `seq`, `answer` one of `ANSWERS`);
+carries exactly `{prompt, answer}` or `{prompt, answer, by}` (`prompt` is the asked row's `seq`, `answer` one of `ANSWERS`, `by` the login of the colleague who started the sprint and answered, #2157);
 `event_log.PROMPT_CLOSED` carries exactly `{prompt, reason}`, `reason` in `CLOSE_REASONS`:
 `expired` when the hook's hold ran out and `ended` when the console found the prompt no longer
 held (a stopped sprint, an ended session, a hook not heard from). `asked_row`, `answered_row` and `closed_row` build those rows. None is in `KEPT_KINDS`.
 
 Fold (`prompts`). An asked row counts only with that exact payload shape, non-empty str ids, a
 non-empty `command` of at most `MAX_COMMAND_CHARS` and a str project; it adds a `Prompt` that is
-`OPEN`. An answered row counts only with exactly `{prompt, answer}` (a row with a `by` member
-counts for nothing, so a guest answers nothing), naming a folded `OPEN` prompt, with `answer` in
+`OPEN`. An answered row counts only with exactly `{prompt, answer}` or `{prompt, answer, by}` where `by` is a
+well-formed login (`event_log.normal_login(by) == by`; a row whose `by` is anything else counts for nothing, so its
+answer is refused, never kept with the `by` dropped), naming a folded `OPEN` prompt, with `answer` in
 `ANSWERS`; it sets `ALLOWED` or `REFUSED`. A closed row with exactly `{prompt, reason}`, `reason`
 in `CLOSE_REASONS`, naming an `OPEN` prompt sets `CLOSED` and keeps the reason (`Prompt.reason`). Every other row, and a second answer or
 close, changes nothing. An asked row never changes another prompt: the prompts of one session
@@ -39,6 +40,12 @@ of the manager's own description, cut to `MAX_WORDS_CHARS`, else `NO_WORDS`, whi
 renders an asked row recorded before #1622) and the command verbatim. A long command's entry also
 carries `summary`, what `command_summary` reads from its text against the project's root in
 `roots` (None for a short command).
+
+An `ALLOWED` or `REFUSED` prompt given to `inbox_entries` is an answered card: `answered` true and `answered_by`, the
+folded `Prompt.by` (the login of the colleague who answered, None for the owner's answer; #2157). `CLOSED` prompts
+are none. The view lists an answered card in `inbox.answered`, never in `inbox.open`. The console publishes the
+answered cards `answered_prompts` names (an `ALLOWED` or `REFUSED` prompt of an active sprint within its hold) beside the
+open ones, so both people see who answered.
 
 Wire. `parse_ask` reads the hook's body: strict JSON (a repeated key and NaN are refused),
 `phase` `ask` with exactly `{sprint_id, phase, session_id, command, nonce, auth}` and an optional
@@ -152,6 +159,7 @@ class Prompt:
     at: str
     state: str
     reason: str | None = None
+    by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +183,10 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and value != ""
 
 
+def _login(value: object) -> bool:
+    return isinstance(value, str) and event_log.normal_login(value) == value
+
+
 def _command(value: object) -> bool:
     return _text(value) and len(value) <= MAX_COMMAND_CHARS
 
@@ -187,8 +199,12 @@ def asked_row(project_id: str, sprint_id: str, session_id: str, command: str,
     return event_log.PROMPT_ASKED, project_id, payload
 
 
-def answered_row(project_id: str, prompt_id: int, answer: str) -> tuple[str, str, dict]:
-    return event_log.PROMPT_ANSWERED, project_id, {"prompt": prompt_id, "answer": answer}
+def answered_row(project_id: str, prompt_id: int, answer: str,
+                 by: str | None = None) -> tuple[str, str, dict]:
+    payload = {"prompt": prompt_id, "answer": answer}
+    if by is not None:
+        payload["by"] = by
+    return event_log.PROMPT_ANSWERED, project_id, payload
 
 
 def closed_row(project_id: str, prompt_id: int, reason: str) -> tuple[str, str, dict]:
@@ -215,12 +231,16 @@ def prompts(events: Iterable[Event], state: Mapping[int, Prompt] | None = None) 
                                            payload["session_id"], payload["command"],
                                            description, event.at, OPEN)
         elif event.kind == event_log.PROMPT_ANSWERED:
-            if set(payload) != _ANSWERED_KEYS or payload["answer"] not in ANSWERS:
+            keys = set(payload)
+            if keys != _ANSWERED_KEYS and keys != _ANSWERED_KEYS | {"by"}:
+                continue
+            if payload["answer"] not in ANSWERS or ("by" in payload and not _login(payload["by"])):
                 continue
             prompt = folded.get(payload["prompt"]) if _number(payload["prompt"]) else None
             if prompt is not None and prompt.state == OPEN:
                 folded[prompt.prompt_id] = replace(
-                    prompt, state=ALLOWED if payload["answer"] == ALLOW else REFUSED)
+                    prompt, state=ALLOWED if payload["answer"] == ALLOW else REFUSED,
+                    by=payload.get("by"))
         elif event.kind == event_log.PROMPT_CLOSED:
             if set(payload) != _CLOSED_KEYS or payload["reason"] not in CLOSE_REASONS:
                 continue
@@ -288,6 +308,24 @@ def open_prompts(prompts: Mapping[int, Prompt], now_ms: int,
     return found
 
 
+def answered_prompts(prompts: Mapping[int, Prompt], now_ms: int,
+                     sprints: Mapping[str, SprintState]) -> list[Prompt]:
+    """The `ALLOWED` and `REFUSED` prompts still shown as an answered card at `now_ms`, ascending by id.
+
+    One is shown while its hold has not run out (`HOLD_SECONDS` after its `at`) and its sprint is
+    known and `active`, so the card names who answered it (#2157) and then goes.
+    """
+    found = []
+    for prompt in sorted(prompts.values(), key=lambda prompt: prompt.prompt_id):
+        asked_ms = at_ms(prompt.at)
+        sprint = sprints.get(prompt.sprint_id)
+        if (prompt.state in (ALLOWED, REFUSED) and asked_ms is not None
+                and asked_ms > now_ms - HOLD_SECONDS * 1000
+                and sprint is not None and active(sprint)):
+            found.append(prompt)
+    return found
+
+
 def has_reason(description: str | None) -> bool:
     """True only for a str holding a non-whitespace character."""
     return isinstance(description, str) and bool(description.strip())
@@ -306,11 +344,11 @@ def words(description: str | None) -> str:
 
 def inbox_entries(open: Sequence[Prompt], sprints: Mapping[str, SprintState],
                   roots: Mapping[str, str]) -> list[dict]:
-    """One `inbox_item` of reason `permission` per open prompt whose sprint is known."""
+    """One `inbox_item` of reason `permission` per open or answered prompt whose sprint is known; an answered one names who answered."""
     entries = []
     for prompt in open:
         sprint = sprints.get(prompt.sprint_id)
-        if sprint is None:
+        if sprint is None or prompt.state not in (OPEN, ALLOWED, REFUSED):
             continue
         title = sprint_module.sprint_title(sprint)
         entries.append({
@@ -319,7 +357,8 @@ def inbox_entries(open: Sequence[Prompt], sprints: Mapping[str, SprintState],
             "prompt": prompt.prompt_id, "title": title, "headline": HEADLINE.format(title=title),
             "words": words(prompt.description), "command": prompt.command,
             "summary": command_summary.summarize(prompt.command, roots.get(prompt.project_id)),
-            "answered": False, "waiting_since": prompt.at})
+            "answered": prompt.state != OPEN, "waiting_since": prompt.at,
+            **({"answered_by": prompt.by} if prompt.state != OPEN else {})})
     return entries
 
 

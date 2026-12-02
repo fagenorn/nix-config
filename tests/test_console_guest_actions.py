@@ -8,19 +8,24 @@ import json
 import os
 import socket
 import threading
+import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import guest, service, sprints
+from agent_tools.console import guest, inbox, service, sprints
 
-from agent_tools.console.event_log import MANAGER_STOPPED, QUESTIONS_ASKED
+from agent_tools.console.event_log import (
+    MANAGER_NO_PROGRESS, MANAGER_STALLED, MANAGER_STOPPED, QUESTIONS_ASKED)
+from agent_tools.system.forge_api import ForgeError
 
 from . import console_test_support as support
 from .console_test_support import PIXEL, WIDE
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_guest_service import (
     COLLEAGUE, GOAL, JSON, OTHER_HOST, PARTS, ROOT, STRANGER, TAILNET, GuestCase)
+from .test_console_inbox import HUMAN, ac_body, approve, comment_node, held_issue, issue_node
 from .test_console_page import PAGE, START, full, has_class, nodes
+from .test_forge_owner_action import box_body
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 SECOND = "second@example.invalid"
@@ -28,7 +33,13 @@ ACTOR = guest.GuestActor(COLLEAGUE, TAILNET)
 THEIRS = guest.GuestActor(SECOND, TAILNET)
 UNSET = object()
 BAD = {"/api/goal": "bad goal", "/api/approve": "bad approve", "/api/reply": "bad reply",
-       "/api/round-answer": "bad round answer", "/api/message": "bad message"}
+       "/api/round-answer": "bad round answer", "/api/message": "bad message",
+       "/api/look-retry": "bad look retry", "/api/answer": "bad answer",
+       "/api/check-answer": "bad answer", "/api/permission-answer": "bad permission answer",
+       "/api/retry-manager": "bad retry", "/api/continue": "bad continue"}
+# These answer an item that exists apart from any sprint (a tracker item, a held prompt): the
+# Starter tests (StarterTrackerTest, GuestPermissionTest) answer them.
+TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer", "/api/permission-answer"})
 QUESTION = {"question": "Which store keeps the checkpoints?", "blocks": "the resume slice",
             "options": ["sqlite", "files"], "recommended": "files"}
 CLOSED = object()  # the connection was closed under the client (broken pipe or reset)
@@ -180,6 +191,14 @@ class GuestWriteCase(GuestCase):
             "/api/round-answer": {"project_id": project_id, "sprint_id": q_sid,
                                   "round": self.rounds.get(q_sid, 1), "question": 0, "choice": 0},
             "/api/message": {**mine, "text": "keep the reader"},
+            "/api/look-retry": {"project_id": project_id, "sprint_id": q_sid,
+                                "round": self.rounds.get(q_sid, 1), "question": 0},
+            "/api/answer": {"project_id": project_id, "key": "octo/p01#7", "choices": [0]},
+            "/api/check-answer": {"project_id": project_id, "key": "octo/p01#7/ac1",
+                                  "answer": "passed", "version": "v1"},
+            "/api/permission-answer": {"prompt": 1, "answer": "allow"},
+            "/api/retry-manager": mine,
+            "/api/continue": mine,
         }
 
 
@@ -246,7 +265,7 @@ class GuestActionsTest(GuestWriteCase):
         self.assertIs(inbox_item(view, f"brief/{own}")["steer"], False)
         self.assertNotIn('"steer"', svc.view_bytes.decode())
 
-    def test_a_guest_answer_reaches_the_manager_but_never_answers_a_look(self):
+    def test_a_guest_answer_reaches_the_manager_and_answers_a_look_of_their_sprint(self):
         self.seed()
         svc = self.start()
         plain = self.asking(svc, "owner/p01", ACTOR)
@@ -256,33 +275,31 @@ class GuestActionsTest(GuestWriteCase):
         self.assertIs(inbox_item(view, f"question/{plain}/{self.rounds[plain]}/0")["steer"],
                       True)
         self.assertIs(inbox_item(view, f"question/{look}/{self.rounds[look]}/0")["steer"],
-                      False)
+                      True)
         bodies = self.bodies(plain, plain)
         status, body = self.guest_post(svc, "/api/round-answer", bodies["/api/round-answer"])
         self.assertEqual(status, 204, body)
         (entry,) = svc.read_inbox(plain, self.secret(plain))
         self.assertEqual((entry["kind"], entry["by"]), ("answer", COLLEAGUE))
         bodies = self.bodies(look, look)
-        status, body = self.still(svc, lambda: self.guest_post(
-            svc, "/api/round-answer", bodies["/api/round-answer"]))
-        self.assertEqual((status, body), (409, guest.OWNER_LOOK_TEXT.encode() + b"\n"))
-        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
-        self.assertIs(inbox_item(view, f"question/{look}/{self.rounds[look]}/0")["steer"],
-                      False)
+        status, body = self.guest_post(svc, "/api/round-answer", bodies["/api/round-answer"])
+        self.assertEqual((status, body), (204, b""))
+        (entry,) = svc.read_inbox(look, self.secret(look))
+        self.assertEqual((entry["kind"], entry["by"]), ("answer", COLLEAGUE))
 
-
-    def test_an_owner_only_question_is_the_owner_s_to_answer(self):
+    def test_an_owner_only_question_is_the_starter_s_to_answer_and_the_owner_s(self):
         self.seed()
         svc = self.start()
         sid = self.asking(svc, "owner/p01", ACTOR, owner_only=True)
         view = json.loads(svc.guest_view_bytes(COLLEAGUE))
-        self.assertIs(inbox_item(view, f"question/{sid}/{self.rounds[sid]}/0")["steer"], False)
+        self.assertIs(inbox_item(view, f"question/{sid}/{self.rounds[sid]}/0")["steer"], True)
         body = self.bodies(sid, sid)["/api/round-answer"]
-        status, text = self.still(svc, lambda: self.guest_post(svc, "/api/round-answer", body))
-        self.assertEqual((status, text), (409, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
-        self.assertEqual(self.rows("question.answered"), [])
-        svc.answer_question("owner/p01", sid, self.rounds[sid], 0, 0, None)
+        self.assertEqual(self.guest_post(svc, "/api/round-answer", body), (204, b""))
         (row,) = self.rows("question.answered")
+        self.assertEqual(row["by"], COLLEAGUE)
+        other = self.asking(svc, "owner/p01", None, owner_only=True)
+        svc.answer_question("owner/p01", other, self.rounds[other], 0, 0, None)
+        (row,) = [r for r in self.rows("question.answered") if r["sprint_id"] == other]
         self.assertNotIn("by", row)
 
     def test_a_stopped_sprint_s_brief_is_no_card_on_the_guest_page(self):
@@ -297,10 +314,319 @@ class GuestActionsTest(GuestWriteCase):
         self.assertEqual(json.loads(svc.view_bytes)["inbox"]["open"], [])
 
 
+class StarterCardsTest(GuestWriteCase):
+    HEAD = "a" * 40
+
+    def looking(self, svc, by):
+        """A sprint with a look card: a before-and-after pair and a `look`."""
+        sid = self.waiting(svc, "owner/p01", by)
+        svc.approve_brief("owner/p01", sid, 1)
+        pictures = [{"picture": self.picture(svc, sid, data), "line": f"the card {pair}",
+                     "pair": pair} for data, pair in ((PIXEL, "before"), (WIDE, "after"))]
+        with svc._ingest:
+            appended = svc.log.append([(QUESTIONS_ASKED, "owner/p01", {
+                "sprint_id": sid, "goal": GOAL, "blocker": False, "look_repo": "owner/p01",
+                "questions": [{**QUESTION, "pictures": pictures,
+                               "look": {"issue": 7, "pr": 8, "head": self.HEAD,
+                                        "approve": "files"}}]})])
+            svc._apply(appended)
+        self.rounds[sid] = appended[-1].seq
+        return sid
+
+    def card(self, svc, kind, by):
+        """`(sprint, inbox key, route, body)` of one card of `kind` on a sprint `by` started."""
+        if kind == "brief":
+            sid = self.waiting(svc, "owner/p01", by)
+            return (sid, f"brief/{sid}", "/api/approve",
+                    {"project_id": "owner/p01", "sprint_id": sid, "version": 1})
+        if kind == "look":
+            sid = self.looking(svc, by)
+        else:
+            sid = self.asking(svc, "owner/p01", by, owner_only=kind == "owner_only")
+        body = self.bodies(sid, sid)["/api/round-answer"]
+        return (sid, f"question/{sid}/{self.rounds[sid]}/0", "/api/round-answer",
+                {**body, "choice": 1} if kind == "look" else body)
+
+    def test_the_starter_steers_and_answers_every_question_of_their_sprint(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        posted = []
+        svc = self.start(look_reader=lambda slug, pr: ("open", self.HEAD),
+                         look_recorder=lambda *args: posted.append(args) or 1)
+        for kind in ("brief", "question", "look", "owner_only"):
+            with self.subTest(kind=kind, whose="the starter's"):
+                sid, key, route, body = self.card(svc, kind, ACTOR)
+                view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+                self.assertIs(inbox_item(view, key)["steer"], True)
+                status, text = self.guest_post(svc, route, body)
+                self.assertEqual((status, text), (204, b""))
+                answered = "brief.approved" if kind == "brief" else "question.answered"
+                (row,) = [r for r in self.rows(answered) if r["sprint_id"] == sid]
+                self.assertEqual(row["by"], COLLEAGUE)
+            for name, by in (("the owner's", None), ("another colleague's", THEIRS)):
+                with self.subTest(kind=kind, whose=name):
+                    sid, key, route, body = self.card(svc, kind, by)
+                    view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+                    self.assertIs(inbox_item(view, key)["steer"], False)
+                    status, text = self.still(
+                        svc, lambda: self.guest_post(svc, route, body))
+                    self.assertEqual(
+                        (status, text), (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+                    self.assertEqual(
+                        [r for r in self.rows(answered) if r["sprint_id"] == sid], [])
+        self.assertEqual(len(posted), 1)
+        recorded = [r for r in self.rows("look.recorded") if r["outcome"] == sprints.LOOK_POSTED]
+        self.assertEqual([r["by"] for r in recorded], [COLLEAGUE])
+
+    def test_the_starter_retries_a_failed_look_post_and_no_other_colleague_does(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        posted, failing = [], [True]
+
+        def recorder(*args):
+            if failing[0]:
+                raise ForgeError("gh_failed", "gh: Server Error (HTTP 502)", transient=False)
+            posted.append(args)
+            return 1
+
+        svc = self.start(look_reader=lambda slug, pr: ("open", self.HEAD), look_recorder=recorder,
+                         write_sleep=lambda seconds: False)
+        mine, theirs = self.looking(svc, ACTOR), self.looking(svc, THEIRS)
+        with contextlib.redirect_stderr(io.StringIO()):
+            svc.answer_question("owner/p01", mine, self.rounds[mine], 0, 1, None, by=ACTOR)
+            svc.answer_question("owner/p01", theirs, self.rounds[theirs], 0, 1, None, by=THEIRS)
+        failing[0] = False
+
+        def retry(sid):
+            return self.guest_post(svc, "/api/look-retry", {
+                "project_id": "owner/p01", "sprint_id": sid, "round": self.rounds[sid],
+                "question": 0})
+
+        self.assertEqual(self.still(svc, lambda: retry(theirs)),
+                         (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+        self.assertEqual(posted, [])
+        self.assertEqual(retry(mine), (204, b""))
+        self.assertEqual(len(posted), 1)
+        (row,) = [r for r in self.rows("look.recorded")
+                  if r["sprint_id"] == mine and r["outcome"] == sprints.LOOK_POSTED]
+        self.assertEqual(row["by"], COLLEAGUE)
+
+
+class StarterTrackerTest(GuestWriteCase):
+    SLUG = "octo/p01"
+    REPORT = {"status": "the slices are building", "phase": "running", "milestone": "Importer",
+              "tracker_url": "https://github.com/owner/p01/milestone/3", "next": "go on"}
+    # The issues the colleague's sprint names; the tracker item of each is one of the four kinds.
+    HELD, RELEASE, PAID, HOLD = 21, 22, 23, 7
+    OTHERS = {"unnamed": 30, "the owner's newer sprint": 31, "another colleague's newer sprint": 32}
+    # Approvals, which `/api/check-answer` takes, of an issue no sprint names and of one the owner's sprint names.
+    APPROVALS = {"unnamed": 33, "the owner's newer sprint": 34}
+
+    def item(self, number):
+        """The tracker item of issue `number`, read as the tracker reader reads it."""
+        node = {self.HELD: held_issue(number, ac_body("- [x] [code] A", HUMAN)),
+                self.RELEASE: issue_node(number, [comment_node(7000 + number, approve())]),
+                **{n: issue_node(n, [comment_node(7000 + n, approve())]) for n in self.APPROVALS.values()},
+                self.PAID: issue_node(number, [comment_node(7000 + number, approve("paid"))])
+                }.get(number) or issue_node(number, [comment_node(7000 + number, box_body())])
+        (found,) = inbox.items_from_node("owner/p01", self.SLUG, node)
+        return {**found, "steps_missing": False}
+
+    def report(self, svc, sid, issues):
+        body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "report": {
+            **self.REPORT, "issues": [{"issue": n, "stage": "building"} for n in issues],
+            "inbox": issues}}).encode()
+        status, _, answer = support.post_page(svc.address, "/api/report", JSON, body)
+        self.assertEqual(status, 200, answer)
+
+    def reporting(self, svc, by, issues):
+        sid = self.waiting(svc, "owner/p01", by)
+        svc.approve_brief("owner/p01", sid, 1)
+        self.report(svc, sid, issues)
+        return sid
+
+    def write(self, item):
+        base = {"project_id": "owner/p01", "key": item["key"]}
+        if item["reason"] == "decision":
+            return "/api/answer", {**base, "choices": [1, 0]}
+        if item["reason"] == "held-review":
+            return "/api/check-answer", {**base, "answer": "passed", "version": item["version"]}
+        return "/api/check-answer", {**base, "answer": "approve", "version": item["version"],
+                                     "confirm": item["confirm"]}
+
+    def world(self, items):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        self.sent, self.items = [], list(items)
+
+        def forge(kind):
+            return lambda *args, **kwargs: self.sent.append((kind, args[:3]))
+
+        return self.start(
+            tracker=lambda project_id, slug, *, cancelled: (
+                self.items if project_id == "owner/p01" else []),
+            slug_of=lambda root: self.SLUG, activity=lambda root: time.time(),
+            tick=forge("tick"), owner_path=forge("owner"), criterion_path=forge("criterion"))
+
+    def test_the_starter_answers_each_tracker_item_of_their_sprint_and_no_other(self):
+        mine = [self.item(n) for n in (self.HELD, self.RELEASE, self.PAID, self.HOLD)]
+        others = {name: self.item(n) for name, n in self.OTHERS.items()}
+        svc = self.world([*mine, *others.values()])
+        self.reporting(svc, ACTOR, [self.HELD, self.RELEASE, self.PAID, self.HOLD, 31, 32])
+        self.reporting(svc, None, [31])
+        self.reporting(svc, THEIRS, [32])
+        svc.poll_tracker()
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        self.assertEqual([item["reason"] for item in mine],
+                         ["held-review", "verify-approve", "verify-approve", "decision"])
+        for item in mine:
+            with self.subTest(reason=item["reason"], paid=item.get("paid"), whose="the starter's"):
+                self.assertIs(inbox_item(view, item["key"])["steer"], True)
+                route, body = self.write(item)
+                before = len(self.sent)
+                self.assertEqual(self.guest_post(svc, route, body), (204, b""))
+                self.assertEqual(len(self.sent), before + 1)
+                (row,) = [r for r in self.rows("inbox.changed")
+                          if r["key"] == item["key"] and r["answered"] is True]
+                self.assertEqual(row["answered_by"], COLLEAGUE)
+        sent = list(self.sent)
+        for name, item in others.items():
+            with self.subTest(whose=name):
+                self.assertIs(inbox_item(view, item["key"])["steer"], False)
+                route, body = self.write(item)
+                self.assertEqual(
+                    self.still(svc, lambda: self.guest_post(svc, route, body)),
+                    (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+                self.assertEqual(self.sent, sent)
+        self.assertEqual([r for r in self.rows("inbox.changed")
+                          if r["key"] in {i["key"] for i in others.values()}
+                          and r.get("answered") is True], [])
+
+    def test_the_starter_is_refused_an_approval_no_sprint_of_theirs_names_with_nothing_sent(self):
+        approvals = {name: self.item(n) for name, n in self.APPROVALS.items()}
+        svc = self.world(list(approvals.values()))
+        self.reporting(svc, ACTOR, [self.RELEASE])
+        self.reporting(svc, None, [self.APPROVALS["the owner's newer sprint"]])
+        svc.poll_tracker()
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        for name, item in approvals.items():
+            with self.subTest(whose=name):
+                self.assertEqual(item["reason"], "verify-approve")
+                self.assertIs(inbox_item(view, item["key"])["steer"], False)
+                route, body = self.write(item)
+                self.assertEqual(route, "/api/check-answer")
+                self.assertEqual(
+                    self.still(svc, lambda: self.guest_post(svc, route, body)),
+                    (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+                self.assertEqual(self.sent, [])
+        self.assertEqual([r for r in self.rows("inbox.changed") if r.get("answered") is True], [])
+
+    def test_a_later_tracker_read_carries_who_answered_while_the_prompt_stays_answered(self):
+        item = self.item(self.HOLD)
+        svc = self.world([item])
+        self.reporting(svc, ACTOR, [self.HOLD])
+        svc.poll_tracker()
+        route, body = self.write(item)
+        self.assertEqual(self.guest_post(svc, route, body), (204, b""))
+        self.items = [{**item, "answered": True}]
+        svc.poll_tracker()
+        record = svc._inbox[("owner/p01", item["key"])]
+        self.assertEqual((record.item["answered"], record.item["answered_by"]), (True, COLLEAGUE))
+        self.items = []
+        svc.poll_tracker()
+        self.assertNotIn(("owner/p01", item["key"]), svc._inbox)
+
+
+class StarterStallTest(GuestWriteCase):
+    """The starter of a sprint retries and continues it; stopping and withdrawing stay the owner's."""
+
+    def world(self):
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"], SECOND: ["owner/p01"]})
+        self.queue, self.launches = support.Queued(), support.Launches()
+        support.sign_in(self.store, "work")
+        return self.start(launcher=self.launches, dispatch=self.queue, session_poll_seconds=3600,
+                          profile_dirs=[support.profile_dir(self.store, "work")])
+
+    def sprint(self, svc, by, *, fail=False):
+        """A sprint `by` started whose launch already ran, failed when `fail`."""
+        if fail:
+            self.launches.fail.append("the launcher failed")
+        sid = svc.state_goal("owner/p01", GOAL, by=by)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.queue.run_next()
+        return sid
+
+    def append(self, svc, kind, sid, **payload):
+        with svc._ingest:
+            svc._apply(svc.log.append([(kind, "owner/p01", {
+                "sprint_id": sid, "goal": GOAL, **payload})]))
+
+    def stalled(self, svc, by):
+        sid = self.sprint(svc, by)
+        self.append(svc, MANAGER_STALLED, sid, reason="the manager keeps failing")
+        return sid
+
+    def stuck(self, svc, by):
+        sid = self.sprint(svc, by)
+        self.append(svc, MANAGER_NO_PROGRESS, sid, status=None)
+        return sid
+
+    def write(self, svc, route, sid):
+        return self.still(svc, lambda: self.guest_post(
+            svc, route, {"project_id": "owner/p01", "sprint_id": sid}))
+
+    def test_the_starter_retries_and_continues_their_sprint_and_never_stops_it(self):
+        svc = self.world()
+        refused = (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n")
+        cards = {"manager": {}, "failed_start": {}, "progress": {}}
+        for whose, by in (("mine", ACTOR), ("theirs", THEIRS), ("the owner's", None)):
+            cards["manager"][whose] = self.stalled(svc, by)
+            cards["failed_start"][whose] = self.sprint(svc, by, fail=True)
+            cards["progress"][whose] = self.stuck(svc, by)
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        slug = {"manager": "manager", "failed_start": "failed-start", "progress": "progress"}
+        for reason, by_whose in cards.items():
+            for whose, sid in by_whose.items():
+                with self.subTest(card=reason, whose=whose):
+                    self.assertIs(inbox_item(view, f"{slug[reason]}/{sid}")["steer"],
+                                  whose == "mine")
+        launched = len(self.launches.calls)
+        for reason in ("manager", "failed_start"):
+            for whose in ("theirs", "the owner's"):
+                with self.subTest(retry=reason, whose=whose):
+                    self.assertEqual(self.write(svc, "/api/retry-manager", cards[reason][whose]),
+                                     refused)
+                    self.assertEqual((self.queue.jobs, len(self.launches.calls)), ([], launched))
+        for whose in ("theirs", "the owner's"):
+            with self.subTest(continue_=whose):
+                self.assertEqual(self.write(svc, "/api/continue", cards["progress"][whose]), refused)
+        self.assertEqual(self.rows("sprint.continued"), [])
+        for reason in ("manager", "failed_start"):
+            with self.subTest(retry=reason, whose="mine"):
+                sid = cards[reason]["mine"]
+                self.assertEqual(self.guest_post(svc, "/api/retry-manager", {
+                    "project_id": "owner/p01", "sprint_id": sid}), (204, b""))
+                self.assertEqual(len(self.queue.jobs), 1)
+                self.queue.run_next()
+                self.assertEqual(len(self.launches.calls), launched + 1)
+                launched += 1
+                (row,) = [r for r in self.rows("manager.started")
+                          if r["sprint_id"] == sid and r.get("by")]
+                self.assertEqual(row["by"], COLLEAGUE)
+        sid = cards["progress"]["mine"]
+        self.assertEqual(self.guest_post(svc, "/api/continue", {
+            "project_id": "owner/p01", "sprint_id": sid}), (204, b""))
+        (row,) = self.rows("sprint.continued")
+        self.assertEqual((row["sprint_id"], row["by"]), (sid, COLLEAGUE))
+        for route in ("/api/stop", "/api/withdraw"):
+            with self.subTest(route=route):
+                self.assertEqual(self.write(svc, route, sid),
+                                 (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+
+
 class GuestWriteTableTest(GuestWriteCase):
-    def test_the_guest_writes_are_exactly_five(self):
+    def test_the_guest_writes_are_exactly_eleven(self):
         self.assertEqual(service.GUEST_WRITES, {
-            "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message"})
+            "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message",
+            "/api/look-retry", "/api/answer", "/api/check-answer", "/api/permission-answer",
+            "/api/retry-manager", "/api/continue"})
         self.assertLessEqual(service.GUEST_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_WRITES & service.OWNER_ONLY)
 
@@ -330,10 +656,10 @@ class GuestWriteTableTest(GuestWriteCase):
                                     ("theirs", guest.NOT_YOUR_SPRINT_TEXT, "owner/p01")):
             bodies = self.bodies(*made[name], project)
             rows += [(f"{route} {name}", route, bodies[route], 409, text)
-                     for route in sorted(service.GUEST_WRITES - {"/api/goal"})]
+                     for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES)]
         bodies = self.bodies(*made["other"], "owner/p01")
         rows += [(f"{route} other in p01", route, bodies[route], 409, sprints.NOT_OPEN)
-                 for route in sorted(service.GUEST_WRITES - {"/api/goal"})]
+                 for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES)]
         bodies = self.bodies(*made["mine"])
         rows += [(f"{route} extra member", route, {**bodies[route], "by": "owner"}, 400,
                   BAD[route]) for route in sorted(service.GUEST_WRITES)]
@@ -398,6 +724,8 @@ class GuestWriteTableTest(GuestWriteCase):
         control = self.bodies(self.waiting(svc, "owner/p01", ACTOR),
                               self.asking(svc, "owner/p01", ACTOR))
         for route, body in control.items():
+            if route in ("/api/look-retry", "/api/retry-manager", "/api/continue") or route in TRACKER_WRITES:
+                continue  # a retry needs a failed post or launch, a tracker item needs a tracker: the Starter tests
             with self.subTest(case="control", route=route):
                 if route == "/api/reply":
                     body = {**body, "sprint_id": self.waiting(svc, "owner/p01", ACTOR)}
@@ -412,7 +740,12 @@ class GuestWriteTableTest(GuestWriteCase):
             lambda: svc.reply_brief("owner/p01", brief_sid, 1, "split it", by=ACTOR),
             lambda: svc.answer_question("owner/p01", q_sid, self.rounds[q_sid], 0, 0, None,
                                         by=ACTOR),
-            lambda: svc.send_message("owner/p01", brief_sid, "hello", by=ACTOR))
+            lambda: svc.send_message("owner/p01", brief_sid, "hello", by=ACTOR),
+            lambda: svc.retry_look("owner/p01", q_sid, self.rounds[q_sid], 0, by=ACTOR),
+            lambda: svc.answer("owner/p01", "octo/p01#7", [0], by=ACTOR),
+            lambda: svc.answer_check("owner/p01", "octo/p01#7/ac1", "passed", "v1", by=ACTOR),
+            lambda: svc.retry_manager("owner/p01", brief_sid, by=ACTOR),
+            lambda: svc.continue_sprint("owner/p01", brief_sid, by=ACTOR))
 
     def refused(self, svc, calls, text):
         for call in calls:
@@ -527,33 +860,35 @@ class GuestWriteTableTest(GuestWriteCase):
 
 
 class GuestDoorWriteTest(GuestWriteCase):
-    def test_a_guest_never_answers_a_look_card_whichever_option(self):
+    def test_a_guest_answers_a_look_card_of_their_sprint_whichever_option(self):
         head = "a" * 40
         self.seed()
         posted, reads = [], []
         svc = self.start(look_reader=lambda slug, pr: reads.append((slug, pr)) or ("open", head),
                          look_recorder=lambda *args: posted.append(args) or 1)
-        sid = self.waiting(svc, "owner/p01", ACTOR)
-        svc.approve_brief("owner/p01", sid, 1)
-        with svc._ingest:
-            appended = svc.log.append([(QUESTIONS_ASKED, "owner/p01", {
-                "sprint_id": sid, "goal": GOAL, "blocker": False, "look_repo": "owner/p01",
-                "questions": [{**QUESTION, "look": {"issue": 7, "pr": 8, "head": head,
-                                                    "approve": "files"}}]})])
-            svc._apply(appended)
-        round_id = appended[-1].seq
-        asked = next(q for q in svc._sprints[sid].questions if q.round_id == round_id)
-        self.assertEqual(asked.look, sprints.QuestionLook(7, 8, head, "files", repo="owner/p01"))
-        self.assertEqual(asked.pictures, ())
         for choice in (0, 1):
             with self.subTest(choice=choice):
-                got = self.still(svc, lambda: self.guest_post(svc, "/api/round-answer", {
+                sid = self.waiting(svc, "owner/p01", ACTOR)
+                svc.approve_brief("owner/p01", sid, 1)
+                with svc._ingest:
+                    appended = svc.log.append([(QUESTIONS_ASKED, "owner/p01", {
+                        "sprint_id": sid, "goal": GOAL, "blocker": False,
+                        "look_repo": "owner/p01",
+                        "questions": [{**QUESTION, "look": {"issue": 7, "pr": 8, "head": head,
+                                                            "approve": "files"}}]})])
+                    svc._apply(appended)
+                round_id = appended[-1].seq
+                asked = next(q for q in svc._sprints[sid].questions if q.round_id == round_id)
+                self.assertEqual(asked.look,
+                                 sprints.QuestionLook(7, 8, head, "files", repo="owner/p01"))
+                got = self.guest_post(svc, "/api/round-answer", {
                     "project_id": "owner/p01", "sprint_id": sid, "round": round_id,
-                    "question": 0, "choice": choice}))
-                self.assertEqual(got, (409, guest.OWNER_LOOK_TEXT.encode() + b"\n"))
-        self.assertEqual(self.rows("question.answered"), [])
-        self.assertEqual(posted, [])
-        self.assertEqual(reads, [])
+                    "question": 0, "choice": choice})
+                self.assertEqual(got, (204, b""))
+                (row,) = [r for r in self.rows("question.answered") if r["sprint_id"] == sid]
+                self.assertEqual(row["by"], COLLEAGUE)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(len(reads), 2)
 
     def test_a_change_between_admission_and_the_write_refuses_it(self):
         def rename(svc):
@@ -797,9 +1132,30 @@ if __name__ == "__main__":
 
 
 class GuestWriteDocsTest(unittest.TestCase):
-    def test_the_contract_says_which_answers_are_the_owners(self):
-        contract = (ROOT / "python/agent_tools/console/manager-contract.md").read_text()
-        self.assertIn("Only an answer whose `sprint inbox` entry carries no `by` is the owner's.",
-                      contract)
-        self.assertIn("An entry with `by` is a listed colleague's answer, which never answers a look",
-                      contract)
+    def text(self, path):
+        return " ".join((ROOT / path).read_text().split())
+
+    def test_the_contract_says_a_colleagues_sprint_asks_its_starter_once_on_one_card(self):
+        contract = self.text("python/agent_tools/console/manager-contract.md")
+        for sentence in (
+                "On a sprint a listed colleague started, every card (the brief, questions, looks, "
+                "`owner_only` go-aheads, action cards and held checks) goes to the starter. "
+                "The owner sees it too and the first answer wins. Ask each thing once, on one card, "
+                "and never ask the starter a separate question to copy onto another card.",
+                "An entry with `by` is the starter's answer, a look's included, and answers the look "
+                "like the owner's: give it back under this step exactly as the owner's.",
+                "`owner_only` marks a go-ahead, which the starter of the sprint may give."):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, contract)
+        for gone in ("which never answers a look", "Reserve `pair`", "Only the owner approves a look",
+                     "a colleague who started the sprint cannot answer it",
+                     "is an owner's look and a colleague"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, contract)
+        adr = ROOT / "docs/areas/console/adr"
+        # A decision record is prose: this test names the records the contract rests on and
+        # leaves their wording unpinned (standard:P14).
+        for pattern in ("107-the-colleague-who-starts-a-sprint-answers-every-card-of-it.md",
+                        "074-*.md", "100-*.md"):
+            with self.subTest(record=pattern):
+                self.assertEqual(len(list(adr.glob(pattern))), 1)

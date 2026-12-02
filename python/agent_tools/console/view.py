@@ -28,7 +28,9 @@ answered, else null; `inbox.changed` (payload: the item) replaces the item and
 `updated_at` but keeps `waiting_since` (an unknown key is treated as seen); its `answered_at`
 is the event's time when the new item is answered and the old one was not, the old
 `answered_at` when both are answered, null when the new item is not answered, so it moves only
-when the item turns answered and a later change of any other member keeps it; `inbox.gone`
+when the item turns answered and a later change of any other member keeps it; an answered item's
+`answered_by` (the login of the colleague who answered it, absent for the owner's answer) is kept by `inbox_changes`
+while a later read gives the same prompt (its `comment_id`) answered again, and ends when the item is gone; `inbox.gone`
 (payload `{"key"}`) removes the item; `project.unregistered` removes every item of that
 project; an inbox event whose payload has no string `key` is ignored. `inbox.health`
 (payload `{"ok": true}` or `{"ok": false, "read_at": <time of the last good read> | null}`)
@@ -390,6 +392,13 @@ pull request it approves, so a manager's option text cannot hide that choosing i
 `sprints.pending_looks` (an approval answered but not yet on the tracker) is an entry too, with
 `answered` true, `chosen` the option chosen and the `look` above; they are ordered with the open
 questions by `(at, sprint_id, round, index)` and counted in `inbox_items` and the headline.
+
+Who answered (#2157). Every answered card of a sprint carries `answered_by`, the login of the colleague who
+answered it, or null when the owner did (a card nobody answered has no such member): an answered question or look
+entry (above) from `Question.answered_by`, an answered tracker item (`inbox.answered`, and a pending item in
+`inbox.open`) from the `answered_by` of its `inbox.changed` row, and an answered permission card from the folded
+prompt's `by`. A permission card arrives answered through `prompt_items` as an entry with `answered` true: it is an
+entry of `inbox.answered`, never counted and never `prompted`. The first answer wins, so the member never changes.
 
 The texts are shown cut, never refused, though a round logged before the limits can exceed them
 (ADR-console-027): the ask and the headline to `MAX_ASK_CHARS` (140), `context` to
@@ -1193,6 +1202,10 @@ def inbox_changes(
     for item in sorted(items, key=lambda i: i["key"]):
         named.add(item["key"])
         record = records.get((project_id, item["key"]))
+        if (record is not None and item.get("answered") is True and record.item.get("answered") is True
+                and "answered_by" in record.item and "answered_by" not in item
+                and record.item.get("comment_id") == item.get("comment_id")):
+            item = {**item, "answered_by": record.item["answered_by"]}
         if record is None:
             changes.append((INBOX_SEEN, project_id, item))
         elif record.item != item:
@@ -2166,7 +2179,8 @@ def _inbox_entry(record: InboxRecord,
     return {**{k: v for k, v in record.item.items() if k != "question"},
             "type": "inbox_item", "waiting_since": record.waiting_since,
             "stale": stale, "read_at": read_at, "headline": headline,
-            "more_questions": more, "answered_at": record.answered_at}
+            "more_questions": more, "answered_at": record.answered_at,
+            **({"answered_by": record.item.get("answered_by")} if record.item["answered"] else {})}
 
 
 def _picture_entries(pictures: Iterable[QuestionPicture]) -> list[dict]:
@@ -2208,6 +2222,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
             "pictures": _picture_entries(question.pictures), "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered, "waiting_since": question.at,
             "started_by": sprint.started_by}
+    if answered:
+        entry["answered_by"] = question.answered_by
     if question.owner_only:
         entry["owner_only"] = True
     if question.action is not None:
@@ -2381,7 +2397,10 @@ def derive_view(
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
     releases = [dict(item) for item in release_items]
-    prompts = [dict(item) for item in prompt_items]
+    prompts: list[dict] = []
+    answered_prompts: list[dict] = []
+    for item in prompt_items:
+        (answered_prompts if item.get("answered") else prompts).append(dict(item))
     prompted = {item["sprint_id"] for item in prompts}
     retries = [dict(item) for item in retry_items]
     applies = [dict(item) for item in apply_items]
@@ -2571,7 +2590,7 @@ def derive_view(
                           + confirms
                           + failures
                           + [_inbox_entry(r, health) for r in open_items],
-                  "answered": [_inbox_entry(r, health) for r in answered],
+                  "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
                       **({"wait": _wait_entry(r)["text"]} if is_waiting(r.item) else {})}} for r in coming]},
