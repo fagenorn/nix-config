@@ -208,6 +208,32 @@ def statement_constructs(stmt: ast.stmt, calls: bool) -> list[str]:
     return expression_constructs(stmt.value, calls)
 
 
+def result_misuse(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    """Each json.loads result that is used beyond being returned unchanged.
+
+    A json.loads call is the whole value of a return, or the whole value of an assignment to
+    one name; that name is then only ever returned bare. Anything else transforms the result.
+    """
+    returns = [n for n in ast.walk(func) if isinstance(n, ast.Return)]
+    returned_bare = {id(n.value) for n in returns if isinstance(n.value, ast.Name)}
+    whole = {id(n.value) for n in returns if is_json_loads(n.value)}
+    bound: set[str] = set()
+    for node in ast.walk(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and is_json_loads(node.value):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if len(targets) == 1 and isinstance(targets[0], ast.Name):
+                whole.add(id(node.value))
+                bound.add(targets[0].id)
+    found = []
+    for node in ast.walk(func):
+        if is_json_loads(node) and id(node) not in whole:
+            found.append(f"json.loads result used beyond a bare return at line {node.lineno}")
+        elif (isinstance(node, ast.Name) and node.id in bound and isinstance(node.ctx, ast.Load)
+                and id(node) not in returned_bare):
+            found.append(f"json.loads result {node.id} used beyond a bare return at line {node.lineno}")
+    return found
+
+
 def logic_constructs(tree: ast.Module) -> list[str]:
     """Each construct beyond docstring, imports, constants and logic-free defs."""
     found = []
@@ -237,6 +263,7 @@ def logic_constructs(tree: ast.Module) -> list[str]:
                 loads += sum(is_json_loads(n) for n in ast.walk(inner))
             if loads > 1:
                 found.append(f"{loads} json.loads calls in {stmt.name} at line {stmt.lineno}")
+            found.extend(result_misuse(stmt))
         else:
             found.append(f"top-level {type(stmt).__name__} at line {stmt.lineno}")
     return found
@@ -336,6 +363,23 @@ class AdaptersOutliveCallersTest(unittest.TestCase):
             "    return json.loads(out.stdout)\n",
             "    data = json.loads(out.stdout)\n    data = sorted(data)\n    return data\n")
         self.assertEqual([("logic", "agent_tools.system.widget_adapter")], self.logic_kinds(text))
+
+    def test_a_permitted_call_or_attribute_on_the_result_is_named(self):
+        logic = [("logic", "agent_tools.system.widget_adapter")]
+        for body in (
+                "    text = str(json.loads(out.stdout))\n    return text\n",
+                "    data = json.loads(out.stdout).items\n    return data\n",
+                "    data = json.loads(out.stdout)\n    data = str(data)\n    return data\n",
+                "    data = json.loads(out.stdout)\n    return str(data)\n",
+                "    return str(json.loads(out.stdout))\n",
+                "    return json.loads(out.stdout).items\n"):
+            with self.subTest(body=body):
+                text = ADAPTER_OK.replace("    return json.loads(out.stdout)\n", body)
+                self.assertEqual(logic, self.logic_kinds(text))
+        kept = ADAPTER_OK.replace(
+            "    return json.loads(out.stdout)\n",
+            "    data = json.loads(out.stdout)\n    return data\n")
+        self.assertEqual([], self.logic_kinds(kept))
 
     def test_a_call_in_a_module_level_assignment_is_named(self):
         text = ADAPTER_OK.replace("\n\ndef run", "\nTOOLS = sorted([\"widget\"])\n\n\ndef run")
