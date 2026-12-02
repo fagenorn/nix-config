@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.console import pictures, sprints
 from agent_tools.delivery import look_shoot
 
 TIER = "integration"
@@ -105,6 +106,57 @@ class LookShootTest(unittest.TestCase):
             # With no screenshot binding, nothing is shot.
             self.assertEqual(self.shoot(root, run_dir, "main", head, snapshot(root, None))["verdict"],
                              "none")
+
+    def failure(self, stub, tracked=None):
+        """Shoot a fixture whose stub is `stub`; the result, with `look/<head>/` and the run's look folder."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "project"
+            root.mkdir()
+            run_dir = Path(tmp).resolve() / "run"
+            git(root, "init", "-q", "-b", "main")
+            (root / "stub.py").write_text(stub, encoding="utf-8")
+            git(root, "add", "stub.py")
+            if tracked:
+                (root / "shots").mkdir()
+                (root / "shots" / tracked).write_bytes(b"tracked")
+                git(root, "add", "-f", f"shots/{tracked}")
+            git(root, "commit", "-q", "-m", "tip")
+            head = git(root, "rev-parse", "HEAD")
+            result = self.shoot(root, run_dir, "main", head,
+                                snapshot(root, {"command": "shoot", "output": "shots"}))
+            look = run_dir / "look"
+            self.assertFalse((look / head).exists())
+            self.assertEqual(sorted(p.name for p in look.iterdir()) if look.exists() else [], [])
+            self.assertEqual(git(root, "worktree", "list", "--porcelain").count("worktree "), 1)
+            return head, result
+
+    def test_a_failing_command_or_a_card_limit_is_a_failure_with_its_reason_and_no_pictures(self):
+        self.assertEqual((look_shoot.MAX_PICTURES, look_shoot.MAX_BYTES),
+                         (sprints.MAX_PICTURES, pictures.MAX_BYTES))
+        write = ("from pathlib import Path\n"
+                 "out = Path('shots')\nout.mkdir(exist_ok=True)\n")
+        png = "b'\\x89PNG\\r\\n\\x1a\\n'"
+        cases = {
+            "exit": ("import sys\nsys.stderr.write('warming\\nboom\\n')\nsys.exit(3)\n",
+                     "the before run exited 3: boom"),
+            "nothing": ("pass\n", "the before run wrote no PNG"),
+            "eleven": (write + f"for n in range(11):\n    (out / f'p{{n:02}}.png').write_bytes({png})\n",
+                       "wrote 11 pictures, a look card holds at most 8"),
+            "big": (write + f"(out / 'a.png').write_bytes({png})\n"
+                    f"(out / 'b.png').write_bytes({png} + bytes({2 * 1024 * 1024 + 1 - 8}))\n",
+                    "the before run's b.png is over 2 MiB"),
+            "not png": (write + "(out / 'a.png').write_bytes(b'GIF89a')\n",
+                        "the before run's a.png is not PNG data"),
+        }
+        for label, (stub, reason) in cases.items():
+            with self.subTest(label):
+                head, result = self.failure(stub)
+                self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": reason}})
+        with self.subTest("tracked output"):
+            head, result = self.failure(STUB, tracked="old.png")
+            self.assertEqual(result["verdict"], "failed")
+            self.assertNotIn("pictures", result["look"])
+            self.assertIn("holds tracked files", result["look"]["reason"])
 
 
 if __name__ == "__main__":

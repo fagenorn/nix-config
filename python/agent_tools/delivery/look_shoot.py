@@ -26,7 +26,10 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
    absolute. A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
-   "reason"}}` and leaves `look/<head>/` as it was. A refusal of the contract or a git failure is
+   "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
+   command exits non-zero or times out, wrote no `.png`, wrote a `.png` that is not PNG data or
+   over `MAX_BYTES`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
+   tracked files at the commit. Every check runs before any copy, and no picture is dropped. A refusal of the contract or a git failure is
    `{"verdict": "error"}`.
 """
 
@@ -43,6 +46,11 @@ from agent_tools.delivery import never_rise
 from agent_tools.project_contract import resolve_project
 
 RUN_SECONDS = 900
+# What one look card holds: pinned equal to `console.sprints.MAX_PICTURES` and
+# `console.pictures.MAX_BYTES` by tests/test_look_shoot.py.
+MAX_PICTURES = 8
+MAX_BYTES = 2 * 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 HEAD = re.compile(r"[0-9a-f]{40}")
@@ -94,9 +102,30 @@ def pictures_of(output: Path) -> list[Path]:
                   key=lambda path: path.name)
 
 
+def too_many(count: int) -> ShootFailed:
+    return ShootFailed(f"wrote {count} pictures, a look card holds at most {MAX_PICTURES}")
+
+
+def read_pictures(run: str, found: list[Path]) -> list[tuple[str, bytes]]:
+    """The checked (name, bytes) of a run's pictures, sorted by name; nothing is dropped or copied."""
+    if not found:
+        raise ShootFailed(f"the {run} run wrote no PNG")
+    if len(found) > MAX_PICTURES:
+        raise too_many(len(found))
+    read = []
+    for path in found:
+        if path.stat().st_size > MAX_BYTES:
+            raise ShootFailed(f"the {run} run's {path.name} is over {MAX_BYTES // 1024 // 1024} MiB")
+        data = path.read_bytes()
+        if not data.startswith(PNG_SIGNATURE):
+            raise ShootFailed(f"the {run} run's {path.name} is not PNG data")
+        read.append((path.name, data))
+    return read
+
+
 def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: str,
-                    run: str, staging: Path) -> list[Path]:
-    """Shoot `sha` in `checkout` and copy its pictures into `staging`; the copies, sorted by name."""
+                    run: str) -> list[tuple[str, bytes]]:
+    """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked."""
     remove_checkout(root, checkout)
     git(root, "worktree", "add", "--detach", str(checkout), sha)
     try:
@@ -116,14 +145,10 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         except OSError as error:
             raise ShootFailed(f"the {run} run could not start: {error}") from None
         if done.returncode != 0:
-            raise ShootFailed(f"the {run} run exited {done.returncode}")
-        found = pictures_of(target)
-        if not found:
-            raise ShootFailed(f"the {run} run wrote no PNG")
-        staging.mkdir(parents=True)
-        for path in found:
-            shutil.copyfile(path, staging / path.name)
-        return [staging / path.name for path in found]
+            lines = done.stderr.strip().splitlines()
+            raise ShootFailed(f"the {run} run exited {done.returncode}"
+                              + (f": {lines[-1].strip()}" if lines else ""))
+        return read_pictures(run, pictures_of(target))
     finally:
         remove_checkout(root, checkout)
 
@@ -139,18 +164,25 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> d
     final, staging = look / head, look / f"staging-{head}"
     shutil.rmtree(staging, ignore_errors=True)
     runs = (("before", tip_of(root, integration_branch)), ("after", head))
+    read = {run: run_in_checkout(root, look / f"checkout-{sha}", sha, entry,
+                                 screenshot["output"], run)
+            for run, sha in runs}
+    total = sum(len(found) for found in read.values())
+    if total > MAX_PICTURES:
+        raise too_many(total)
     try:
-        copied = {run: run_in_checkout(root, look / f"checkout-{sha}", sha, entry,
-                                       screenshot["output"], run, staging / run)
-                  for run, sha in runs}
+        for run, found in read.items():
+            (staging / run).mkdir(parents=True)
+            for name, data in found:
+                (staging / run / name).write_bytes(data)
         shutil.rmtree(final, ignore_errors=True)
         staging.rename(final)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    items = [{"kind": run, "path": str(final / run / copied[run][0].name)} for run, _ in runs]
-    items += [{"kind": "picture", "path": str(final / run / path.name)}
-              for run, _ in runs for path in copied[run][1:]]
+    items = [{"kind": run, "path": str(final / run / read[run][0][0])} for run, _ in runs]
+    items += [{"kind": "picture", "path": str(final / run / name)}
+              for run, _ in runs for name, _data in read[run][1:]]
     return {"verdict": "shot", "look": {"head": head, "pictures": items}}
 
 
