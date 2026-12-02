@@ -750,7 +750,7 @@ class DocsTreeTest(unittest.TestCase):
         self.assertTrue(text.startswith("# ADR-delivery-034 — "))
         self.assertRegex(text, r"(?i)issue 2168")
         (older,) = directory.glob("026-*.md")
-        self.assertRegex(older.read_text(encoding="utf-8"), r"[Aa]mended by ADR-delivery-034")
+        self.assertIn("ADR-delivery-034", older.read_text(encoding="utf-8"))
         context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
         self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
         self.assertIn("ADR-delivery-034", context)

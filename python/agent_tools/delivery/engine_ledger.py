@@ -39,9 +39,9 @@ grader named restated findings (a re-review finding that restates an earlier one
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself
 (`engine_rounds`). `run_continued` names the `step` a continued run re-enters and, when it rewinds, the `visit` it rewinds
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
-non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `step_entered` of an
-agent step carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached that step's
-brief. `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
+non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `process_started` of
+an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
+reached the brief it delivered. `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
 appended just before the root run's next `stop_reached` or `run_done`. `procedure_migrated`
 (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
 longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
@@ -141,7 +141,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
-    "step_entered": frozenset(("answered",)),
+    "process_started": frozenset(("answered",)),
     "stop_reached": frozenset(("named",)),
     "run_continued": frozenset(("step", "visit", "answer")),
 }

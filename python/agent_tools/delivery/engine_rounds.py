@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
+from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
 LEDGER_INPUTS = ("answers", "rounds")
 ENGINE_UPDATED = "engine-updated"
@@ -145,10 +146,21 @@ def answer_section(standing: Mapping) -> str:
             f"END OWNER ANSWER below.\n\nBEGIN OWNER ANSWER\n{standing['text'].rstrip()}\nEND OWNER ANSWER\n")
 
 
+def with_standing(run_dir: Path, template: str, prompt: str) -> tuple[str, bool]:
+    """`prompt` (the filled `template`) and whether a standing answer rides in it: appended, unless the template itself
+    holds the placeholder `{{run.answers}}`, which already carries it."""
+    standing = standing_answer(run_dir)
+    if standing is None:
+        return prompt, False
+    if "run.answers" in PLACEHOLDER_RE.findall(template):
+        return prompt, True
+    return prompt + answer_section(standing), True  # after the fill: the owner's text is never a placeholder
+
+
 def _answered_since(ledger: Sequence[Mapping], seen: set[str]) -> bool:
-    """Whether a `step_entered` of `ledger` carries `answered`, or one of the runs its `call` events name does."""
+    """Whether a `process_started` of `ledger` carries `answered`, or one of the runs its `call` events name does."""
     for event in ledger:
-        if event["event"] == "step_entered" and event.get("answered"):
+        if event["event"] == "process_started" and event.get("answered"):
             return True
         if event["event"] == "call" and event["child"] not in seen:
             seen.add(event["child"])
@@ -171,13 +183,20 @@ def record_unread(run_dir: Path) -> str | None:
     since = max(i for i, event in enumerate(ledger) if event["event"] == "run_continued" and "answer" in event)
     if _answered_since(ledger[since + 1:], {run_dir.name}):
         return None
+    if recorded := [e for e in ledger[since + 1:] if e["event"] == "answer_unread"]:
+        return recorded[-1]["stop"]  # a killed walk recorded it already: the same answer is named once
     engine_ledger.append_event(run_dir, {"event": "answer_unread", "at": _now(), "stop": standing["stop"]})
     return standing["stop"]
 
 
-def unread_sentence(stop: str) -> str:
-    """The sentence the result line's detail ends with when the answer to `stop` was read by no step."""
-    return f" Your instruction at the stop {stop} was not read by any step."
+def unread_sentence(stop: str | None) -> str:
+    """The sentence the result line's detail ends with when the answer to `stop` was read by no step; "" for None."""
+    return f" Your instruction at the stop {stop} was not read by any step." if stop else ""
+
+
+def unrecorded(answer: str | None) -> str:
+    """The sentence a result line ends with when the continue given `answer` stopped before it recorded it."""
+    return "" if answer is None else " Your instruction was not recorded: the run did not continue. Give it again when you continue."
 
 
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:

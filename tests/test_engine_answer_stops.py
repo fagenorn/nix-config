@@ -27,6 +27,8 @@ from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver import EngineProject
 from tests.test_engine_rounds import FAILED, answer_steps, answer_stops
+from tests.test_engine_update_continue import without_procedure
+from tests.engine_older import older_engine
 
 TIER = "integration"  # the answer's reach runs the engine as a child process over a stubbed repository
 
@@ -42,7 +44,6 @@ def setUpModule() -> None:
 def tearDownModule() -> None:
     STEPS.finish(sys.modules[__name__], Scenario)
 
-ROOT_PROCEDURES = ("deliver", "outline", "default")
 INPUTS = {"holder": "host/run", "issue": 7, "repo": "owner/repo", "repo_root": "/work"}
 NOW = "2026-12-02T00:00:00Z"
 ANSWER = "Keep the shell call; the contract requires it.\n"
@@ -53,6 +54,16 @@ FINDINGS = dict(CLEAN_LITE, verdict="findings", findings=[FINDING])  # the fix i
 
 def stops_of(name: str) -> dict:
     return json.loads((PROCEDURES / f"{name}.json").read_text(encoding="utf-8"))["stops"]
+
+
+def shipped_procedures() -> list[str]:
+    """Every procedure the shipped set holds that declares stops (the files beside them are prompts and schemas)."""
+    found = []
+    for path in sorted(PROCEDURES.glob("*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(document, dict) and "steps" in document and document.get("stops"):
+            found.append(path.stem)
+    return found
 
 
 class AnswerStopsTest(Scenario):
@@ -84,7 +95,7 @@ class AnswerStopsTest(Scenario):
 
     def test_every_owner_decision_stop_of_the_shipped_procedures_takes_an_answer(self):
         taken = 0
-        for name in ROOT_PROCEDURES:
+        for name in shipped_procedures():
             run = self.run_of(name)
             document = json.loads((PROCEDURES / f"{name}.json").read_text(encoding="utf-8"))
             for stop, spec in document["stops"].items():
@@ -100,6 +111,7 @@ class AnswerStopsTest(Scenario):
                     self.assertEqual(last["answer"], ANSWER)
                     taken += 1
         self.assertGreater(taken, 40)
+        self.assertIn("close-out", shipped_procedures())
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")
@@ -124,14 +136,18 @@ class AnswerStopsTest(Scenario):
             found += [visits[visit].read_text(encoding="utf-8") for visit in sorted(visits)]
         return found
 
-    def issue_body(self, run) -> str:
-        read = run.forge.answer(["gh", "api", f"repos/{run.fixture.slug}/issues/{run.issue}"], env=run.forge.env())
-        return json.loads(read.stdout)["body"]
+    @staticmethod
+    def issue_calls(run) -> tuple[list, list]:
+        """The `gh` calls on the issue itself, as (reads, body edits): a read is exactly `gh api repos/<slug>/issues/<n>`,
+        an edit one that sets a `body` (an `api` field or `--body`/`--body-file`/`--input`)."""
+        endpoint = f"repos/{run.fixture.slug}/issues/{run.issue}"
+        named = [argv for argv in run.forge.argvs("gh") if endpoint in argv or ("issue" in argv and str(run.issue) in argv)]
+        sets_body = lambda argv: any(word.startswith("body") or word in ("--body", "--body-file", "--input") for word in argv)
+        return [a for a in named if a[-2:] == ["api", endpoint]], [a for a in named if sets_body(a)]
 
     def test_an_answer_at_the_task_stop_reaches_the_reentered_brief_and_leaves_the_issue_body(self):
         run = self.stubbed(replies={"implement#1": BLOCKED, "implement#3": OTHER, "implement": IMPLEMENTED, "lite-review": FINDINGS})
         self.stopped(run, run.deliver(), "task", "owner-decision")
-        body = self.issue_body(run)
         answer = Path(run.tmp) / "answer.txt"
         answer.write_text(ANSWER, encoding="utf-8")
 
@@ -145,8 +161,81 @@ class AnswerStopsTest(Scenario):
         self.assertIn(ANSWER.strip(), implement[1])
         self.assertIn(ANSWER.strip(), review[0])
         self.assertNotIn(ANSWER.strip(), review[-1])
-        self.assertEqual(self.issue_body(run), body)
+        reads, edits = self.issue_calls(run)
+        self.assertTrue(reads)  # the log holds the engine's own reads of the issue, so an edit would show beside them
+        self.assertEqual(edits, [])
         self.assertEqual([e for e in run.events(run.runs()[0]) if e["event"] == "answer_unread"], [])
+        spawned = [e for child in run.children(run.runs()[0]) for e in run.events(child)
+                   if e["event"] == "process_started" and e["step"] == "implement"]
+        self.assertNotIn("answered", spawned[0])  # the first brief was delivered before the answer
+        self.assertEqual(len([e for e in spawned if e.get("answered")]), 1)  # the answered brief's first spawn only
+        self.assertEqual([e for child in run.children(run.runs()[0]) for e in run.events(child)
+                          if e["event"] == "step_entered" and "answered" in e], [])
+
+    def test_an_answer_given_at_a_continue_that_stops_procedure_moved_is_reported_unrecorded(self):
+        run = self.stubbed(lock_release_fails=True)
+        self.stopped(run, run.deliver(engine=older_engine(run.tmp)), "unreleased-lock", "owner-decision")
+        root = run.runs()[0]
+        answer = Path(run.tmp) / "answer.txt"
+        answer.write_text(ANSWER, encoding="utf-8")
+
+        line = self.stopped(run, run.deliver(without_procedure(run.tmp, "deliver"), answer=answer),
+                            "procedure-moved", "owner-decision")
+
+        self.assertIn("Your instruction was not recorded", line["detail"])
+        self.assertEqual([e for e in run.events(root) if e["event"] == "run_continued" and "answer" in e], [])
+
+    def standing(self) -> Path:
+        """A run stopped at `direct-review`, then continued with ANSWER and entered at an agent step."""
+        run = self.run_of("direct")
+        self.seeded(run, "direct-review", "owner-decision", "implement")
+        engine_ledger.append_event(run, {"event": "run_continued", "at": NOW, "step": "implement", "answer": ANSWER})
+        return run
+
+    def test_a_standing_answer_reaches_a_brief_whose_template_has_no_run_answers_placeholder(self):
+        run = self.standing()
+
+        prompt, answered = engine_rounds.with_standing(run, "Implement the issue.\n", "Implement the issue.\n")
+
+        self.assertTrue(answered)
+        self.assertIn(ANSWER.strip(), prompt)
+
+    def test_a_standing_answer_is_not_repeated_in_a_brief_whose_template_carries_run_answers(self):
+        run = self.standing()
+
+        prompt, answered = engine_rounds.with_standing(run, "Answers: {{run.answers}}", "Answers: [the answers]")
+
+        self.assertTrue(answered)
+        self.assertEqual(prompt, "Answers: [the answers]")
+
+    @staticmethod
+    def entered(run: Path, spawned: bool) -> None:
+        engine_ledger.append_event(run, {"event": "step_entered", "at": NOW, "step": "implement", "visit": 1,
+                                         "stage": "building"})
+        if spawned:
+            engine_ledger.append_event(run, {"event": "process_started", "at": NOW, "step": "implement", "visit": 1,
+                                             "pid": 1, "started": NOW, "answered": True})
+
+    def test_an_answer_is_unread_when_the_step_that_took_it_never_spawned(self):
+        run = self.standing()
+        self.entered(run, spawned=False)  # the step waited for a slot and a stop request ended it before the launch
+
+        self.assertEqual(engine_rounds.record_unread(run), "direct-review")
+
+    def test_an_answer_is_read_when_the_step_that_took_it_spawned(self):
+        run = self.standing()
+        self.entered(run, spawned=True)
+
+        self.assertIsNone(engine_rounds.record_unread(run))
+
+    def test_an_unread_answer_is_recorded_once_when_a_killed_walk_reaches_the_stop_again(self):
+        run = self.standing()
+
+        first, again = engine_rounds.record_unread(run), engine_rounds.record_unread(run)
+
+        self.assertEqual((first, again), ("direct-review", "direct-review"))
+        unread = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "answer_unread"]
+        self.assertEqual(len(unread), 1)
 
 
     def test_an_answer_no_agent_step_reads_is_recorded_unread_and_named_in_the_result_line(self):

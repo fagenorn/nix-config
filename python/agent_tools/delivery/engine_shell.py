@@ -22,8 +22,7 @@ checker requires. A refused verdict of the procedure check raises `ProcedureRefu
 else under the lock after the running and open-run answers; a superseding run is judged on its staged copy before the
 old run is ended; a continued run checks its own staged copy only and is not judged again. The engine supplies four
 inputs, each only to a procedure that declares it: `issue` (the issue number), `repo` (the tracker's repository slug),
-`repo_root` (the project root) and `holder` (`<host>/<run id>` of the root run, which a child run inherits); a declared
-one with no value in the project is refused.
+`repo_root` (the project root) and `holder` (`<host>/<run id>` of the root run, which a child run inherits); a declared one with no value in the project is refused.
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
@@ -51,8 +50,7 @@ bound (`wall-time` for the wall bound), its measurements are recorded, and the e
 
 A command step runs within its command's wall bound (`CommandTable.wall_seconds`), counted from the spawn: past it the
 step's group is killed, its stored result is `{"bound": "wall-time"}` and it is graded `out-of-bounds`. A command's
-stderr is forwarded to the engine's own. A command that prints the verdict `out-of-bounds` is a `Fault`: only the engine
-grades a fired bound.
+stderr is forwarded to the engine's own. A command that prints the verdict `out-of-bounds` is a `Fault`: only the engine grades a fired bound.
 
 A session that hit a usage limit does not end the visit: the shell opens a `usage-limit` wait, then launches the same
 session again (`--resume`, the same prompt, `session_resuming`) in the same visit, so the visit is counted once. Each
@@ -81,8 +79,7 @@ reply; each record names its `attempt`) is not resumed but rewound to a new visi
 clearing the stop and closing an open usage-limit wait. A resumed visit appends no `run_continued`, so the continuing
 call closes every wait the killed engine left open with a `wait_ended` of its kind (a usage-limit or `host-slot` wait)
 before the visit launches. The same holds with earlier results stale when each stale step is a `read` command that
-answers as it did (`engine_resume.unchanged`), and for a `call` visit a killed engine left interrupted (`engine_resume`,
-`_owed_at_entry`).
+answers as it did (`engine_resume.unchanged`), and for a `call` visit a killed engine left interrupted (`engine_resume`, `_owed_at_entry`).
 
 A `group` step runs its members beside each other, one thread each: each member records `step_entered`,
 `process_started`, its stored result and `outcome_graded`, and no `transition_taken`; the group's own grade is recorded
@@ -104,15 +101,13 @@ member (once for the group, recorded at the group's step), in a procedure naming
 `error` whose `transient` is the boolean `true` is called once more. Otherwise the run ends at `claim-lost` without
 entering the step, its detail carrying the verdict and what the call printed on stdout and stderr.
 
-Before every command it runs, keep-alive included, the shell has the lifecycle guard judge it, and a refusal is the
-outcome `refused` (issue 1515).
+Before every command it runs, keep-alive included, the shell has the lifecycle guard judge it, and a refusal is the outcome `refused` (issue 1515).
 
 An outcome the step's `on` does not map is a `Fault` (a fired bound is graded first). A run ends with `run_done` or `stop_reached`, which names the restated findings of its transition (`engine_rounds.stop_names`).
 
 Once the run exists and before its first step, `engine_housekeeping.housekeep` prunes the history and sweeps expired run
 directories; a run that ends in done or a stop, or whose walk raises a `Fault` (`end` `fault`), then appends one history
-line (`engine_housekeeping.record_history`) before its lock is released, and so does each child run. Neither changes the
-call's code or result line.
+line (`engine_housekeeping.record_history`) before its lock is released, and so does each child run. Neither changes the call's code or result line.
 
 Single writer: under the issue's creation lock the shell takes `<run>/lock`, an exclusive `flock` held until its walk
 ends, for the root run and for each child run (released on every path). The probe for a held run lock and every lock
@@ -162,19 +157,14 @@ A stop that declares `round` is continued by the engine itself, in the same walk
 rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
 from the run's ledger (never written to `run.json`, never given to a child).
 
-An `answer` (`engine deliver --answer`) continues a run stopped at a stop whose recorded `need` is `owner-decision` and rides on the
-`run_continued` that continue appends, so a kill leaves the answer and the continue or neither, and a second answer is
-refused once one is recorded (the run is no longer at the stop). `engine_rounds.refuse_answer` refuses, under the
-creation lock and before anything is written, a call with no open run, one whose open run's last event is not such a
-stop (a `retry` or `nothing` stop included), and one that replaces the open run; a procedure that declares no `answers`
-input does not refuse it. A continue given an answer that appends no `run_continued` is a `Fault`.
-
-A standing answer (`engine_rounds.standing_answer`, derived from the root run's ledger on each launch) reaches the
-brief of every agent step the root run or a child run launches until the root's next stop or done: the launch appends
-`engine_rounds.answer_section` to the rendered prompt (stored whole as `sessions/<step>.<visit>.prompt.md`), unless the
-step lists `run.answers` among its `in`, and records `answered: true` on the step's `step_entered` either way. A root run
-that ends (stop or done) with an answer standing that no such step read appends `answer_unread` just before the stop or
-`run_done` (`engine_rounds.record_unread`) and ends the result line's detail with a sentence naming the stop.
+An `answer` (`engine deliver --answer`) continues a run stopped at a stop whose recorded `need` is `owner-decision` and rides on
+the `run_continued` it appends, so a kill leaves both or neither; `engine_rounds.refuse_answer` refuses, under the creation lock
+and before anything is written, a call with no open run, one at another stop (a `retry` or `nothing` one) and one that replaces
+the run. A continue that appends no `run_continued` is a `Fault`; one that stops at `procedure-moved` says the answer is unrecorded.
+A standing answer (`engine_rounds.standing_answer`) is appended (`answer_section`, unless the template holds `{{run.answers}}`)
+to the brief of every agent step the run or a child run launches until the root's next stop or done, and the step's first spawn
+records `answered: true` on its `process_started`; a root run that ends with none read appends `answer_unread` once just before
+the stop or `run_done` (`record_unread`) and ends the result line's detail with a sentence naming the stop.
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
@@ -555,7 +545,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         if moved is not None:
-            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock))
+            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
         if continued:
             origin = _reload_origin(run_dir)
             parked = _parked_stop(run_dir)
@@ -627,12 +617,12 @@ def _adopt_started(run_dir: Path, holder: dict[str, object]) -> None:
 
 
 def _stop_moved(run_dir: Path, moved: engine_migrate.Moved, holder: Mapping[str, object],
-                clock: Callable[[], datetime]) -> tuple[int, dict]:
+                clock: Callable[[], datetime], answer: str | None = None) -> tuple[int, dict]:
     """End a root run at `procedure-moved`, after the process groups of its whole family stop; a request the
     holder accepted meanwhile ends it instead."""
     _end_family(run_dir)
     code, line = _stop(run_dir, _last_entered(run_dir), procedure_terms.PROCEDURE_MOVED,
-                       procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved),
+                       procedure_terms.PROCEDURE_MOVED_NEED, _moved_detail(run_dir, moved) + engine_rounds.unrecorded(answer),
                        lambda: engine_stop.requested(run_dir, holder))
     engine_housekeeping.record_history(run_dir, clock)
     return code, line
@@ -848,7 +838,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             return EXIT_DONE, {
                 "detail": " ".join([f"The {name} procedure reached done after {ran} step "
                                     f"{'visit' if ran == 1 else 'visits'}.", *engine_ledger.reports(run_dir, _load)])
-                + (engine_rounds.unread_sentence(unread) if unread else ""),
+                + engine_rounds.unread_sentence(unread),
                 "end": "done", "need": None, "run": run_dir.name}
         if isinstance(action, engine_core.Stop):
             if "round" in procedure["stops"][action.name]:
@@ -970,14 +960,12 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
         name, need = engine_stop.STOPPED_BY_REQUEST, engine_stop.STOP_NEED
         detail = (f"The {ENTRY} procedure stopped at step {step} on request, "
                   "which needs a retry.")
-    unread = None if name == procedure_terms.ENGINE_UPDATED else engine_rounds.record_unread(run_dir)
+    detail += engine_rounds.unread_sentence(None if name == procedure_terms.ENGINE_UPDATED else engine_rounds.record_unread(run_dir))
     engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
                                          "stop": name, "need": need,
                                          **({"named": named} if named and not requested else {})})
     if requested:
         engine_stop.clear(run_dir)
-    if unread:
-        detail += engine_rounds.unread_sentence(unread)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name}
 
 
@@ -1384,14 +1372,10 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     staged = run_dir / "procedure"
     schema = _load(staged / action.reply)
     if resumed is None:
-        standing = engine_rounds.standing_answer(run_dir)
         engine_ledger.append_event(run_dir, {"event": "step_entered", "at": _now(), "step": name,
-                                             "visit": visit, "stage": step["stage"],
-                                             **({"answered": True} if standing is not None else {})})
-        prompt = engine_session.render_prompt(
-            (staged / action.prompt).read_text(encoding="utf-8"), action.args)
-        if standing is not None and "run.answers" not in step.get("in", []):  # `{{run.answers}}` carries it already
-            prompt += engine_rounds.answer_section(standing)  # after the fill: the owner's text is never a placeholder
+                                             "visit": visit, "stage": step["stage"]})
+        template = (staged / action.prompt).read_text(encoding="utf-8")
+        prompt, answered = engine_rounds.with_standing(run_dir, template, engine_session.render_prompt(template, action.args))
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md",
                                                   role.body.encode("utf-8"))
@@ -1401,7 +1385,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         return _stop(run_dir, name, procedure_terms.TOOL_DENIED, procedure_terms.TOOL_DENIED_NEED,
                      resumed.stop, scope.stop)
     else:
-        session, system, prompt = resumed.session, resumed.system, resumed.text
+        session, system, prompt, answered = resumed.session, resumed.system, resumed.text, False
         if not (run_dir / "sessions" / f"{name}.{visit}.continue-{resumed.attempt}.prompt.md"
                 ).exists():
             engine_ledger.store_session_file(
@@ -1424,7 +1408,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                 "account": os.environ.get("CLAUDE_ACCOUNT") or "console"})
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system), scope.stop,
-            defer=member, resumed=resumed)
+            defer=member, resumed=resumed, answered=answered)
     if stopped is not None:
         return stopped
     wall = (launched.wall_seconds if launched.timed_out or reading.wall_seconds is None
@@ -1469,7 +1453,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
 def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
         launch_of: tuple[engine_session.Role, Mapping, Path], stop: Callable[[], bool],
-        defer: bool = False, resumed: engine_resume.Resumed | None = None,
+        defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
@@ -1516,7 +1500,8 @@ def _launch_until_answered(
 
         def on_start(pid: int) -> None:
             started.append(pid)
-            event("process_started", step=name, visit=visit, pid=pid, started=_now())
+            event("process_started", step=name, visit=visit, pid=pid, started=_now(),
+                  **({"answered": True} if answered and attempt == 1 else {}))  # the first spawn delivers the brief
 
         root = session_dir()  # the directory is validated before each launch, a resume included
         guard = _guard(root)
