@@ -17,11 +17,6 @@ PLANNED = {"status": "planned", "evidence": PLAN_TEXT, "notes": "", "declines": 
 BLOCKED = {"status": "blocked", "evidence": "", "notes": "Which of the two options?", "declines": [], "tasks": [],
            "task_numbers": []}
 PLANNED_ENTRY = {"reply": PLANNED, "leave": plan_file(PLAN_TEXT)}
-PLAN_TASK = {"n": 1, "title": "Add greet()", "file": "task-1.md", "decided_in": "the fixture module", "extends": "none",
-             "expensive_reason": ""}
-UNTESTED_PLAN = dict(PLANNED, tasks=[{key: value for key, value in PLAN_TASK.items() if key != "decided_in"}],
-                     task_numbers=[1])
-UNTESTED_PLAN_ENTRY = {"reply": UNTESTED_PLAN, "leave": plan_file(PLAN_TEXT)}
 REVISED = dict(PLANNED, evidence=REVISED_PLAN_TEXT)
 REVISED_ENTRY = {"reply": REVISED, "leave": plan_file(REVISED_PLAN_TEXT)}
 PLAN_FINDING = {"severity": "important", "file": "task-1.md", "failing_input": "the proving test is not named",

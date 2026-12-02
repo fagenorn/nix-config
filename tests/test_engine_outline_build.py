@@ -32,7 +32,7 @@ from tests.test_engine_outline_route_steps import (BUILD_INPUTS, BUILD_PREFLIGHT
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
 JUDGED = ("outline.start", "outline.issue", "outline.look-gate", "outline.looking", "outline.plan-preflight",
-          "outline.outline", "outline.outline-mapped", "outline.outline-proven", "outline.outline-tested", "outline.outline-read",
+          "outline.outline", "outline.outline-mapped", "outline.outline-proven", "outline.outline-read",
           "outline.design-review", "outline.design-graded", "outline.outline-note", "outline.build",
           "outline.verification", "outline.landing", "outline.closing", "outline-build.preflight",
           "outline-build.lanes", "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",

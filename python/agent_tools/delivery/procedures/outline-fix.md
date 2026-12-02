@@ -1,7 +1,6 @@
 Your outline of issue {{run.issue}} of {{run.repo}} was refused before any review: its structure did not hold. Return the whole corrected outline.
 The rules the outline failed:
 - Every slice has an integer n, a non-empty proving test and a one-line assertion.
-- Every slice has a non-blank decided_in, a non-blank extends and an expensive_reason string, an empty one when it adds no test at the expensive level.
 - The slices are numbered 1, 2, 3 and so on in build order, each number once, with no gap.
 - Every criterion has a text id and names a slice n that the outline has.
 - The criteria carry each id AC<i> of the issue exactly once (i its position in the issue's acceptance criteria, from 1): no criterion of the issue left out, no criterion repeated and no id of the AC<n> shape that the issue does not have. A criterion that only restates a declared verification command passing is still one of them.

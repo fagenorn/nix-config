@@ -50,7 +50,7 @@ from tests.test_landing import SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.revise-tested", "outline.outline-reread",
+JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
           "outline.design-rereview", "outline.design-regraded", "outline.outline-revised-note",
           "outline-build.full-group", "outline-build.full-review", "outline-build.full-independent",
           "outline-build.escalated", "outline-build.escalated-tally", "outline-build.full-tally",
