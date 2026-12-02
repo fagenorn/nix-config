@@ -12,10 +12,13 @@ patches and licence files, named by `NON_SOURCE_SUFFIXES` (the lower-cased
 extension) and `NON_SOURCE_NAMES` (the exact file name). A file with no
 extension, an executable script or a sourced shell fragment, is therefore judged.
 
-`ENFORCER` is a per-file rule for the never-rise check: a file over the budget
-may not grow and a file under it may grow up to it, compared with the same file
-on the merge base through git renames. That check, not this command's exit, is
-the gate.
+`ENFORCER` is a per-file reporting rule for the never-rise check: a file over the
+budget that grows, or a file that crosses it, is a finding whose trend runs from the
+file's line count on the merge base (`size`, of its kind) to its line count at the head. It fails
+nothing; the finding is the review record. A console page of `CONSOLE_PAGES` whose gzip
+bytes (`gzip.compress(bytes, 9)`) are over its cap is a second violation of the same
+file, of kind `gzip` at line 1, its measure the gzip bytes, so a page that grows past
+its cap reports a trend in bytes beside its line count.
 
 The command `size-lint --repo-root <absolute directory> [--revision <rev>]`
 prints every over-budget file at the revision (default `HEAD`) that no reasoned
@@ -28,7 +31,10 @@ unresolvable revision or a failed git read.
 """
 
 import argparse
+import gzip
+from collections.abc import Mapping
 from pathlib import PurePosixPath
+from types import MappingProxyType
 
 from agent_tools.delivery import never_rise
 from agent_tools.delivery.never_rise import Enforcer, Snapshot, Violation
@@ -42,18 +48,36 @@ NON_SOURCE_SUFFIXES: frozenset[str] = frozenset({
 NON_SOURCE_NAMES: frozenset[str] = frozenset({"LICENSE", "COPYING", "NOTICE", "AUTHORS", "CODEOWNERS"})
 
 
+CONSOLE_PAGES: Mapping[str, int] = MappingProxyType({
+    "python/agent_tools/console/page.html": 77824,
+    "python/agent_tools/console/spend.html": 20480})
+GZIP_KIND = "gzip"
+
+
 def is_source(path: str) -> bool:
     pure = PurePosixPath(path)
     return pure.suffix.lower() not in NON_SOURCE_SUFFIXES and pure.name not in NON_SOURCE_NAMES
 
 
 def find(snapshot: Snapshot) -> list[Violation]:
-    return [Violation(RULE_ID, path, count)
-            for path, count in sorted(snapshot.line_counts.items())
-            if is_source(path) and count > BUDGET]
+    found = [Violation(RULE_ID, path, count)
+             for path, count in sorted(snapshot.line_counts.items())
+             if is_source(path) and count > BUDGET]
+    for path, cap in CONSOLE_PAGES.items():
+        compressed = size(snapshot, path, GZIP_KIND)
+        if compressed > cap:
+            found.append(Violation(RULE_ID, path, 1, compressed, GZIP_KIND))
+    return found
 
 
-ENFORCER = Enforcer(RULE_ID, find, per_file=True)
+def size(snapshot: Snapshot, path: str, kind: str) -> int:
+    """The line count of `path`, or for the `gzip` kind of a page its gzip bytes; 0 when absent."""
+    if kind == GZIP_KIND:
+        return len(gzip.compress(snapshot.contents[path], 9)) if path in snapshot.contents else 0
+    return snapshot.line_counts.get(path, 0)
+
+
+ENFORCER = Enforcer(RULE_ID, find, per_file=True, reports=True, size=size)
 
 
 def main(argv: list[str] | None = None) -> int:

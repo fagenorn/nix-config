@@ -102,7 +102,7 @@ class TickOnTrackerTest(unittest.TestCase):
     def test_a_prompt_already_ticked_with_the_same_choices_is_left_alone(self):
         ticked = box_body(ticks={(0, 1), (1, 0)})
         self.world.comment_store(SLUG, ISSUE, [comment(C, ticked)])
-        self.assertIsNone(answer.tick_on_tracker(SLUG, ISSUE, C, QS, [1, 0]))
+        self.assertIs(answer.tick_on_tracker(SLUG, ISSUE, C, QS, [1, 0]), False)
         self.assertEqual(patches(self.world), [])
         self.assertEqual(self.world.stored()[0]["body"], ticked)
 
@@ -116,7 +116,7 @@ class TickOnTrackerTest(unittest.TestCase):
 
 def node(number, comment_id, body):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": 0},
-            "blocking": {"totalCount": 0, "nodes": []},
+            "blocking": {"totalCount": 0, "nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
             "comments": {"totalCount": 1, "nodes": [{
                 "fullDatabaseId": str(comment_id), "body": body, "authorAssociation": "OWNER",
                 "updatedAt": "2026-11-10T09:00:00Z"}]}}
@@ -862,6 +862,16 @@ class ReviewWriteTest(unittest.TestCase):
         self.reply(REVIEW_BODY.replace("The card looks right", "The card looks right now"))
         with self.assertRaises(answer.Refused) as caught:
             answer.answer_criterion(SLUG, REVIEW_ISSUE, 3, "passed", version=V3)
+        self.assertEqual(str(caught.exception), answer.REVIEW_EDITED)
+        self.assertEqual(self.world.argvs("gh"), [R_STATE])
+
+    def test_editing_only_the_pass_line_after_the_card_was_read_is_refused(self):
+        read = review_body("- [x] [code] A", "- [x] [code] B", HUMAN_LINE, "  - Pass: it reads well")
+        shown = inbox.items_from_node("owner/p00", SLUG, held_issue(REVIEW_ISSUE, read))[0]["version"]
+        self.assertNotEqual(shown, V3)
+        self.reply(read.replace("it reads well", "it reads badly"))
+        with self.assertRaises(answer.Refused) as caught:
+            answer.answer_criterion(SLUG, REVIEW_ISSUE, 3, "passed", version=shown)
         self.assertEqual(str(caught.exception), answer.REVIEW_EDITED)
         self.assertEqual(self.world.argvs("gh"), [R_STATE])
 

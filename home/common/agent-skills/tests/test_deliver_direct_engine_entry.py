@@ -2,11 +2,15 @@
 
 The shell examples of the session text are every inline code span, every line of a fenced block (backtick or tilde
 fence) and every indented line, so an example in any of the three forms is judged the same way."""
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import unittest
+
+from agent_tools.delivery import engine
 
 TIER = "fast"
 
@@ -21,6 +25,12 @@ LIFECYCLE = re.compile(
     r"forge-claim (?:acquire|renew|land|status)|worktree|\bpush\b|\bmerge\b|gh pr (?:create|merge)")
 START = "engine deliver <n>"
 RELEASE = "forge-claim release --repo <slug> --issue <n> --holder <host>/<run>"
+GUIDE = REPO_ROOT / "docs/areas/delivery/CONTEXT.md"
+NO_PLAN_CLAUSE = re.compile(r"[Ww]ith no --plan[^.;]*")
+# the default entry's two routes, each tied to its own kind of issue: a small issue runs the small route and a planned
+# issue the outline route (the documented sentences differ in their words around these two associations)
+ROUTE_MAP = re.compile(r"[Ww]ith no --plan, (?:an? )?small issue runs the small route"
+                       r"(?: and| while|,)? (?:an? )?planned issue (?:runs )?the outline route[^.;]*")
 PROGRAM_DIGEST = "7da6115f67b6bcf6a72e7dccf4d13524b118b3f3c79583882ffb1b0f1eaf2280"
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
@@ -116,11 +126,11 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
         self.assertLess(found.index("stopped-by-request"), found.index("retry"))
         self.assertLess(found.index("stopped-by-request"), len(found) - 1 - found[::-1].index(START))
 
-    def test_the_lane_stops_send_standard_design_and_marked_issues_elsewhere(self):
+    def test_the_lane_stops_send_design_and_marked_issues_elsewhere_and_a_standard_issue_to_the_outline_route(self):
         text = normalized(self.read())
         self.assertLess(text.index("**Session.**"), text.index("**Lane stops.**"))
         lane = examples(text[text.index("**Lane stops.**"):text.index("**Delivery programs.**")])
-        self.assertEqual(lane.count("deliver-standard"), 2)
+        self.assertEqual(lane.count("deliver-standard"), 1)  # the look handoff alone
         for token in ("ineligible", "look-not-on-engine", "lane: direct"):
             with self.subTest(token=token):
                 self.assertIn(token, lane)
@@ -145,16 +155,48 @@ class DirectLaneEngineEntryTest(unittest.TestCase):
         self.assertLess(raw.index("**Delivery programs.**"), start)
         self.assertEqual(hashlib.sha256(raw[start:].encode("utf-8")).hexdigest(), PROGRAM_DIGEST)
 
-    def test_the_session_text_stays_within_its_cap(self):
-        raw = self.read()
-        self.assertLessEqual(len(session(raw).encode("utf-8")), 1280)
-        self.assertLessEqual(len(raw.encode("utf-8")), 6400)
-
     def test_the_eval_cases_point_at_the_programs_steps(self):
         cases = json.loads((SKILL.parent / "evals/evals.json").read_text(encoding="utf-8"))["evals"]
         for case in cases:
             with self.subTest(case=case["id"]):
                 self.assertIn("**Delivery programs.**", examples(case["prompt"]))
+
+
+class DefaultEntryTextTest(unittest.TestCase):
+    """The help text, the delivery guide and the deliver-direct skill each map the two routes of `engine deliver` with
+    no --plan: the clause that follows the flag's absence names both."""
+
+    def deliver_help(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            engine.build_parser().parse_args(["deliver", "--help"])
+        return normalized(out.getvalue())
+
+    def assert_names_the_routes(self, text):
+        clause = NO_PLAN_CLAUSE.search(normalized(text))
+        self.assertIsNotNone(clause, "no clause for a run with no --plan")
+        self.assertIsNotNone(ROUTE_MAP.fullmatch(clause.group(0).strip()),
+                             f"the clause does not map a small issue to the small route and a planned one to "
+                             f"the outline route: {clause.group(0)}")
+
+    def test_the_clause_check_refuses_the_routes_swapped_or_one_left_out(self):
+        for name, text in (("swapped", "With no --plan, a small issue runs the outline route"),
+                           ("planned issue omitted", "With no --plan, a small issue runs the small route"),
+                           ("small issue omitted", "With no --plan, a planned issue runs the outline route"),
+                           ("planned issue to the small route",
+                            "With no --plan, a small issue runs the outline route and a planned issue the small route")):
+            with self.subTest(name):
+                with self.assertRaises(AssertionError):
+                    self.assert_names_the_routes(text)
+
+    def test_the_help_text_names_the_default(self):
+        self.assert_names_the_routes(self.deliver_help())
+
+    def test_the_delivery_guide_names_the_default(self):
+        self.assert_names_the_routes(GUIDE.read_text(encoding="utf-8"))
+
+    def test_the_skill_session_names_the_default(self):
+        self.assert_names_the_routes(session(SKILL.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

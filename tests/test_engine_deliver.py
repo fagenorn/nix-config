@@ -192,7 +192,7 @@ class EngineProject:
     def procedures(self, steps: list[dict], *, inputs=("issue",), stops=None,
                    keep_alive: dict | None = None,
                    children: dict[str, dict] | None = None,
-                   outline: list[dict] | None = None) -> Path:
+                   outline: list[dict] | None = None, default: list[dict] | None = None) -> Path:
         directory = Path(tempfile.mkdtemp(dir=self.tmp))
 
         def write(name: str, steps: list[dict], inputs, stops) -> None:
@@ -210,6 +210,8 @@ class EngineProject:
         write("deliver", steps, inputs, stops)
         if outline is not None:
             write("outline", outline, inputs, stops)
+        if default is not None:
+            write("default", default, inputs, stops)
         for name, child in (children or {}).items():
             write(name, child["steps"], child["inputs"], child["stops"])
         return directory
@@ -219,7 +221,7 @@ class EngineProject:
             "cwd": cwd or self.root, "env": self.env, "text": True, **kwargs}
 
     def deliver(self, procedures: Path, issue: int = 1512, cwd: Path | None = None,
-                plan: str | None = None):
+                plan: str | None = "blueprint"):  # `None` leaves `--plan` out, so the default entry runs
         plan_words = ("--plan", plan) if plan is not None else ()
         argv, options = self.command("deliver", str(issue), "--procedures", str(procedures),
                                      *plan_words, cwd=cwd)
@@ -274,7 +276,7 @@ def shape(events: list[dict]) -> list[tuple]:
 
 def start_deliver(test: unittest.TestCase, project: EngineProject,
                   procedures: Path) -> subprocess.Popen:
-    argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+    argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     process = subprocess.Popen(argv, **options)
     test.addCleanup(process.communicate)
@@ -475,7 +477,7 @@ class DeliverTest(unittest.TestCase):
         project = EngineProject(self)
         steps = [step("a", "standin-block", "b"), step("b", "standin-json", "done")]
         procedures = project.procedures(steps)
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.kill)
@@ -639,7 +641,7 @@ class BoundsTest(unittest.TestCase):
         procedures = self.sleeping(project, {"ok": "done", "failed": "needs-owner",
                                              "refused": "needs-owner",
                                              "out-of-bounds": "step-failed"})
-        argv, options = project.command("deliver", "1520", "--procedures", str(procedures))
+        argv, options = project.command("deliver", "1520", "--procedures", str(procedures), "--plan", "blueprint")
         engine = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   start_new_session=True, **options)
         pids: list[int] = []
@@ -908,7 +910,7 @@ class GuardDeliverTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = project.procedures([step("a", "standin-block", "b"),
                                          step("b", "standin-record", "done")])
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, **options)
         self.addCleanup(process.communicate)
@@ -1271,7 +1273,7 @@ class LockTest(unittest.TestCase):
         _, options = project.command()
         process = subprocess.run(
             [sys.executable, "-c", LAUNCH, str(edited_path), "deliver", "1512",
-             "--procedures", str(procedures)], capture_output=True, timeout=120, **options)
+             "--plan", "blueprint", "--procedures", str(procedures)], capture_output=True, timeout=120, **options)
         self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
         self.assertEqual(process.stderr, "")
         self.assertIn({"defect": "unknown_command", "procedure": "deliver", "step": "b"},
@@ -1393,8 +1395,8 @@ class LockTest(unittest.TestCase):
 
 class PlanOptionTest(unittest.TestCase):
     def two_entries(self, project: EngineProject) -> Path:
-        return project.procedures([step("a", "count-a", "done")],
-                                  outline=[step("b", "count-b", "done")])
+        return project.procedures([step("a", "count-a", "done")], outline=[step("b", "count-b", "done")],
+                                  default=[step("c", "count-c", "done")])
 
     def test_plan_outline_runs_the_outline_procedure_of_the_directory(self):
         project = EngineProject(self)
@@ -1407,18 +1409,23 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(engine_ledger.read_run(runs[0])["procedure"], "outline")
 
-    def test_no_plan_and_plan_blueprint_both_run_deliver(self):
+    def test_each_plan_runs_its_own_entry_and_no_plan_runs_the_default_entry(self):
         project = EngineProject(self)
         procedures = self.two_entries(project)
-        for issue, plan in ((1512, None), (1513, "blueprint")):
+        for issue, plan in ((1512, None), (1513, "blueprint"), (1514, "outline")):
             done = project.deliver(procedures, issue=issue, plan=plan)
             self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(project.calls("a"), 2)
-        self.assertEqual(project.calls("b"), 0)
-        runs = project.runs()
-        self.assertEqual(len(runs), 2)
-        for run in runs:
-            self.assertEqual(engine_ledger.read_run(run)["procedure"], "deliver")
+        self.assertEqual([project.calls(name) for name in "abc"], [1, 1, 1])
+        recorded = {engine_ledger.read_run(run)["issue"]: engine_ledger.read_run(run)["procedure"]
+                    for run in project.runs()}
+        self.assertEqual(recorded, {1512: "default", 1513: "deliver", 1514: "outline"})
+
+    def test_no_plan_without_a_default_file_is_refused(self):
+        project = EngineProject(self)
+        done = project.deliver(project.procedures([step("a", "count-a", "done")], outline=[step("b", "count-b", "done")]), plan=None)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("no default.json", done.stderr)
+        self.assertEqual(project.runs(), [])
 
     def test_an_unknown_plan_is_a_usage_error_that_creates_no_run(self):
         project = EngineProject(self)
@@ -1445,7 +1452,7 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(stopped.returncode, 3, stopped.stdout + stopped.stderr)
         (project.tmp / "gate-open").write_text("open", encoding="utf-8")
         (project.runs()[0] / "procedure" / "deliver.json").unlink()
-        done = project.deliver(procedures)
+        done = project.deliver(procedures, plan=None)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         runs = project.runs()
@@ -1472,6 +1479,46 @@ class PlanOptionTest(unittest.TestCase):
         self.assertEqual(project.events(old)[-1]["stop"], "superseded")
 
 
+class InjectedLifecycleTest(unittest.TestCase):
+    """The step after an injected `pr-merge` sees the injected result, with no process started (#2090)."""
+
+    def deliver_with(self, injection: engine_commands.Injection) -> tuple[EngineProject, list[dict]]:
+        project = EngineProject(self)
+        merge = step("merge-pr", "pr-merge", "after")
+        merge["in"] = ["run.issue", "run.repo", "run.repo_root"]
+        procedures = project.procedures(
+            [merge, {**step("after", "standin-record", "done"), "in": ["merge-pr.merged"]}],
+            inputs=("issue", "repo", "repo_root"))
+        real_popen = subprocess.Popen
+        spawned: list[list[str]] = []
+
+        def popen(argv, *args, **kwargs):
+            spawned.append(list(argv))
+            return real_popen(argv, *args, **kwargs)
+
+        with project.inside(), mock.patch.dict(engine_commands.INJECTED, {"pr-merge": injection}), \
+                mock.patch.object(subprocess, "Popen", popen):
+            engine_shell.deliver(1512, procedures)
+        self.assertEqual([argv for argv in spawned if argv[:3] == ["gh", "pr", "merge"]], [])  # the engine's other reads still spawn
+        (run,) = project.runs()
+        return project, project.events(run)
+
+    def test_the_following_step_runs_on_an_injected_ok_with_no_merge_process(self):
+        project, events = self.deliver_with(engine_commands.Injection(0, b'{"merged":true}'))
+        graded = [(e["step"], e["outcome"]) for e in events if e["event"] == "outcome_graded"]
+        self.assertEqual(graded, [("merge-pr", "ok"), ("after", "ok")])
+        self.assertEqual(events[-1]["event"], "run_done")
+        self.assertEqual([e["step"] for e in events if e["event"] == "process_started"], ["after"])
+        self.assertEqual([p["argv"] for p in payloads(project.record)], [["true"]])  # it read merge-pr's injected `merged`
+
+    def test_an_injected_failure_routes_to_the_stop_and_the_following_step_never_runs(self):
+        project, events = self.deliver_with(engine_commands.Injection(1))
+        graded = [(e["step"], e["outcome"]) for e in events if e["event"] == "outcome_graded"]
+        self.assertEqual(graded, [("merge-pr", "failed")])
+        self.assertNotIn("run_done", [e["event"] for e in events])
+        self.assertFalse(project.record.exists())
+
+
 class ShapeTest(unittest.TestCase):
     def test_deliver_takes_only_an_issue_a_procedures_directory_and_a_plan(self):
         import argparse
@@ -1479,7 +1526,7 @@ class ShapeTest(unittest.TestCase):
         action = next(a for a in parser._actions
                       if isinstance(a, argparse._SubParsersAction))
         self.assertEqual({a.dest for a in action.choices["deliver"]._actions},
-                         {"help", "issue", "procedures", "plan", "answer"})
+                         {"help", "issue", "procedures", "plan", "answer", "batch"})
 
     def test_the_platform_revision_is_the_package_directory_or_source(self):
         self.assertEqual(platform_revision({}), "source")

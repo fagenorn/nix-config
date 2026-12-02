@@ -181,7 +181,7 @@ CARRIED: tuple[str, ...] = ("approved", "fix")
 ROLES: tuple[str, ...] = ("before", "after")
 LOOK_FILES_PATH = ".github/look-files.json"
 PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_clock.py",
-                      "tests/console_screenshot_actions.py")
+                      "tests/console_screenshot_actions.py", "tests/console_screenshot_coming_up.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3
@@ -671,6 +671,20 @@ def _look_markers(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) ->
     return [m for m in markers
             if m.kind == KIND and forge_markers.is_live(m, markers)
             and m.fields.get("issue") == str(issue) and m.fields.get("pr") == str(pr)]
+
+
+def latest_approval(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) -> forge_markers.Marker | None:
+    """The newest trusted live look marker of this issue and pull request when it is an approval, else None.
+
+    Its head is whatever the record holds: the caller checks `head_is_full` and names a malformed record."""
+    named = _look_markers(comments, issue, pr)
+    latest = max(named, key=lambda m: m.comment_id, default=None)
+    return latest if latest is not None and latest.fields.get("answer") == "approved" else None
+
+
+def head_is_full(marker: forge_markers.Marker) -> bool:
+    """Whether the marker's head is a full 40-hex sha."""
+    return _sha(marker.fields.get("head"))
 
 
 def carry_candidate(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, head: str) -> Candidate | None:

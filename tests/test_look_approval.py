@@ -245,6 +245,59 @@ class StatusTest(unittest.TestCase):
         self.assertEqual((code, out["verdict"]), (1, "error"))
 
 
+class LatestApprovalTest(unittest.TestCase):
+    LATEST = ["latest", "--repo", SLUG, "--issue", "7", "--pr", "1300"]
+
+    def setUp(self):
+        self.world = ForgeWorld(self)
+
+    def seed(self, comments, body=BODY):
+        self.world.comment_store(SLUG, ISSUE, comments)
+        self.world.respond_json("gh", ISSUE_ARGV, {"number": 7, "body": body})
+
+    def approval(self, cid, head, pr=1300, answer="approved", association="OWNER"):
+        return comment(cid, lm.approval_body(7, pr, head, answer, f"m{cid}"), association)
+
+    def test_latest_names_the_newest_trusted_approval_of_that_pull_request_only(self):
+        self.seed([self.approval(5, A), self.approval(6, B, pr=1301),
+                   self.approval(7, OTHER, association="CONTRIBUTOR")])
+        code, out = run(*self.LATEST)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, {"command": "look-approval", "action": "latest", "repo": SLUG, "issue": 7,
+                               "pr": 1300, "verdict": "approved", "head": A, "comment_id": 5})
+        self.world.append_comment(self.approval(8, B, answer="changes"))
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"]), (0, "none"))
+        self.assertNotIn("head", out)
+
+    def test_latest_of_an_issue_with_no_such_approval_is_none(self):
+        self.seed([self.approval(6, B, pr=1301)])
+        self.assertEqual(run(*self.LATEST)[1]["verdict"], "none")
+
+    def test_latest_of_an_unmarked_issue_is_unmarked(self):
+        self.seed([self.approval(5, A)], body="plain")
+        self.assertEqual(run(*self.LATEST)[0:2], (0, {
+            "command": "look-approval", "action": "latest", "repo": SLUG, "issue": 7, "pr": 1300,
+            "verdict": "unmarked"}))
+
+    def test_latest_with_a_failing_forge_read_is_an_error(self):
+        self.world.outage()
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"], out["action"]), (1, "error", "latest"))
+        self.assertIn("detail", out)
+
+    def test_latest_of_a_malformed_stored_approval_is_an_error_naming_it(self):
+        self.seed([comment(5, lm.approval_body(7, 1300, A, "approved", "m5").replace(A, "abc1234"))])
+        code, out = run(*self.LATEST)
+        self.assertEqual((code, out["verdict"], out["error"]), (1, "error", "malformed"))
+        self.assertIn("comment 5", out["detail"])
+        self.assertNotIn("head", out)
+
+    def test_latest_needs_a_pull_request(self):
+        code, out = run("latest", "--repo", SLUG, "--issue", "7")
+        self.assertEqual((code, out["error"]), (2, "usage"))
+
+
 class MarkedTest(unittest.TestCase):
     MARKED = ["marked", "--repo", SLUG, "--issue", "7"]
 
@@ -895,7 +948,8 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual(self.posted(), [])
 
     def test_a_manager_pictured_carry_names_each_helper_that_feeds_the_pictures_a_merge_changed(self):
-        for helper in ("tests/console_screenshot_clock.py", "tests/console_screenshot_actions.py"):
+        for helper in ("tests/console_screenshot_clock.py", "tests/console_screenshot_actions.py",
+                       "tests/console_screenshot_coming_up.py"):
             with self.subTest(helper=helper):
                 code, out = self.manager_run(("docs/x.md", helper))
                 self.assertEqual((code, out["verdict"], out["reason"]),
@@ -1028,6 +1082,20 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual(len(self.posted()), 1)
         for argv in self.world.argvs("gh"):
             self.assertFalse(any("contents/" in part for part in argv), argv)
+
+    def test_the_in_process_own_files_carry_records_the_line_the_carry_command_records(self):
+        self.seed([self.pics(5)])
+        out = look_approval.carry_own_files(SLUG, ISSUE, PR, HEAD)
+        self.assertEqual((out["verdict"], out["from"], out["reason"], out["rule"], out["pictures"],
+                          out["comment_id"]), ("carried", A, None, "own-files", None, 100))
+        self.assertEqual(self.world.stored()[-1]["body"].splitlines()[0],
+                         f"<!-- agent:look-carry v1 issue=7 pr=12 from={A} to={HEAD} rule=own-files -->")
+        self.assertEqual(len(self.posted()), 1)
+        self.seed([self.pics(5)], self.touched())
+        out = look_approval.carry_own_files(SLUG, ISSUE, PR, HEAD)
+        self.assertEqual((out["verdict"], out["reason"], out["rule"], out["comment_id"]),
+                         ("needed", "own-files-touched", "own-files", None))
+        self.assertEqual(len(self.posted()), 1)
 
     def test_carry_own_files_refuses_when_a_merge_touches_an_own_file(self):
         compares = self.merges()

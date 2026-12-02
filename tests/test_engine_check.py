@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 from unittest import mock
 
-from agent_tools.delivery import engine, engine_reply, procedure_check, procedure_terms
+from agent_tools.delivery import engine, engine_reply, engine_shell, procedure_check, procedure_terms
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
 from tests.engine_round_fixtures import ROUND_INPUTS, ROUND_REPLIES
@@ -42,8 +42,37 @@ def compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
-SHIPPED_OK = compact({"procedures": ["close-out", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
-REPEAT_SCOPE_REFUSED = compact({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
+class Verdict(dict):
+    """A check verdict that equals any document with the same fields and a list of breaches.
+
+    The breach list is the shipped tree's own measure, which a valid change may grow past a cap (a breach is reported,
+    never refused), so a test over the shipped tree pins the verdict and the procedure names, and the list's presence.
+    A test that pins breach contents builds its own fixture."""
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, str):
+            try:
+                other = json.loads(other)
+            except ValueError:
+                return False
+        if not isinstance(other, dict) or not isinstance(other.get("breaches"), list):
+            return False
+        return {**self, "breaches": None} == {**other, "breaches": None}
+
+    __hash__ = None
+
+
+class VerdictText(str):
+    """The wire form of a `Verdict`: equal to any check output the `Verdict` equals."""
+
+    def __eq__(self, other: object) -> bool:
+        return Verdict(json.loads(self)) == other
+
+
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
+SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
+REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
 
 
 def load(directory: Path, name: str) -> dict:
@@ -72,6 +101,18 @@ def run_check(*args: str) -> tuple[int, str, str]:
         [sys.executable, "-m", "agent_tools.delivery.engine", "check", *args],
         capture_output=True, text=True, timeout=60)
     return done.returncode, done.stdout, done.stderr
+
+
+def check(directory: Path | None = None) -> tuple[int, str]:
+    """`engine check`'s (exit code, stdout) without the child processes: `procedure_check.main` in this process, with
+    the arguments `engine_check.verdict` passes it (the procedures directory, a `--project-command` per id of the
+    project this test runs in, and the size caps on). `directory` None is the shipped procedures."""
+    argv = [f"--procedures={PROCEDURES if directory is None else directory}",
+            *(f"--project-command={name}" for name in engine_shell.check_project_commands())]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = procedure_check.main(argv)
+    return code, out.getvalue()
 
 
 def table_rows() -> list[str]:
@@ -695,6 +736,24 @@ sys.__stdout__.write(json.dumps({"called": sorted(n for n, m in mocks.items() if
 """
 
 
+def _refused_over_a_cap_and_running_a_project_command(directory: Path) -> None:
+    """A copy the check refuses, whose prompt is over its cap and whose scope step runs `conformance`, a command only
+    the project (not the platform) declares."""
+    editing("toy", lambda toy: (_add_orphan(toy), step(toy, "scope").update(command="conformance")))(directory)
+    (directory / "toy-review.md").write_text("x" * 9000, encoding="utf-8")
+
+
+class InProcessCheckTest(unittest.TestCase):
+    def test_the_in_process_check_answers_what_engine_check_answers(self):
+        broken = broken_copy(_refused_over_a_cap_and_running_a_project_command)
+        for name, directory, want in (("shipped", None, 0), ("broken", broken, 1)):
+            with self.subTest(name):
+                code, out, err = run_check(*(() if directory is None else ("--procedures", str(directory))))
+                self.assertEqual((code, err), (want, ""))
+                self.assertEqual(check(directory), (code, out))
+        self.assertEqual(json.loads(out)["breaches"][0]["thing"], "prompt toy-review.md")
+
+
 class ToyProcedureTest(unittest.TestCase):
     def test_engine_check_passes_the_shipped_procedures(self):
         code, out, err = run_check()
@@ -708,23 +767,23 @@ class ToyProcedureTest(unittest.TestCase):
             del round_step["on"]["review-spent"]
             for name in ("narrowing", "narrowing-again"):
                 step(verify, name)["on"]["findings"] = "verify-fix-review"
-        code, out, _ = run_check("--procedures", str(broken_copy(editing("verify", saved_before_issue_1954))))
+        code, out = check(str(broken_copy(editing("verify", saved_before_issue_1954))))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_command_step_may_map_out_of_bounds(self):
         def map_bound(toy: dict) -> None:
             step(toy, "scope")["on"]["out-of-bounds"] = "needs-owner"
-        code, out, _ = run_check("--procedures", str(broken_copy(editing("toy", map_bound))))
+        code, out = check(str(broken_copy(editing("toy", map_bound))))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_an_exhausted_retry_loop_may_feed_a_reader_of_its_reply(self):
-        code, out, _ = run_check("--procedures", str(broken_copy(editing("toy", _exhausted_route_to_children))))
+        code, out = check(str(broken_copy(editing("toy", _exhausted_route_to_children))))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_decide_step_cannot_map_out_of_bounds(self):
         def map_bound(toy: dict) -> None:
             step(toy, "tally")["on"]["out-of-bounds"] = "needs-owner"
-        code, out, _ = run_check("--procedures", str(broken_copy(editing("toy", map_bound))))
+        code, out = check(str(broken_copy(editing("toy", map_bound))))
         self.assertEqual(code, 1)
         self.assertEqual(
             [(r["procedure"], r["step"], r["defect"]) for r in json.loads(out)["refusals"]],
@@ -736,7 +795,7 @@ class ToyProcedureTest(unittest.TestCase):
                 doc = load(directory, name)
                 del doc["keep_alive"]
                 save(directory, name, doc)
-        code, out, _ = run_check("--procedures", str(broken_copy(drop_keep_alive)))
+        code, out = check(str(broken_copy(drop_keep_alive)))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_procedure_with_no_keep_alive_needs_no_claim_lost_stop(self):
@@ -746,7 +805,7 @@ class ToyProcedureTest(unittest.TestCase):
             del step(toy, "children")["on"]["claim-lost"]
             save(directory, "toy", toy)
             save(directory, "toy-child", child)
-        code, out, _ = run_check("--procedures", str(broken_copy(drop_keep_alive_and_claim_lost)))
+        code, out = check(str(broken_copy(drop_keep_alive_and_claim_lost)))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_the_toy_has_all_five_kinds_a_stop_and_a_bounded_loop(self):
@@ -775,7 +834,7 @@ class ToyProcedureTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 directory = broken_copy(
                     editing("toy", _set(lambda toy: step(toy, "draft"), "stage", stage)))
-                code, out, _ = run_check("--procedures", str(directory))
+                code, out = check(str(directory))
                 self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_each_holds_value_is_accepted(self):
@@ -783,13 +842,13 @@ class ToyProcedureTest(unittest.TestCase):
             with self.subTest(value=value):
                 directory = broken_copy(
                     editing("toy", _set(lambda toy: step(toy, "scope"), "holds", value)))
-                code, out, _ = run_check("--procedures", str(directory))
+                code, out = check(str(directory))
                 self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_pinned_stop_is_accepted(self):
         directory = broken_copy(
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True)))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
 
@@ -798,12 +857,12 @@ class NoReplyOutcomeTest(unittest.TestCase):
         with self.subTest("agent step"):
             directory = broken_copy(editing(
                 "toy", _set(lambda toy: step(toy, "draft")["on"], "no-reply", "needs-owner")))
-            code, out, _ = run_check("--procedures", str(directory))
+            code, out = check(str(directory))
             self.assertEqual((code, out), (0, SHIPPED_OK))
         with self.subTest("command step"):
             directory = broken_copy(editing(
                 "toy", _set(lambda toy: step(toy, "scope")["on"], "no-reply", "needs-owner")))
-            code, out, _ = run_check("--procedures", str(directory))
+            code, out = check(str(directory))
             document = json.loads(out)
             self.assertEqual(code, 1)
             self.assertEqual([(r["procedure"], r["step"], r["defect"])
@@ -816,8 +875,8 @@ class RefusedOutcomeTest(unittest.TestCase):
         missing = broken_copy(editing("toy", lambda doc: step(doc, "scope")["on"].pop("refused", None)))
         restored = broken_copy(editing(
             "toy", lambda doc: step(doc, "scope")["on"].update(refused="needs-owner")))
-        code, out, _ = run_check("--procedures", str(missing))
-        code2, out2, _ = run_check("--procedures", str(restored))
+        code, out = check(str(missing))
+        code2, out2 = check(str(restored))
         self.assertEqual(code, 1, out)
         refusals = json.loads(out)["refusals"]
         self.assertEqual(len(refusals), 1, out)
@@ -837,7 +896,7 @@ class RefusedOutcomeTest(unittest.TestCase):
                 group["members"].append({"step": "probe", "pass": passes})
             return broken_copy(editing("toy", change))
 
-        code, out, _ = run_check("--procedures", str(with_probe(["ok", "refused"])))
+        code, out = check(str(with_probe(["ok", "refused"])))
         self.assertEqual(code, 1, out)
         refusals = json.loads(out)["refusals"]
         self.assertEqual(len(refusals), 1, out)
@@ -845,7 +904,7 @@ class RefusedOutcomeTest(unittest.TestCase):
                          ("unknown_outcome", "toy", "review"))
         self.assertIn("'refused'", refusals[0]["detail"])
         self.assertIn("'probe'", refusals[0]["detail"])
-        code2, out2, _ = run_check("--procedures", str(with_probe(["ok"])))
+        code2, out2 = check(str(with_probe(["ok"])))
         self.assertEqual(code2, 0, out2)
 
 
@@ -862,11 +921,11 @@ class ClaimReleaseTest(unittest.TestCase):
     OUTCOMES = {"released": "done", "not_held": "done", "error": "child-stop", "refused": "child-stop"}
 
     def test_forge_claim_release_is_a_declared_step_with_three_verdicts(self):
-        code, out, _ = run_check("--procedures", str(broken_copy(
+        code, out = check(str(broken_copy(
             editing("toy-child", _releasing_claim(self.OUTCOMES)))))
         self.assertEqual(code, 0, out)
         short = {key: value for key, value in self.OUTCOMES.items() if key != "not_held"}
-        code, out, _ = run_check("--procedures", str(broken_copy(
+        code, out = check(str(broken_copy(
             editing("toy-child", _releasing_claim(short)))))
         self.assertEqual(code, 1, out)
         self.assertEqual([(r["procedure"], r["step"], r["defect"]) for r in json.loads(out)["refusals"]],
@@ -875,7 +934,7 @@ class ClaimReleaseTest(unittest.TestCase):
 
 class WaitMemberTest(unittest.TestCase):
     def refusals(self, change: Callable[[dict], None]) -> list[tuple[str, str]]:
-        code, out, _ = run_check("--procedures", str(broken_copy(editing("toy", change))))
+        code, out = check(str(broken_copy(editing("toy", change))))
         if code == 0:
             return []
         return [(r["defect"], r["step"]) for r in json.loads(out)["refusals"]]
@@ -899,7 +958,7 @@ class RefusalTableTest(unittest.TestCase):
     def test_each_case_is_refused_by_step_and_defect(self):
         for case in CASES:
             with self.subTest(case.name):
-                code, out, _ = run_check("--procedures", str(broken_copy(case.mutate)))
+                code, out = check(str(broken_copy(case.mutate)))
                 document = json.loads(out)
                 self.assertEqual(code, 1)
                 self.assertEqual(document["verdict"], "refused")
@@ -915,7 +974,7 @@ class RefusalTableTest(unittest.TestCase):
     def test_each_over_a_list_of_its_own_subcommand_is_accepted(self):
         for member in ("guards", "problems", "results"):
             with self.subTest(member):
-                code, out, _ = run_check("--procedures", str(broken_copy(
+                code, out = check(str(broken_copy(
                     editing("toy", _scope_reads_a_round(f"scope.{member}")))))
                 self.assertEqual((code, json.loads(out)["verdict"]), (0, "ok"))
 
@@ -927,7 +986,7 @@ class RefusalTableTest(unittest.TestCase):
 class RefusalDetailTest(unittest.TestCase):
     def test_a_schema_outside_the_subset_names_the_schema_and_the_construct(self):
         directory = broken_copy(_editing_draft_reply(_summary_with_min_length))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         refusals = json.loads(out)["refusals"]
         self.assertEqual(code, 1)
         self.assertEqual(len(refusals), 1)
@@ -1036,23 +1095,23 @@ class GraphTest(unittest.TestCase):
     def test_a_no_reply_edge_that_runs_the_producer_again_leaves_its_readers_unflagged(self):
         directory = broken_copy(editing("toy", _set(
             lambda toy: step(toy, "draft")["on"], "no-reply", "needs-owner")))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_step_reached_only_through_claim_lost_is_reachable(self):
         directory = broken_copy(editing("toy-child", _recovery))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_claim_lost_recovery_may_read_what_ran_before_the_guarded_step(self):
         directory = broken_copy(editing("toy-child", _recovery_reading("a.anything")))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_exhausted_may_be_mapped_off_a_cycle(self):
         directory = broken_copy(editing(
             "toy-child", _set(lambda child: step(child, "claim")["on"], "exhausted", "child-stop")))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
 
@@ -1060,12 +1119,12 @@ class DataFlowTest(unittest.TestCase):
     def test_a_member_reads_what_precedes_its_group(self):
         directory = broken_copy(editing(
             "toy", _set(lambda toy: step(toy, "review-a"), "in", ["draft.summary", "run.issue"])))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_an_each_over_the_list_a_platform_command_publishes_is_accepted(self):
         directory = broken_copy(editing("toy", _each_over("scope.files")))
-        code, out, _ = run_check("--procedures", str(directory))
+        code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_a_no_reply_route_bypasses_its_step_whatever_order_the_steps_are_listed_in(self):
@@ -1234,6 +1293,7 @@ SHIPPED_MEMBERS = {
     "plan": ({"evidence": "p", "task_numbers": [1]},),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
     "plan-revise": ({"evidence": "p", "declines": [], "task_numbers": [1]},),
+    "open-findings": ({"findings": []},),
     **{review: ({}, {"findings": []}, UNNAMED) for review in ("plan-review", "plan-rereview")},
     "issue": ({"text": "t", "body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "marked": False,
                "lane_paths": {"secrets": ["secrets/"]}},
@@ -1242,13 +1302,18 @@ SHIPPED_MEMBERS = {
     "lite-review": ({}, {"escalate": True}, CLEAN, UNNAMED),
     "full-review": ({}, CLEAN, UNNAMED),
     "escalated": ({}, CLEAN, UNNAMED),
+    "early": ({"head": "h", "commit": "c", "digest": "d"},),
     "lite-independent": ({"findings": []},),
     "full-independent": ({"findings": []},),
     **{f"{route}-rereview": ({}, {"findings": []}, UNNAMED, *ROUND_REPLIES) for route in ("lite", "escalated", "full")},
     "round": ({"head": "h", "clean": True, "problems": [], "start_head": "s", "guards": [], "digest": "d",
                "results": [{"id": "lint", "status": "pass"},
-                           {"id": "test", "status": "fail", "named": ["a.json"]}]},),
-    "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"]},),
+                           {"id": "test", "status": "fail", "named": ["a.json"]}]},
+              {"head": "h", "clean": False, "problems": [], "start_head": "s", "guards": [], "digest": "d",
+               "results": [{"id": "lint", "status": "pass"},
+                           {"id": "test", "status": "fail", "named": ["a.json"]}]}),
+    "ws-check": ({"start_head": "s", "commit": "c", "whitespace_only": True, "changed_paths": ["a.json"],
+                  "notes": "n", "outside_diff": []},),
     "fix": ({}, {"unrelated": {"test": "", "evidence": ""}}),
     **{review: ({}, {"findings": []}, UNNAMED,
                 {"findings": [], "whitespace_insignificant": True, "whitespace_evidence": "e"})
@@ -1257,13 +1322,22 @@ SHIPPED_MEMBERS = {
 
 
 # The checker makes a step on a loop map `exhausted`, but a decide step entered once per visit of the group or the
-# re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's.
+# re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's. A `publish` or
+# `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
+#
+# A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
+# names as its `reenter`) is on no walk, and `verification` and `look-gate`, entered once per walk, never outlast their bound
+# of 2; `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
+CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reverified")
+                         for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted"))
 UNREACHABLE_EXHAUSTED = {
-    "direct": tuple((f"{route}-{kind}", "exhausted")
-                    for kind in ("tally", "settled") for route in ("lite", "escalated", "full")),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted")),
+    "direct": tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+        ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
+        ("repush", ("lite", "escalated", "full")), ("settled", ("lite", "escalated", "full"))) for route in routes),
     "verify": tuple((name, "exhausted") for name in (
-        "checks", "round", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again", "narrowing-again",
-        "rerun")),
+        "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
+        "narrowing-again", "rerun", "retested")),
 }
 
 
@@ -1292,7 +1366,7 @@ class ShippedProcedureTest(unittest.TestCase):
     def test_close_out_holds_in_the_programs_order_with_a_check_on_each_mutating_step(self):
         close_out = load(PROCEDURES, "close-out")
         steps = close_out["steps"]
-        follow = ("merged", "open", "clear", "drafted", "ready", "met", "met", "valid", "none",
+        follow = ("merged", "green", "none", "open", "clear", "drafted", "ready", "met", "met", "valid", "none",
                   "posted", "labelled", "ran")
         visited, current, taken = [], "read", iter(follow)
         while current != "done":
@@ -1305,10 +1379,10 @@ class ShippedProcedureTest(unittest.TestCase):
             if current in close_out["stops"]:
                 break
         self.assertEqual(visited, [
-            "read", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded",
+            "read", "main-run", "measures", "hold-facts", "hold-look", "hold-draft", "hold-gate", "regrade", "graded",
             "hold-lint", "split", "hold-post", "hold-label", "once-run", "remove", "forward", "delete", "gone",
             "release", "close"])
-        self.assertEqual([s["id"] for s in steps], visited)
+        self.assertEqual([s["id"] for s in steps if s["id"] not in ("measure-read", "measured")], visited)
         self.assertEqual(step(close_out, "close")["on"]["open-criteria"], "done")
         self.assertEqual({s["id"]: s["check"]["subcommand"] for s in steps if s.get("mutates")},
                          {"split": "hold-split-check", "hold-post": "hold-posted",
@@ -1420,7 +1494,7 @@ class ShippedProcedureTest(unittest.TestCase):
     def test_a_plan_review_is_graded_on_its_findings_and_the_plan_is_posted_by_reference(self):
         deliver = load(PROCEDURES, "deliver")
         for review, graded, clear, blocked, read in (
-                ("plan-review", "plan-graded", "plan-note", "plan-revise", "plan-read"),
+                ("plan-review", "plan-graded", "plan-note", "open-findings", "plan-read"),
                 ("plan-rereview", "plan-regraded", "plan-revised-note", "plan-refused", "plan-reread")):
             with self.subTest(review=review):
                 self.assertEqual(step(deliver, review)["on"]["pass"], graded)
@@ -1437,6 +1511,9 @@ class ShippedProcedureTest(unittest.TestCase):
                 self.assertEqual(step(deliver, clear)["in"], ["run.repo", "run.issue", "plan-preflight.worktree_path",
                                                               "run.holder", f"{read}.digest", tasks])
         self.assertEqual([step(deliver, n)["subcommand"] for n in ("plan-note", "plan-revised-note")], ["plan-note"] * 2)
+        self.assertEqual((step(deliver, "open-findings")["subcommand"], step(deliver, "open-findings")["on"]["read"]),
+                         ("open-findings", "plan-revise"))
+        self.assertEqual(deliver["stops"]["plan-refused"]["reenter"], "open-findings")
 
     def test_the_worktree_mismatch_is_read_before_the_claim(self):
         coverage = shipped_coverage("setup")
@@ -1465,6 +1542,7 @@ class DeclarationTest(unittest.TestCase):
         commands = load_commands()
         self.assertEqual(commands["forge-claim"], CommandDeclaration(None, {
             "acquire": ("acquired", "already_held", "held_by", "lost_to", "error"),
+            "park": ("parked", "not_held", "error"),
             "release": ("released", "not_held", "error"),
             "renew": ("renewed", "not_held", "error"),
             "status": ("free", "held_by", "stale", "takeover-eligible", "error")}))

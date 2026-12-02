@@ -466,7 +466,8 @@ class RunTest(Case):
     def test_the_identity_is_written_to_a_private_settings_file(self):
         self.run_fake()
         self.assertEqual(json.loads(self.settings.read_text())["env"], {
-            "CONSOLE_SPRINT_ID": SID, "CONSOLE_SPRINT_SECRET": "s3cret", "CONSOLE_SPRINT_ROOT": str(self.root)})
+            "CONSOLE_SPRINT_ID": SID, "CONSOLE_SPRINT_SECRET": "s3cret", "CONSOLE_SPRINT_ROOT": str(self.root),
+            manager.COMPACT_ENV: "400000"})
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
         manager.run_launch(self.launch(secret="n3w", root=str(self.root)), platform="linux",
                            run=self.fake(), environ=self.ENVIRON)
@@ -1494,6 +1495,16 @@ class ColleagueAccountTest(unittest.TestCase):
         self.assertTrue(manager.colleague_account(shown, "a-work"))
         self.assertFalse(manager.colleague_account(shown, "other"))
 
+
+
+class CompactWindowTest(unittest.TestCase):
+    """A manager's session compacts at 400k tokens (the owner's rule of 30 Nov 2026)."""
+
+    def test_the_settings_carry_the_compact_window_whatever_the_launch_environment_says(self):
+        for env in ({}, {"CONSOLE_SPRINT_ID": "s"}, {manager.COMPACT_ENV: "900000"}):
+            with self.subTest(env=env):
+                document = manager.settings_document(env, permission.FALLBACK)
+                self.assertEqual("400000", document["env"][manager.COMPACT_ENV])
 
 if __name__ == "__main__":
     unittest.main()

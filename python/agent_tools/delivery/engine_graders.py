@@ -13,6 +13,8 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   (`escalated` is no group member, so its no reply never reaches the tally).
 - `direct-full-tally`: the full review and its independent one, no `escalate`.
 - `direct-fixed`: a fix reply -> done or not-done (keys on the suffixes).
+- `slice-built`: an outline slice's build reply -> done or not-done. `direct-fixed`, and `holds` must be non-blank
+  too: the commit that holds the slice's change, which may be the start head when the change already existed.
 - `direct-settled`: a re-review reply -> unusable, findings or clean (keys on
   the suffixes).
 - `direct-round-settled`: a re-review reply of a review round -> unusable (an absent reply is unusable too), restated,
@@ -32,10 +34,11 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   grade as if a dropped finding were absent, and their `drops` lists, for the steps whose `.verdict` they read,
   each one as `<step>:<place>`.
 - `verify-fixed`: a verify fix reply -> unrelated (a test and its evidence), not-done or done.
-- `verify-narrowing`: the fix review (read by the suffixes `.findings`, `.whitespace_insignificant` and
-  `.whitespace_evidence`, so a second ask of the review is graded the same), the round and the fix's range -> unusable (a finding that is not minor
-  and names neither a file nor a failing input), findings, rerun-failed-only or rerun-all (a rerun of only the
-  failing ids needs every condition, else all).
+- `verify-narrowing`: the fix review (read by the suffix `.findings`, so a second ask of the review is graded the
+  same) and the round -> unusable (a finding that is not minor and names neither a file nor a failing input),
+  findings, rerun-failed-only or rerun-all. A reviewed fix with no blocking finding is rerun-failed-only when the
+  round is clean, every row is pass, fail or skipped with no no_slot, and at least one row fails; the fix need not
+  be whitespace-only and needs no attestation. Any other round is rerun-all.
 - `lane-rule`: the issue step's body, marker and lane paths -> direct or
   standard, by `lane_rule.choose`, with an unknown marker read as marked.
 - `look-marked`: the issue's marker -> unmarked only when it is exactly `False`, else marked.
@@ -51,8 +54,7 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   that is not of the `AC<n>` shape is a criterion of the plan's own and is allowed, while an `AC<n>` id the issue
   does not have is not; else unmapped.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
-  every slice carries a non-blank test and a non-blank assertion; else unproven.
-"""
+  every slice carries a non-blank test and a non-blank assertion; else unproven."""
 
 from __future__ import annotations
 
@@ -92,8 +94,7 @@ def _names(text: str, cid: str) -> bool:
 def _refs(text: str) -> list[tuple[str, int]]:
     """Each finding name `<step>:<n>` in `text`: a step name with a lowercase letter, and a place of 1 or more.
 
-    A place too long to be one reads as 0.
-    """
+    A place too long to be one reads as 0."""
     refs = []
     for place, ch in enumerate(text):
         if ch != ":" or text[place + 1:place + 2] not in tuple("123456789"):
@@ -131,8 +132,7 @@ def _named(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[s
 def _own(finding: Mapping[str, object], kinds: Mapping[str, object]) -> list[str]:
     """The criteria a finding of kind `other`, restating none, names in `restates` or `summary`.
 
-    Empty unless every one named is a non-code criterion.
-    """
+    Empty unless every one named is a non-code criterion."""
     restates = finding.get("restates")
     if finding.get("kind", "other") != "other" or (isinstance(restates, str) and _restates_a_finding(restates)):
         return []
@@ -345,6 +345,12 @@ def _direct_fixed(results: Mapping[str, object]) -> str:
     return "done" if done else "not-done"
 
 
+def _slice_built(results: Mapping[str, object]) -> str:
+    """`done` when the build is a done one with a start head and a commit (equal when the change already existed)
+    and names the commit that `holds` the change."""
+    return "done" if _direct_fixed(results) == "done" and not _blank(_suffixed(results, ".holds")) else "not-done"
+
+
 def _direct_settled(results: Mapping[str, object]) -> str:
     results = _kept(results)
     verdict, findings = _suffixed(results, ".verdict"), _own_findings(results)
@@ -382,23 +388,18 @@ def _verify_fixed(results: Mapping[str, object]) -> str:
 
 
 def _failed_only(results: Mapping[str, object]) -> bool:
+    """True when the verified-tree run can narrow to the failed checks after a reviewed fix.
+
+    That holds when the round is clean, every row is `pass`, `fail` or `skipped` with no `no_slot`,
+    and at least one row fails. The fix need not be whitespace-only and carries no attestation:
+    `verified_tree` decides what to run from the stored results and the pre-fix head (issue 2062)."""
     rows = results.get("round.results")
     if results.get("round.clean") is not True or not isinstance(rows, list):
         return False
     if not all(isinstance(r, Mapping) and r.get("status") in ("pass", "fail", "skipped")
                and r.get("no_slot") is not True for r in rows):
         return False
-    failed = [r for r in rows if r.get("status") == "fail"]
-    named = [r.get("named") for r in failed]
-    if not failed or not any(r.get("status") == "pass" for r in rows):
-        return False
-    if not all(isinstance(n, list) and n and all(isinstance(x, str) for x in n) for n in named):
-        return False
-    paths = results.get("ws-check.changed_paths")
-    return (results.get("ws-check.whitespace_only") is True and isinstance(paths, list) and bool(paths)
-            and all(isinstance(p, str) and p in {x for n in named for x in n} for p in paths)
-            and _suffixed(results, ".whitespace_insignificant") is True
-            and not _blank(_suffixed(results, ".whitespace_evidence")))
+    return any(r.get("status") == "fail" for r in rows)
 
 
 def _verify_narrowing(results: Mapping[str, object]) -> str:
@@ -476,6 +477,7 @@ GRADERS: Mapping[str, Grader] = {
     "direct-full-tally": Grader(
         ("no-review", "unusable", "codex-unavailable", "findings", "clean"), _direct_full_tally, drops=dropped),
     "direct-fixed": Grader(("done", "not-done"), _direct_fixed),
+    "slice-built": Grader(("done", "not-done"), _slice_built),
     "direct-settled": Grader(("unusable", "findings", "clean"), _direct_settled, drops=dropped),
     "direct-round-settled": Grader(
         ("unusable", "restated", "findings", "clean"), _round_settled, drops=dropped, names=restated),

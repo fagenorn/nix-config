@@ -9,17 +9,14 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, land_tally
+from agent_tools.delivery import land_tally
+
+from .land_ledger_support import LedgerMaker
 
 TIER = "fast"
-
-NOW = datetime(2026, 11, 24, 9, 0, 0, tzinfo=timezone.utc)
-AT = "2026-11-24T09:00:00Z"
-ZERO_TOKENS = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
 
 
 def answer(position: int, waited_s: int = 3000) -> dict:
@@ -111,55 +108,6 @@ class StaleTest(unittest.TestCase):
         self.assertIs(land_tally.stale_eligible([("ci-fixed", "unchanged"), ("gate", "green")]), False)
 
 
-class LedgerMaker:
-    """Builds runs, calls and step visits with `engine_ledger` under `use_home`'s runs root."""
-
-    def use_home(self, home: Path) -> None:
-        self.home = home
-        self.procedures = home / "procedures"
-        self.procedures.mkdir(exist_ok=True)
-        for name in ("deliver", "land", "land-attempt", "look", "verify"):
-            (self.procedures / f"{name}.json").write_text("{}", encoding="utf-8")
-        self.token = iter("abcdefghijklmnopqrstuvwxyz")
-
-    def run_of(self, procedure: str, *, issue: int = 7, parent: Path | None = None) -> Path:
-        return engine_ledger.create_run(
-            project="example/project", issue=issue, procedure=procedure, procedures_dir=self.procedures,
-            platform_revision="0" * 40, host="host-a", inputs={"holder": "host-a/x"}, now=NOW,
-            token=f"{next(self.token)}111", parent=None if parent is None else parent.name,
-            root=self.home / ".agents" / "state" / "engine" / "runs")
-
-    def call(self, parent: Path, child: Path, visit: int = 1) -> None:
-        engine_ledger.append_event(parent, {"event": "call", "at": AT, "step": "call", "visit": visit,
-                                            "child": child.name, "index": 0, "items": 1})
-
-    def enter(self, run: Path, step: str, visit: int = 1) -> None:
-        engine_ledger.append_event(run, {"event": "step_entered", "at": AT, "step": step, "visit": visit,
-                                         "stage": "landing"})
-
-    def visit(self, run: Path, step: str, visit: int, outcome: str, result: dict) -> None:
-        self.enter(run, step, visit)
-        engine_ledger.store_result(run, step=step, visit=visit, result=result, at=AT, wall_seconds=0,
-                                   turns=0, tokens=dict(ZERO_TOKENS), spend_usd=0)
-        engine_ledger.append_event(run, {"event": "outcome_graded", "at": AT, "step": step, "visit": visit,
-                                         "outcome": outcome})
-        engine_ledger.append_event(run, {"event": "transition_taken", "at": AT, "step": step, "visit": visit,
-                                         "outcome": outcome, "to": "next"})
-
-    def delivery(self) -> tuple[Path, Path, Path, Path, Path]:
-        """The root `deliver` run, then `land` L1 with its attempt A1 and `land` L2 with its attempt A2."""
-        root = self.run_of("deliver")
-        l1 = self.run_of("land", parent=root)
-        self.call(root, l1, 1)
-        a1 = self.run_of("land-attempt", parent=l1)
-        self.call(l1, a1)
-        l2 = self.run_of("land", parent=root)
-        self.call(root, l2, 2)
-        a2 = self.run_of("land-attempt", parent=l2)
-        self.call(l2, a2)
-        return root, l1, a1, l2, a2
-
-
 class LedgerTest(LedgerMaker, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -174,6 +122,20 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         self.assertEqual(land_tally.delivery_runs("host-a/" + root.name), [root, l1, a1, l2, a2])
         self.assertEqual(land_tally.attempts("host-a/" + root.name), [a1, a2])
         self.assertEqual(land_tally.current("host-a/" + root.name), a2)
+
+    def test_the_review_fallback_is_the_newest_independent_results_fallback(self):
+        root = self.run_of("deliver")
+        direct = self.run_of("direct", parent=root)
+        self.call(root, direct)
+        fallback = {"reason": "runtime: usage limit", "reviewer": "claude", "role": "reviewer"}
+        clean = {"verdict": "pass", "findings": [], "detail": "no findings", "raw_summary": "scope: full"}
+        self.visit(direct, "lite-independent", 1, "pass", dict(clean, fallback=fallback))
+
+        self.assertEqual(land_tally.review_fallback("host-a/" + root.name), fallback)
+
+        self.visit(direct, "full-independent", 1, "pass", clean)
+
+        self.assertIsNone(land_tally.review_fallback("host-a/" + root.name))
 
     def test_looked_is_whether_the_delivery_has_a_look_run(self):
         root, _, _, _, _ = self.delivery()

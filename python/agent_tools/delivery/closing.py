@@ -3,7 +3,7 @@
 Every call prints exactly one compact JSON object on one stdout line with a `verdict`.
 Exit 0 carries any verdict but `error`; exit 1 is `error` (`{verdict, error, transient,
 detail}`, `error` the closed code, `transient` true for a failure worth retrying); a usage
-error is exit 2 with `error` `usage`. Nothing here forces, resets, stashes or deletes by force.
+error is exit 2 with `error` `usage`. Nothing here forces, resets or stashes, and a branch is deleted only once its tip is an ancestor of the branch that merged it.
 
 `read --repo-root <path> --issue <n> --repo <owner/name> [--head <sha>]` reads `gh pr list --head
 <branch> --state merged` and prints `merged` (`branch`, `worktree_path`, `integration_branch`,
@@ -11,9 +11,21 @@ error is exit 2 with `error` `usage`. Nothing here forces, resets, stashes or de
 Given `--head`, only a merged pull request whose head is `<sha>` counts, so an earlier merged pull
 request on the same branch at another head is `unmerged`.
 
+`main-run --repo-root <path> --repo <owner/name> --integration-branch <i> --merge-commit <sha>` (issue 1999, ADR-delivery-033)
+reads the push run of the merge commit `<sha>` that merged the pull request into `<i>`, with `landing.push_run`, every
+`MAIN_RUN_POLL_SECONDS` for at most `MAIN_RUN_BOUND_SECONDS` (under this command's wall bound): `green` when each check the
+contract declares as required has a completed passing run on it, `red` (`failing`, the names, `commit`, `branch`, and `named`,
+one `{finding: <check>, restates: a red push run on <i> at <sha>}` each, which the stop names in the run table) as soon as one
+failed unless `landing main` reads `<i>` green (a later commit's passing run has superseded the red one, so a retry after
+the fix gets past it), `pending` when the bound passes with a check still without a completed run. A pending run goes on unreported.
+
 `worktree --repo-root <path> --worktree-path <w>` runs `git worktree remove <w>` with no
 `--force`: `removed` (removed now, or `<w>` is no worktree of the repository) or `dirty` (git
-refused for changes: the worktree is kept).
+refused for changes: the worktree is kept). It first removes, the same way, each registered worktree
+whose path starts with `<w>-lane-` (the lanes an outline build leaves behind), so a dirty lane is `dirty`
+too and the issue worktree stays. After the issue worktree is removed it deletes each
+`<branch>-lane-*` branch whose tip is an ancestor of the issue branch `<branch>` (the branch `<w>` was on),
+while that branch exists; any other lane branch is kept and `removed` names them in `kept_lanes`.
 
 `forward --repo-root <path> --integration-branch <i>` fetches origin, then fast-forwards the
 checkout to `origin/<i>`: `forwarded` (also when already up to date) or `skipped` (the checkout is
@@ -24,6 +36,15 @@ not on `<i>`, or a tracked file has changes; untracked files do not count).
 `issue --repo <owner/name> --issue <n> --closes <true|false>` prints `closed` (the issue is
 closed, now as `completed` and read back, or already) or `open-criteria` (`--closes false`: the
 issue's criteria do not let the pull request close it, and nothing changed).
+
+`measures --repo <owner/name> --issue <n>` reads the issue body and prints `none` or `some` with `asked`, one `{id,
+measure}` for each criterion whose `measured`/`measure` clause asks to post a result
+(`acceptance_criteria.posted_measures`; `id` is `AC<i>`, `measure` the clause).
+`measured --repo <owner/name> --issue <n> --pr <n> --asked <json> --citations <json>` prints `posted` when each asked
+criterion has a citation of its id (any case) whose url is a comment of the issue or the pull request
+(`https://github.com/<owner/name>/issues|pull/<n>#issuecomment-<id>` with `<n>` that issue or pull request and the
+comment listed there now), else `missing` with `missing` (the ids) and `named`, one `{finding: <id>, restates: no
+posted result: <measure>}` each. Nothing is stored: a continue reads the comments again.
 
 The four `hold-*` subcommands read what the close-out hold decides from and post, edit,
 label, file and close nothing. Every flag is the member name of the procedure input that feeds it; a
@@ -91,18 +112,22 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import holding, landing, look_marker
+from agent_tools.delivery import acceptance_criteria, holding, landing, look_marker, stdin_args
 from agent_tools.delivery.landing import Failure, emit
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
 
 GIT_TIMEOUT = 120
 MERGED_FIELDS = "number,mergeCommit,headRefOid"
+COMMENT_URL = re.compile(r"https://github\.com/(?P<slug>[^/\s]+/[^/\s]+)/(?:issues|pull)/(?P<number>\d+)#issuecomment-(?P<id>\d+)")
 DIRTY = "contains modified or untracked files"
+MAIN_RUN_POLL_SECONDS = landing.CHECK_POLL_SECONDS
+MAIN_RUN_BOUND_SECONDS = 1100  # `main-run` polls under the 1200 s wall of `closing` in the engine's command table
 
 
 def _run(root: str, *args: str) -> subprocess.CompletedProcess:
@@ -159,22 +184,78 @@ def read(args: argparse.Namespace) -> dict:
             "pr": pull["number"], "merge_commit": oid}
 
 
-def _is_worktree(root: str, path: str) -> bool:
-    wanted = os.path.realpath(path)
-    return any(os.path.realpath(line[len("worktree "):]) == wanted
-               for line in _git(root, "worktree", "list", "--porcelain").splitlines()
-               if line.startswith("worktree "))
+def main_run(args: argparse.Namespace) -> dict:
+    started = landing.monotonic()
+    while True:
+        state, failing = landing.push_run(args.repo_root, args.repo, args.merge_commit, args.integration_branch)
+        if state == "red" and landing.main_red(argparse.Namespace(
+                repo_root=args.repo_root, repo=args.repo, integration_branch=args.integration_branch,
+                head=args.merge_commit))["verdict"] == "green":
+            return {"verdict": "green", "commit": args.merge_commit}  # a newer passing run of each check supersedes it
+        if state == "red":
+            return {"verdict": "red", "failing": failing, "commit": args.merge_commit, "branch": args.integration_branch,
+                    "named": [{"finding": name,
+                               "restates": f"a red push run on {args.integration_branch} at {args.merge_commit}"}
+                              for name in failing]}
+        if state == "green":
+            return {"verdict": "green", "commit": args.merge_commit}
+        if landing.monotonic() - started >= MAIN_RUN_BOUND_SECONDS:
+            return {"verdict": "pending", "commit": args.merge_commit}
+        landing.sleep(MAIN_RUN_POLL_SECONDS)
+
+
+def _worktrees(root: str) -> list[dict]:
+    """The registered worktrees of the repository: `{path, real, branch}` each, `branch` the full ref or None."""
+    found: list[dict] = []
+    for line in _git(root, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+            found.append({"path": path, "real": os.path.realpath(path), "branch": None})
+        elif line.startswith("branch ") and found:
+            found[-1]["branch"] = line[len("branch "):]
+    return found
+
+
+def _remove(root: str, path: str) -> bool:
+    """Remove the worktree at `path` without force; False when git refused for changes."""
+    done = _run(root, "worktree", "remove", path)
+    if done.returncode == 0:
+        return True
+    if DIRTY in done.stderr:
+        return False
+    raise Failure("git_failed", done.stderr.strip())
+
+
+def _lane_branches(root: str, branch: str) -> list[str]:
+    """The `<branch>-lane-*` branches of the repository that are not yet merged into `branch`, after deleting those that
+    are; empty when `branch` no longer exists."""
+    if _run(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0:
+        return []
+    kept = []
+    for lane in _git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split():
+        if not lane.startswith(f"{branch}-lane-"):
+            continue
+        if _run(root, "merge-base", "--is-ancestor", f"refs/heads/{lane}", f"refs/heads/{branch}").returncode == 0:
+            # `branch -d` would compare a lane with no upstream against the root checkout's HEAD, which close-out has not
+            # yet forwarded to the merge; the ancestor check above is the merged test, so the delete is not a force.
+            _git(root, "branch", "-D", lane)
+        else:
+            kept.append(lane)
+    return kept
 
 
 def worktree(args: argparse.Namespace) -> dict:
-    if not _is_worktree(args.repo_root, args.worktree_path):
-        return {"verdict": "removed"}
-    done = _run(args.repo_root, "worktree", "remove", args.worktree_path)
-    if done.returncode == 0:
-        return {"verdict": "removed"}
-    if DIRTY in done.stderr:
+    root, wanted = args.repo_root, os.path.realpath(args.worktree_path)
+    registered = _worktrees(root)
+    issue = next((entry for entry in registered if entry["real"] == wanted), None)
+    branch = issue["branch"].removeprefix("refs/heads/") if issue and issue["branch"] else None
+    for entry in registered:  # the lanes an outline build left behind, named as the build names them
+        if entry["real"].startswith(f"{wanted}-lane-") and not _remove(root, entry["path"]):
+            return {"verdict": "dirty"}
+    if issue is not None and not _remove(root, args.worktree_path):
         return {"verdict": "dirty"}
-    raise Failure("git_failed", done.stderr.strip())
+    kept = _lane_branches(root, branch) if branch else []
+    return {"verdict": "removed", "kept_lanes": kept} if kept else {"verdict": "removed"}
 
 
 def forward(args: argparse.Namespace) -> dict:
@@ -213,6 +294,41 @@ def issue(args: argparse.Namespace) -> dict:
 def _body(slug: str, number: int) -> str:
     body = _issue(slug, number).get("body")
     return body if isinstance(body, str) else ""
+
+
+def measures(args: argparse.Namespace) -> dict:
+    wanted = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(_body(args.repo, args.issue)))
+    asked = [{"id": acceptance_criteria.ac_id(c), "measure": acceptance_criteria.measure_clause(c.text)}
+             for c in wanted]
+    return {"verdict": "some" if asked else "none", "asked": asked}
+
+
+def _comment_ids(slug: str, number: int) -> set[int]:
+    try:
+        pages = forge_api.api_pages(f"repos/{slug}/issues/{number}/comments?per_page=100")
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    return {c["id"] for page in pages if isinstance(page, list) for c in page
+            if isinstance(c, dict) and isinstance(c.get("id"), int)}
+
+
+def measured(args: argparse.Namespace) -> dict:
+    cited = {entry["id"].upper(): entry["url"] for entry in args.citations}
+    listed: dict[int, set[int]] = {}
+    named: list[dict] = []
+    for ask in args.asked:
+        found = COMMENT_URL.fullmatch(cited.get(ask["id"].upper(), "").strip())
+        number = int(found["number"]) if found else 0
+        held = bool(found) and found["slug"].lower() == args.repo.lower() and number in (args.issue, args.pr)
+        if held:
+            if number not in listed:
+                listed[number] = _comment_ids(args.repo, number)
+            held = int(found["id"]) in listed[number]
+        if not held:
+            named.append({"finding": ask["id"], "restates": f"no posted result: {ask['measure']}"})
+    if not named:
+        return {"verdict": "posted"}
+    return {"verdict": "missing", "missing": [entry["finding"] for entry in named], "named": named}
 
 
 def hold_facts(args: argparse.Namespace) -> dict:
@@ -338,6 +454,14 @@ def _is_criterion(value) -> bool:
             and (value.get("kind") is None or _text(value.get("kind"))))
 
 
+def _is_ask(value) -> bool:
+    return isinstance(value, dict) and _text(value.get("id")) and _text(value.get("measure"))
+
+
+def _is_citation(value) -> bool:
+    return isinstance(value, dict) and _text(value.get("id")) and _text(value.get("url"))
+
+
 def _is_posted(value) -> bool:
     return (isinstance(value, dict) and _int(value.get("issue")) and isinstance(value.get("checks"), list)
             and isinstance(value.get("results"), bool) and (value.get("merge") is None or _text(value.get("merge"))))
@@ -384,6 +508,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--head")
+    sub = commands.add_parser("main-run")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--merge-commit", required=True)
     sub = commands.add_parser("worktree")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--worktree-path", required=True)
@@ -397,6 +526,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--closes", required=True, type=flag)
+    sub = commands.add_parser("measures")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("measured")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--asked", required=True, type=_shaped("list of asked measures", _each(_is_ask)))
+    sub.add_argument("--citations", required=True, type=_shaped("list of citations", _each(_is_citation)))
     texts = _shaped("list of strings", _each(_text))
     numbers = _shaped("list of integers", _each(_int))
     hold = commands.add_parser("hold-facts")
@@ -470,7 +608,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"read": read, "worktree": worktree, "forward": forward, "branch": branch, "issue": issue,
+COMMANDS = {"read": read, "main-run": main_run, "measures": measures, "measured": measured, "worktree": worktree, "forward": forward, "branch": branch, "issue": issue,
             "hold-facts": hold_facts, "hold-graded": hold_graded, "hold-look": hold_look, "hold-gate": hold_gate, "hold-lint": hold_lint,
             "hold-split": hold_split, "hold-split-check": hold_split_check, "hold-post": hold_post,
             "hold-posted": hold_posted, "hold-label": hold_label, "hold-labelled": hold_labelled,
@@ -478,7 +616,8 @@ COMMANDS = {"read": read, "worktree": worktree, "forward": forward, "branch": br
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
         emit(COMMANDS[args.command](args))
     except Failure as failure:

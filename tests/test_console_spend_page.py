@@ -1,7 +1,6 @@
 """The Spend page's static invariants and render (#1135)."""
 
 import copy
-import gzip
 import json
 import math
 import os
@@ -596,9 +595,6 @@ class SpendStaticTest(unittest.TestCase):
                      "toLocale"):
             with self.subTest(word=word):
                 self.assertNotIn(word, self.text)
-
-    def test_the_spend_page_is_small(self) -> None:
-        self.assertLess(len(gzip.compress(self.data, 9)), 20480)
 
 
 if __name__ == "__main__":

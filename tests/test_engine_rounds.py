@@ -6,8 +6,10 @@ Every set is a toy procedure over the stand-in project commands of tests/test_en
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -97,7 +99,7 @@ class RoundTest(unittest.TestCase):
         project = EngineProject(self)
         procedures = arrange(project, fix=[OK, {**OK, "sleep": 120}, OK])
         self.assertEqual(check(project, procedures).returncode, 0)
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         process = subprocess.Popen(argv, start_new_session=True, **options)
         try:
@@ -195,18 +197,18 @@ def answer_steps(reads: bool = True, stop: str = "direct-review", fix: str = "fi
          "on": {"ok": "done", "failed": stop, "refused": stop}}]
 
 
-def answer_stops(*names: str) -> dict:
-    return {name: {"need": "owner-decision", "reenter": "review"} for name in names or ("direct-review",)}
+def answer_stops(*names: str, need: str = "owner-decision") -> dict:
+    return {name: {"need": need, "reenter": "review"} for name in names or ("direct-review",)}
 
 
 class AnswerTest(unittest.TestCase):
     def arrange(self, project: EngineProject, reviews: list[dict] | None = None, *, reads: bool = True,
-                stop: str = "direct-review") -> Path:
+                stop: str = "direct-review", need: str = "owner-decision") -> Path:
         (project.tmp / "review-seq.json").write_text(json.dumps(reviews or [FAILED, OK]), encoding="utf-8")
         (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
         procedures = project.procedures(
             answer_steps(reads, stop), inputs=("issue", "answers") if reads else ("issue",),
-            stops=answer_stops(stop))
+            stops=answer_stops(stop, need=need))
         checked = check(project, procedures)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         return procedures
@@ -217,7 +219,7 @@ class AnswerTest(unittest.TestCase):
         return path
 
     def answered(self, project: EngineProject, procedures: Path, path: Path) -> subprocess.CompletedProcess:
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures),
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         "--answer", str(path))
         return subprocess.run(argv, capture_output=True, timeout=120, **options)
 
@@ -248,15 +250,15 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self.fix_answers(project),
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
 
-    def test_an_answer_is_refused_unless_the_open_run_stopped_at_a_review_stop(self):
+    def test_an_answer_is_refused_unless_the_open_run_stopped_at_a_stop_that_needs_a_decision(self):
         def everything(project: EngineProject) -> list:
             return [(run.name, project.events(run)) for run in project.runs()]
 
         def no_run(project: EngineProject) -> tuple[Path, Path]:
             return self.arrange(project), self.write(project, ANSWER)
 
-        def other_stop(project: EngineProject) -> tuple[Path, Path]:
-            procedures = self.arrange(project, stop=ELSEWHERE)
+        def retry_stop(project: EngineProject) -> tuple[Path, Path]:
+            procedures = self.arrange(project, stop=ELSEWHERE, need="retry")
             self.stopped_at(project, procedures, ELSEWHERE)
             return procedures, self.write(project, ANSWER)
 
@@ -270,24 +272,8 @@ class AnswerTest(unittest.TestCase):
             self.stopped(project, procedures)
             return procedures, project.tmp / "absent.txt"
 
-        def no_answers_input(project: EngineProject) -> tuple[Path, Path]:
-            procedures = self.arrange(project, reads=False)
-            self.stopped(project, procedures)
-            return procedures, self.write(project, ANSWER)
-
-        def sibling_declares_it(project: EngineProject) -> tuple[Path, Path]:
-            procedures = project.procedures(
-                answer_steps(False), inputs=("issue",), stops=answer_stops(),
-                children={"sibling": {"steps": answer_steps(), "inputs": ("issue", "answers"),
-                                      "stops": answer_stops()}})
-            (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, OK]), encoding="utf-8")
-            (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
-            self.stopped(project, procedures)
-            return procedures, self.write(project, ANSWER)
-
-        for name, setup in (("no run yet", no_run), ("another stop", other_stop), ("an empty file", blank),
-                            ("a missing file", missing), ("a copy without the input", no_answers_input),
-                            ("an unused sibling that declares the input", sibling_declares_it)):
+        for name, setup in (("no run yet", no_run), ("a retry stop", retry_stop), ("an empty file", blank),
+                            ("a missing file", missing)):
             with self.subTest(name):
                 project = EngineProject(self)
                 procedures, path = setup(project)
@@ -298,6 +284,17 @@ class AnswerTest(unittest.TestCase):
                 self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
                 self.assertEqual(refused.stdout, "")
                 self.assertEqual(everything(project), before)
+
+    def test_an_answer_is_taken_at_a_decision_stop_of_a_procedure_that_declares_no_answers_input(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project, reads=False)
+        run = self.stopped(project, procedures)
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (continued,) = run_continued(project.events(run))
+        self.assertEqual(continued["answer"], ANSWER)
 
     def stopped_at(self, project: EngineProject, procedures: Path, name: str) -> Path:
         first = project.deliver(procedures)
@@ -321,6 +318,41 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout)["end"], "done")
         self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": "A", "named": []}]])
+
+    def test_an_answer_to_a_stop_a_migration_followed_is_recorded_and_given_to_the_next_step(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        digest = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        engine_ledger.append_event(run, {"event": "procedure_migrated", "at": "2026-11-29T00:00:00Z",
+                                         "from": "0" * 64, "to": digest, "changed": []})
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+    def test_an_answer_to_a_stop_a_migration_cut_between_its_renames_followed_is_recorded(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project)
+        run = self.stopped(project, procedures)
+        archived = hashlib.sha256((run / "procedure/SHA256SUMS").read_bytes()).hexdigest()
+        extended = project.tmp / "extended"
+        shutil.copytree(procedures, extended)
+        (extended / "note.md").write_text("a note\n", encoding="utf-8")
+        engine_ledger.copy_procedures(extended, run / ".procedure-next")
+        engine_ledger.append_event(run, {
+            "event": "procedure_migrated", "at": "2026-11-29T00:00:00Z", "from": archived,
+            "to": hashlib.sha256((run / ".procedure-next/SHA256SUMS").read_bytes()).hexdigest(), "changed": []})
+        (run / "procedure").rename(run / f"procedure-{archived}")  # the kill came here: no `procedure/` at all
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "done")
+        self.assertEqual(self.fix_answers(project), [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+        self.assertTrue((run / "procedure/note.md").is_file())
 
     def test_two_answers_reach_the_next_step_in_order(self):
         project = EngineProject(self)
@@ -355,6 +387,30 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.fix_answers(project),
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
+
+
+class DecideRouteAnswerTest(unittest.TestCase):
+    """`refuse_answer` reads the stop's recorded need, not the steps the stop re-enters or the branches they take."""
+
+    def refused(self, need: str) -> engine_runs.Refused | None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "events.jsonl").touch()
+            engine_ledger.append_event(run, {"event": "stop_reached", "at": AT, "step": "pick", "stop": "held",
+                                             "need": need})
+            try:
+                engine_rounds.refuse_answer([run], None)
+            except engine_runs.Refused as error:
+                return error
+            return None
+
+    def test_a_stop_that_needs_a_decision_takes_the_answer_whatever_its_branches_receive(self):
+        self.assertIsNone(self.refused("owner-decision"))
+
+    def test_a_stop_that_needs_something_else_refuses_it(self):
+        for need in ("retry", "nothing", "owner-look"):
+            with self.subTest(need=need):
+                self.assertIn("needs your decision", str(self.refused(need)))
 
 
 AT = "2026-11-28T00:00:00Z"
@@ -512,6 +568,83 @@ class MovedRuleTest(unittest.TestCase):
         self.deliver(project, procedures, None)
         (run,) = project.runs()
         self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("closed", "1" * 16)))
+
+
+class StopLookTest(unittest.TestCase):
+    HEAD = "a" * 40
+    PICTURES = {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"},
+                                           {"kind": "after", "path": "/run/look/a.png"}]}
+    REASON = {"head": HEAD, "reason": "the before run exited 3: boom"}
+
+    def stopped(self, project: EngineProject, procedures: Path) -> tuple[dict, dict]:
+        """The stop line `engine deliver` printed and the one `stop_reached` event of the root run."""
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        (root,) = [run for run in project.runs() if "parent" not in engine_ledger.read_run(run)]
+        (event,) = of_kind(project.events(root), "stop_reached")
+        return json.loads(done.stdout), event
+
+    def command_stop(self, project: EngineProject, review: dict) -> tuple[dict, dict]:
+        (project.tmp / "review-seq.json").write_text(json.dumps([review]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+        return self.stopped(project, project.procedures(answer_steps(reads=False), stops=answer_stops()))
+
+    def test_a_stop_carries_the_look_its_step_stored_or_its_child_run_reached(self):
+        for look in (self.PICTURES, self.REASON):
+            with self.subTest(look=look):
+                project = EngineProject(self)
+                line, event = self.command_stop(
+                    project, {"stdout": json.dumps({"verdict": "failed", "look": look}), "exit": 0})
+                self.assertEqual(event["look"], look)
+                self.assertEqual(line["look"], look)
+                self.assertEqual(set(line), {"detail", "end", "need", "run", "look"})
+                (run,) = project.runs()
+                state = engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False)
+                self.assertEqual(state.stop, {"name": "direct-review", "need": "owner-decision", "look": look})
+
+        project = EngineProject(self)
+        line, event = self.command_stop(project, FAILED)
+        self.assertNotIn("look", event)
+        self.assertEqual(set(line), {"detail", "end", "need", "run"})
+        (run,) = project.runs()
+        state = engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False)
+        self.assertEqual(state.stop, {"name": "direct-review", "need": "owner-decision"})
+
+        # A call step's stop is the child's, and the child's own stop is the child's look; the step
+        # that reads `run.root_dir` in the child is given the root run's directory.
+        project = EngineProject(self)
+        (project.tmp / "fix-seq.json").write_text(json.dumps([
+            {"stdout": json.dumps({"verdict": "failed", "look": self.PICTURES}), "exit": 0}]), encoding="utf-8")
+        shoot = {"id": "shoot", "stage": "setup", "kind": "command", "command": "standin-fix-seq", "holds": "run",
+                 "in": ["run.root_dir"], "on": {"ok": "done", "failed": "held", "refused": "held"}}
+        call = {"id": "looking", "stage": "setup", "kind": "call", "procedure": "kid", "holds": "run",
+                "on": {"done": "done", "held": "needs-owner"}}
+        kid = {"steps": [shoot], "inputs": ["issue", "root_dir"],
+               "stops": {"held": {"need": "owner-decision", "reenter": "shoot"}}}
+        line, event = self.stopped(project, project.procedures([call], children={"kid": kid}))
+        self.assertEqual((event["stop"], event["look"], line["look"]), ("needs-owner", self.PICTURES, self.PICTURES))
+        (root,) = [run for run in project.runs() if "parent" not in engine_ledger.read_run(run)]
+        (given,) = project.argvs("fix-seq")
+        self.assertEqual(os.path.realpath(given[-1]), os.path.realpath(root))
+
+        # A malformed look is refused by the ledger, and a look is the stop's alone.
+        stop = {"event": "stop_reached", "at": "2026-01-01T00:00:00Z", "step": "a", "stop": "held", "need": "nothing"}
+        self.assertEqual(engine_ledger.validate_event({**stop, "look": self.PICTURES})["look"], self.PICTURES)
+        for refused in (None, "x", {}, {"head": self.HEAD}, {"head": self.HEAD, "pictures": []},
+                        {"head": self.HEAD, "pictures": [{"kind": "before"}]},
+                        {"head": self.HEAD, "pictures": [{"kind": "before", "path": "/p", "extra": 1}]},
+                        {"head": self.HEAD, "pictures": [{"kind": "", "path": "/p"}]},
+                        {"head": self.HEAD, "reason": ""}, {"head": self.HEAD, "reason": 1},
+                        {"head": "a" * 39, "reason": "r"}, {"head": "A" * 40, "reason": "r"},
+                        {**self.REASON, "pictures": self.PICTURES["pictures"]}, {**self.REASON, "extra": 1}):
+            with self.subTest(refused=refused), self.assertRaises(engine_ledger.LedgerError):
+                engine_ledger.validate_event({**stop, "look": refused})
+        with self.assertRaises(engine_ledger.LedgerError):
+            engine_ledger.validate_event({**EXAMPLES_TAKEN, "look": self.REASON})
+
+
+EXAMPLES_TAKEN = {"event": "transition_taken", "at": "2026-01-01T00:00:00Z", "step": "a", "visit": 1,
+                  "outcome": "ok", "to": "done"}
 
 
 if __name__ == "__main__":

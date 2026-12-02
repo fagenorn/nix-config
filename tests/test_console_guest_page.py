@@ -22,10 +22,11 @@ from .test_console_guest import at, guest_inputs
 from .test_console_inbox import C1, approve, comment_node, decision, issue_node
 from .test_console_inbox import page as tracker_page, read as tracker_read
 from .test_console_page import (
-    ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAULT_ENTRY, HANDOFF_W, HARNESS,
-    HEADSUP_W, NOW_S, OWNER_W, PAGE, REPORTED, SENT_TEXT, SPRINT, START, UNDATED_WAIT,
-    box_open, full, has_class, message_entry, nodes, posted, project, question, real_capacity, role, view,
-    with_check, with_notices, with_sprints)
+    ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
+    HANDOFF_W, HARNESS, HEADSUP_W, NOW_S, OWNER_W, PAGE, PERMISSION_ITEM, PROGRESS, RELEASE_ITEM, REPORTED, SENT_TEXT,
+    SPRINT, STALL, START, UNDATED_WAIT,
+    box_open, check_item, frame as open_frame, full, has_class, message_entry, nodes, posted, project, question,
+    real_capacity, role, view, with_check, with_notices, with_sprints)
 
 TAILNET = "desk.invented-tailnet.ts.net"
 OTHER_TAILNET = "other.invented-tailnet.ts.net"
@@ -419,11 +420,10 @@ class GuestPageTest(unittest.TestCase):
             self.assertIn(kept, text)
         for gone in ("owner/p00", "/srv/p00", "other-goal-zq7", "other-notice-zq6", "k-p00"):
             self.assertNotIn(gone, text)
-        items = named(snap["inbox"], "guest-item")
-        self.assertEqual(len(items), 1)
-        for item in items:
-            (wait,) = named(item, "guest-wait")
-            self.assertTrue(full(wait).startswith("Waiting on the owner"))
+        self.assertEqual(named(snap["inbox"], "guest-item"), [])
+        (card,) = [n for n in nodes(snap["inbox"]) if has_class(n, "lead") or has_class(n, "row")]
+        (wait,) = named(card, "guest-wait")
+        self.assertTrue(full(wait).startswith("Waiting on the owner"))
         (h1,) = [n for n in snap["statement"]["children"] if n["tag"] == "h1"]
         self.assertEqual(full(h1), "1 thing waits on the owner")
 
@@ -563,7 +563,7 @@ class GuestPageTest(unittest.TestCase):
 
     def test_a_guest_sprint_check_opens_its_card(self) -> None:
         snap = harness([START, {"frame": with_check([CHECK_ITEM])}, {"click": "sprint-check"}, SNAP], GUEST)[-1]
-        self.assertEqual(snap["active"], "guest-item")
+        self.assertEqual(snap["active"], "card lead")
 
     def test_the_guest_bytes_hide_the_owner_header_before_the_script(self) -> None:
         markup = GUEST[:GUEST.index(b"<script>")].decode()
@@ -624,11 +624,11 @@ class GuestPageTest(unittest.TestCase):
         self.assertEqual(headline(base), "Nothing waits on the owner")
         read_at = "2026-11-12T10:00:00+00:00"
         cached = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": True, "read_at": read_at}])}])
-        (row,) = named(cached["inbox"], "guest-item")
-        (shown,) = named(row, "read-at")
+        (card,) = named(cached["inbox"], "lead")
+        (shown,) = named(card, "read-at")
         self.assertTrue(full(shown).startswith("read "), full(shown))
         fresh = page_of(GUEST, [START, {"frame": with_check([{**CHECK_ITEM, "stale": False}])}])
-        self.assertEqual(named(named(fresh["inbox"], "guest-item")[0], "read-at"), [])
+        self.assertEqual(named(named(fresh["inbox"], "lead")[0], "read-at"), [])
 
 
 COLLEAGUE_SID, ROUND_SID = "s-mine", "s-round"
@@ -669,7 +669,8 @@ def steer_frame(*, tracker: bool = True, rounds: bool = False, asked: dict = ASK
         "sessions": [], "owner_notices": {}, "now_ms": 1_000,
     }
     scoped = guest.scoped(inputs, frozenset({"owner/p01"}))
-    return guest.mark_steer(guest.scrub(consoleview.derive_view(**scoped)), COLLEAGUE)
+    return guest.mark_steer(guest.scrub(consoleview.derive_view(**scoped)), COLLEAGUE,
+                            frozenset({COLLEAGUE_SID, ROUND_SID}))
 
 
 def owner_frame_with(sprints: list, **extra: object) -> dict:
@@ -692,7 +693,184 @@ def posts_to(snap: dict, url: str) -> list:
     return [p for p in snap["posts"] if p["url"] == url]
 
 
+PIC_BEFORE, PIC_AFTER = "b" * 64, "a" * 64
+HELD_PARTS = [
+    {"part": "why", "text": "Only the owner can check this: taste"},
+    {"part": "steps", "text": "Steps: open the console at 1440 px"},
+    {"part": "pass", "text": "A pass: every part reads at 1440 px"},
+]
+
+
+class GuestReadOnlyCardTest(unittest.TestCase):
+    def test_every_open_item_is_a_full_card_and_one_the_guest_may_not_answer_has_no_control(self) -> None:
+        steer = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files",
+                         project_id="owner/p01", steer=True, context="The importer loses its place on a crash.")
+        look = question(1, "Does the new card read better?", ["approve", "ask for changes"], "approve",
+                        project_id="owner/p01", steer=False, owner_only=True,
+                        context="The card was reworked for the narrow screen.",
+                        look={"issue": 12, "pr": 34, "head": "a" * 40, "state": "open",
+                              "line": "The look is for the owner to judge.", "approve_index": 0},
+                        pictures=[{"id": PIC_BEFORE, "line": "the card before", "pair": "before"},
+                                  {"id": PIC_AFTER, "line": "the card after", "pair": "after"}])
+        # The production shape of a look: the badge travels in badge_index and nothing is preselected (view.py _question_entry).
+        look["consequential"] = True
+        look["questions"] = [{**look["questions"][0], "badge_index": 0, "recommended": None, "recommended_index": None}]
+        release = {**RELEASE_ITEM, "steer": False}
+        held = check_item("owner/p01#30/9001", "manual-check", project_id="owner/p01", issue=30, steer=False,
+                          headline="Do the before and after pictures read well?", paid=True,
+                          detail="Open the console and read the card.",
+                          check_id="C7", reading="the hourly rows", held_check=HELD_PARTS)
+        frame = open_frame([steer, look, release, held])
+        snap = harness([START, {"frame": frame}, SNAP], GUEST)[-1]
+        inbox = snap["inbox"]
+        self.assertEqual(named(inbox, "guest-item"), [])
+        cards = [n for n in nodes(inbox) if has_class(n, "lead") or has_class(n, "row") or has_class(n, "release")]
+
+        def card_of(text: str) -> dict:
+            (found,) = [n for n in cards if text in full(n)]
+            return found
+
+        shown = card_of(steer["headline"])
+        self.assertEqual(len(named(shown, "opt")), 2)
+        self.assertEqual(len(named(shown, "send")), 1)
+        self.assertIn(steer["context"], full(shown))
+        self.assertNotIn("Waiting on the owner for", full(shown))
+        asked = card_of(look["headline"])
+        self.assertIn(look["context"], full(asked))
+        self.assertIn(look["look"]["line"], full(asked))
+        for option in look["questions"][0]["options"]:
+            self.assertIn(option, full(asked))
+        rows = [n for n in nodes(asked) if n["tag"] == "li" and any(has_class(c, "ot") for c in n["children"])]
+        self.assertEqual([full(named(n, "ot")[0]) for n in rows if named(n, "rec")], ["approve"])
+        self.assertEqual([full(n) for n in named(asked, "pic-label")], ["Before", "After"])
+        self.assertEqual(len(named(asked, "pic-thumb")), 2)
+        self.assertEqual(named(asked, "opt"), [])
+        checked = card_of(held["headline"])
+        for part in HELD_PARTS:
+            self.assertIn(part["text"], full(checked))
+        self.assertIn("Reading: the hourly rows", full(checked))
+        self.assertIn("This check costs money.", full(checked))
+        self.assertIn(held["detail"], full(checked))
+        released = card_of(RELEASE_ITEM["headline"])
+        self.assertIn(RELEASE_ITEM["version"], full(released))
+        for read_only in (asked, checked, released):
+            self.assertEqual([n["cls"] for n in controls_of(read_only) if not has_class(n, "pic-thumb")], [])
+            (wait,) = named(read_only, "guest-wait")
+            self.assertTrue(full(wait).startswith("Waiting on the owner for "), full(wait))
+        scrubbed = (sprint_words.NUDGE_ACTION_TEXT, sprint_words.STALLED_TEXT)
+        for marker in scrubbed:
+            self.assertNotIn(marker, full(inbox))
+        self.assertEqual([p for p in snap["posts"] if p["method"] != "GET"], [], "only the pictures were read")
+
+    def test_a_look_waiting_to_be_posted_keeps_its_pictures_context_and_options(self) -> None:
+        for state in ("posting", "failed"):
+            with self.subTest(state):
+                look = question(1, "Does the new card read better?", ["approve", "ask for changes"], "approve",
+                                project_id="owner/p01", steer=False, owner_only=True, answered=True,
+                                context="The card was reworked for the narrow screen.",
+                                look={"issue": 12, "pr": 34, "head": "a" * 40, "state": state,
+                                      "line": "The look is being recorded.", "approve_index": 0},
+                                pictures=[{"id": PIC_BEFORE, "line": "the card before", "pair": "before"},
+                                          {"id": PIC_AFTER, "line": "the card after", "pair": "after"}])
+                snap = harness([START, {"frame": open_frame([look])}, SNAP], GUEST)[-1]
+                (card,) = named(snap["inbox"], "look-card")
+                self.assertIn(look["context"], full(card))
+                self.assertEqual([full(n) for n in named(card, "pic-label")], ["Before", "After"])
+                for option in look["questions"][0]["options"]:
+                    self.assertIn(option, full(card))
+                self.assertEqual(named(card, "opt"), [])
+                self.assertEqual([n["cls"] for n in controls_of(card) if not has_class(n, "pic-thumb")], [])
+
+
+class StarterPageTest(unittest.TestCase):
+    """The page of the colleague who started a sprint (#2157): every card of it with its controls, and who answered."""
+
+    MINE = {"project_id": "owner/p01", "steer": True}
+    SPRINT_ID = "a" * 16
+
+    def cards(self) -> dict:
+        look = question(0, "Does the new card read better?", ["approve", "ask for changes"], "approve",
+                        **self.MINE, look={"issue": 12, "pr": 34, "head": "a" * 40, "state": "open",
+                                           "line": "The card was reworked.", "approve_index": 0},
+                        pictures=[{"id": PIC_BEFORE, "line": "the card before", "pair": "before"},
+                                  {"id": PIC_AFTER, "line": "the card after", "pair": "after"}])
+        return {
+            "look": look, "release": check_item("owner/p01#12/9", "approval", **self.MINE),
+            "permission": {**PERMISSION_ITEM, **self.MINE}, "stall": {**STALL, **self.MINE},
+            "start": {**FAILED_START, **self.MINE}, "progress": {**PROGRESS, **self.MINE},
+            "other": check_item("owner/p01#30/1", "manual-check", project_id="owner/p01", steer=False)}
+
+    def frame(self) -> dict:
+        return open_frame(list(self.cards().values()))
+
+    def test_a_guest_page_draws_every_card_of_their_sprint_with_its_controls_and_no_drop(self) -> None:
+        snap = harness([START, {"frame": self.frame()}, SNAP], GUEST)[-1]
+        inbox = snap["inbox"]
+        self.assertNotIn("Drop the sprint", full(inbox))
+        for name, again, away in (("stall", "try-again", "stall-withdraw"),
+                                  ("failed-start", "start-retry", "start-withdraw"),
+                                  ("progress", "continue", "progress-withdraw")):
+            with self.subTest(card=name):
+                (card,) = [n for n in nodes(inbox) if n["tag"] == "article" and has_class(n, name)]
+                self.assertEqual(len(named(card, again)), 1)
+                self.assertEqual(named(card, away), [])
+                self.assertEqual(named(card, "guest-wait"), [])
+        (permission,) = named(inbox, "permission")
+        self.assertEqual(len(named(permission, "permission-allow")), 1)
+        self.assertEqual(len(named(permission, "permission-refuse")), 1)
+        self.assertEqual(named(permission, "guest-wait"), [])
+        self.assertEqual(len(named(inbox, "opt")), 2)
+        self.assertEqual(len(named(inbox, "confirm-text")), 1)
+        self.assertEqual(len(named(inbox, "ans-approve")), 1)
+        (wait,) = named(inbox, "guest-wait")
+        self.assertTrue(full(wait).startswith("Waiting on the owner"))
+        (read_only,) = [n for n in named(inbox, "row") if n["tag"] == "li" and "owner/p01#30" in full(n)]
+        self.assertEqual([n["cls"] for n in controls_of(read_only) if not has_class(n, "pic-thumb")], [])
+
+    def test_each_steerable_card_posts_to_its_route_with_the_guest_token(self) -> None:
+        sprint = {"project_id": "owner/p01", "sprint_id": self.SPRINT_ID}
+        confirm = {"type": {"class": "confirm-text", "text": "octo/widgets#12"}}
+        for name, steps, url, body in (
+                ("permission", [{"click": "permission-allow"}], "/api/permission-answer",
+                 {"prompt": 7, "answer": "allow"}),
+                ("stall", [{"click": "try-again"}], "/api/retry-manager", sprint),
+                ("failed start", [{"click": "start-retry"}], "/api/retry-manager", sprint),
+                ("no progress", [{"click": "continue"}], "/api/continue", sprint),
+                ("release", [confirm, {"click": "ans-approve"}, {"clock": 5000}], "/api/check-answer",
+                 {"project_id": "owner/p01", "key": "owner/p01#12/9", "answer": "approve",
+                  "version": "v1-owner/p01#12/9", "confirm": "octo/widgets#12"}),
+                ("look", [{"click": "opt", "nth": 1}, {"click": "send"}, {"clock": 5000}],
+                 "/api/round-answer", {"project_id": "owner/p01", "sprint_id": "a" * 16, "round": 41,
+                                       "question": 0, "choice": 1})):
+            with self.subTest(card=name):
+                snap = harness([START, {"frame": self.frame()}, *steps, SNAP], GUEST)[-1]
+                (post,) = posts_to(snap, url)
+                self.assertEqual((post["method"], post["headers"]), ("POST", HEADERS))
+                self.assertEqual(json.loads(post["body"]), body)
+                self.assertEqual([p for p in snap["posts"] if p["method"] != "GET"], [post])
+
+    def test_an_answered_card_names_who_answered_it_and_the_owner_s_answer_reads_as_before(self) -> None:
+        look = {**self.cards()["look"], "answered": True,
+                "look": {**self.cards()["look"]["look"], "state": "posting"}}
+        by_starter = {**PERMISSION_ITEM, **self.MINE, "answered": True, "answered_by": COLLEAGUE}
+        by_owner = {**PERMISSION_ITEM, **self.MINE, "answered": True, "answered_by": None,
+                    "key": "permission/8", "prompt": 8}
+        for page, name in ((GUEST, "guest"), (PAGE.read_bytes(), "owner")):
+            with self.subTest(page=name):
+                frame = open_frame([{**look, "answered_by": COLLEAGUE}], [by_starter, by_owner])
+                inbox = page_of(page, [START, {"frame": frame}])["inbox"]
+                (card,) = named(inbox, "look-card")
+                self.assertIn("Answered by " + COLLEAGUE, full(card))
+                lines = [n for n in named(inbox, "done-item") if PERMISSION_ITEM["headline"] in full(n)]
+                self.assertEqual(["Answered by " + COLLEAGUE in full(n) for n in lines], [True, False])
+                self.assertEqual(full(inbox).count("Answered by"), 2)
+
+
 class GuestSteerPageTest(unittest.TestCase):
+    def test_a_refused_brief_reply_still_says_so_to_the_guest_who_may_steer_it(self) -> None:
+        snap = harness([START, {"frame": steer_frame(tracker=False, rounds=True)}, {"click": "reply-send"}, SNAP], GUEST)[-1]
+        self.assertIn("Could not send: write the reply first", full(snap["inbox"]))
+
     def test_a_finished_sprint_keeps_its_starter_on_both_pages(self) -> None:
         ended = {**DONE_SPRINT, "started_by": COLLEAGUE}
         finished = {"label": "Finished sprints", "count": 1, "sprints": [ended]}
@@ -715,7 +893,8 @@ class GuestSteerPageTest(unittest.TestCase):
         self.assertEqual(len(tracker), 3)
         self.assertEqual([item["steer"] for item in tracker], [False] * 3)
         snap = page_of(GUEST, [START, {"frame": frame}])
-        rows = named(snap["inbox"], "guest-item")
+        self.assertEqual(named(snap["inbox"], "guest-item"), [])
+        rows = [n for n in named(snap["inbox"], "row") if n["tag"] == "li"]
         self.assertEqual(len(rows), 3)
         for row in rows:
             (wait,) = named(row, "guest-wait")
@@ -727,18 +906,14 @@ class GuestSteerPageTest(unittest.TestCase):
         self.assertEqual(full(h1), "3 things wait on the owner")
         self.assertEqual([full(n) for n in named(snap["statement"], "sub")], ["1 thing waits on you"])
 
-    def test_a_production_question_the_manager_marked_owner_only_waits_with_no_control(self) -> None:
+    def test_a_question_the_manager_marked_owner_only_is_the_starter_s_to_answer(self) -> None:
         frame = steer_frame(tracker=False, rounds=True, asked={**ASKED, "owner_only": True})
         (asked,) = [item for item in frame["inbox"]["open"] if item["reason"] == "question"]
         self.assertIs(asked["owner_only"], True)
-        self.assertIs(asked["steer"], False)
+        self.assertIs(asked["steer"], True)
         snap = page_of(GUEST, [START, {"frame": frame}])
-        (row,) = named(snap["inbox"], "guest-item")
-        (wait,) = named(row, "guest-wait")
-        self.assertTrue(full(wait).startswith("Waiting on the owner"))
-        self.assertIn(ASKED["question"], full(row))
-        self.assertEqual(controls_of(row), [])
-        self.assertEqual(snap["posts"], [])
+        self.assertEqual(named(snap["inbox"], "guest-wait"), [])
+        self.assertEqual(len(named(snap["inbox"], "opt")), 2)
 
     def test_a_goal_never_goes_to_another_project_when_the_chosen_one_leaves_the_list(self) -> None:
         both = {**SCOPED, "recent_projects": ["owner/p01", "owner/p02"]}
@@ -761,7 +936,8 @@ class GuestSteerPageTest(unittest.TestCase):
                  {"click": "tell-open"}, SNAP]
         waiting, done, opened = harness(steps, GUEST)
         for snap in (waiting, done, opened):
-            self.assertEqual(len(named(snap["inbox"], "guest-item")), 3)
+            self.assertEqual(named(snap["inbox"], "guest-item"), [])
+            self.assertEqual(len(named(snap["inbox"], "guest-wait")), 3)
         self.assertIn(APPROVING_TEXT, full(waiting["inbox"]))
         self.assertEqual(len(named(waiting["inbox"], "undo")), 1)
         self.assertEqual(waiting["posts"], [])

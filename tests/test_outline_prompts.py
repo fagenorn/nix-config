@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
 from agent_tools.delivery.engine_graders import GRADERS
@@ -55,6 +56,49 @@ class OutlinePromptTest(unittest.TestCase):
         text = prompt("outline.md")
         self.assertNotIn("Return no criterion that only restates", text)
         self.assertIn("including one that only restates a declared verification command passing", text)
+
+    def test_the_outline_and_design_review_prompts_name_carries_and_the_rubric_question(self):
+        outline = " ".join((PROCEDURES / "outline.md").read_text("utf-8").split())
+        review = " ".join((PROCEDURES / "design-review.md").read_text("utf-8").split())
+
+        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
+        self.assertIn("empty string when it carries nothing", outline)
+        rereview = " ".join((PROCEDURES / "design-rereview.md").read_text("utf-8").split())
+        rule = ("a slice whose change persists state between runs or rounds but whose `carries` is empty, "
+                "or whose `carries` names no invalidation")
+
+        self.assertIn("carries (what the slice stores or carries between runs, fix rounds or continues", outline)
+        self.assertIn("and how it is invalidated", outline)
+        self.assertIn("empty string when it carries nothing", outline)
+        self.assertIn(rule, review)
+        self.assertIn(rule, rereview)
+
+    def test_the_outline_and_slice_prompts_name_the_adopted_commits_and_the_no_red_first_rule(self):
+        for name in ("outline.md", "outline-fix.md", "outline-revise.md"):
+            text = prompt(name)
+            self.assertIn("{{plan-preflight.adopted}}", text, name)
+            self.assertIn("adopted branch", text, name)
+            self.assertIn("keep every slice whose change already exists", text, name)
+            self.assertIn("name the commit that holds it", text, name)
+            self.assertIn("plan only the remaining work, or state that none remains", text, name)
+        slice_text = prompt("outline-slice.md")
+        self.assertIn("{{slice.commits}}", slice_text)
+        self.assertIn("When the slice's change already exists on the branch, run its proving test on the branch "
+                      "without red-first", slice_text)
+        self.assertIn("if it passes, return status done with commit equal to start_head and `holds` set to the "
+                      "commit that holds the change", slice_text)
+        reply = json.loads((PROCEDURES / "outline-slice.reply.json").read_text("utf-8"))
+        direct = json.loads((PROCEDURES / "direct-implement.reply.json").read_text("utf-8"))
+        self.assertEqual(reply["properties"]["holds"], {"type": "string"})
+        self.assertEqual(reply["required"], [*direct["required"], "holds"])
+        self.assertEqual({k: v for k, v in reply["properties"].items() if k != "holds"}, direct["properties"])
+        step = {s["id"]: s for s in json.loads((PROCEDURES / "outline-slice.json").read_text("utf-8"))["steps"]}
+        self.assertEqual(step["build"]["reply"], "outline-slice.reply.json")
+        self.assertIn("slice.commits", step["build"]["in"])
+        for name in ("outline", "default"):
+            steps = {s["id"]: s for s in json.loads((PROCEDURES / f"{name}.json").read_text("utf-8"))["steps"]}
+            for planner in ("outline", "outline-fix", "outline-revise"):
+                self.assertIn("plan-preflight.adopted", steps[planner]["in"], f"{name}.{planner}")
 
 
 if __name__ == "__main__":

@@ -43,12 +43,19 @@ EVENT_MEMBERS = {
     "call": ("step", "visit", "child", "index", "items"),
     "keep_alive_ran": ("step", "visit", "attempt", "verdict"),
     "run_continued": (),
+    "procedure_migrated": ("from", "to", "changed"),
+    "procedure_reentered": ("from", "to", "step", "stood"),
+    "engine_reloading": ("from", "to"),
+    "run_reloaded": ("from", "to"),
+    "claim_handover": ("claim", "holder"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
+    "answer_unread": ("stop",),
     "run_done": (),
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
-                  "transition_taken": ("dropped", "named"), "stop_reached": ("named",),
+                  "transition_taken": ("dropped", "named"), "process_started": ("answered",),
+                  "stop_reached": ("named", "look"),
                   "run_continued": ("step", "visit", "answer")}
 
 
@@ -109,7 +116,8 @@ def _amount(value: object) -> bool:
 # The check of each member the ledger validates by name; any other member is a non-empty string.
 MEMBER_CHECKS = {
     "at": _instant, "started": _instant, "until": lambda v: v is None or _instant(v),
-    "step": _text(NAME_RE), "visit": lambda v: _int(v, 1), "attempt": lambda v: _int(v, 1),
+    "claim": lambda v: _int(v, 1), "step": _text(NAME_RE), "stood": _text(NAME_RE),
+    "visit": lambda v: _int(v, 1), "attempt": lambda v: _int(v, 1),
     "pid": lambda v: _int(v, 1), "child": _text(RUN_ID_RE), "index": lambda v: _int(v, 0),
     "items": lambda v: _int(v, 1), "turns": lambda v: _int(v, 0), "wall_seconds": _amount,
     "spend_usd": _amount, "startup_seconds": _amount,
@@ -119,7 +127,20 @@ MEMBER_CHECKS = {
     "dropped": lambda v: isinstance(v, list) and bool(v) and all(_is_dropped(one) for one in v),
     "named": lambda v: isinstance(v, list) and bool(v) and all(_is_named(one) for one in v),
     "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
+    "answered": lambda v: v is True,
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
+
+_SHA256 = _text(re.compile(r"[0-9a-f]{64}"))
+_PROCEDURE_STEP = _text(re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*"))
+# The members the ledger validates by the event's type, which take no check by name.
+KIND_CHECKS = {
+    ("procedure_migrated", "from"): _SHA256, ("procedure_migrated", "to"): _SHA256,
+    ("procedure_reentered", "from"): _SHA256, ("procedure_reentered", "to"): _SHA256,
+    ("procedure_migrated", "changed"): lambda v: isinstance(v, list) and all(_PROCEDURE_STEP(one) for one in v),
+    ("engine_reloading", "from"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
+    ("engine_reloading", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
+    ("run_reloaded", "from"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values()),
+    ("run_reloaded", "to"): lambda v: isinstance(v, dict) and all(d is None or _SHA256(d) for d in v.values())}
 
 
 def _strict(text: str) -> object:
@@ -203,7 +224,7 @@ def event(line: bytes) -> dict:
     if kind == "run_continued" and "visit" in loaded and "step" not in loaded:
         raise ValueError("run_continued names a visit without a step")
     for member, value in loaded.items():
-        if member != "event" and not MEMBER_CHECKS.get(member, _name)(value):
+        if member != "event" and not KIND_CHECKS.get((kind, member), MEMBER_CHECKS.get(member, _name))(value):
             raise ValueError(f"{member} of {kind} is not valid")
     if "result" in loaded and loaded["result"] != f"results/{loaded['step']}.{loaded['visit']}.json":
         raise ValueError("result does not name results/<step>.<visit>.json")

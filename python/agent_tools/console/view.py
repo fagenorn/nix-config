@@ -28,7 +28,9 @@ answered, else null; `inbox.changed` (payload: the item) replaces the item and
 `updated_at` but keeps `waiting_since` (an unknown key is treated as seen); its `answered_at`
 is the event's time when the new item is answered and the old one was not, the old
 `answered_at` when both are answered, null when the new item is not answered, so it moves only
-when the item turns answered and a later change of any other member keeps it; `inbox.gone`
+when the item turns answered and a later change of any other member keeps it; an answered item's
+`answered_by` (the login of the colleague who answered it, absent for the owner's answer) is kept by `inbox_changes`
+while a later read gives the same prompt (its `comment_id`) answered again, and ends when the item is gone; `inbox.gone`
 (payload `{"key"}`) removes the item; `project.unregistered` removes every item of that
 project; an inbox event whose payload has no string `key` is ignored. `inbox.health`
 (payload `{"ok": true}` or `{"ok": false, "read_at": <time of the last good read> | null}`)
@@ -119,6 +121,9 @@ once, and each held sprint card (`held_sprint`). A manager's waiting state alone
 counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
+A tracker item that is not ready (`inbox.is_not_ready`) counts nowhere and is listed in `inbox.coming_up`, a waiting check
+(`is_waiting`) that is also not ready included: its `not_ready` then carries `wait`, the wait entry's text, and its wait line
+stays as it was.
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`
@@ -388,6 +393,13 @@ pull request it approves, so a manager's option text cannot hide that choosing i
 `answered` true, `chosen` the option chosen and the `look` above; they are ordered with the open
 questions by `(at, sprint_id, round, index)` and counted in `inbox_items` and the headline.
 
+Who answered (#2157). Every answered card of a sprint carries `answered_by`, the login of the colleague who
+answered it, or null when the owner did (a card nobody answered has no such member): an answered question or look
+entry (above) from `Question.answered_by`, an answered tracker item (`inbox.answered`, and a pending item in
+`inbox.open`) from the `answered_by` of its `inbox.changed` row, and an answered permission card from the folded
+prompt's `by`. A permission card arrives answered through `prompt_items` as an entry with `answered` true: it is an
+entry of `inbox.answered`, never counted and never `prompted`. The first answer wins, so the member never changes.
+
 The texts are shown cut, never refused, though a round logged before the limits can exceed them
 (ADR-console-027): the ask and the headline to `MAX_ASK_CHARS` (140), `context` to
 `MAX_CONTEXT_CHARS` (400), each option and the recommendation to `MAX_OPTION_CHARS` (80), each
@@ -556,6 +568,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                                                  "read_at": "<ISO time>" | null}, ...],
                                    "nudged_at": "<time>" | null, "base_at": "<ISO time>",
                                    "issues": [<int>], "engine": {"moving": <bool>, "waits": [<wait kind>]},
+                                   "engine_issues": [<int>],
                                    "waits": {"ci_at", "commit_at", "release_at", "lock_at":
                                              "<ISO time>" | null}}}
     <message entry> = {"id": <int>, "kind": "approved" | "changes" | "text" | "stop" | "answer",
@@ -670,7 +683,9 @@ wait. An engine run of the sprint's issues (`engine_runs.sprint_engine`) moves i
 once and with no window; a run reading not running, stopped or done adds nothing at once, and the run's session ids
 (`RunState.sessions`) are left out of the session signals while a manager's own session counts as before. For an issue an engine
 run carries (`SprintEngine.issues`) the forge's pulls, the branches, the land locks and the queue places are not read, the run's
-open wait event being its wait; the release reading is read whatever the issues. `movement.engine` is the sprint's engine
+open wait event being its wait; the release reading is read whatever the issues. An engine run the sprint's manager session
+started (`RunState.starter`) is the sprint's even when the report does not name its issue (issue 2166): it is read and shown
+like the others, and `movement.engine_issues` lists the issues of the runs the sprint reads. `movement.engine` is the sprint's engine
 reading. The state's `quiet`, the ball's `nobody` and the now-sentence's `last seen` prefix are all this one reading, and
 none decides movement itself.
 The state is the first that holds: `stopped_at` is set, `stopped` ("stopped by you"); `stop_at` is
@@ -849,7 +864,7 @@ from agent_tools.console.event_log import (
     Event, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
-from agent_tools.console.manager import Wait, plain_reason, quota_wait, session_name
+from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.console.sessions import (
     ENDED,
@@ -888,7 +903,7 @@ from agent_tools.console.sprints import (
     MAX_OPTION_CHARS,
     MAX_PICTURE_LINE_CHARS,
     MESSAGE_APPROVED,
-    MESSAGE_LOOK_MOVED,
+    MESSAGE_LOOK_MOVED, MESSAGE_STEPS,
     NO_PROGRESS_TEXT,
     NUDGE_ACTION_TEXT,
     NONE,
@@ -1190,6 +1205,10 @@ def inbox_changes(
     for item in sorted(items, key=lambda i: i["key"]):
         named.add(item["key"])
         record = records.get((project_id, item["key"]))
+        if (record is not None and item.get("answered") is True and record.item.get("answered") is True
+                and "answered_by" in record.item and "answered_by" not in item
+                and record.item.get("comment_id") == item.get("comment_id")):
+            item = {**item, "answered_by": record.item["answered_by"]}
         if record is None:
             changes.append((INBOX_SEEN, project_id, item))
         elif record.item != item:
@@ -1361,13 +1380,8 @@ def sprint_open_issues(state: SprintState) -> frozenset[int]:
                      if stage not in (LANDED, HELD, DROPPED, CLOSED_OUT))
 
 
-def _named_issues(state: SprintState) -> set:
-    report = state.report
-    return set() if report is None else {issue for issue, _ in report.issues} | set(report.inbox)
-
-
 def _sprint_named(state: SprintState, records: Iterable[InboxRecord]) -> list[InboxRecord]:
-    named = _named_issues(state)
+    named = sprint_issue_numbers(state)
     return [r for r in records if r.item.get("issue") in named]
 
 
@@ -1427,9 +1441,7 @@ def sprint_sessions_of(project_id: str, sprints: Iterable[SprintState],
             continue
         mine = set()
         for sprint in running:
-            report = sprint.report
-            issues = (set() if report is None
-                      else {issue for issue, _ in report.issues} | set(report.inbox))
+            issues = sprint_issue_numbers(sprint)
             if (session.name == session_name(project_id, sprint.sprint_id)
                     or session.session_id == sprint.manager_session
                     or delivering.get(session.session_id, set()) & issues):
@@ -1789,7 +1801,7 @@ def sprint_now(state: SprintState, quota: Wait | None, listed: Collection[str], 
         return NOW_QUOTA_TEXT
     if hold is not None:
         return NOW_PAUSED_TEXT.format(reason=hold[1]) if hold[0] == PAUSED else NOW_WAIT_TEXT
-    if any(message.delivered_at is not None for message in unread(state)):
+    if any(m.delivered_at is not None and m.kind != MESSAGE_STEPS for m in unread(state)):
         return NOW_UNREAD_TEXT
     reason = merge_refused(state)
     if wait is not None and reason is None:
@@ -1816,7 +1828,7 @@ def _shown_messages(messages: Sequence[Message], looked: str | None) -> list[Mes
     every approval the manager picked up without a reply is left out: it takes no slot. A held look
     approval (#1260) is left out too: it was never offered to the manager, so it is neither sent nor
     unpicked-up until it is released."""
-    kept = [m for m in messages if not m.held and m.kind != MESSAGE_LOOK_MOVED
+    kept = [m for m in messages if not m.held and m.kind not in (MESSAGE_LOOK_MOVED, MESSAGE_STEPS)
             and not (m.kind == MESSAGE_APPROVED and m.read_at is not None and m.reply is None)]
     first = len(kept) - SHOWN_MESSAGES
     return [m for i, m in enumerate(kept) if i >= first or _is_new(m, looked)]
@@ -1988,6 +2000,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                          for m in own],
             "nudged_at": state.idle_nudged_at,
             "issues": sorted(sprint_issue_numbers(state)), "engine": waits.engine.as_json(),
+            "engine_issues": sorted(waits.engine.issues),
             "waits": {"ci_at": None if waits.ci_ms is None else _utc(waits.ci_ms),
                       "commit_at": None if waits.commit_ms is None else _utc(waits.commit_ms),
                       "release_at": None if waits.release_ms is None else _utc(waits.release_ms),
@@ -2032,7 +2045,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               (sprint_waits or {}).get(s.sprint_id, ()), waits_of,
                               prompted=s.sprint_id in prompted,
                               engine=engine_runs_module.sprint_engine(
-                                  engine_states, s.project_id, sprint_issue_numbers(s), now_ms),
+                                  engine_states, s.project_id, sprint_issue_numbers(s), now_ms,
+                                  lambda session, sprint=s: is_manager_session(sprint, session)),
                               move=(moves or {}).get(s.sprint_id), titles=titles,
                               associated=(associated or {}).get(s.sprint_id, ()),
                               permission_held=s.sprint_id in permission_held)
@@ -2170,7 +2184,8 @@ def _inbox_entry(record: InboxRecord,
     return {**{k: v for k, v in record.item.items() if k != "question"},
             "type": "inbox_item", "waiting_since": record.waiting_since,
             "stale": stale, "read_at": read_at, "headline": headline,
-            "more_questions": more, "answered_at": record.answered_at}
+            "more_questions": more, "answered_at": record.answered_at,
+            **({"answered_by": record.item.get("answered_by")} if record.item["answered"] else {})}
 
 
 def _picture_entries(pictures: Iterable[QuestionPicture]) -> list[dict]:
@@ -2212,6 +2227,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
             "pictures": _picture_entries(question.pictures), "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered, "waiting_since": question.at,
             "started_by": sprint.started_by}
+    if answered:
+        entry["answered_by"] = question.answered_by
     if question.owner_only:
         entry["owner_only"] = True
     if question.action is not None:
@@ -2355,9 +2372,10 @@ def derive_view(
     registered = {s.project_id for s in states}
     health = health or {}
     shown = [r for r in (records or {}).values() if r.item.get("project_id") in registered]
-    open_items = sorted((r for r in shown if not r.item["answered"] and not is_waiting(r.item)),
-                        key=lambda r: (-r.item["held_work"], r.waiting_since, r.item["key"],
-                                       r.item["project_id"]))
+    ready_items, coming = inbox.split_not_ready(sorted(
+        (r for r in shown if not r.item["answered"]),
+        key=lambda r: (-r.item["held_work"], r.waiting_since, r.item["key"], r.item["project_id"])))
+    open_items = [r for r in ready_items if not is_waiting(r.item)]
     waiting_items = [r for r in shown if is_waiting(r.item)]
     answered = sorted((r for r in shown if r.item["answered"]),
                       key=lambda r: (r.waiting_since, r.item["key"], r.item["project_id"]))
@@ -2384,7 +2402,10 @@ def derive_view(
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
     releases = [dict(item) for item in release_items]
-    prompts = [dict(item) for item in prompt_items]
+    prompts: list[dict] = []
+    answered_prompts: list[dict] = []
+    for item in prompt_items:
+        (answered_prompts if item.get("answered") else prompts).append(dict(item))
     prompted = {item["sprint_id"] for item in prompts}
     retries = [dict(item) for item in retry_items]
     applies = [dict(item) for item in apply_items]
@@ -2446,7 +2467,7 @@ def derive_view(
     project_waits: dict[str, list[dict]] = {}
     for record in sorted(waiting_items, key=lambda r: r.item["key"]):
         owner = next((s for s in drafted.get(record.item["project_id"], ())
-                      if ended_at(s) is None and record.item.get("issue") in _named_issues(s)), None)
+                      if ended_at(s) is None and record.item.get("issue") in sprint_issue_numbers(s)), None)
         into = (project_waits.setdefault(record.item["project_id"], []) if owner is None
                 else sprint_waits.setdefault(owner.sprint_id, []))
         into.append(_wait_entry(record))
@@ -2574,7 +2595,10 @@ def derive_view(
                           + confirms
                           + failures
                           + [_inbox_entry(r, health) for r in open_items],
-                  "answered": [_inbox_entry(r, health) for r in answered]},
+                  "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
+                  "coming_up": [{**_inbox_entry(r, health), "not_ready": {
+                      **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
+                      **({"wait": _wait_entry(r)["text"]} if is_waiting(r.item) else {})}} for r in coming]},
         "signin_runs": signin_runs,
         "accounts_added": sorted(set(accounts_added)),
         "registration": shown_registration,

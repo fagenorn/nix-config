@@ -14,16 +14,24 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import closing, holding
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
 
+from .engine_fixture import AdoptedFixtures
 from .forge_world import ForgeWorld
 from .test_landing import BODY, ISSUE, SLUG, LandingWorld
 
 TIER = "integration"
+
+FIXTURES = AdoptedFixtures()  # the fixture project, adopted once and copied into every world
+
+
+def setUpModule() -> None:
+    unittest.addModuleCleanup(FIXTURES.close)
 
 ISSUE_READ = ["api", f"repos/{SLUG}/issues/{ISSUE}"]
 PR_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-41-add-a-greeting", "--state", "merged",
@@ -97,7 +105,7 @@ class IssueTest(unittest.TestCase):
 
 class GitTest(unittest.TestCase):
     def setUp(self):
-        self.landing = LandingWorld(self)
+        self.landing = LandingWorld(self, fixtures=FIXTURES)
         self.world = self.landing.world
         self.root = self.landing.fixture.root
         self.env = self.landing.env
@@ -121,6 +129,55 @@ class WorktreeTest(GitTest):
         self.assertFalse(path.exists())
         self.assertEqual(self.call(*args, str(path)), (0, {"verdict": "removed"}))
         self.assertEqual(self.call(*args, str(self.root.parent / "nowhere")), (0, {"verdict": "removed"}))
+
+
+class ClosingLaneCleanupTest(GitTest):
+    def lane(self, issue_path, k: int, commit: bool) -> tuple[str, str]:
+        """Add lane `k`'s worktree and branch, named as the outline build names them, from the issue worktree's head;
+        with `commit` the lane holds a commit the issue branch lacks."""
+        branch = self.git("branch", "--show-current", root=issue_path)
+        path, lane_branch = f"{issue_path}-lane-abcd1234-{k}", f"{branch}-lane-abcd1234-{k}"
+        self.git("worktree", "add", "--no-track", "-b", lane_branch, path, "HEAD", root=issue_path)
+        if commit:
+            self.landing.commit(Path(path), f"lane-{k}.txt")
+        return path, lane_branch
+
+    def test_close_out_removes_lane_worktrees_and_merged_lane_branches_and_keeps_unmerged_ones(self):
+        issue_path = self.landing.worktree()
+        (first, first_branch), (second, second_branch) = self.lane(issue_path, 1, False), self.lane(issue_path, 2, False)
+        third, third_branch = self.lane(issue_path, 3, True)
+        args = ("worktree", "--repo-root", str(self.root), "--worktree-path", str(issue_path))
+        (Path(second) / "scratch.txt").write_text("kept\n", encoding="utf-8")
+
+        self.assertEqual(self.call(*args), (0, {"verdict": "dirty"}))
+        self.assertTrue((Path(second) / "scratch.txt").is_file())
+        self.assertTrue(issue_path.is_dir())
+
+        (Path(second) / "scratch.txt").unlink()
+        status, answer = self.call(*args)
+
+        self.assertEqual((status, answer["verdict"], answer["kept_lanes"]), (0, "removed", [third_branch]))
+        registered = self.git("worktree", "list", "--porcelain")
+        self.assertNotIn("-lane-", registered)
+        self.assertFalse(issue_path.exists())
+        remaining = self.git("branch", "--list", "*-lane-*", "--format=%(refname:short)").split()
+        self.assertEqual(remaining, [third_branch])
+        self.assertNotIn(first_branch, remaining)
+        self.assertNotIn(second_branch, remaining)
+
+
+    def test_a_lane_branch_with_a_commit_merged_into_the_issue_branch_is_deleted_though_the_root_checkout_lacks_it(self):
+        issue_path = self.landing.worktree()
+        path, lane_branch = self.lane(issue_path, 1, True)
+        self.git("merge", "--no-ff", "--no-edit", lane_branch, root=issue_path)
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertNotEqual(self.git("rev-parse", lane_branch), self.git("rev-parse", "main"))
+
+        status, answer = self.call("worktree", "--repo-root", str(self.root), "--worktree-path", str(issue_path))
+
+        self.assertEqual((status, answer), (0, {"verdict": "removed"}))
+        self.assertEqual(self.git("branch", "--list", "*-lane-*", "--format=%(refname:short)"), "")
+        self.assertFalse(Path(path).exists())
 
 
 class ForwardTest(GitTest):

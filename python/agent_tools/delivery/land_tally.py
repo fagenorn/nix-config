@@ -21,8 +21,15 @@ Rules, each with the program line it ports:
   a fix or a sync between them resets nothing. Spent at `PENDING_WAITS` or more.
 - `stale_eligible(trans)` (`deliver-standard.js:3612-3619`): only the poll after a rerun of the failed jobs may
   answer stale: the last `RERUN_FROM` rerun answered `unchanged` or `silent`, no `STALE` follows it, every
-  `CHECK_STEPS` poll after it but the last is pending and the last is red. A green `GATE` read that the
+  `CHECK_STEPS` poll after it but the last is pending and the last is red. The `(UNRELATED, "rerun-done")` transition (the
+  delivery's own rerun of the failed runs, issue 2166) is a rerun marker like `ci-fixed` `unchanged`/`silent`. A green `GATE` read that the
   `REQUIRED` read follows is the first half of that one poll, so it is not a poll of its own.
+- `ci_rerun_visits(holder)`, `rerun_set(holder)`, `reruns_before_set(holder)` and `rerun_done(holder)` (issue 2166): the record
+  of the delivery's own rerun of a red head's failed runs, read across the counting runs in ledger order. `ci_rerun_visits`
+  is the graded outcome of every entered `CI_RERUN` visit (`""` for one never graded: the rerun may have started), `rerun_set`
+  the stored result of the first `UNRELATED` visit graded `rerun` (the head, the runs, the members and the touched paths of
+  the set; None when none), `reruns_before_set` the `CI_RERUN` visits before that visit (all of them with no set) and
+  `rerun_done` whether an `UNRELATED` visit graded `rerun-done`. The rerun is never invalidated within a delivery.
 - `lock_answers(run_dir)`: each graded visit of a `LOCK_WAIT_STEPS` step in order; a `contended` one adds its
   stored `lock` answer to the open run of waits, a `held` one closes the run.
 - `lock_budget(runs)` (`deliver-standard.js:3048-3059`): the waited seconds of every answer of every run (at
@@ -31,8 +38,33 @@ Rules, each with the program line it ports:
 - `locked_shas(run_dir)`: the `lock.lock_sha` of every result graded in `HOLDS`: the shas this landing held.
 - `held_shas(holder)`: the union of `locked_shas` over every attempt run of the delivery: a continue after a stop
   that left the lock makes a new attempt that took none, and a release must still free the earlier one's.
+- `selection_rules(holder)`: the `rules` of the touched-tests selection the latest stored result across the
+  delivery's runs carries in one of its `results` entries (the verification's check results), or None.
+- `forced_waits(holder)`: for each `fresh` result graded `forced`, or `merge-state` result graded `behind` (the merge
+  refused by the up-to-date rule after a fresh read that let it through), across the delivery's attempt runs, the first
+  `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
+  two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
+  nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
+- `main_waits(run_dir)` and `main_budget(run_dir)` (issue 1999): the `main-wait` visits of one land attempt that answered
+  `again`, and whether another poll of a red `main` fits `MAIN_WAITS`. A new attempt counts from zero.
+- `first_since(holder)` (issue 1999, ADR-claims-013): the `since` of the first stored result of a `LOCK_WAIT_STEPS`
+  step, across the delivery's attempt runs in order, whose `lock` answer carries an integer one: the place the delivery
+  first took in the land lock's queue, which a later attempt or a continue keeps. A landing that frees the lock to sync
+  (`landing free --keep-place`) asks for its place back at it. None when no answer carries one.
+- `minutes_waited(holder)`: `gate_minutes` and `lock_minutes`, the time of every visit of a `CHECK_STEPS` step and of a
+  `LOCK_WAIT_STEPS` step across the delivery's attempt runs, each from the visit's `step_entered` to its `transition_taken`,
+  in minutes to one decimal (`landing forced-wait` reports them for each landing).
+- `synced_head(holder)`: the head the delivery's landing itself made and, where it holds a commit, a review passed,
+  across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
+  commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
+  to: a `merge-of` that was `clean`, or a `merge-review` or `merge-rereview` that passed (a sync fix or merge fix tree
+  the review passed) or a `ci-review` that passed (a check fix the review passed). A fix no review passed is no such
+  `expect`'s predecessor. `landing prepare --holder` answers `synced` for a clean worktree on that head when
+  `unreviewed(holder)` is false; the gate's required checks on that head are its verification. None when there is none.
 - `recorded(holder, steps)`: the stored result of the latest graded visit among `steps` in the last counting run
   that has one, which is what a re-entered look reads of the earlier ones (`LOOK_READS`, `OPENED`).
+- `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
+  runs when it names a reason, else None; a later result without one clears an earlier fallback.
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
   was entered in a look run or a land attempt.
 """
@@ -43,6 +75,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import engine_ledger
 
 ATTEMPT = "land-attempt"
@@ -54,11 +87,22 @@ CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
 LOCK_WAIT_STEPS = ("lock", "relock")
 CI_FIX = "ci-fix"
 SYNC_FIX = "merge-fix"
+MERGE_OF = "merge-of"
+EXPECT = "expect"
+# The `(step, outcome)` of a graded step that leads straight to an `expect` of a head the landing itself made and a review
+# passed (or no commit of its own is on): `synced_head` takes that `expect`'s head.
+SYNCED_BY = frozenset({(MERGE_OF, "clean"), ("merge-review", "pass"), ("merge-rereview", "pass"),
+                       ("ci-review", "pass")})
 RERUN_FROM = "ci-fixed"
+UNRELATED = "unrelated"
+CI_RERUN = "ci-rerun"
+# The `(step, outcome)` transitions after which only the next poll may answer stale: a rerun of the failed jobs.
+RERUN_MARKS = frozenset({(RERUN_FROM, "unchanged"), (RERUN_FROM, "silent"), (UNRELATED, "rerun-done")})
 # The look run's steps whose stored result `recorded` reads back: the look read, and the pull request opened.
 LOOK_READS = ("answer", "reread", "recheck")
 OPENED = ("opened",)
 VERIFY = "verify"
+INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `unreviewed`: the `(procedure, step, outcome)` of a transition that can leave a local commit no review has passed,
 # and of one a review pass settles. A look run and a land attempt share step names. A fix step that stops `untested`,
 # `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
@@ -77,6 +121,8 @@ COUNTED_STEPS = (ATTEMPT, *CHECK_STEPS, *LOCK_WAIT_STEPS, CI_FIX, SYNC_FIX, RERU
 HOLDS = ("held", "retaken")
 FREES = ("released", "contended")
 PENDING_WAITS = 3
+MAIN = "main-wait"
+MAIN_WAITS = 20  # issue 1999: a landing waits at most this many polls of a red `main` before it stops `main-red`
 LAND_WAIT_RETRIES = 3
 LAND_WAIT_MAX_S = 6 * 3600
 LAND_WAIT_CALL_S = 3000
@@ -194,7 +240,7 @@ def look_pending_spent(trans: Sequence[tuple[str, str]]) -> bool:
 def stale_eligible(trans: Sequence[tuple[str, str]]) -> bool:
     """Whether the read now is the first poll after a rerun, and it is red."""
     reruns = [index for index, (step, outcome) in enumerate(trans)
-              if step == RERUN_FROM and outcome in ("unchanged", "silent")]
+              if (step, outcome) in RERUN_MARKS]
     if not reruns:
         return False
     after = trans[reruns[-1] + 1:]
@@ -228,6 +274,46 @@ def _graded(run_dir: Path) -> list[tuple[str, int, str]]:
             if event["event"] == "outcome_graded"]
 
 
+def _trail(holder: str, root: Path | None) -> list[tuple[str, str, Path, int]]:
+    """`(step, graded outcome or "", run, visit)` of every entered `UNRELATED` and `CI_RERUN` visit of the delivery's
+    counting runs, in ledger order."""
+    found: list[tuple[str, str, Path, int]] = []
+    for run in counting(holder, root):
+        graded = {(step, visit): outcome for step, visit, outcome in _graded(run)}
+        found.extend((event["step"], graded.get((event["step"], event["visit"]), ""), run, event["visit"])
+                     for event in _events(run)
+                     if event["event"] == "step_entered" and event["step"] in (UNRELATED, CI_RERUN))
+    return found
+
+
+def ci_rerun_visits(holder: str, root: Path | None = None) -> list[str]:
+    """The graded outcome of every `CI_RERUN` visit of the delivery's counting runs, in order (`""` when never graded)."""
+    return [outcome for step, outcome, _, _ in _trail(holder, root) if step == CI_RERUN]
+
+
+def rerun_set(holder: str, root: Path | None = None) -> dict | None:
+    """The stored result of the delivery's first `UNRELATED` visit graded `rerun`, else None."""
+    for step, outcome, run, visit in _trail(holder, root):
+        if step == UNRELATED and outcome == "rerun":
+            return stored(run, step, visit)
+    return None
+
+
+def reruns_before_set(holder: str, root: Path | None = None) -> int:
+    """The `CI_RERUN` visits before the first `UNRELATED` visit graded `rerun` (all of them when there is none)."""
+    count = 0
+    for step, outcome, _, _ in _trail(holder, root):
+        if step == UNRELATED and outcome == "rerun":
+            break
+        count += step == CI_RERUN
+    return count
+
+
+def rerun_done(holder: str, root: Path | None = None) -> bool:
+    """Whether an `UNRELATED` visit of the delivery graded `rerun-done`."""
+    return any(step == UNRELATED and outcome == "rerun-done" for step, outcome, _, _ in _trail(holder, root))
+
+
 def lock_answers(run_dir: Path) -> list[list[dict]]:
     """The contended lock answers of the run, in runs of waits each ended by a hold; the last is current."""
     runs: list[list[dict]] = [[]]
@@ -251,6 +337,17 @@ def _position(lock: Mapping) -> int | None:
     position = lock.get("position")
     return position if (isinstance(position, int) and not isinstance(position, bool)
                         and position >= 1) else None
+
+
+def main_waits(run_dir: Path) -> int:
+    """The polls of a red `main` the attempt `run_dir` has waited: its `main-wait` visits answered `again`. A new attempt
+    counts from zero."""
+    return sum(1 for step, outcome in transitions(run_dir) if step == MAIN and outcome == "again")
+
+
+def main_budget(run_dir: Path) -> bool:
+    """Whether another poll of a red `main` fits the attempt's `MAIN_WAITS` (issue 1999)."""
+    return main_waits(run_dir) < MAIN_WAITS
 
 
 def lock_budget(runs: Sequence[Sequence[Mapping]]) -> bool:
@@ -301,6 +398,60 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
     return any(flags.values())
 
 
+def synced_head(holder: str, root: Path | None = None) -> str | None:
+    """The latest head the delivery's landing made that a review passed or that holds no commit of its own; None when
+    there is none (see the module docstring)."""
+    for run in reversed(counting(holder, root)):
+        graded = _graded(run)
+        for at in range(len(graded) - 1, -1, -1):
+            step, visit, outcome = graded[at]
+            led = at > 0 and (graded[at - 1][0], graded[at - 1][2]) in SYNCED_BY
+            if (step, outcome) == (MERGE_OF, "clean") or ((step, outcome) == (EXPECT, "clean") and led):
+                head = stored(run, step, visit).get("head")
+                if isinstance(head, str) and head:
+                    return head
+    return None
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def first_since(holder: str, root: Path | None = None) -> int | None:
+    """The first `since` a lock step of the delivery's attempts answered (see the module docstring)."""
+    for run in attempts(holder, root):
+        for step, visit, _ in _graded(run):
+            if step in LOCK_WAIT_STEPS:
+                lock = stored(run, step, visit).get("lock")
+                since = lock.get("since") if isinstance(lock, dict) else None
+                if _is_count(since):
+                    return since
+    return None
+
+
+def _seconds_between(start: str, end: str) -> float:
+    try:
+        return max((parse_rfc3339_utc(end) - parse_rfc3339_utc(start)).total_seconds(), 0.0)
+    except ValueError as error:
+        raise TallyError("ledger_unreadable", f"a result time is not a timestamp: {error}") from None
+
+
+def minutes_waited(holder: str, root: Path | None = None) -> dict:
+    """`gate_minutes` and `lock_minutes` of the delivery's attempt runs (see the module docstring)."""
+    seconds = {"gate_minutes": 0.0, "lock_minutes": 0.0}
+    for run in attempts(holder, root):
+        entered: dict[tuple[str, int], str] = {}
+        for event in _events(run):
+            key = (event.get("step"), event.get("visit"))
+            if event["event"] == "step_entered":
+                entered[key] = event["at"]
+            elif event["event"] == "transition_taken" and key in entered:
+                for name, steps in (("gate_minutes", CHECK_STEPS), ("lock_minutes", LOCK_WAIT_STEPS)):
+                    if key[0] in steps:
+                        seconds[name] += _seconds_between(entered[key], event["at"])
+    return {name: round(value / 60, 1) for name, value in seconds.items()}
+
+
 def latest_result(run_dir: Path, steps: Sequence[str],
                   keep: Callable[[dict], bool] | None = None) -> dict | None:
     """The stored result of the latest graded visit among `steps` (that `keep` accepts, when given); else None."""
@@ -309,6 +460,20 @@ def latest_result(run_dir: Path, steps: Sequence[str],
         result = stored(run_dir, step, visit)
         if keep is None or keep(result):
             return result
+    return None
+
+
+def review_fallback(holder: str, root: Path | None = None) -> dict | None:
+    """The `fallback` of the delivery's newest independent review result, or None.
+
+    The newest result among `INDEPENDENT_STEPS`, from the last run back, decides: its `fallback` when that is a dict
+    whose `reason` is a non-empty string, else None. Raises `TallyError` as `delivery_runs` does."""
+    for run in reversed(delivery_runs(holder, root)):
+        result = latest_result(run, INDEPENDENT_STEPS)
+        if result is not None:
+            found = result.get("fallback")
+            reason = found.get("reason") if isinstance(found, dict) else None
+            return found if isinstance(reason, str) and reason else None
     return None
 
 
@@ -323,3 +488,79 @@ def recorded(holder: str, steps: Sequence[str], root: Path | None = None,
         if found is not None:
             return found
     return None
+
+
+def _rules_of(result: object) -> Mapping | None:
+    """The `rules` of the last `results` entry of the stored result that carries a selection with rules."""
+    entries = result.get("results") if isinstance(result, dict) else None
+    found = None
+    for entry in entries if isinstance(entries, list) else ():
+        picked = entry.get("selection") if isinstance(entry, dict) else None
+        rules = picked.get("rules") if isinstance(picked, dict) else None
+        if isinstance(rules, dict) and rules:
+            found = rules
+    return found
+
+
+def selection_rules(holder: str, root: Path | None = None) -> Mapping | None:
+    """The `rules` of the latest stored result of the delivery's runs that carries a selection with rules."""
+    found = None
+    for run in delivery_runs(holder, root):
+        for event in _events(run):
+            if event["event"] != "result_stored":
+                continue
+            path = Path(run) / event["result"]
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as error:
+                raise TallyError("ledger_unreadable", f"cannot read {path.name}: {error}") from None
+            found = _rules_of(loaded) or found
+    return found
+
+
+FRESH = "fresh"
+MERGE_STATE = "merge-state"
+EXPECT = "expect"
+FORCED_RULE = "required_status_checks.strict"
+
+
+def _stored_results(run_dir: Path) -> list[tuple[str, int, str, str]]:
+    """`(step, visit, outcome, at)` of every graded stored result of the run, in ledger order."""
+    graded = {(step, visit): outcome for step, visit, outcome in _graded(run_dir)}
+    return [(event["step"], event["visit"], graded[(event["step"], event["visit"])], event["at"])
+            for event in _events(run_dir)
+            if event["event"] == "result_stored" and (event["step"], event["visit"]) in graded]
+
+
+def _head_of(run_dir: Path, step: str, visit: int) -> str | None:
+    head = stored(run_dir, step, visit).get("head")
+    return head if isinstance(head, str) else None
+
+
+def forced_waits(holder: str, root: Path | None = None) -> list[dict]:
+    """The waits branch protection's up-to-date rule forced: each `forced` fresh result with the next green check."""
+    waits: list[dict] = []
+    since: tuple[str, str, str | None] | None = None  # (rule, at, head) of the forced result awaiting a green check
+    head: str | None = None  # the head of the latest `expect` result, the head the checks last read
+    for run in attempts(holder, root):
+        for step, visit, outcome, at in _stored_results(run):
+            if step == EXPECT:
+                head = _head_of(run, step, visit) or head
+            elif ((step == FRESH and outcome == "forced") or (step == MERGE_STATE and outcome == "behind")) \
+                    and since is None:
+                rule = stored(run, step, visit).get("rule")
+                since = (rule if isinstance(rule, str) else FORCED_RULE, at, head)
+            elif step in CHECK_STEPS and outcome == "green" and since is not None:
+                green = _head_of(run, step, visit)
+                if green is not None and green == since[2]:
+                    continue  # the green of the head the forced result was read at: no sync was pushed
+                try:
+                    seconds = (parse_rfc3339_utc(at) - parse_rfc3339_utc(since[1])).total_seconds()
+                except ValueError as error:
+                    raise TallyError("ledger_unreadable", f"a result time is not a timestamp: {error}") from None
+                waits.append({"rule": since[0], "minutes": round(max(seconds, 0) / 60, 1),
+                              "since": since[1], "until": at})
+                since = None
+    return waits

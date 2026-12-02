@@ -33,10 +33,14 @@ on a read of `headRefOid` alone: the first as `steal-lock`, the second deleting 
 the first one's file, the others add `main-<k>.txt`); `merge_behind` makes each of the first n merges
 commit to `main` and fail as not up to date; `merge_policy` makes each of the first n merges fail
 on the base branch policy, after which one read of `mergeStateStatus` answers `BLOCKED`. A pull
-request's `mergeStateStatus` is `BEHIND` while `main` is not an ancestor of its head, else `CLEAN`.
+request's `mergeStateStatus` is `BEHIND` while `main` is not an ancestor of its head, else `CLEAN`;
+`strict=False` (default True) models a repository without branch protection's up-to-date rule: it
+reads `CLEAN` while `main` is not an ancestor of the head, and a merge of such a head lands as a real
+`--no-ff` merge.
 The environment always sets `LANDING_BOUND_SECONDS` to 0 (no wait on a lock or a pending check).
 The replies' `commit_again`, `merge`, `same_head`, `leave`, `switch` and `upstream` effects (see the launcher stand-in) are given the
-run's worktree and bare origin when they name none. `extra_files` (relative path to text) is passed to
+run's worktree and bare origin when they name none. `screenshot` (a key of `engine_fixture.SCREENSHOTS`) makes the fixture declare `workflow.screenshot` with that stub
+command. `extra_files` (relative path to text) is passed to
 `FixtureProject`: each file is committed on `main` after the adoption, outside every branch diff.
 A resumed session that answered replays its recorded answer and runs no effect again. `deliver_until(cut)` starts
 `engine deliver` and kills its process group once `cut()` holds; an entry's `sleep` keeps a session open until then.
@@ -45,8 +49,25 @@ A resumed session that answered replays its recorded answer and runs no effect a
 `end_started()` kills every process a run recorded as started that is still that process, and `run_dirs()` lists every run directory.
 `answer(step, entry)` sets `replies[step]` to `entry` with its effects filled the same way and rewrites
 the scenario file (`self.scenario`) the stub reads, so the next `deliver()` answers `step` with `entry`.
+`draft_pull` opens the branch's pull request as a draft in the fake forge before the run (number 1, into `main`, at no pushed head
+yet): the fake refuses to merge a draft until `gh pr ready` marks it ready.
 The issue read answers the issue's `repository_url`, so the engine reads it as the repository's own;
 `edit_issue(body=, state=)` changes the body and/or state every later read of it answers, as an owner's edit would.
+
+`shared` is another run of the same fake forge (`tests/engine_two_runs.py`): this run's checkout has that run's bare
+as its `origin`, its `gh` front answers over that run's pull requests and `main`, and its ref calls (the land lock's)
+go to that run's tracker fake, so the two runs contend for one lock; its issue, comments and claim stay its own.
+`meet(other)` has each run's front answer a call about the other's issue from the other's tracker fake (a landing that
+is refused the lock reads the claim of the pull request that holds it). `forge_clock` (default False) makes the front answer the forge's clock (`rate_limit`'s `date` header, the host's time),
+which the land lock's queue reads; without it the queue is never read. `holds` is a set of numbers n: the push of the
+(n + 1)th distinct head of this run's branch to the bare origin waits in the bare's `pre-receive` hook
+(`tests/fixtures/engine-stubbed-run/push_hold.py`) until `release_hold(n)`, so a test holds a run just before its gate
+(0 holds its first push, 1 the push after a sync); no forge call waits, so none meets its timeout.
+
+`main_runs` is the check runs of `main` a landing's `main` step reads (issue 1999): one list of check-run dicts
+(`name`, `status`, `conclusion`, `started_at`, `completed_at`) for each read of `main`'s newest commit, the last one
+standing for every later read; none (the default) is one green `Fixture Checks` run. After a merge `main`'s newest commit
+is the merge commit, so the close-out's `main-run` reads the next of the sequence (`tests/test_engine_close_out_main_red.py`).
 
 `forge_required` is the rulesets' required checks (`{"context", "integration_id"}` entries; none by
 default): the fake forge's rules read answers them and its check-run and status reads answer the
@@ -90,6 +111,7 @@ from tests.guard_policy_world import REAL_GIT, REPO_ROOT, GuardPolicyWorld
 from tests.test_issue_setup import gh_only
 
 STUB = REPO_ROOT / "tests/fixtures/engine-stubbed-run/claude_stub.py"
+PUSH_HOLD = REPO_ROOT / "tests/fixtures/engine-stubbed-run/push_hold.py"
 COMPANION = REPO_ROOT / "tests/fixtures/engine-stubbed-run/codex_companion_stub.py"
 GH_PULLS = REPO_ROOT / "tests/fixtures/engine-stubbed-run/gh_pulls.py"
 GUARD_GIT = REPO_ROOT / "tests/fixtures/engine-stubbed-run/guard_git.py"
@@ -138,6 +160,16 @@ DEFAULT_BODY = ("Add a greet() function to the fixture module.\n\n"
 PULL_FIELDS = "number,state,headRefName,closingIssuesReferences"
 DROPPED_ENV = ("AGENT_PLATFORM_ROOT", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_ACCOUNT",
                "CLAUDE_CODE_SESSION_ID")
+# The git configuration of a runner that guesses no author: `GIT_CONFIG_COUNT` entries still apply beside the suite's own.
+NO_GUESSED_AUTHOR = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true"}
+RUNNER_IDENTITY = {**NO_GUESSED_AUTHOR, "GIT_AUTHOR_NAME": "engine", "GIT_AUTHOR_EMAIL": "engine@example.invalid",
+                   "GIT_COMMITTER_NAME": "engine", "GIT_COMMITTER_EMAIL": "engine@example.invalid"}
+
+
+def issue_json(slug: str, issue: int, title: str, state: str, labels, body: str) -> dict:
+    """An issue as the forge's issue read of `slug` answers it."""
+    return {"number": issue, "title": title, "state": state, "labels": [{"name": name} for name in labels],
+            "body": body, "repository_url": f"https://api.github.com/repos/{slug}"}
 
 
 class StubbedRun:
@@ -148,9 +180,12 @@ class StubbedRun:
                  rollup: list | None = None, forge_events=(), lock_release_fails: bool = False,
                  before_pull_request: bool = False, rollups: list[list] | None = None,
                  advance_main: int = 0, main_change: dict | None = None, merge_behind: int = 0,
-                 merge_policy: int = 0, blocks=(), fail_once=(), forge_required: Sequence[dict] = (),
+                 merge_policy: int = 0, strict: bool = True, blocks=(), fail_once=(),
+                 forge_required: Sequence[dict] = (), draft_pull: bool = False,
                  fixtures: AdoptedFixtures | None = None,
-                 extra_files: Mapping[str, str] | None = None) -> None:
+                 extra_files: Mapping[str, str] | None = None, shared: StubbedRun | None = None,
+                 forge_clock: bool = False, holds: Sequence[int] = (),
+                 main_runs: Sequence[Sequence[dict]] | None = None, screenshot: str | None = None) -> None:
         self.test = test_case
         self.issue = issue
         self.title = title
@@ -163,8 +198,12 @@ class StubbedRun:
                    "required_checks": required_checks, "before_pull_request": before_pull_request}
         if extra_files:
             options["extra_files"] = dict(extra_files)
+        if screenshot is not None:
+            options["screenshot"] = screenshot
         self.fixture = (FixtureProject(test_case, self.world, **options) if fixtures is None
                         else fixtures.project(test_case, self.world, **options))
+        if shared is not None:  # one bare origin: this checkout pushes and fetches where the first run's do
+            self.world.git(self.fixture.root, "remote", "set-url", "origin", shared.bare)
         self.forge = ForgeWorld(test_case)
         slug = self.fixture.slug
         self.forge.comment_store(slug, issue, comments, labels=list(labels), fail_once=list(fail_once))
@@ -185,16 +224,33 @@ class StubbedRun:
         launcher.write_text(f"#!/bin/sh\nexec {sys.executable} {STUB} {self.scenario} {self.log} \"$@\"\n",
                             encoding="utf-8")
         launcher.chmod(0o755)
+        self.engine_bin = self.tmp / "engine-bin"  # the active `engine`: the current tree's
+        self.engine_bin.mkdir()
+        (self.engine_bin / "engine").write_text(
+            f"#!{sys.executable}\nimport os\nimport sys\nos.environ['PYTHONPATH'] = {str(REPO_ROOT / 'python')!r}\n"
+            "os.execv(sys.executable, [sys.executable, '-m', 'agent_tools.delivery.engine', *sys.argv[1:]])\n",
+            encoding="utf-8")
+        (self.engine_bin / "engine").chmod(0o755)
         self.env = {key: value for key, value in self.world.env.items() if key not in DROPPED_ENV}
         forge_gh = gh_only(self.forge, self.tmp / "gh") / "gh"
         self.env["LANDING_BOUND_SECONDS"] = "0"
+        # A CI runner guesses no author from its account: the engine's own commits (the lane merges) name one in the
+        # environment, and `user.useConfigOnly` makes every host refuse a guess, so a missing name fails here too.
+        self.env.update(RUNNER_IDENTITY)
         self.stolen_sha: str | None = (hashlib.sha1(b"steal-lock").hexdigest() if any(
             name in forge_events for name in ("steal-lock", "steal-lock-at-head")) else None)
+        self.hold_files = {after: self.tmp / f"hold-{after}" for after in holds}
+        self.hold_state = self.tmp / "push-holds.json"
+        if self.hold_files:
+            self._install_push_hold(shared or self)
         pulls_bin = self._install_pulls(
             forge_gh, slug, GREEN if rollup is None else rollup, forge_events,
             {"rollups": rollups, "advance": advance_main, "main_change": main_change,
-             "merge_behind": merge_behind, "merge_policy": merge_policy,
-             "forge_required": [dict(entry) for entry in forge_required]})
+             "merge_behind": merge_behind, "merge_policy": merge_policy, "strict": strict,
+             "forge_required": [dict(entry) for entry in forge_required], "clock": forge_clock,
+             "main_runs": None if main_runs is None else [[dict(run) for run in read] for read in main_runs]}, draft_pull, shared)
+        if shared is not None:
+            self.env["FORGE_REFS_WORLD"] = str(shared.forge.state)
         self.env["PATH"] = os.pathsep.join(
             [str(stub_bin), str(pulls_bin), str(forge_gh.parent), self.world.env["PATH"]])
         self.env["FORGE_WORLD"] = str(self.forge.state)
@@ -202,20 +258,55 @@ class StubbedRun:
         self.forge.ref_store(slug, {}, **({"refuse_to": ["0" * 40]} if lock_release_fails else {}))
         self._install_home(pulls_bin / "gh", slug)
 
-    def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict) -> Path:
-        """The directory of the `gh` front that answers pull-request calls over the bare origin."""
+    def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict,
+                       draft_pull: bool = False, shared: StubbedRun | None = None) -> Path:
+        """The directory of the `gh` front that answers pull-request calls over the bare origin. A run that
+        `shared` another's has a front of its own over that run's state (its pull requests, its `main`)."""
         root = self.fixture.root
         git = self.world.git
         git(root, "remote", "set-head", "origin", "main")
+        if shared is not None:
+            self.pulls_state = shared.pulls_state
+            return script(self.tmp / "pulls-bin" / "gh", sys.executable, str(GH_PULLS),
+                          str(self.pulls_state), str(forge_gh)).parent
         self.pulls_state = self.tmp / "pulls.json"
         sha = self.stolen_sha
+        pulls = [{"number": 1, "state": "OPEN", "baseRefName": "main", "headRefName": self.branch,
+                  "headRefOid": "0" * 40, "title": self.title, "body": "", "isDraft": True,
+                  "url": f"https://github.com/{slug}/pull/1"}] if draft_pull else []
         self.pulls_state.write_text(json.dumps({
-            "slug": slug, "bare": self.bare, "git": REAL_GIT, "next": 1, "pulls": [], "rollup": rollup,
+            "slug": slug, "bare": self.bare, "git": REAL_GIT, "next": 1 + len(pulls), "pulls": pulls,
+            "rollup": rollup,
             "events": [{"event": name, "sha": sha} for name in events],
             "rollup_heads": [], "advanced": 0, "main_moves": 0, "blocked_once": False, **knobs}),
             encoding="utf-8")
         return script(self.tmp / "pulls-bin" / "gh", sys.executable, str(GH_PULLS),
                       str(self.pulls_state), str(forge_gh)).parent
+
+    def meet(self, other: StubbedRun) -> None:
+        """Make each of the two runs' fake forges answer the calls about the other's issue from the other's tracker fake."""
+        worlds = json.dumps({str(run.issue): str(run.forge.state) for run in (self, other)})
+        self.env["FORGE_ISSUE_WORLDS"] = other.env["FORGE_ISSUE_WORLDS"] = worlds
+
+    def _install_push_hold(self, owner: StubbedRun) -> None:
+        """The bare's `pre-receive` hook, which holds each push a run's `holds` name; `owner`'s directory keeps the
+        state of the holds of every run that shares the bare."""
+        state = self.hold_state = owner.tmp / "push-holds.json"
+        entries = json.loads(state.read_text(encoding="utf-8")) if state.is_file() else []
+        entries += [{"branch": self.branch, "path": str(path), "after": after, "seen": []}
+                    for after, path in self.hold_files.items()]
+        state.write_text(json.dumps(entries), encoding="utf-8")
+        script(Path(self.bare) / "hooks" / "pre-receive", sys.executable, str(PUSH_HOLD), str(state))
+
+    def holding(self, after: int) -> bool:
+        """Whether the push the hold `after` holds has reached the hook and still waits."""
+        entries = json.loads(self.hold_state.read_text(encoding="utf-8")) if self.hold_state.is_file() else []
+        return any(entry["branch"] == self.branch and entry["after"] == after and len(entry["seen"]) > after
+                   for entry in entries) and not self.hold_files[after].exists()
+
+    def release_hold(self, after: int) -> None:
+        """Let the push the hold `after` holds go on."""
+        self.hold_files[after].write_text("go\n", encoding="utf-8")
 
     def answer(self, step: str, entry: dict) -> None:
         """Answer `step` with `entry` from the next delivery on, every other entry unchanged."""
@@ -250,11 +341,13 @@ class StubbedRun:
         self.world.env["PATH"] = os.pathsep.join([str(shims), self.world.env["PATH"]])
 
     def _respond(self, slug: str, issue: int, title: str, state: str, labels, body: str,
-                 pulls: list, blocks: list) -> None:
-        self.state = state
-        self.labels = list(labels)
-        respond = self.forge.respond_json
-        respond("gh", ["api", f"repos/{slug}/issues/{issue}"], self._issue_json())
+                 pulls: list, blocks: list, forge: ForgeWorld | None = None) -> None:
+        """Register the tracker reads of `issue` in `forge` (this run's own tracker fake when none is given)."""
+        if forge is None:
+            self.state = state
+            self.labels = list(labels)
+        respond = (forge or self.forge).respond_json
+        respond("gh", ["api", f"repos/{slug}/issues/{issue}"], issue_json(slug, issue, title, state, labels, body))
         respond("gh", ["api", "--paginate", "--slurp", f"repos/{slug}/pulls?state=open&per_page=100"],
                 [[{"number": p["number"], "updated_at": "2026-11-06T10:00:00Z",
                    "head": {"ref": p["headRefName"], "repo": {"full_name": slug}},
@@ -303,18 +396,28 @@ class StubbedRun:
         for name in ("planner", "implementer", "reviewer", "reviewer-lite"):
             shutil.copy(ROLES / f"{name}.md", home / ".claude/agents" / f"{name}.md")
 
-    def deliver(self, procedures: Path | None = None, *, plan: str | None = None,
-                validator_unimportable: bool = False, answer: Path | None = None) -> subprocess.CompletedProcess:
+    def deliver(self, procedures: Path | None = None, *, plan: str | None = "blueprint",
+                validator_unimportable: bool = False, answer: Path | None = None,
+                engine: Path | None = None) -> subprocess.CompletedProcess:
         """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
-        `--plan <plan>` when `plan` is and `--answer <answer>` when `answer` is.
-
-        `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker.
-        """
+        `--plan <plan>` when `plan` is (`None`: the default entry) and `--answer <answer>` when `answer` is. `engine` is
+        the tree of an engine (`tests/engine_older.py`) the call runs on, its `python/` on `PYTHONPATH`;
+        `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker."""
+        env = self._engine_env(engine)
         return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer),
-                              cwd=self.fixture.root, env=self.env, capture_output=True, text=True, timeout=600)
+                              cwd=self.fixture.root, env=env, capture_output=True, text=True, timeout=600)
+
+    def _engine_env(self, engine: Path | None) -> dict[str, str]:
+        """The environment of a call. On an older `engine` tree the active `engine` on PATH is the current tree's;
+        otherwise no directory that holds an `engine` is on PATH, so a stop at `engine-updated` stands."""
+        paths = self.env["PATH"].split(os.pathsep)
+        if engine is not None:
+            return {**self.env, "PYTHONPATH": str(engine), "PATH": os.pathsep.join([str(self.engine_bin), *paths])}
+        return {**self.env, "PATH": os.pathsep.join(
+            entry for entry in paths if not (Path(entry) / "engine").exists())}
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
-                     plan: str | None = None, answer: Path | None = None) -> list[str]:
+                     plan: str | None = "blueprint", answer: Path | None = None) -> list[str]:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
         extra += ["--plan", plan] if plan is not None else []
         extra += ["--answer", str(answer)] if answer is not None else []
@@ -323,10 +426,7 @@ class StubbedRun:
 
     def _issue_json(self) -> dict:
         """The issue as the forge's issue read answers it, from the repository the fixture names."""
-        slug = self.fixture.slug
-        return {"number": self.issue, "title": self.title, "state": self.state,
-                "labels": [{"name": name} for name in self.labels], "body": self.body,
-                "repository_url": f"https://api.github.com/repos/{slug}"}
+        return issue_json(self.fixture.slug, self.issue, self.title, self.state, self.labels, self.body)
 
     def _answer_issue(self) -> None:
         self.forge.respond_json("gh", ["api", f"repos/{self.fixture.slug}/issues/{self.issue}"],
@@ -348,7 +448,7 @@ class StubbedRun:
         (it has then logged that launch): the point from which a kill leaves the session open."""
         return (Path(f"{self.log}.slept") / step).exists()
 
-    def deliver_until(self, cut: Callable[[], bool], procedures: Path | None = None, *, plan: str | None = None,
+    def deliver_until(self, cut: Callable[[], bool], procedures: Path | None = None, *, plan: str | None = "blueprint",
                       wait: float = 120, poll: float = 0.05) -> None:
         """Start `engine deliver`, kill its process group with SIGKILL once `cut()` holds, and wait for it to end.
 

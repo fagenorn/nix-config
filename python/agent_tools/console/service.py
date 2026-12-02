@@ -164,17 +164,27 @@ before a change of address or name is never kept as one judged under the old. Th
 thread, never on the request's thread (a guest request never waits on Tailscale), the latest waiting
 reading alone kept; `settle_guest_readings` waits for it and `close` does.
 
-Guest writes (#1263). Five page writes are open to a listed colleague on the guest door, the members of
-`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer` and `/api/message`.
+Guest writes (#1263). Eleven page writes are open to a listed colleague on the guest door, the members of
+`GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
+`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/permission-answer`, `/api/retry-manager` and
+`/api/continue`. The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
+`retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
+ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
+carry `by`. `/api/stop` and `/api/withdraw` stay the owner's.
 `GuestHandler._guest_write` takes them in this order after admission: a method other than POST is `405`
 `Allow: POST`; then `write_guard.refusal` with `https://<read name>` and the guest token (`403` `origin
 refused` or `token refused`, the body unread, the owner's page token refused as `token refused`); then
 the owner's body helper for the route with a `guest.GuestActor` (`411`, `415`, `413`, `400` `bad
 <name>`); then, under the ingest lock and before anything is appended, the write-time re-check of the
-sharing switch, the read tailnet name the request was admitted under, the access list, the project, the starter (`409`
-`guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint) and the look rule (`409`
-`guest.OWNER_LOOK_TEXT` for a question carrying a `look` or a before-and-after pair, `guest.OWNER_ONLY_TEXT` for a
-question marked `owner_only`); success is an empty `204`.
+sharing switch, the read tailnet name the request was admitted under, the access list, the project and the starter
+(`409` `guest.NOT_YOUR_SPRINT_TEXT` unless the colleague started the sprint); success is an empty `204`. The starter
+answers every question of their sprint: a look before merge (a `look` or a before-and-after pair) and a question marked
+`owner_only` are theirs like any other, and their approval row carries `by`. A tracker item (`/api/answer`,
+`/api/check-answer`: a held check, a release confirmation, a paid approval, a production hold) is theirs when
+`guest.tracker_sprint` names a sprint they started, checked under the ingest lock before the slot is marked as sending
+(`409` `guest.NOT_YOUR_SPRINT_TEXT` for any other, one no sprint names included, with nothing sent to the tracker); the
+answered item's `inbox.changed` row carries `answered_by` (their login, nothing for the owner's answer), which a later
+tracker read keeps while the prompt stays answered.
 A guest's row carries `"by": <login>`, an owner's carries none; no refusal body or stderr line names a login.
 
 Five more guest writes (#1343, #1345, ADR-console-087), the members of `GUEST_ACCOUNT_WRITES` (`POST /api/guest-account`,
@@ -306,7 +316,7 @@ stop_failed <Type>: <message>` and 500 `stop failed`; success is an empty `204`.
 `sprints.Refused` is one stderr line `console: round_answer_refused <reason>` and 409 with the
 reason, a `ForgeError` (the read of a look card's pull request, below) is 502 with
 `answer.tracker_words`, any other exception is `console: round_answer_failed <Type>: <message>` and 500 `round
-answer failed`; success is an empty `204`. `POST /api/look-retry` (#1260) runs the same checks with
+answer failed`; success is an empty `204`. `POST /api/look-retry` (#1260; a guest's too, when they started the sprint, and its `look.recorded` rows carry `by`) runs the same checks with
 `MAX_LOOK_RETRY_BYTES` (4096) and `sprints.parse_look_retry`: 400 `bad look retry`, `sprints.Refused` is one
 stderr line `console: look_retry_refused <reason>` and 409 with the reason, a `ForgeError` or `answer.Refused`
 from the post is 502 with the plain reason recorded for it (`tracker_words`, or the refusal's text), any other
@@ -1043,10 +1053,12 @@ and denies `permit.NOT_ACTIVE` unless the sprint is `STARTING` and `sprints.take
 request, no stop, and not ended by a done report), and `permit.NOT_MANAGER` unless `manager.is_manager_session` admits
 `session_id`. It takes the grant from the sprint (`issues`: the newest report's issues that a delivery of the manager's
 own session carries, as `SprintState.delivered` records them, so a delivery run the console has since cleaned up still
-counts; `others`: the issues the newest report of every other open sprint of the project lists) and, off the lock, the
+counts, or that an engine run the manager's session started carries (`engine_runs.sprint_started`, issue 2166);
+`others`: the issues the newest report of every other open sprint of the project lists) and, off the lock, the
 project's slug (`slug_of`), branch pattern (`branch_pattern_of`) and merge binding (`merge_binding_of`), and from its
-own `permit.judged` rows (`permit.rerun_record`, folded) each head's allowed reruns in the project (`Grant.reruns`,
-ADR-console-106), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
+own `permit.judged` rows (`permit.rerun_record`, folded) and the reruns those engine runs made themselves
+(`RunState.delivery_reruns`, listed first) each head's allowed reruns in the project (`Grant.reruns`, ADR-console-106,
+ADR-console-108), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
 sprint, its checks and the grant afresh and judges once more over the memo's frozen replay: any refusal, any difference
 or any read the memo did not hold is `permit.MOVED`. Each decided verdict appends one `permit.judged` row under that
 lock `{"sprint_id", "session_id", "tool_use_id", "repo", "verb", "decision", "reason", "target"}` (an allowed rerun adds
@@ -1084,11 +1096,14 @@ refuses (`sprints.Refused`) a prompt that is unfolded or of another sprint or se
 `ended` and answers `closed`; any other folded state is returned as it is. `close_prompt` is the same check; an
 `open` prompt gets `prompt.closed` with reason `expired` and `closed`, any other state is returned as it is (an
 answer accepted before the close is what the hook gets) and the contact is dropped. `POST /api/permission-answer`
-(`{"prompt", "answer"}`, at most `MAX_PROMPT_ANSWER_BYTES` 1024) is a page write, owner-only (in `PAGE_WRITES`,
-in neither `GUEST_WRITES`, `GUEST_ACCOUNT_WRITES` nor `MANAGER_WRITES`): 400 `bad permission answer`; 409
+(`{"prompt", "answer"}`, at most `MAX_PROMPT_ANSWER_BYTES` 1024) is a page write the owner makes and the colleague who
+started the prompt's sprint makes on the guest door (in `PAGE_WRITES` and `GUEST_WRITES`, in neither
+`GUEST_ACCOUNT_WRITES` nor `MANAGER_WRITES`): 400 `bad permission answer`; 409
 `prompt_card.NOT_OPEN` unless the prompt is listed by `open_prompts` now (one whose hook stopped asking, or any
-prompt after a restart before its hook's next wait, takes no answer); 500 `permission answer failed`; otherwise
-`answer_prompt` appends one `prompt.answered` row and the shared 204 follows. The first answer wins. The prompts are folded
+prompt after a restart before its hook's next wait, takes no answer); for a guest, under the same lock, the
+write-time re-check of the access and the prompt's project and 409 `guest.NOT_YOUR_SPRINT_TEXT` unless they started
+its sprint, with nothing appended; 500 `permission answer failed`; otherwise
+`answer_prompt` appends one `prompt.answered` row (a guest's carries `by`, the hook's reply is the same) and the shared 204 follows. The first answer wins. The prompts are folded
 (`prompt_card.prompts`) at construction and on every append, and the view lists the open ones through
 `prompt_items`. `/api/hooks` and the lifecycle guard are not touched.
 
@@ -1249,47 +1264,42 @@ never overwrites a newer hook. An unchanged registry appends nothing. A failing
 poll is one stderr line `console: session_poll_failed <Type>: <message>` and the
 loop goes on.
 
-Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by
-`start()`, calls `poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`,
-two minutes). One poll reads the tracker, through `tracker(project_id, slug, cancelled=...)`, for
-each registered project that is active (`inbox.is_active`: a log event or a git write within a
-day, or a waiting line still shown, which only a read can replace by its card) and has a GitHub
-checkout (`slug_of`), one project after another and never inside the ingest
-lock; a project costs at most `inbox.MAX_CALLS` calls. The stop flag is checked between projects
-and, through `cancelled`, before every page, so `close()` waits for at most the one `gh` call
-already running and a read cancelled or finished after the stop appends and publishes nothing.
-The read also lists held issues (#1129): the due evaluation's forge reads are outside
-`inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at
-most the one `gh` call already running.
-What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
-`inbox.gone`, `inbox.health`; see `view.py`) and the view is published. A failed read is one
-stderr line `console: tracker_failed <project_id> <Type>: <message>`; the project's items stay,
-now marked stale, and only a change of read health is appended (`inbox.health`), so a failed read
-stays stale across a restart. A read that ends after its project was unregistered appends
-nothing. An exception escaping a poll is one stderr line
-`console: tracker_poll_failed <Type>: <message>` and the loop goes on. Without a tracker no
-thread starts and nothing is read. After a read succeeds, outside the lock, every item holding a
-`check_id` is replaced by `inbox.attach_pictures(item, [project root, *screenshot_dirs], pictures_dir)`
-(#1112; the roots are the project's checkout and the `--screenshots` locations the command passes), after
-which the stop flag is checked again; an exception from one item is one stderr line
-`console: picture_attach_failed <project_id> <Type>: <message>` and that item is kept without its
-`pictures` and `missing_pictures`. The attach is deterministic, so unchanged files append no row.
+Tracker (#859): when the service is given a `tracker`, a thread, `TRACKER_THREAD`, started by `start()`, calls
+`poll_tracker()` at once and then every `tracker_seconds` (`TRACKER_SECONDS`, two minutes). One poll reads the tracker,
+through `tracker(project_id, slug, cancelled=...)`, for each registered project that is active (`inbox.is_active`: a
+log event or a git write within a day, or a waiting line or a not-ready card still shown, which only a read can
+replace by its card) and has a GitHub checkout (`slug_of`), one project after another and never inside the ingest lock; a project costs at most
+`inbox.MAX_CALLS` calls. The stop flag is checked between projects and, through `cancelled`, before every page, so
+`close()` waits for at most the one `gh` call already running and a read cancelled or finished after the stop appends
+and publishes nothing. The read also lists held issues (#1129): the due evaluation's forge reads are outside
+`inbox.MAX_CALLS`, and `cancelled` is asked before each of them too, so `close()` still waits for at most the one `gh`
+call already running. What a read finds is appended as the four inbox events (`inbox.seen`, `inbox.changed`,
+`inbox.gone`, `inbox.health`; see `view.py`) and the view is published; a held check without steps is left out of it,
+and its sprint's manager is messaged once in the same append (`inbox.withhold`). A failed read is one stderr line
+`console: tracker_failed <project_id> <Type>: <message>`; the project's items stay, now marked stale, and only a change
+of read health is appended (`inbox.health`), so a failed read stays stale across a restart. A read that ends after its
+project was unregistered appends nothing. An exception escaping a poll is one stderr line
+`console: tracker_poll_failed <Type>: <message>` and the loop goes on. Without a tracker no thread starts and nothing
+is read. After a read succeeds, outside the lock, every item holding a `check_id` is replaced by
+`inbox.attach_pictures(item, [project root, *screenshot_dirs], pictures_dir)` (#1112; the roots are the project's
+checkout and the `--screenshots` locations the command passes), after which the stop flag is checked again; an
+exception from one item is one stderr line `console: picture_attach_failed <project_id> <Type>: <message>` and that
+item is kept without its `pictures` and `missing_pictures`. The attach is deterministic, so unchanged files append no
+row.
 
-Activation (#1114): when the service is given an `activation_reader`, a thread, `ACTIVATION_THREAD`,
-started by `start()`, calls `poll_activation()` at once and then every `activation_seconds`
-(`ACTIVATION_SECONDS`, one minute). One poll calls the reader with the sorted roots of the registered
-projects, outside the ingest lock; the reading it returns (an `activation.Activation` or None) is kept
-in memory only, never logged, and handed to `derive_view` as `activation`; a reading equal to the last
-one publishes nothing. A reader that raises (the production reader raises `activation.ReadFailed` for
-a failed read) keeps the previous reading, publishes nothing and is one stderr line
-`console: activation_failed <Type>: <message>`; only a returned value replaces the reading. Each poll is dated by
-the count of polls begun, and a reading older than the one kept is dropped, so a slow poll never
-overwrites a newer one. When a run ends `ok`, the reading is withheld from the view and from Activate
-(`nothing to activate`) until a poll that began after the run's end has returned a value, so a switch
-that succeeded never offers Activate for its own commit again on a reading taken before it; a run that
-ended not `ok` withholds nothing. An
-exception escaping a poll is one stderr line `console: activation_poll_failed <Type>: <message>` and
-the loop goes on. Without a reader no thread starts and no line is shown.
+Activation (#1114): when the service is given an `activation_reader`, a thread, `ACTIVATION_THREAD`, started by
+`start()`, calls `poll_activation()` at once and then every `activation_seconds` (`ACTIVATION_SECONDS`, one minute).
+One poll calls the reader with the sorted roots of the registered projects, outside the ingest lock; the reading it
+returns (an `activation.Activation` or None) is kept in memory only, never logged, and handed to `derive_view` as
+`activation`; a reading equal to the last one publishes nothing. A reader that raises (the production reader raises
+`activation.ReadFailed` for a failed read) keeps the previous reading, publishes nothing and is one stderr line
+`console: activation_failed <Type>: <message>`; only a returned value replaces the reading. Each poll is dated by the
+count of polls begun, and a reading older than the one kept is dropped, so a slow poll never overwrites a newer one.
+When a run ends `ok`, the reading is withheld from the view and from Activate (`nothing to activate`) until a poll
+that began after the run's end has returned a value, so a switch that succeeded never offers Activate for its own
+commit again on a reading taken before it; a run that ended not `ok` withholds nothing. An exception escaping a poll
+is one stderr line `console: activation_poll_failed <Type>: <message>` and the loop goes on. Without a reader no
+thread starts and no line is shown.
 
 The owner's Activate (#1193): `POST /api/activate`, a page write whose body is exactly one JSON
 object `{"commit": <40 lowercase hex>}` of at most `MAX_ACTIVATE_BYTES` (the `_json_body` 411, 415
@@ -2181,7 +2191,8 @@ WHOAMI_PATH = "/api/whoami"
 OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_PATH, EXCLUDED_PATH})
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
-                                          MESSAGE_PATH})
+                                          MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
+                                          PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2423,7 +2434,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return None
         return self.rfile.read(int(length))
 
-    def _answer_request(self, console: "ConsoleService", route: str = ANSWER_PATH) -> bool:
+    def _answer_request(self, console: "ConsoleService", route: str = ANSWER_PATH,
+                        by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out an answer; False when it was refused (already answered to the page)."""
         body = self._json_body(MAX_ANSWER_BYTES)
         if body is None:
@@ -2438,10 +2450,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         try:
             if route == CHECK_PATH:
-                console.answer_check(project_id, key, *rest)
+                console.answer_check(project_id, key, *rest, by=by)
             else:
-                console.answer(project_id, key, choices)
-        except (answer.Refused, verify_answer.Refused) as error:
+                console.answer(project_id, key, choices, by=by)
+        except (answer.Refused, verify_answer.Refused, sprints.Refused) as error:
             print(f"console: answer_refused {project_id} {key} {error}", file=sys.stderr)
             self._refuse(409, str(error))
             return False
@@ -2864,8 +2876,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _prompt_answer_request(self, console: "ConsoleService") -> bool:
-        """The owner's answer to a manager's held prompt; True when the shared 204 is to be sent."""
+    def _prompt_answer_request(self, console: "ConsoleService",
+                               by: "guest.GuestActor | None" = None) -> bool:
+        """An answer to a manager's held prompt; True when the shared 204 is to be sent."""
         body = self._json_body(MAX_PROMPT_ANSWER_BYTES)
         if body is None:
             return False
@@ -2875,8 +2888,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad permission answer")
             return False
         try:
-            console.answer_prompt(prompt, answer_word)
-        except prompt_card.Refused as error:
+            console.answer_prompt(prompt, answer_word, by=by)
+        except (prompt_card.Refused, sprints.Refused) as error:
             print(f"console: permission_answer_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
             return False
@@ -3422,8 +3435,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _look_retry_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out the owner's retry of a look approval; False when it was refused."""
+    def _look_retry_request(self, console: "ConsoleService",
+                            by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a retry of a look approval; False when it was refused."""
         body = self._json_body(MAX_LOOK_RETRY_BYTES)
         if body is None:
             return False
@@ -3433,7 +3447,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad look retry")
             return False
         try:
-            console.retry_look(*parsed)
+            console.retry_look(*parsed, by=by)
         except sprints.Refused as error:
             print(f"console: look_retry_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -3624,7 +3638,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _retry_request(self, console: "ConsoleService") -> bool:
+    def _retry_request(self, console: "ConsoleService",
+                       by: "guest.GuestActor | None" = None) -> bool:
         """Read and carry out a manager retry; False when it was refused."""
         body = self._json_body(MAX_RETRY_BYTES)
         if body is None:
@@ -3635,7 +3650,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad retry")
             return False
         try:
-            console.retry_manager(project_id, sprint_id)
+            console.retry_manager(project_id, sprint_id, by=by)
         except sprints.Refused as error:
             print(f"console: retry_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -3646,8 +3661,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _continue_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out the owner's tell-it-to-continue; False when it was refused."""
+    def _continue_request(self, console: "ConsoleService",
+                          by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a tell-it-to-continue; False when it was refused."""
         body = self._json_body(MAX_CONTINUE_BYTES)
         if body is None:
             return False
@@ -3657,7 +3673,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad continue")
             return False
         try:
-            console.continue_sprint(project_id, sprint_id)
+            console.continue_sprint(project_id, sprint_id, by=by)
         except sprints.Refused as error:
             print(f"console: continue_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -4194,7 +4210,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the ten guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the sixteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4216,6 +4232,16 @@ class GuestHandler(ConsoleHandler):
             done = self._decision_request(console, route, by)
         elif route == ROUND_ANSWER_PATH:
             done = self._round_answer_request(console, by)
+        elif route == LOOK_RETRY_PATH:
+            done = self._look_retry_request(console, by)
+        elif route in (ANSWER_PATH, CHECK_PATH):
+            done = self._answer_request(console, route, by)
+        elif route == PROMPT_ANSWER_PATH:
+            done = self._prompt_answer_request(console, by)
+        elif route == RETRY_PATH:
+            done = self._retry_request(console, by)
+        elif route == CONTINUE_PATH:
+            done = self._continue_request(console, by)
         else:
             done = self._message_request(console, by)
         if not done:
@@ -4431,7 +4457,13 @@ class _ProfileRemoving(Exception):
 
 
 class _RetryReservation:
-    """A launch reservation made by a retry: it runs only while the sprint still offers retry."""
+    """A launch reservation made by a retry: it runs only while the sprint still offers retry.
+
+    `by` is the `by` member the retrying colleague's rows carry (`_by`), empty for the owner's.
+    """
+
+    def __init__(self, by: dict | None = None) -> None:
+        self.by = by or {}
 
 
 class _TakeoverReservation:
@@ -4444,10 +4476,11 @@ class _TakeoverReservation:
     """
 
     def __init__(self, target: str | None = None, account: tuple[str | None, str | None] | None = None,
-                 pinned: str | None = None) -> None:
+                 pinned: str | None = None, by: dict | None = None) -> None:
         self.target = target
         self.account = account
         self.pinned = pinned
+        self.by = by or {}
 
 
 class _ListedMoveReservation(_TakeoverReservation):
@@ -4458,8 +4491,8 @@ class _ListedMoveReservation(_TakeoverReservation):
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
-                 pinned: str | None, asked: bool = False) -> None:
-        super().__init__(target, account, pinned)
+                 pinned: str | None, asked: bool = False, by: dict | None = None) -> None:
+        super().__init__(target, account, pinned, by)
         self.stopped: set[str] = set()
         self.asked = asked
 
@@ -4520,7 +4553,7 @@ class ConsoleService(ActionPermit):
                  log_clock: Callable[[], str] = utc_now,
                  token_path: Path | None = None,
                  sprint_secrets: Path | None = None,
-                 tick: Callable[[str, int, int, list[dict], list[int]], None] = answer.tick_on_tracker,
+                 tick: Callable[[str, int, int, list[dict], list[int]], bool | None] = answer.tick_on_tracker,
                  owner_path: Callable[..., None] = verify_answer.answer_prompt,
                  criterion_path: Callable[..., None] = answer.answer_criterion,
                  write_sleep: Callable[[float], object] | None = None,
@@ -5131,7 +5164,10 @@ class ConsoleService(ActionPermit):
                 shown_root=None if self._registration is None else self._registration["root"]),
             release_items=release_card.inbox_entries(
                 release_card.live(self._release_cards, self._now())),
-            prompt_items=prompt_card.inbox_entries(self._open_prompts(), self._sprints, {p: s.root for p, s in self._states.items()}),
+            prompt_items=prompt_card.inbox_entries(
+                [*self._open_prompts(), *prompt_card.answered_prompts(
+                    self._prompts, int(self._clock() * 1000), self._sprints)],
+                self._sprints, {p: s.root for p, s in self._states.items()}),
             retry_items=approve.retry_entries(self._adoptions, self._enrolling), prompted_sprints=sorted({p.sprint_id for p in self._open_prompts()}),
             apply_items=apply_items,
             trust_items=folder_trust.items(self._trust_failures),
@@ -5228,6 +5264,11 @@ class ConsoleService(ActionPermit):
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
         if self._guest_server is not None and access.shared and name is not None:
+            tracker_starters = {}
+            for slot, record in self._inbox.items():
+                sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
+                if sprint is not None and sprint.started_by is not None:
+                    tracker_starters[slot] = sprint.started_by
             owners = self._owners_now()
             for login, projects in access.colleagues.items():
                 mine = {profile for profile, owner in owners.items() if owner == login}
@@ -5238,10 +5279,13 @@ class ConsoleService(ActionPermit):
                     self._sprints, guest.profile_labels(self._account_numbers, mine),
                     guest.retired_labels(self._retired_numbers, self._account_numbers, mine))
                 own = guest.own_signin(inputs["signin_runs"], owners, login)
+                started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                    if sprint.started_by == login)
                 derived = guest.mark_steer(
-                    guest.scrub(derive_view(**guest.scoped(inputs, projects)), pool, running,
+                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started)), pool, running,
                                 own_signin=own),
-                    login)
+                    login, started,
+                    frozenset(slot for slot, started in tracker_starters.items() if started == login))
                 views[login] = encode_view(derived)
                 seen_pictures[login] = guest.picture_ids(derived)
         with self._published:
@@ -5411,13 +5455,17 @@ class ConsoleService(ActionPermit):
             self._apply(self.log.append([prompt_card.closed_row(prompt.project_id, prompt_id, "expired")]))
             return prompt_card.CLOSED
 
-    def answer_prompt(self, prompt_id: int, answer: str) -> None:
-        """Record the owner's answer to a prompt that is open now; see the module docstring."""
+    def answer_prompt(self, prompt_id: int, answer: str, *,
+                      by: "guest.GuestActor | None" = None) -> None:
+        """Record the owner's, or the starter's, answer to a prompt that is open now; see the module docstring."""
         with self._ingest:
             found = next((open for open in self._open_prompts() if open.prompt_id == prompt_id), None)
             if found is None:
                 raise prompt_card.Refused(prompt_card.NOT_OPEN)
-            self._apply(self.log.append([prompt_card.answered_row(found.project_id, prompt_id, answer)]))
+            self._guest_refusal(by, found.project_id)
+            self._steered(by, found.project_id, found.sprint_id)
+            self._apply(self.log.append([prompt_card.answered_row(
+                found.project_id, prompt_id, answer, None if by is None else by.login)]))
 
     def defer_plan(self, plan_id: str) -> None:
         """Record `Not now` for the shown plan's apply card; see the module docstring."""
@@ -5429,10 +5477,20 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(approve.NOT_OFFERED)
             self._apply(self.log.append([approve.deferral_row(plan_id)]))
 
-    def answer(self, project_id: str, key: str, choices: list[int]) -> None:
+    def _tracker_steered(self, by: "guest.GuestActor | None", project_id: str, item: Mapping) -> None:
+        """Under the ingest lock: for a guest, the check that they started the sprint the tracker item belongs to."""
+        if by is not None:
+            sprint = guest.tracker_sprint(self._sprints.values(), project_id, item.get("issue"))
+            text = guest.steer_refusal(by.login, None if sprint is None else sprint.started_by)
+            if text is not None:
+                raise sprints.Refused(text)
+
+    def answer(self, project_id: str, key: str, choices: list[int], *,
+               by: "guest.GuestActor | None" = None) -> None:
         """Tick `choices` on the tracker and mark the item answered; see the module docstring."""
         slot = (project_id, key)
         with self._ingest:
+            self._guest_refusal(by, project_id)
             record = self._inbox.get(slot) if project_id in self._states else None
             item = record.item if record is not None else None
             if (item is None or item["answered"] or item["reason"] != "decision"
@@ -5443,27 +5501,35 @@ class ConsoleService(ActionPermit):
                     or any(isinstance(c, bool) or not isinstance(c, int) or not 0 <= c < len(q["options"])
                            for c, q in zip(choices, questions))):
                 raise answer.Refused(answer.CHOOSE)
+            self._tracker_steered(by, project_id, item)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
         sent = False
+        wrote = True
         try:
-            answer.with_retries(
-                lambda: self._tick(item["repo"], item["issue"], item["comment_id"], questions, choices),
-                clock=self._monotonic, sleep=self._write_sleep, on_retry=_retry_line(project_id, key))
+            def tick():
+                nonlocal wrote
+                # None, a double's return, is a write; only False says the comment already read these choices.
+                wrote = self._tick(item["repo"], item["issue"], item["comment_id"], questions, choices) is not False
+
+            answer.with_retries(tick, clock=self._monotonic, sleep=self._write_sleep,
+                                on_retry=_retry_line(project_id, key))
             sent = True
         finally:
             with self._ingest:
                 self._sending.discard(slot)
                 if sent and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_answered(slot, questions, choices)
+                    self._mark_answered(slot, questions, choices, by if wrote else None)
 
     def answer_check(self, project_id: str, key: str, answer_word: str, version: str,
-                     note: str | None = None, confirm: str | None = None) -> None:
+                     note: str | None = None, confirm: str | None = None, *,
+                     by: "guest.GuestActor | None" = None) -> None:
         """Answer one verification prompt through the owner path; see the module docstring."""
         slot = (project_id, key)
         with self._ingest:
+            self._guest_refusal(by, project_id)
             record = self._inbox.get(slot) if project_id in self._states else None
             item = record.item if record is not None else None
             if item is None or item["answered"] or not item.get("answers", []):
@@ -5472,6 +5538,7 @@ class ConsoleService(ActionPermit):
                 raise answer.Refused(answer.NOT_AN_ANSWER)
             if answer_word == "approve" and (not item.get("confirm", "") or confirm != item["confirm"]):
                 raise answer.Refused(answer.CONFIRM)
+            self._tracker_steered(by, project_id, item)
             if slot in self._sending:
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
@@ -5496,13 +5563,17 @@ class ConsoleService(ActionPermit):
                 self._sending.discard(slot)
                 if sent and answer_word != "note" and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_check_answered(slot, item["comment_id"])
+                    self._mark_check_answered(slot, item["comment_id"], by)
 
-    def _mark_check_answered(self, slot: tuple[str, str], comment_id: int) -> None:
+    def _mark_check_answered(self, slot: tuple[str, str], comment_id: int,
+                             by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
-        if record is None or record.item["answered"] or record.item["comment_id"] != comment_id:
+        if record is None or record.item["comment_id"] != comment_id:
             return
-        appended = self.log.append([(INBOX_CHANGED, slot[0], {**record.item, "answered": True})])
+        if record.item["answered"] and (by is None or "answered_by" in record.item):
+            return
+        appended = self.log.append([(INBOX_CHANGED, slot[0], {
+            **record.item, "answered": True, **({"answered_by": by.login} if by is not None else {})})])
         self._fold(appended)
         self._answered[slot] = self._answer_generation
         self._publish()
@@ -7645,10 +7716,10 @@ class ConsoleService(ActionPermit):
 
     def _waiting(self, sprint: sprints.SprintState) -> int:
         """Under the ingest lock: how many open records of the sprint's project wait on the owner. A record
-        that is a not-due wait is a line, never the owner's item (`view.is_waiting`)."""
+        that is a not-due wait or not ready is a line, never the owner's item (`is_waiting`, `inbox.is_not_ready`)."""
         records = [r for r in self._inbox.values()
                    if r.item.get("project_id") == sprint.project_id and not r.item["answered"]
-                   and not is_waiting(r.item)]
+                   and not is_waiting(r.item) and not inbox.is_not_ready(r.item)]
         return sprint_waiting(sprint, records)
 
     def _waiting_logins(self) -> frozenset[str]:
@@ -7706,9 +7777,17 @@ class ConsoleService(ActionPermit):
             self._launching[sprint_id] = object()
         self._launch_reserved(sprint_id)
 
-    def retry_manager(self, project_id: str, sprint_id: str) -> None:
-        """Reserve a new launch for an open sprint whose manager failed, waits or is missing."""
+    def retry_manager(self, project_id: str, sprint_id: str, *,
+                      by: "guest.GuestActor | None" = None) -> None:
+        """Reserve a new launch for an open sprint whose manager failed, waits or is missing.
+
+        A guest's retry is the starter's: refused before anything is reserved unless the sprint is
+        theirs, and every row the launch appends carries their `by`.
+        """
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            if by is not None:
+                self._steered(by, project_id, sprint_id)
             if self._launcher is None:
                 raise sprints.Refused(manager.UNAVAILABLE_TEXT)
             sprint = self._sprints.get(sprint_id)
@@ -7727,13 +7806,13 @@ class ConsoleService(ActionPermit):
                 self._move_notes.pop(sprint_id)
                 self._launching[sprint_id] = _ListedMoveReservation(
                     target, capacity.move_account(self._move_view(), self._capacity, self._signins, target),
-                    self._pinned, asked=True)
+                    self._pinned, asked=True, by=_by(by))
             elif not retry:
                 raise sprints.Refused(
                     sprints.HAS_MANAGER if state in (sprints.STARTED, sprints.STALLED)
                     else sprints.TOO_SOON)
             else:
-                self._launching[sprint_id] = _RetryReservation()
+                self._launching[sprint_id] = _RetryReservation(_by(by))
         self._dispatch_launch(sprint_id)
 
     def _launch_reserved(self, sprint_id: str) -> None:
@@ -7944,7 +8023,7 @@ class ConsoleService(ActionPermit):
     def _append_manager(self, kind: str, project_id: str, payload: dict, token: object) -> None:
         """Under the ingest lock: append one manager row, release the attempt's hold, publish."""
         self._release(payload["sprint_id"], token)
-        self._apply(self.log.append([(kind, project_id, payload)]))
+        self._apply(self.log.append([(kind, project_id, {**payload, **getattr(token, "by", {})})]))
 
     def _record_launch(self, launch: manager.Launch, reason: str | None, token: object, printed: object = None) -> None:
         secret = launch.env[manager.SECRET_ENV]
@@ -9199,16 +9278,19 @@ class ConsoleService(ActionPermit):
         for sprint_id in jobs:
             self._dispatch_idle(sprint_id)
 
-    def continue_sprint(self, project_id: str, sprint_id: str) -> None:
-        """Clear a sprint's no-progress item and send its manager one idle nudge at once (#929)."""
+    def continue_sprint(self, project_id: str, sprint_id: str, *,
+                        by: "guest.GuestActor | None" = None) -> None:
+        """Clear a sprint's no-progress item and send its manager one idle nudge at once (#929); a guest's row carries their `by`."""
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
             if sprint.no_progress_at is None:
                 raise sprints.Refused(sprints.NOT_STUCK)
             self._apply(self.log.append([(SPRINT_CONTINUED, project_id, {
-                "sprint_id": sprint_id, "goal": sprint.goal})]))
+                "sprint_id": sprint_id, "goal": sprint.goal, **_by(by)})]))
             reserved = (self._nudger is not None and sprint_id not in self._nudging
                         and sprint_id not in self._launching and sprint_id not in self._stopping)
             if reserved:
@@ -9606,14 +9688,27 @@ class ConsoleService(ActionPermit):
         return None
 
     def _permit_sets(self, sprint: sprints.SprintState) -> tuple[frozenset[int], frozenset[int], Mapping]:
-        """Under the ingest lock: the issues the sprint may merge, its siblings' issues, the project's reruns."""
+        """Under the ingest lock: the issues the sprint may merge, its siblings' issues, the project's reruns.
+
+        The issues are the reported ones that a delivery of the manager's session carried or an engine run it started
+        opened (`engine_runs.sprint_started`); the reruns also hold the delivery's own, from those runs
+        (ADR-console-108)."""
         reported = {number for number, _ in sprint.report.issues} if sprint.report else set()
+
+        def is_manager(session: str) -> bool:
+            return manager.is_manager_session(sprint, session)
+        started = engine_runs.sprint_started(self._engine_states, sprint.project_id, is_manager)
+        reruns = permit.reruns_of(self._rerun_record, sprint.project_id)
+        for state in self._engine_states:
+            if state.project == sprint.project_id and state.starter is not None and is_manager(state.starter):
+                for rerun in state.delivery_reruns:
+                    reruns[rerun.head] = (permit.Rerun(rerun.run, rerun.members),
+                                          *(reruns.get(rerun.head) or ()))
         others = {number for key, other in self._sprints.items()
                   if key != sprint.sprint_id and other.project_id == sprint.project_id
                   and sprints.takes_questions(other) and other.report is not None
                   for number, _ in other.report.issues}
-        return (frozenset(reported & sprint.delivered), frozenset(others),
-                permit.reruns_of(self._rerun_record, sprint.project_id))
+        return (frozenset(reported & (sprint.delivered | started)), frozenset(others), reruns)
 
     def _permit_reads(self, root: str | None) -> tuple[str | None, str | None, str | None, bool]:
         """Off the lock: the project's slug, branch pattern, merge strategy and whether a merge deletes its branch."""
@@ -9742,11 +9837,6 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
-            if by is not None and (asked.look is not None
-                                   or guest.is_look(p.pair for p in asked.pictures)):
-                raise sprints.Refused(guest.OWNER_LOOK_TEXT)
-            if by is not None and asked.owner_only:
-                raise sprints.Refused(guest.OWNER_ONLY_TEXT)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):
@@ -9779,13 +9869,15 @@ class ConsoleService(ActionPermit):
                 self._dispatch_nudge(sprint_id)
             return appended[-1].seq
         try:
-            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra)
+            return self._approve_look(project_id, sprint_id, round_id, index, slug, look, said, extra,
+                                      by)
         finally:
             with self._ingest:
                 self._look_sending.discard(slot)
 
     def _approve_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                      look: sprints.QuestionLook, said: str, extra: dict) -> int:
+                      look: sprints.QuestionLook, said: str, extra: dict,
+                      by: "guest.GuestActor | None" = None) -> int:
         """Read the pull request head, record the answer when it is the head shown, then post it."""
         key = f"{sprint_id} {round_id} {index}"
         try:
@@ -9797,18 +9889,21 @@ class ConsoleService(ActionPermit):
                   file=sys.stderr)
             raise
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
             moved = state != "open" or head != look.head
             if moved:
                 appended = self.log.append([(LOOK_RECORDED, project_id, {
                     "sprint_id": sprint_id, "round": round_id, "index": index,
-                    "outcome": sprints.LOOK_MOVED, "found": head, "state": state})])
+                    "outcome": sprints.LOOK_MOVED, "found": head, "state": state, **_by(by)})])
                 self._apply(appended)
                 reserved = self._reserve_nudge(sprint_id)
             else:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, look.approve, said,
-                    look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug}, **extra)])
+                    look={"issue": look.issue, "pr": look.pr, "head": look.head, "repo": slug},
+                    **extra, **_by(by))])
                 self._apply(appended)
         if moved:
             # The manager is told the card is stale (an idle one would never ask), outside the lock.
@@ -9819,7 +9914,7 @@ class ConsoleService(ActionPermit):
                 else answer.LOOK_MOVED.format(found=head[:7], head=look.head[:7]))
         seq = appended[-1].seq
         try:
-            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked)
+            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked, by)
         except answer.LookMoved as error:
             raise sprints.Refused(str(error)) from None
         except (ForgeError, answer.Refused):
@@ -9827,7 +9922,8 @@ class ConsoleService(ActionPermit):
         return seq
 
     def _post_look(self, project_id: str, sprint_id: str, round_id: int, index: int, slug: str,
-                   look: sprints.QuestionLook, seq: int, asked: sprints.Question) -> None:
+                   look: sprints.QuestionLook, seq: int, asked: sprints.Question,
+                   by: "guest.GuestActor | None" = None) -> None:
         """Post the approval of the answer `seq` and record the outcome; a failure is raised after it is recorded.
 
         The marker names the digest of the ids of every picture on `asked`, the card the owner answered.
@@ -9874,7 +9970,7 @@ class ConsoleService(ActionPermit):
                     self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                         "sprint_id": sprint_id, "round": round_id, "index": index,
                         "outcome": sprints.LOOK_MOVED, "message": seq, "found": error.found,
-                        "state": error.state})]))
+                        "state": error.state, **_by(by)})]))
                     reserved = self._reserve_nudge(sprint_id)
             if reserved:
                 self._dispatch_nudge(sprint_id)
@@ -9891,22 +9987,27 @@ class ConsoleService(ActionPermit):
                 if not self._stop.is_set():
                     self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                         "sprint_id": sprint_id, "round": round_id, "index": index,
-                        "outcome": sprints.LOOK_FAILED, "message": seq, "reason": reason})]))
+                        "outcome": sprints.LOOK_FAILED, "message": seq, "reason": reason,
+                        **_by(by)})]))
             raise
         with self._ingest:
             if self._stop.is_set():
                 return
             self._apply(self.log.append([(LOOK_RECORDED, project_id, {
                 "sprint_id": sprint_id, "round": round_id, "index": index,
-                "outcome": sprints.LOOK_POSTED, "message": seq, "comment_id": comment})]))
+                "outcome": sprints.LOOK_POSTED, "message": seq, "comment_id": comment,
+                **_by(by)})]))
             reserved = self._reserve_nudge(sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
 
-    def retry_look(self, project_id: str, sprint_id: str, round_id: int, index: int) -> int:
+    def retry_look(self, project_id: str, sprint_id: str, round_id: int, index: int, *,
+                   by: "guest.GuestActor | None" = None) -> int:
         """Post a look approval again; the id of the answer it records. See the module docstring."""
         slot = (sprint_id, round_id, index)
         with self._ingest:
+            self._guest_refusal(by, project_id)
+            self._steered(by, project_id, sprint_id)
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
@@ -9927,7 +10028,7 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(answer.LOOK_NOT_PENDING)
             self._look_sending.add(slot)
         try:
-            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked)
+            self._post_look(project_id, sprint_id, round_id, index, slug, look, seq, asked, by)
         except answer.LookMoved as error:
             raise sprints.Refused(str(error)) from None
         finally:
@@ -9950,12 +10051,17 @@ class ConsoleService(ActionPermit):
                         "version": None, "reply": None}
             raise sprints.Refused(sprints.UNKNOWN)
 
-    def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int]) -> None:
+    def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int],
+                       by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
-        if record is None or record.item["answered"] or _reduced(record.item["questions"]) != _reduced(questions):
+        if record is None or _reduced(record.item["questions"]) != _reduced(questions):
             return
-        item = {**record.item, "answered": True,
-                "questions": [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)]}
+        chosen = [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)]
+        if record.item["answered"] and (
+                by is None or "answered_by" in record.item or record.item["questions"] != chosen):
+            return  # a poll that read the forge's answer first keeps it, and names the starter only for the same choices
+        item = {**record.item, "answered": True, "questions": chosen,
+                **({"answered_by": by.login} if by is not None else {})}
         appended = self.log.append([(INBOX_CHANGED, slot[0], item)])
         self._fold(appended)
         self._answered[slot] = self._answer_generation
@@ -10463,7 +10569,7 @@ class ConsoleService(ActionPermit):
             return
         now = self._clock()
         with self._ingest:
-            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item)}
+            waiting = {project_id for (project_id, _), record in self._inbox.items() if is_waiting(record.item) or (not record.item.get("answered") and inbox.is_not_ready(record.item))}
         for project_id, state in sorted(dict(self._states).items()):
             if self._stop.is_set():
                 return
@@ -10696,11 +10802,16 @@ class ConsoleService(ActionPermit):
             items = [self._kept_answered(project_id, i, generation) for i in items]
             self._answered = {k: g for k, g in self._answered.items()
                               if k[0] != project_id or g > generation}
+            items, asks = inbox.withhold(project_id, items, self._sprints.values())
             appended = self.log.append([*inbox_changes(self._inbox, project_id, items),
+                                        *[(SPRINT_MESSAGED, project_id, row) for row in asks],
                                         *health_change(self._health, project_id, True)])
             self._fold(appended)
             self._health[project_id] = ReadState(True, utc_now(), began)
             self._publish()
+            reserved = [row["sprint_id"] for row in asks if self._reserve_nudge(row["sprint_id"])]
+        for sprint_id in reserved:
+            self._dispatch_nudge(sprint_id)
 
     def _kept_answered(self, project_id: str, item: dict, generation: int) -> dict:
         """A read that began before the item's answer finished does not undo the answer."""

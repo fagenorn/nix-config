@@ -5,17 +5,41 @@ Exit 0 carries any verdict but `error`; exit 1 is `error` (`{verdict, error, tra
 detail}`, `error` the closed code, `transient` true for a failure worth retrying); a usage
 error is exit 2 with `error` `usage`.
 
-`prepare --repo-root <path> --issue <n> --repo <owner/name>` prints `{verdict, branch,
+`prepare --repo-root <path> --issue <n> --repo <owner/name> [--holder <h>]` prints `{verdict, branch,
 worktree_path, integration_branch, head, title, body, closes, detail}`. The branch and the
 worktree are `issue-branch`'s. The verdict is `ready` exactly when the worktree is clean
 (`git status --porcelain --untracked-files=no` prints nothing: an untracked file is no edit of the
 task, and the verified tree leaves it out) and its current tree equals the tree in its
 `verified-tree.json` record, so `ready` is never said for a tree that was not verified or for
-a dirty worktree; else `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
+a dirty worktree; else `unverified`. With `--holder`, a clean worktree whose tree is not the recorded verified tree
+(a verified record exists) is `synced` instead when `land_tally.unreviewed(holder)` is false and `HEAD` is the head of the
+delivery's latest `merge-of` result graded `clean`, or of its latest `expect` result that followed a passing `merge-review`,
+`merge-rereview` or `ci-review` (`land_tally.synced_head`): a head the landing's own sync made, with no commit of its own, or
+one whose fix commits a review passed. The engine's landing sends it on to the push and the gate, whose required checks on that head are its
+verification; a new commit or a dirty worktree makes `HEAD` another head, which stays `unverified`. `head` is the worktree's `HEAD`. `title` is the issue
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
-the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true, else
-`Refs #<n>. Delivered by the engine.`.
+the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true and no criterion's
+measure asks for a posted result (`acceptance_criteria.posted_measures`: the merge would close the issue before
+close-out checks that result, which closes it itself once it is posted), else `Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and the size findings of the worktree
+against the merge base with `refs/remotes/origin/<integration>` (`size_findings.worktree_size_findings`: the
+reporting rules' findings, then the cap breaches of the worktree's own engine the merge base does not carry)
+joined by `; `, each encoded by `guard_safe` (a character the guard refuses in a quoted word, or `%`, becomes
+`%` and its two hex digits, so a path reads back exactly). The section holds at most `FINDINGS_BYTES` bytes:
+the findings that fit, then `and <n> more; the conformance ci job log lists every one`. When none is found
+nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings inform
+and never gate: the verdict is that of the worktree and the tree alone.
+
+`body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
+open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
+line replaced); when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
+`Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
+body someone else wrote, or one already equal, is `unchanged`.
+
+`ready --repo <o/n> --pr <n>` marks an open draft pull request ready for review with `gh pr ready`, through the forge runner:
+`ready` when the pull request was a draft (the call is made), `already` when it is not one (nothing is called). The
+draft state is the forge's, read on every call and stored nowhere; a pull request that is not open, or a read or a
+call that fails, is `error`.
 
 `pushed --repo-root <path> --branch <b> --head <sha>` reads `git ls-remote origin
 refs/heads/<b>` and prints `pushed` (origin holds `<sha>`), `head-moved` (it holds another
@@ -58,17 +82,36 @@ again, which is never `held`), `contended`, `no-pull` or `error`. A lock is free
 `held` takes the optional `--holder <h>`, `--issue <n>` and `--pr <n>`: when the lock reading is `held`, `--holder`
 is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
 `--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
-and `head`; `needed` answers `look` (`pr`, `head`, `lock`); any other look verdict or a forge failure answers
-`look-refused` (`look`, `detail`). An unmarked delivery reads no look.
+and `head`; `needed` first runs the own-files carry once (`look_approval.carry_own_files`: a head moved only by merges
+of the integration branch that changed none of the pull request's own files records the `look-carry` line) and, on
+`carried`, reads the look again, so `held` follows only an `approved` reading, the one the merge guard and `tick`
+judge by; every other carry verdict (`needed`, `moved`, `unmarked`, ...) and a `needed` reading answer `look` (`pr`,
+`head`, `lock`); any other look verdict or a forge failure, the carry's included, answers `look-refused` (`look`,
+`detail`). An unmarked delivery reads no look.
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
 rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `red` (`failing`, the
-names), `pending`, `moved` (the rollup was read at another head, `remote`) or `error`. A `CheckRun`
+names), `pending`, `moved` (the rollup was read at another head, `remote`), `conflicted` or `error`. The forge's
+`mergeable` is read in the same call: once the head is the asked one, `CONFLICTING` answers `conflicted` at once, before
+the rollup is judged and with no wait (a pull request that conflicts runs no workflow, so its rollup never settles);
+`UNKNOWN` and `MERGEABLE` are judged by the rollup as before, and every poll reads the field again. A pull request
+that cannot be merged runs no workflow either, so a head with no check run at all (an empty rollup) answers `conflicted`
+too once `NO_RUN_GRACE_SECONDS` (300, ten polls) have passed since the read began, but only while `mergeable` is still
+`UNKNOWN`, the forge not having computed a merge. `MERGEABLE` with no run is left to `pending`: the forge has computed a
+clean merge, so a missing run is a workflow that did not trigger, and a sync would merge nothing and push no head; a view
+with no `mergeable` field is likewise never judged so. A bound below the grace answers `pending` first. A `CheckRun`
 is green when it is `COMPLETED` with conclusion `SUCCESS`, `SKIPPED` or `NEUTRAL`, a `StatusContext`
 when its state is `SUCCESS`. With required checks declared in the contract each must be named by an
 entry and every entry naming it green; with none declared every entry counts and one is needed. A check is judged
 by its latest runs only: an entry is skipped when another of the same name, type and `workflowName`
 has a strictly later readable `startedAt` (the guard's rule; a tie or an unreadable one stays).
+
+`mergeable --repo <owner/name> --pr <n> --head <sha>` is the conflict read of a look that never runs `checks` (a
+carried look, asked about again): it reads the same fields and judges them as `checks` does. `moved` (another head,
+`remote`), `conflicted` (`CONFLICTING`, or no check run while `UNKNOWN` once `NO_RUN_GRACE_SECONDS` have passed since the
+read began), else `clear`, after re-reading an `UNKNOWN` mergeability every `CHECK_POLL_SECONDS` for at most
+`NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero `LANDING_BOUND_SECONDS` answers after one read);
+a forge failure is `error`.
 
 `required --repo <owner/name> --pr <n> --head <sha>` is the look's second green read, judged by the forge's required
 checks and their apps as `verify_checks.pr_green_state` judges them (classic protection and the active rulesets, an
@@ -92,6 +135,27 @@ current attempt, with `waits` the contended answers counted. `sync-fixes --holde
 review fix was already entered in any look or attempt run of the delivery, else `fix`. Each of the four is `error` (`no_run`,
 `no_attempt`, `ledger_unreadable`) when the ledger cannot be counted.
 
+`unrelated --holder <h> --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --head <sha>` (issue 2166)
+is the reading a red head gets before a CI fix, none of it a forge write: `rerun` (`run`, `runs`, `members`, `touched`, `head`)
+when each failed newest run of a workflow of the pull request at the head has a failed job that names a `suite-runner:
+failed <member>` (a failed job that names none is a gate over the others and is ignored), no member is a path the change
+(`origin/<i>...HEAD`) touches and every run of the head is at its first attempt, `run` the next run to start again;
+`rerun-done` once every run of the stored set has a `ci-rerun` visit; `related` (a member is touched), `unread` (no failed job of a failed run names a member), `rerun-seen` (a run of the head is past its first
+attempt and the delivery did not rerun it) or `spent` (the delivery already ran its one rerun). `land_tally` holds the set
+and the visits; `unrelated_red`'s docstring has the rules.
+
+`main --repo-root <path> --repo <owner/name> --integration-branch <i> --head <sha>` (issue 1999, ADR-delivery-033) is
+the reading a landing makes between its green checks and the lock: is `main` red? It fetches `origin`, lists the
+`MAIN_COMMITS` newest first-parent commits of `origin/<i>` and reads each one's check runs (newest first, until every
+check the contract declares as required has a completed run): each declared check is judged by its newest completed run
+(the latest `completed_at`; a check with no completed run on those commits is not judged, and a contract declaring none
+judges nothing). `green` when each judged run concluded `success`, `neutral` or `skipped`; `red` (`failing`, the names, and
+`commit`, the newest of the commits that carry a red run) otherwise; `fixing` (the same members) when it is red but
+`--head` contains `commit` and every declared check has a completed passing run at `--head`, so the head is the fix and
+may land; `error` when the commits or the runs cannot be read. `main-wait --holder <h>` sleeps one `MAIN_POLL_SECONDS`
+poll (none when `LANDING_BOUND_SECONDS` bounds the waits to 0) and answers `again` or `spent` by the attempt's
+`land_tally.main_budget`, `waits` the visits counted; it is `error` when the ledger cannot be counted.
+
 `free --repo <owner/name> --integration-branch <i> --holder <h>` frees the land lock of `<i>` when it is at a sha
 a lock step of any attempt of the delivery held (`land_tally.held_shas`, so a continue's new attempt still frees
 what an earlier one took): `released` (freed, free already, at another sha, or the delivery has no attempt) or
@@ -110,11 +174,41 @@ runs no fetch and reads M, the newest first-parent merge commit of `HEAD`: `none
 ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
 `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
 
-`fixed --status X --start-head S --commit C --tests T --notes N --head H` reads a fix reply: `untested` (C is not
+`fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
+is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
+may have gone red while the landing waited for the lock): `red` (`failing`, `commit`, as `main` answers it) when it is red
+and `--head` is not its fix, so the landing frees the lock and waits, else `clean` and `conflicted` as `probe` answers them. For a branch that is behind it compares what
+the change touched with what `origin/<i>` moved, each selected with the touched-tests rules the delivery's
+verification recorded (`land_tally.selection_rules`, `touched_tests.compare`), and answers `behind` when the two
+share anything (`overlap`, a side being full included). With nothing shared, or no rules recorded (nothing is
+compared then), it reads the
+pull request's `mergeStateStatus`: `BEHIND` is `forced` (the rule `required_status_checks.strict`, branch
+protection makes the branch sync), `CLEAN`, `UNSTABLE` or `HAS_HOOKS` is `disjoint` (the checks already green
+stand for the merge, but never with no rules recorded), any other state is `behind`. Each carries `files`, `overlap` and `moved` (the paths
+`origin/<i>` changed); a side that cannot be read is `error` `compare_failed`.
+
+`forced-wait --holder <h>` reads the delivery's attempt ledgers (`land_tally.forced_waits`): each `fresh` result
+graded `forced` is paired with the first `CHECK_STEPS` result graded `green` stored after it. `forced` carries
+`waits` (`rule`, `minutes` to one decimal, `since` and `until`, the two stored times) and a `report` sentence that
+names branch protection's up-to-date rule, the minutes waited and a merge queue as the proposed replacement, a
+decision for the project lead and owner; `none` has no `waits`. Each carries `gate_minutes` and `lock_minutes` and ends its
+`report` with them, so the engine's summary shows the minutes of every landing (issue 1999). A ledger that cannot be read is `error`.
+
+`fixed --status X --start-head S --commit C --tests T --notes N --head H` (its members may come on standard input as
+`--stdin-args` and a JSON list of `[flag, word]` pairs, as `stdin_args` reads them) reads a fix reply: `untested` (C is not
 empty and not H, and `T` is not a JSON list with at least one non-blank string), else `not-done` (X is not `done`,
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
+
+`fixed --holder X --worktree-path W --head H` reads the latest `ci-fix` result of the run's ledger instead of the
+flags (which stay accepted, for a procedure copy saved before issue 2062, and are then all required but
+`--worktree-path`), and prints `start_head`, `commit` and `notes` beside the verdict. With a reply every rule above
+stands, `untested` included. A session cut by its bound stored no reply (its result holds only the fired `bound`):
+the verdict is `committed` only when W's `HEAD` is exactly one commit on H and the tree is clean (untracked files
+included), with `commit` that HEAD and `notes` saying the session was cut by its wall bound after committing; any
+other tree is `not-done`. The cut session recorded no test: the pull request's required checks, which run after the
+push, are its test. Nothing is stored: the reply, or its absence, is re-read from the ledger on each call.
 
 `merge-state --repo <o/n> --pr <n>` reads `mergeStateStatus`: `behind` (`BEHIND`), `blocked` (`BLOCKED`) or `other`,
 with `state` the raw string; a missing or non-string value is `error`. `pr-head --repo <o/n> --pr <n> --head <sha>`
@@ -145,25 +239,35 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import issue_branch, land_tally, look_approval
-from agent_tools.project_contract import resolve_project
+from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
+                                  touched_tests, unrelated_red)
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
+CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
-CHECK_FIELDS = "headRefOid,statusCheckRollup"
+NO_RUN_GRACE_SECONDS = 300
+CHECK_FIELDS = "headRefOid,mergeable,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
+PROTECTION_PATH = ".github/branch-protection.json"  # the committed protection `main` reads its required checks from
+MAIN_COMMITS = 5  # `main`: the newest first-parent commits of the integration branch it reads
+MAIN_POLL_SECONDS = 60  # `main-wait`: the time between two readings of a red `main`
+RUN_PASSED = ("success", "neutral", "skipped")  # a completed check run's conclusions that are green
 UNSETTLED_STATES = ("PENDING", "EXPECTED")
 # GitHub's `YYYY-MM-DDTHH:MM:SSZ`, a year from 1970 on (the guard's `ROLLUP_STARTED_AT_PATTERN`).
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 LOCK_HELD = ("already_held", "moved")
+# `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
+DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
+FORCED_RULE = land_tally.FORCED_RULE
 # The ends of a land attempt that `release` passes on once the lock is free.
 RELEASE_ENDS = ("done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
                 "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended",
-                "merge", "unreleased-lock", "awaiting-look")
+                "merge", "unreleased-lock", "awaiting-look", "main-red")
 # The poll's clock and sleep, module level so a test can move time (as forge_land_lock does).
 monotonic = time.monotonic
 sleep = time.sleep
@@ -211,6 +315,23 @@ def criteria_close(body: str) -> bool:
         elif inside and (found := CRITERION.match(line)):
             kinds.append(found[1])
     return bool(kinds) and all(kind in ("code", "note") for kind in kinds)
+
+
+GUARD_REFUSED = re.compile("[%\"'$`\\\\!\r\n\t]")
+FINDINGS_BYTES = 6000
+ENGINE_LEAD = "Delivered by the engine."
+ACCEPTED_HEAD = "Accepted head: "
+ACCEPTED_LINE = re.compile(r" Accepted head: [0-9a-f]{40}$")
+
+
+def with_head(text: str, head: str) -> str:
+    """`text` ending in `Accepted head: <head>`, any earlier such closing line replaced."""
+    return f"{ACCEPTED_LINE.sub('', text)} {ACCEPTED_HEAD}{head}"
+
+
+def guard_safe(text: str) -> str:
+    """The text with every character the guard refuses in a quoted word, and `%`, as `%` and two hex digits."""
+    return GUARD_REFUSED.sub(lambda match: f"%{ord(match.group()):02X}", text)
 
 
 def safe_title(title: str) -> str:
@@ -271,13 +392,52 @@ def _forge(argv: list[str]):
         raise Failure(error.code, error.detail, error.transient) from None
 
 
+def findings_text(repo_root: str, worktree: str) -> str:
+    """`Size findings: ...` for the pull request's body, `Size findings unavailable: ...` when unread, else ``."""
+    try:
+        with _own_repository():
+            found = size_findings.worktree_size_findings(
+                Path(worktree), _resolve(repo_root), GIT_TIMEOUT)
+    except Exception as error:
+        reason = error.detail if isinstance(error, Failure) else str(error)
+        return guard_safe(f"Size findings unavailable: {' '.join((reason or type(error).__name__).split())}")
+    if not found:
+        return ""
+    shown: list[str] = []
+    for number, finding in enumerate(found):
+        text = guard_safe(finding.text)
+        if len(("Size findings: " + "; ".join([*shown, text])).encode("utf-8")) > FINDINGS_BYTES and shown:
+            shown.append(f"and {len(found) - number} more; the conformance ci job log lists every one")
+            break
+        shown.append(text)
+    return "Size findings: " + "; ".join(shown)
+
+
+def fallback_text(holder: str | None) -> str:
+    """The body sentence naming an independent review that ran on Claude; empty with no holder, no run or no fallback."""
+    if not holder:
+        return ""
+    try:
+        found = land_tally.review_fallback(holder)
+    except land_tally.TallyError:
+        return ""
+    if found is None:
+        return ""
+    return ("Independent review: ran on Claude because Codex was unavailable: "
+            + guard_safe(found["reason"]) + ".")
+
+
 def prepare(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     issue = _forge(["api", f"repos/{args.repo}/issues/{args.issue}"])
     if not isinstance(issue, dict) or not isinstance(issue.get("title"), str):
         raise Failure("payload_invalid", "the issue title is not a string")
     body = issue.get("body")
-    closes = criteria_close(body if isinstance(body, str) else "")
+    text = body if isinstance(body, str) else ""
+    closes = criteria_close(text)
+    # a merge that closes the issue would settle it before close-out finds a missing posted result
+    keyword = "Closes" if closes and not acceptance_criteria.posted_measures(
+        acceptance_criteria.acceptance_criteria(text)) else "Refs"
     path = place["worktree_path"]
     head = _git(path, "rev-parse", "HEAD").strip()
     clean = not _git(path, "status", "--porcelain", "--untracked-files=no").strip()
@@ -288,13 +448,20 @@ def prepare(args: argparse.Namespace) -> dict:
     except verified_tree.VerifiedTreeError as error:
         raise Failure("verified_tree_failed", str(error)) from None
     ready = clean and recorded is not None and recorded["tree"] == tree
+    synced = (not ready and clean and recorded is not None and args.holder is not None
+              and not _tally(land_tally.unreviewed, args.holder)
+              and _tally(land_tally.synced_head, args.holder) == head)
     detail = ("the worktree is clean and its tree is the verified one" if ready
+              else "the worktree's head is the one the landing's own sync made, with no commit of its own" if synced
               else "the worktree is dirty" if not clean
               else "the worktree's tree is not the recorded verified tree")
-    return {"verdict": "ready" if ready else "unverified", "branch": place["branch"],
+    return {"verdict": "ready" if ready else "synced" if synced else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
-            "body": f"{'Closes' if closes else 'Refs'} #{args.issue}. Delivered by the engine.",
+            "body": with_head(" ".join(filter(None, (
+                f"{keyword} #{args.issue}. Delivered by the engine.",
+                fallback_text(getattr(args, "holder", None)),
+                findings_text(args.repo_root, path)))), head),
             "detail": detail}
 
 
@@ -395,9 +562,11 @@ def _land_lock(action: str, args: argparse.Namespace, *, wait: bool) -> tuple[in
     return _lock_call(action, args.repo, args.integration_branch, args.head, wait=wait)
 
 
-def _lock_call(action: str, repo: str, branch: str, sha: str | None, *, wait: bool = False) -> tuple[int, dict]:
+def _lock_call(action: str, repo: str, branch: str, sha: str | None, *, wait: bool = False,
+               since: int | None = None) -> tuple[int, dict]:
+    """`forge_land_lock.run` of `action`; a `since` makes a release keep the caller's place at it (ADR-claims-013)."""
     request = argparse.Namespace(action=action, repo=repo, branch=branch, sha=sha, wait=wait,
-                                 release=False, follow_head=False)
+                                 release=False, follow_head=False, keep_place=since is not None, since=since)
     try:
         status, answer = forge_land_lock.run(request)
     except forge_api.ForgeError as error:
@@ -436,6 +605,18 @@ def held(args: argparse.Namespace) -> dict:
         look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
     except forge_api.ForgeError as error:
         return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
+    earlier = look["verdict"] == "approved" and look.get("answer") == "approved" and look.get("kept_from") is not None
+    if look["verdict"] == "needed" or earlier:
+        # An approval of an earlier head holds only over a merge of main that left the own files alone: the
+        # issue 1211 look-file rule alone would keep it over a fix that touched no look file.
+        try:
+            carried = look_approval.carry_own_files(args.repo, args.issue, args.pr, args.head)
+            if carried["verdict"] in ("carried", "approved"):
+                look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
+            elif earlier:
+                look = {**look, "verdict": "needed"}
+        except forge_api.ForgeError as error:
+            return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
     if look["verdict"] == "approved":
         return {**reading, "pr": args.pr, "head": args.head}
     if look["verdict"] == "needed":
@@ -504,6 +685,15 @@ def red(args: argparse.Namespace) -> dict:
     return {"verdict": verdict, "failing": failing, "behind": behind}
 
 
+def unrelated(args: argparse.Namespace) -> dict:
+    try:
+        with _own_repository():
+            return unrelated_red.unrelated(args.holder, args.repo, args.pr, args.head, args.worktree_path,
+                                           args.integration_branch)
+    except unrelated_red.Unreadable as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+
+
 def lock_budget(args: argparse.Namespace) -> dict:
     runs = _tally(land_tally.lock_answers, _tally(land_tally.current, args.holder))
     return {"verdict": "again" if land_tally.lock_budget(runs) else "spent",
@@ -525,15 +715,17 @@ def _held_shas(holder: str) -> set[str]:
         raise
 
 
-def _free(repo: str, integration_branch: str, holder: str) -> dict:
-    """Free the land lock when it is at a sha a lock step of any attempt of the delivery held."""
+def _free(repo: str, integration_branch: str, holder: str, *, keep_place: bool = False) -> dict:
+    """Free the land lock when it is at a sha a lock step of any attempt of the delivery held. With `keep_place` the
+    release keeps the delivery's first place in the lock's queue (`land_tally.first_since`), when it has one."""
     try:
         shas = _held_shas(holder)
         status, reading = _lock_call("status", repo, integration_branch, None)
         sha = reading.get("lock_sha")
         if status != 0 or reading["verdict"] == "free" or sha not in shas:
             return {"verdict": "released"}
-        status, answer = _lock_call("release", repo, integration_branch, sha)
+        since = _tally(land_tally.first_since, holder) if keep_place else None
+        status, answer = _lock_call("release", repo, integration_branch, sha, since=since)
     except (Failure, land_tally.TallyError) as failure:
         return {"verdict": "unreleased", "detail": f"{failure.code}: {failure.detail}"}
     if (status, answer["verdict"]) in ((0, "released"), (3, "not_held")):
@@ -542,7 +734,23 @@ def _free(repo: str, integration_branch: str, holder: str) -> dict:
 
 
 def free(args: argparse.Namespace) -> dict:
-    return _free(args.repo, args.integration_branch, args.holder)
+    return _free(args.repo, args.integration_branch, args.holder, keep_place=args.keep_place)
+
+
+def _forget_place(repo: str, integration_branch: str, holder: str) -> None:
+    """Delete the return registration (and its free time) of the delivery's pull request: the attempt is over."""
+    try:
+        opened = land_tally.recorded(holder, land_tally.OPENED)
+        pr = opened.get("pr") if isinstance(opened, dict) else None
+        if not isinstance(pr, int) or isinstance(pr, bool):
+            return
+        registered, freed = forge_land_lock.read_returns(repo, integration_branch)
+        mine = [w for w in registered + freed if w.pr == pr]
+        if mine:
+            node = forge_land_lock.fm.repo_node_id(repo)
+            forge_land_lock.drop_leases(repo, lambda: node, mine)
+    except (forge_api.ForgeError, land_tally.TallyError):
+        pass  # it lapses by itself after LEASE_LAPSE
 
 
 def release(args: argparse.Namespace) -> dict:
@@ -555,6 +763,7 @@ def release(args: argparse.Namespace) -> dict:
     except ValueError as error:
         return {"verdict": "unreleased", "detail": f"the items are not JSON: {error}"}
     freed = _free(args.repo, branch, args.holder)
+    _forget_place(args.repo, branch, args.holder)
     if freed["verdict"] != "released":
         return freed
     end = first.get("end")
@@ -629,23 +838,174 @@ def _rollup_reading(rollup: object, declared: list[str]) -> tuple[str, list[str]
     return ("green" if settled else "pending"), []
 
 
+def _conflicting(view: dict) -> bool:
+    """Whether the forge reports the pull request in `view` (read with `mergeable`) as conflicting with its base."""
+    return view.get("mergeable") == "CONFLICTING"
+
+
+def _unrun(view: dict, waited: float) -> bool:
+    """Whether the head has no check run (an empty rollup) after the grace while the forge still reports `UNKNOWN`."""
+    return (view.get("statusCheckRollup") == [] and view.get("mergeable") == "UNKNOWN"
+            and waited >= NO_RUN_GRACE_SECONDS)
+
+
+def _conflict(view: dict, waited: float) -> bool:
+    """Whether `view`, read `waited` seconds into a poll, is a pull request that conflicts with its base."""
+    return _conflicting(view) or _unrun(view, waited)
+
+
+def _check_view(args: argparse.Namespace) -> dict:
+    """The pull request read with `CHECK_FIELDS`, one that names a head."""
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])
+    if not isinstance(view, dict) or not isinstance(view.get("headRefOid"), str):
+        raise Failure("payload_invalid", "the pull request has no head")
+    return view
+
+
+def mergeable(args: argparse.Namespace) -> dict:
+    """One read of whether the pull request conflicts, for a look that never runs `checks`: `moved`, `conflicted` (by
+    `_conflict`) or `clear`, re-reading an `UNKNOWN` mergeability every `CHECK_POLL_SECONDS` for at most
+    `NO_RUN_GRACE_SECONDS` (never past `CHECK_BOUND_SECONDS`, so a zero bound reads once)."""
+    started = monotonic()
+    while True:
+        view = _check_view(args)
+        if view["headRefOid"] != args.head:
+            return {"verdict": "moved", "remote": view["headRefOid"]}
+        waited = monotonic() - started
+        if _conflict(view, waited):
+            return {"verdict": "conflicted"}
+        spent = min(NO_RUN_GRACE_SECONDS, CHECK_BOUND_SECONDS)
+        if view.get("mergeable") != "UNKNOWN" or waited >= spent:
+            return {"verdict": "clear"}
+        sleep(min(CHECK_POLL_SECONDS, spent - waited))
+
+
 def checks(args: argparse.Namespace) -> dict:
     declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
     started = monotonic()
     while True:
-        view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", CHECK_FIELDS])
-        if not isinstance(view, dict) or not isinstance(view.get("headRefOid"), str):
-            raise Failure("payload_invalid", "the pull request has no head")
+        view = _check_view(args)
         if view["headRefOid"] != args.head:
             return {"verdict": "moved", "remote": view["headRefOid"]}
+        if _conflict(view, monotonic() - started):
+            return {"verdict": "conflicted"}
         verdict, failing = _rollup_reading(view.get("statusCheckRollup"), declared)
         if verdict == "red":
             return {"verdict": "red", "failing": failing}
         if verdict == "green":
-            return {"verdict": "green"}
-        if monotonic() - started >= CHECK_BOUND_SECONDS:
+            return {"verdict": "green", "head": args.head}
+        waited = monotonic() - started
+        if waited >= CHECK_BOUND_SECONDS:
             return {"verdict": "pending"}
-        sleep(CHECK_POLL_SECONDS)
+        sleep(min(CHECK_POLL_SECONDS, CHECK_BOUND_SECONDS - waited))  # never past the bound, so no grace is read past it
+
+
+def _run_pages(repo: str, sha: str) -> list[dict]:
+    """The check runs of the commit `sha`, every page, each a dict with a name."""
+    try:
+        pages = forge_api.api_pages(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    found: list[dict] = []
+    for page in pages:
+        listed = page.get("check_runs") if isinstance(page, dict) else None
+        if not isinstance(listed, list) or not all(isinstance(run, dict) and isinstance(run.get("name"), str)
+                                                    for run in listed):
+            raise Failure("payload_invalid", f"the check runs of {sha} are not a list of named runs")
+        found.extend(listed)
+    return found
+
+
+def _newest_completed(runs: list[dict], name: str, app_id: int | None = None) -> dict | None:
+    """The completed run of `name` with the latest `completed_at` (the later in the listing on a tie); with an `app_id`,
+    only a run made by that GitHub App counts, as the branch protection's `app_id` binds a required context to its app."""
+    done = [run for run in runs if run["name"] == name and run.get("status") == "completed"
+            and (app_id is None or (run.get("app") or {}).get("id") == app_id)]
+    stamps = [run.get("completed_at") if isinstance(run.get("completed_at"), str) else "" for run in done]
+    best = None
+    for run, stamp in zip(done, stamps):
+        if best is None or stamp >= best[0]:
+            best = (stamp, run)
+    return best[1] if best else None
+
+
+def _required_checks(repo_root: str, ref: str) -> list[tuple[str, int | None]]:
+    """(name, app id) of each check `main` is judged by: the names the contract declares as required, else the contexts
+    of the branch protection committed at `ref`; the app id is that protection's `app_id` for the name, or None (any app)
+    when it names none or the file is absent. A schema-2 contract that declares none still judges what main requires."""
+    declared = _resolve(repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    status, text = _git_exit(repo_root, "show", f"{ref}:{PROTECTION_PATH}")
+    apps: dict[str, int | None] = {}
+    if status == 0:
+        try:
+            section = json.loads(text).get("required_status_checks")
+            entries = section.get("checks") if isinstance(section, dict) else []
+            for entry in entries or []:
+                app = entry.get("app_id")
+                apps[entry["context"]] = app if isinstance(app, int) and not isinstance(app, bool) and app > 0 else None
+        except (ValueError, AttributeError, KeyError, TypeError):
+            raise Failure("payload_invalid", f"{PROTECTION_PATH} at {ref} is not a branch protection") from None
+    return [(name, apps.get(name)) for name in (declared or list(apps))]
+
+
+def _main_reading(args: argparse.Namespace) -> dict:
+    _git(args.repo_root, "fetch", "origin")
+    declared = _required_checks(args.repo_root, f"origin/{args.integration_branch}")
+    if not declared:
+        return {"verdict": "green"}
+    commits = _git(args.repo_root, "rev-list", "--first-parent", "-n", str(MAIN_COMMITS),
+                   f"origin/{args.integration_branch}").split()
+    judged: dict[str, tuple[str, dict]] = {}
+    for commit in commits:
+        runs = _run_pages(args.repo, commit)
+        for name, app in declared:
+            found = _newest_completed(runs, name, app) if name not in judged else None
+            if found is not None:
+                judged[name] = (commit, found)
+        if len(judged) == len(declared):
+            break
+    red = [(commits.index(commit), name, commit) for name, (commit, run) in judged.items()
+           if run.get("conclusion") not in RUN_PASSED]
+    if not red:
+        return {"verdict": "green"}
+    failing, commit = sorted(name for _, name, _ in red), min(red)[2]
+    verdict = "red"
+    status, detail = _git_exit(args.repo_root, "merge-base", "--is-ancestor", commit, args.head)
+    if status not in (0, 1):
+        raise Failure("git_failed", detail)
+    if status == 0:
+        runs = _run_pages(args.repo, args.head)
+        own = [_newest_completed(runs, name, app) for name, app in declared]
+        if all(run is not None and run.get("conclusion") in RUN_PASSED for run in own):
+            verdict = "fixing"
+    return {"verdict": verdict, "failing": failing, "commit": commit}
+
+
+def push_run(repo_root: str, repo: str, sha: str, branch: str) -> tuple[str, list[str]]:
+    """(`green`, `red` or `pending`, the failing check names) of the push run of the commit `sha` on `branch` (issue 1999).
+
+    Each check `main` is judged by (`_required_checks`) is judged by its newest completed run on `sha` alone, as `main`
+    judges it over `main`'s commits: `red` as soon as one concluded other than `RUN_PASSED`, `pending` while another has no
+    completed run, else `green`; a project requiring no check judges nothing and is `green`."""
+    declared = _required_checks(repo_root, f"origin/{branch}")
+    runs = _run_pages(repo, sha)
+    judged = {name: _newest_completed(runs, name, app) for name, app in declared}
+    failing = sorted(name for name, run in judged.items() if run is not None and run.get("conclusion") not in RUN_PASSED)
+    if failing:
+        return "red", failing
+    return ("pending" if any(run is None for run in judged.values()) else "green"), []
+
+
+def main_red(args: argparse.Namespace) -> dict:
+    return _main_reading(args)
+
+
+def main_wait(args: argparse.Namespace) -> dict:
+    attempt = _tally(land_tally.current, args.holder)
+    again = _tally(land_tally.main_budget, attempt)
+    if again:
+        sleep(min(MAIN_POLL_SECONDS, CHECK_BOUND_SECONDS))
+    return {"verdict": "again" if again else "spent", "waits": _tally(land_tally.main_waits, attempt)}
 
 
 def required(args: argparse.Namespace) -> dict:
@@ -694,15 +1054,72 @@ def head(args: argparse.Namespace) -> dict:
 
 def probe(args: argparse.Namespace) -> dict:
     _git(args.worktree_path, "fetch", "origin")
-    status, out = _git_exit(args.worktree_path, "merge-tree", "--write-tree", "--name-only", "--no-messages",
-                            "HEAD", f"origin/{args.integration_branch}")
+    return _probe_reading(args.worktree_path, args.integration_branch)
+
+
+def _probe_reading(worktree: str, integration_branch: str) -> dict:
+    """`probe`'s verdict and `files` of the worktree against the `origin/<i>` already fetched."""
+    status, out = _git_exit(worktree, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                            "HEAD", f"origin/{integration_branch}")
     if status == 0:
-        return {"verdict": "clean" if _is_ancestor(args.worktree_path, args.integration_branch) else "behind",
-                "files": []}
+        return {"verdict": "clean" if _is_ancestor(worktree, integration_branch) else "behind", "files": []}
     lines = out.splitlines() if status == 1 else []
     if lines and TREE_ID.match(lines[0]):
         return {"verdict": "conflicted", "files": [line for line in lines[1:] if line]}
     raise Failure("probe_failed", f"merge-tree answered exit {status}: {out}")
+
+
+def _compare(worktree: str, integration_branch: str, rules: Mapping) -> dict:
+    """`touched_tests.compare` of the worktree against `origin/<i>`; a failure to read a side is a `Failure`."""
+    try:
+        with _own_repository():
+            return touched_tests.compare(Path(worktree), f"origin/{integration_branch}", rules)
+    except (touched_tests.GitError, OSError, KeyError, TypeError, ValueError,
+            dotnet_format_lint.Refusal) as error:
+        raise Failure("compare_failed", str(getattr(error, "reason", error))) from None
+
+
+def fresh(args: argparse.Namespace) -> dict:
+    """`red` (`failing`, `commit`) when `main` is red and `--head` is not its fix, read under the lock the landing has just
+    taken (`--repo-root` and `--head` given): main may have gone red while the landing waited for it. Else `probe`, then,
+    for a branch that is behind, what `main` moved against what the change touched."""
+    if args.repo_root and args.head:
+        reading = _main_reading(argparse.Namespace(repo_root=args.repo_root, repo=args.repo,
+                                                   integration_branch=args.integration_branch, head=args.head))
+        if reading["verdict"] == "red":
+            return reading
+    reading = probe(args)
+    if reading["verdict"] != "behind":
+        return reading
+    rules = _tally(land_tally.selection_rules, args.holder)
+    if rules:
+        compared = _compare(args.worktree_path, args.integration_branch, rules)
+        shown = {"files": [], "overlap": compared["overlap"], "moved": compared["moved"]["changed"]}
+        if compared["overlap"] or compared["full"]:
+            return {"verdict": "behind", **shown}
+    else:
+        shown = {"files": [], "overlap": [], "moved": []}
+    state = merge_state(args)["state"]
+    if not rules:
+        return {"verdict": "forced", "rule": FORCED_RULE, **shown} if state == "BEHIND" else {"verdict": "behind", **shown}
+    if state == "BEHIND":
+        return {"verdict": "forced", "rule": FORCED_RULE, **shown}
+    return {"verdict": "disjoint" if state in DISJOINT_STATES else "behind", **shown}
+
+
+def forced_wait(args: argparse.Namespace) -> dict:
+    waits = _tally(land_tally.forced_waits, args.holder)
+    minutes = _tally(land_tally.minutes_waited, args.holder)
+    spent = (f"This landing waited {minutes['gate_minutes']} minutes for checks and {minutes['lock_minutes']} minutes "
+             f"for the land lock.")  # the engine's summary reads only `report` (issue 1999 AC5)
+    if not waits:
+        return {"verdict": "none", "waits": [], **minutes, "report": spent}
+    total = round(sum(wait["minutes"] for wait in waits), 1)
+    rules = ", ".join(sorted({wait["rule"] for wait in waits}))
+    return {"verdict": "forced", "waits": waits, **minutes,
+            "report": f"Branch protection's up-to-date rule ({rules}) made this landing wait {total} minutes for "
+                      f"a second green check after main moved; a merge queue "
+                      f"would replace that wait, a decision for the project lead and owner. {spent}"}
 
 
 def merge_of(args: argparse.Namespace) -> dict:
@@ -727,22 +1144,65 @@ def _one_commit(worktree: str, commit: str, head: str) -> bool:
     return tip == commit and parents == [commit, head]
 
 
+def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
+                 worktree: str | None) -> str:
+    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents."""
+    tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
+    if commit and commit != head and not tested:
+        return "untested"
+    if status != "done" or start_head != head or not commit:
+        return "not-done"
+    if worktree and commit != head and not _one_commit(worktree, commit, head):
+        return "not-done"
+    if commit == head:
+        return "unchanged" if notes.strip() else "silent"
+    return "committed"
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _cut_fix(worktree: str, head: str) -> dict:
+    """The verdict and members of a `ci-fix` session that stored no reply: `committed` when the worktree's HEAD is
+    exactly one commit on `head` and the tree is clean, else `not-done`."""
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+        clean = not _git(worktree, "status", "--porcelain", "--untracked-files=all").strip()
+    except Failure:
+        tip, clean = "", False
+    committed = clean and tip != head and _one_commit(worktree, tip, head)
+    return {"verdict": "committed" if committed else "not-done", "start_head": head,
+            "commit": tip if committed else "", "notes": CUT_FIX_NOTES}
+
+
+def _holder_fixed(args: argparse.Namespace) -> dict:
+    """`fixed --holder`: the latest `ci-fix` reply of the run's ledger, or its absence when the session was cut."""
+    if not args.worktree_path or not args.head:
+        raise Failure("usage", "--holder needs --worktree-path and --head")
+    attempt = _tally(land_tally.current, args.holder)
+    reply = _tally(land_tally.latest_result, attempt, (land_tally.CI_FIX,))
+    if not reply or "bound" in reply:
+        return _cut_fix(args.worktree_path, args.head)
+    start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
+    verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
+                           args.worktree_path)
+    return {"verdict": verdict, "start_head": start_head, "commit": commit, "notes": notes}
+
+
 def fixed(args: argparse.Namespace) -> dict:
+    if args.holder:
+        return _holder_fixed(args)
+    missing = [name for name in ("status", "start_head", "commit", "tests", "notes", "head")
+               if getattr(args, name) is None]
+    if missing:
+        raise Failure("usage", f"fixed needs --holder or the flags {', '.join(missing)}")
     try:
         tests = json.loads(args.tests)
     except ValueError:
         tests = None
-    tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
-    if args.commit and args.commit != args.head and not tested:
-        return {"verdict": "untested"}
-    if args.status != "done" or args.start_head != args.head or not args.commit:
-        return {"verdict": "not-done"}
-    if args.worktree_path and args.commit != args.head and not _one_commit(args.worktree_path, args.commit,
-                                                                          args.head):
-        return {"verdict": "not-done"}
-    if args.commit == args.head:
-        return {"verdict": "unchanged" if args.notes.strip() else "silent"}
-    return {"verdict": "committed"}
+    return {"verdict": _fix_verdict(args.status, args.start_head, args.commit, tests, args.notes, args.head,
+                                    args.worktree_path)}
 
 
 def merge_state(args: argparse.Namespace) -> dict:
@@ -751,6 +1211,35 @@ def merge_state(args: argparse.Namespace) -> dict:
     if not isinstance(state, str):
         raise Failure("payload_invalid", "the pull request has no merge state")
     return {"verdict": {"BEHIND": "behind", "BLOCKED": "blocked"}.get(state, "other"), "state": state}
+
+
+def body(args: argparse.Namespace) -> dict:
+    text = with_head(args.body, args.head) if args.head else args.body
+    lead = text.split(ENGINE_LEAD, 1)[0] + ENGINE_LEAD if ENGINE_LEAD in text else None
+    view = _forge(["api", f"repos/{args.repo}/pulls/{args.pr}"])
+    current = view.get("body") if isinstance(view, dict) else None
+    if not isinstance(current, str):
+        raise Failure("payload_invalid", "the pull request has no body")
+    if lead is None or not current.startswith(lead) or current == text:
+        return {"verdict": "unchanged"}
+    _forge(["api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-f", f"body={text}"])
+    return {"verdict": "refreshed"}
+
+
+def ready(args: argparse.Namespace) -> dict:
+    view = _forge(["pr", "view", str(args.pr), "--repo", args.repo, "--json", "state,isDraft"])
+    draft = view.get("isDraft") if isinstance(view, dict) else None
+    if not isinstance(draft, bool) or not isinstance(view.get("state"), str):
+        raise Failure("payload_invalid", "the pull request has no state or draft flag")
+    if view["state"] != "OPEN":
+        raise Failure("not_open", view["state"])
+    if not draft:
+        return {"verdict": "already"}
+    try:
+        forge_api.run_gh(["pr", "ready", str(args.pr), "--repo", args.repo])
+    except forge_api.ForgeError as error:
+        raise Failure(error.code, error.detail, error.transient) from None
+    return {"verdict": "ready"}
 
 
 def pr_head(args: argparse.Namespace) -> dict:
@@ -774,6 +1263,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
+    sub.add_argument("--holder", default=None)
     sub = commands.add_parser("pushed")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--branch", required=True)
@@ -808,10 +1298,29 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--integration-branch", required=True)
-    sub = commands.add_parser("free")
+    sub = commands.add_parser("unrelated")
+    sub.add_argument("--holder", required=True)
+    sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
+    sub = commands.add_parser("main")
+    sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--head", required=True)
+    sub = commands.add_parser("main-wait")
     sub.add_argument("--holder", required=True)
+    for name in ("free", "unlock"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--repo", required=True)
+        sub.add_argument("--integration-branch", required=True)
+        sub.add_argument("--holder", required=True)
+        if name == "free":
+            sub.add_argument("--keep-place", action="store_true")
+        else:
+            sub.set_defaults(keep_place=True)
     sub = commands.add_parser("release")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
@@ -824,10 +1333,21 @@ def build_parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name)
         sub.add_argument("--worktree-path", required=True)
         sub.add_argument("--integration-branch", required=True)
+    sub = commands.add_parser("fresh")
+    sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--holder", required=True)
+    sub.add_argument("--repo-root")
+    sub.add_argument("--head")
+    sub = commands.add_parser("forced-wait")
+    sub.add_argument("--holder", required=True)
     sub = commands.add_parser("fixed")
     for name in ("status", "start-head", "commit", "tests", "notes", "head"):
-        sub.add_argument(f"--{name}", required=True)
+        sub.add_argument(f"--{name}")
     sub.add_argument("--worktree-path")
+    sub.add_argument("--holder")
     sub = commands.add_parser("merge-state")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
@@ -835,8 +1355,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
+    sub = commands.add_parser("ready")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub = commands.add_parser("body")
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--body", required=True)
+    sub.add_argument("--head")
     sub = commands.add_parser("checks")
     sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
+    sub = commands.add_parser("mergeable")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--head", required=True)
@@ -848,10 +1380,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
-            "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
-            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
-            "head": head, "probe": probe, "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
-            "pr-head": pr_head}
+            "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
+            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "unrelated": unrelated, "free": free, "unlock": free, "release": release,
+            "main": main_red, "main-wait": main_wait,
+            "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
+            "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
+            "pr-head": pr_head, "body": body, "ready": ready}
 
 
 def _apply_bound() -> None:
@@ -863,7 +1397,8 @@ def _apply_bound() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     _apply_bound()
     try:
         emit(COMMANDS[args.command](args))

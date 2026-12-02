@@ -5,18 +5,20 @@
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "slice"},
     "task": {"need": "owner-decision", "reenter": "slice"},
+    "split-slice": {"need": "owner-decision", "reenter": "slice"},
     "claim-lost": {"need": "owner-decision", "reenter": "slice"}
   },
   "steps": [
     {"id": "slice", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice", "holds": "run",
      "in": ["run.holder", "run.issue", "run.item"],
      "on": {"read": "build", "built": "done", "error": "setup", "refused": "setup"}},
-    {"id": "build", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "outline-slice.md", "reply": "direct-implement.reply.json", "outcome_from": "status", "worktree": {"path": "slice.worktree_path", "branch": "slice.branch"}, "holds": "run", "mutates": true,
+    {"id": "build", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "outline-slice.md", "reply": "outline-slice.reply.json", "outcome_from": "status", "worktree": {"path": "slice.worktree_path", "branch": "slice.branch"}, "holds": "run", "mutates": true, "max_visits": 2,
      "in": ["run.issue", "run.repo", "slice.worktree_path", "slice.branch", "slice.integration_branch", "slice.slice", "slice.outline", "slice.details", "slice.merged_refs",
-            "slice.routed", "slice.route_detail", "slice.reads", "slice.diff"],
-     "on": {"done": "slice-built", "blocked": "task", "no-reply": "task", "out-of-bounds": "task"}},
-    {"id": "slice-built", "stage": "building", "kind": "decide", "grader": "direct-fixed", "holds": "run",
-     "in": ["build.status", "build.start_head", "build.commit"],
+            "slice.routed", "slice.route_detail", "slice.reads", "slice.diff", "slice.commits"],
+     "on": {"done": "slice-built", "blocked": "task", "no-reply": "task", "out-of-bounds": "build",
+            "exhausted": "split-slice"}},
+    {"id": "slice-built", "stage": "building", "kind": "decide", "grader": "slice-built", "holds": "run",
+     "in": ["build.status", "build.start_head", "build.commit", "build.holds"],
      "on": {"done": "done", "not-done": "task"}}
   ]
 }

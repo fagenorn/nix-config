@@ -27,7 +27,6 @@ from agent_tools.console.permit import _FAILED_MEMBER
 from agent_tools.delivery import suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.system.siblings import sibling_argv
-from tests.engine_step_coverage import COVERAGE_MODULES
 
 TIER = "fast"
 
@@ -578,7 +577,11 @@ class CommittedSplitTest(unittest.TestCase):
 
 class CommittedEngineTimingsTest(unittest.TestCase):
     CAP_SECONDS = 180.0
-    SPLIT_MEMBERS: tuple[str, ...] = tuple(sorted(name.replace(".", "/") + ".py" for name in COVERAGE_MODULES))
+
+    def engine_members(self) -> list[str]:
+        """The engine test members the `agent-workflow-tests` recipe lists, read raw from the justfile."""
+        members = suite_runner.suite_members((REPO_ROOT / "justfile").read_text("utf-8"), REPO_ROOT)
+        return [member for member in members if member.startswith("tests/test_engine_")]
 
     def recorded(self) -> dict:
         return json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
@@ -588,13 +591,18 @@ class CommittedEngineTimingsTest(unittest.TestCase):
         return (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not value > 0)
 
-    def test_every_split_engine_member_has_a_usable_recorded_time(self):
+    def test_every_engine_member_the_recipe_lists_with_a_recorded_time_has_a_usable_one_and_one_without_reads_the_default(self):
         recorded = self.recorded()
+        members = self.engine_members()
 
-        unusable = {member: recorded.get(member) for member in self.SPLIT_MEMBERS
-                    if self.unusable(recorded.get(member))}
+        unusable = {member: recorded[member] for member in members
+                    if member in recorded and self.unusable(recorded[member])}
+        unrecorded = [member for member in members if member not in recorded]
 
+        self.assertGreater(len(members), 70)
         self.assertEqual(unusable, {})
+        default = suite_runner.default_estimate(members, recorded)
+        self.assertTrue(math.isfinite(default) and default >= 0, unrecorded)
 
     def test_no_engine_test_module_is_recorded_over_the_cap_so_a_touched_run_is_not_held_by_one_member(self):
         engine = {member: seconds for member, seconds in self.recorded().items()
@@ -603,6 +611,75 @@ class CommittedEngineTimingsTest(unittest.TestCase):
         self.assertTrue(engine)
         self.assertEqual({member: seconds for member, seconds in engine.items()
                           if self.unusable(seconds) or seconds > self.CAP_SECONDS}, {})
+
+
+class CommittedSliceTimingsTest(unittest.TestCase):
+    """The files issue 2121 cut or rewrote carry a time measured on eleven-m5 after the rewrite."""
+
+    FIVE = ("tests/test_engine_check.py", "tests/test_closing.py",
+            "home/common/agent-skills/tests/test_conformance.py",
+            "tests/test_landing.py", "tests/test_console_bypass_proof_wakes.py")
+    REWRITTEN = ("tests/test_land_attempt_lock_steps.py", "tests/test_engine_land_lock.py",
+                 "tests/test_engine_land_lock_wait.py", "tests/test_land_tally.py",
+                 "tests/test_landing_fresh.py", "tests/test_verify_rounds.py",
+                 "tests/test_engine_default_entry.py", "tests/test_engine_outline.py",
+                 "tests/test_engine_outline_route_steps.py", "tests/test_outline_prompts.py")
+    BOUND_SECONDS = 30.0
+    BOUNDED = ("tests/test_engine_check.py", "tests/test_closing.py",
+               "home/common/agent-skills/tests/test_conformance.py")
+    MAIN_SECONDS = {"tests/test_landing.py": 131.7, "tests/test_console_bypass_proof_wakes.py": 70.9}
+    # what the rewrite is for (issue 2130): the landing file under 40 s and the wake file under 20 s; the times
+    # recorded in suite_timings.json are the checked times of 2130's timing comment 7312946056 (helper slot run:
+    # 38.8 s and 16.5 s; the base: 114.1 s and 32.2 s), with no new measurement (issue 2147)
+    LIMIT_SECONDS = {"tests/test_landing.py": 40.0, "tests/test_console_bypass_proof_wakes.py": 20.0}
+    CHECKED_SECONDS = {"tests/test_landing.py": 38.8, "tests/test_console_bypass_proof_wakes.py": 16.5}
+
+    def test_the_five_slow_files_and_the_slice_three_and_four_files_have_measured_times(self):
+        recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
+        unusable = CommittedEngineTimingsTest.unusable
+
+        self.assertEqual({member: recorded.get(member) for member in self.FIVE + self.REWRITTEN
+                          if unusable(recorded.get(member))}, {})
+        self.assertEqual({member: recorded[member] for member in self.BOUNDED
+                          if recorded[member] > self.BOUND_SECONDS}, {})
+        self.assertEqual({member: recorded[member] for member, main in self.MAIN_SECONDS.items()
+                          if recorded[member] >= main}, {})
+        self.assertEqual({member: seconds for member, seconds in recorded.items()
+                          if member in self.REWRITTEN and member.startswith("tests/test_engine_")
+                          and seconds > CommittedEngineTimingsTest.CAP_SECONDS}, {})
+
+    def test_the_landing_and_wake_files_are_recorded_under_the_times_their_rewrite_is_for(self):
+        recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
+
+        self.assertEqual({member: recorded.get(member) for member in self.CHECKED_SECONDS}, self.CHECKED_SECONDS)
+        for member, limit in self.LIMIT_SECONDS.items():
+            with self.subTest(member=member):
+                seconds = recorded.get(member)
+                self.assertFalse(CommittedEngineTimingsTest.unusable(seconds))
+                self.assertLess(seconds, limit)
+                units = suite_runner.plan_units([member], recorded, lambda _member: self.fail("split"))
+                self.assertEqual([(unit.label, unit.seconds) for unit in units], [(member, seconds)])
+
+
+class CommittedSlice13TimingsTest(unittest.TestCase):
+    """The landing file issue 2134 rewrote, and row 1 of the stubbed run that took its guard assertions, carry a time
+    measured on eleven-m5 after the move."""
+
+    LANDING = "tests/test_engine_stubbed_landing.py"
+    ROW_ONE = "tests/test_engine_stubbed_run.py"
+    BOUND_SECONDS = 30.0
+    LANDING_BEFORE = 169.5
+    ROW_ONE_BEFORE = 93.3
+
+    def test_the_rewritten_landing_file_and_row_one_have_measured_times(self):
+        recorded = json.loads(suite_runner.TIMINGS_FILE.read_text("utf-8"))
+        unusable = CommittedEngineTimingsTest.unusable
+
+        self.assertEqual({member: recorded.get(member) for member in (self.LANDING, self.ROW_ONE)
+                          if unusable(recorded.get(member))}, {})
+        self.assertLessEqual(recorded[self.LANDING], self.BOUND_SECONDS)
+        self.assertNotEqual(recorded[self.LANDING], self.LANDING_BEFORE)
+        self.assertNotEqual(recorded[self.ROW_ONE], self.ROW_ONE_BEFORE)
 
 
 if __name__ == "__main__":

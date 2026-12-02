@@ -1,4 +1,4 @@
-Review the fix of the failed checks {{red.failing}} in the worktree {{prepare.worktree_path}}: the commits git -C <worktree> diff {{ci-fix.start_head}}..{{ci-fix.commit}} shows. Work only there with read-only git, as git -C <worktree>, naming every file by its absolute path; the one named test the last paragraph allows runs in that worktree. The implementer's notes: {{ci-fix.notes}}
+Review the fix of the failed checks {{red.failing}} in the worktree {{prepare.worktree_path}}: the commits git -C <worktree> diff {{ci-fixed.start_head}}..{{ci-fixed.commit}} shows. Work only there with read-only git, as git -C <worktree>, naming every file by its absolute path; the one named test the last paragraph allows runs in that worktree. The implementer's notes: {{ci-fixed.notes}}
 
 Report a test or check the fix weakened, skipped or deleted to make a check pass, and a fix with no regression test that fails without it, each with a concrete failing input and a path:line file. Report no style point and no defect outside the fix. Return verdict pass when there is none, else findings. Edit nothing.
 

@@ -71,9 +71,7 @@ summary { min-height: 24px; }
 .top-in { max-width: 1360px; margin: 0 auto; padding: 8px 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; min-height: 56px; }
 .top-in > [hidden] { display: none; }
 .top-who { color: var(--sub0); font-size: .8125rem; }
-.guest-items { list-style: none; display: grid; gap: 10px; margin-top: 10px; }
-.guest-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--sub0); }
-.guest-kind { display: inline-flex; gap: 7px; font-weight: 600; color: var(--lav); }
+.card > .guest-wait, .row > .guest-wait, .row-head + .guest-wait { display: block; margin-top: 8px; color: var(--sub0); }
 .brand { font-weight: 600; color: var(--sub1); white-space: nowrap; letter-spacing: -.005em; }
 .conn { color: var(--ov2); font-size: .8125rem; }
 .nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 24px; }
@@ -174,6 +172,7 @@ summary { min-height: 24px; }
 .done-item summary::-webkit-details-marker, .check-more summary::-webkit-details-marker { display: none; }
 .done-item summary:hover, .check-more summary:hover { background: rgba(202, 211, 245, .05); }
 .done-item > :not(summary) { margin-top: 4px; }
+.done-item.coming[open] > summary > * { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .check-more { margin-top: 6px; }
 .abox { flex-basis: 100%; margin-top: 6px; }
 .abox .meta { margin-top: 6px; }
@@ -185,7 +184,8 @@ summary { min-height: 24px; }
 .abox textarea { resize: vertical; }
 .opt .ot { font-size: 1.0625rem; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
-.opt .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
+.opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 .goal-bar { position: relative; flex: 1 1 12rem; min-width: 12rem; max-width: 440px; }
 .goal-in { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px 0 12px; background: var(--mantle); border: 1px solid var(--s0); border-radius: 12px; transition: border-color .16s; }
 .goal-in:hover { border-color: var(--s1); }
@@ -510,7 +510,7 @@ a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
 .pic-thumb img[hidden] { display: none; }
 .pic-failed { display: block; padding: 10px; font-size: .8125rem; color: var(--ov2); cursor: default; }
 .pic-line { margin-top: 4px; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
-.pic-missing { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
+.pic-missing, p.check-part { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
 p.reading { margin: 10px 0 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .pic-label { display: block; margin-bottom: 4px; font-size: .8125rem; color: var(--ov2); }
 html:has(#viewer:not([hidden])) { overflow: hidden; }
@@ -552,7 +552,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .desk-grid { padding: 24px 16px 48px; }
   .statement h1 { font-size: 2rem; }
   .top-in { flex-wrap: wrap; }
-  .cap { margin-left: 0; }
+  .cap { margin-left: 0; } .done-item.coming summary { flex-wrap: wrap; } .done-item.coming summary > * { flex: 1 0 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .sprint-check { display: flex; align-items: flex-start; min-height: 44px; }
   .sprint-checks .wait { min-height: 44px; }
   .sprint-checks .live-fault { min-height: 44px; }
@@ -1446,7 +1446,7 @@ function stallCard(item) {
     () => stallPost(item, "withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
   return card;
 }
 function isFailedStart(item) {
@@ -1466,7 +1466,7 @@ function failedStartCard(item) {
     () => stallPost(item, "start-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
   return card;
 }
 function isProgress(item) {
@@ -1666,7 +1666,7 @@ function progressCard(item) {
     () => stallPost(item, "progress-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[onward, going], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
   return card;
 }
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
@@ -3843,7 +3843,7 @@ function kindOf(item) {
 }
 function kindWords(item) {
   const [word, id] = kindOf(item);
-  const node = el("span", "kind needs");
+  const node = el("span", readOnly(item) ? "kind" : "kind needs");
   node.appendChild(icon(id));
   node.appendChild(el("span", "", word));
   return node;
@@ -3883,8 +3883,8 @@ function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
 function checkHead(node, item) {
-  const reading = readingLine(item);
-  if (reading !== null) node.appendChild(reading);
+  const parts = [readingLine(item), ...(Array.isArray(item.held_check) ? item.held_check.map((p) => el("p", "check-part check-" + p.part, p.text)) : [])];
+  for (const part of parts) if (part !== null) node.appendChild(part);
   checkPictures(node, item);
 }
 function headLine(item) {
@@ -3989,6 +3989,14 @@ function lookCard(item) {
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
   lookLine(card, item);
+  const who = answeredBy(item);
+  if (who !== null) card.appendChild(who);
+  if (readOnly(item)) {
+    if (typeof item.context === "string") card.appendChild(el("p", "context", item.context));
+    const gallery = pictureGallery(itemId(item), item.pictures);
+    if (gallery !== null) card.appendChild(gallery);
+    card.appendChild(readOnlyOptions(item, false));
+  }
   if (item.look.state === "failed") {
     const again = stallPosts.get("look-retry\n" + itemId(item));
     const sending = again !== undefined && again.phase === "sending";
@@ -4479,7 +4487,7 @@ function dropDrafts(id, names) {
   for (const name of names) drafts.delete(id + "\n" + name);
 }
 function openItem(id) {
-  return lastView === null ? undefined : lastView.inbox.open.find((i) => itemId(i) === id);
+  return lastView === null ? undefined : [...lastView.inbox.open, ...comingUp(lastView)].find((i) => itemId(i) === id);
 }
 function withdrawn(id, state) {
   if (!roundWords(state.pending)) return answers.delete(id);
@@ -4724,7 +4732,8 @@ function listPart(label, texts) {
   return [el("p", "meta", label), list];
 }
 function drawBrief(rec, item, lead) {
-  const state = briefState(item);
+  const quiet = readOnly(item);
+  const state = quiet ? { phase: "choosing", reason: "", reply: { phase: "idle", reason: "", text: "" } } : briefState(item);
   const parts = item.brief;
   rec.item = item;
   rec.card.className = lead ? "card brief lead" : "card brief";
@@ -4758,7 +4767,7 @@ function drawBrief(rec, item, lead) {
     ...listPart("Risks", parts.risks), ...listPart("What I expect to ask", parts.asks),
     ...(gallery === null ? [] : [gallery]),
   );
-  rec.act.replaceChildren(...approveLine(item, state, lead));
+  rec.act.replaceChildren(...(quiet ? [guestWait(item)] : approveLine(item, state, lead)));
   const reply = state.reply;
   const words = { sending: "Sending\u2026", sent: "Reply sent, waiting for a new brief" };
   const status = reply.phase === "failed"
@@ -4985,15 +4994,27 @@ function confirmBox(item, box, approve) {
   box.appendChild(draftField(input, itemId(item) + "\nconfirm", (value) => { approve.disabled = value !== item.confirm; }));
   approve.disabled = input.value !== item.confirm;
 }
+// A colleague sees a card they may not answer in full but reads it only: no option to press, no field, no tracker link (#2155).
+const readOnly = (item) => guestDoor && item.steer !== true;
+function guestWait(item) {
+  return Number.isFinite(Date.parse(item.waiting_since))
+    ? phrase("span", "guest-wait", "Waiting on the owner for ", timeEl("since", item.waiting_since, ""))
+    : el("span", "guest-wait", "Waiting on the owner");
+}
 function checkBox(item, state, lead) {
   const box = el("div", "abox");
   if (item.paid) box.appendChild(el("p", "meta", "This check costs money."));
-  const approves = item.answers.includes("approve");
+  const quiet = readOnly(item);
+  const approves = item.answers.includes("approve") && !quiet;
   let fold = box;
   if (item.detail || approves) {
     fold = checkFold(item, approves ? "Review and approve" : "Show the check");
     if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
     box.appendChild(fold);
+  }
+  if (quiet) {
+    if (lead) box.appendChild(heldLine(item));
+    return box;
   }
   const act = el("div", "act");
   const finish = () => {
@@ -5027,8 +5048,35 @@ function checkBox(item, state, lead) {
   for (const button of buttons) act.appendChild(button);
   return finish();
 }
+// The options of a card the colleague may not answer: plain text with the Recommended badge and the chosen answer, never a button.
+function readOnlyOptions(item, lead) {
+  const box = el("div", "abox");
+  if (isApply(item) && Array.isArray(item.lines) && item.lines.length > 0) {
+    const list = el("ul", "apply-lines");
+    for (const line of item.lines) list.appendChild(pathWords(el("li"), line));
+    box.appendChild(list);
+  }
+  item.questions.forEach((q) => {
+    if (item.questions.length > 1) box.appendChild(el("p", "meta", q.question));
+    if (soleOption(item)) return;
+    const list = el("ul", "opts");
+    q.options.forEach((option, oi) => {
+      const row = el("li", option === q.chosen ? "picked" : "");
+      row.appendChild(pathWords(el("span", "ot"), option === q.chosen ? "chosen: " + option : option));
+      if (oi === badgeIndex(q)) row.appendChild(el("span", "rec", "Recommended"));
+      list.appendChild(row);
+    });
+    box.appendChild(list);
+  });
+  if (lead || isQuestion(item) || isRegister(item)) {
+    const held = heldLine(item);
+    if (held !== null) box.appendChild(held);
+  }
+  return box;
+}
 function answerBox(item, state, lead) {
   if (check(item)) return checkBox(item, state, lead);
+  if (readOnly(item)) return readOnlyOptions(item, lead);
   const live = choosable(state);
   const now = Math.min(state.q, item.questions.length - 1);
   const box = el("div", "abox");
@@ -5075,6 +5123,8 @@ function answerBox(item, state, lead) {
 }
 function boxState(item) {
   if (!answerable(item)) return null;
+  // A card the colleague may not answer holds no answer state: nothing a later frame could send.
+  if (readOnly(item)) return { phase: "choosing", picks: [], q: 0 };
   const state = answerState(item);
   if (check(item)) return state;
   // A question has no tracker page to answer on, so every one keeps its box; the keys go to one item only.
@@ -5098,12 +5148,13 @@ function leadItem(item) {
     appendDetail(card, item, true);
     const held = heldLine(item);
     if (held !== null) card.appendChild(held);
-    if (!isQuestion(item) && !isRegister(item)) {
+    if (!isQuestion(item) && !isRegister(item) && !readOnly(item)) {
       const act = el("div", "act");
       act.appendChild(answerLink(item, "answer btn-primary"));
       card.appendChild(act);
     }
   } else card.appendChild(answerBox(item, state, true));
+  if (readOnly(item)) card.appendChild(guestWait(item));
   return card;
 }
 function itemLine(item) {
@@ -5143,26 +5194,55 @@ function itemLine(item) {
       if (held !== null) line.appendChild(held);
     }
   } else line.appendChild(answerBox(item, state, false));
-  if (!isQuestion(item) && !isRegister(item)) line.appendChild(answerLink(item));
+  if (!isQuestion(item) && !isRegister(item) && !readOnly(item)) line.appendChild(answerLink(item));
+  if (readOnly(item)) line.appendChild(guestWait(item));
   return line;
 }
+// Who answered an answered card (#2157): the colleague who started its sprint, named; the owner's own answer reads as before.
+function answeredBy(item) {
+  return typeof item.answered_by === "string" ? el("span", "answered-by", "Answered by " + item.answered_by) : null;
+}
 function answeredLine(item) {
-  const row = el("li");
-  const fold = el("details", "done-item");
+  // A permission card holds no tracker issue, and a colleague gets no tracker link.
+  const plain = isPermission(item) || guestDoor;
+  const fold = phrase("details", "done-item", phrase("summary", "", checkLabel(item), el("b", "", item.headline), moreWords(item),
+    phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"), answeredBy(item)),
+    plain ? null : metaLine(item, "p", "meta"));
   fold.dataset.key = "answered:" + itemId(item);
-  const summary = el("summary");
-  const label = checkLabel(item);
-  if (label !== null) summary.appendChild(label);
-  summary.appendChild(el("b", "", item.headline));
-  const more = moreWords(item);
-  if (more !== null) summary.appendChild(more);
-  summary.appendChild(phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"));
-  fold.appendChild(summary);
-  fold.appendChild(metaLine(item, "p", "meta"));
-  appendDetail(fold, item);
-  fold.appendChild(answerLink(item));
-  row.appendChild(fold);
-  return row;
+  if (!plain) {
+    appendDetail(fold, item);
+    fold.appendChild(answerLink(item));
+  }
+  return phrase("li", "", fold);
+}
+// A card not ready (#1805) is one quiet line: its reason and answers show once it opens; a guest gets no tracker link.
+const comingUp = (view) => view.inbox.coming_up || [];
+const controlsOf = (node) => [...(node.children || [])].flatMap((c) => ["BUTTON", "INPUT", "TEXTAREA", "SELECT"].includes(c.tagName) ? [c] : controlsOf(c));
+// A redraw rebuilds a row's controls, so the one focused is found again by its row and place (else the row's summary), and Enter never falls to the ready card.
+function heldComing(active) {
+  let fold = active;
+  while (fold && !(fold.tagName === "DETAILS" && fold.className.includes("coming"))) fold = fold.parentNode;
+  return fold ? { key: fold.dataset.key, at: controlsOf(fold).indexOf(active) } : null;
+}
+function refocusComing(held) {
+  const fold = [...document.querySelectorAll("#inbox details")].find((f) => f.dataset.key === held.key);
+  if (fold) (controlsOf(fold)[held.at] || fold.children[0]).focus({ preventScroll: true });
+}
+function comingLines(into, items, guest) {
+  const list = el("ul", "done");
+  for (const item of items) {
+    const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
+    // A check that also waits keeps its wait-only line: nobody answers it until it is due, blocked or not.
+    const state = answerable(item) && item.not_ready.wait === undefined ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
+    if (item.not_ready.wait) fold.appendChild(el("p", "wait", item.not_ready.wait));
+    if (isOwnerCheck(item)) checkHead(fold, item);
+    if (state === null) appendDetail(fold, item);
+    else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
+    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false));
+    if (!guest) fold.appendChild(answerLink(item));
+    list.appendChild(el("li")).appendChild(fold);
+  }
+  if (items.length > 0) into.appendChild(list);
 }
 function dropBriefState(id, state, briefs) {
   if (state.phase === "waiting") {
@@ -5229,17 +5309,19 @@ function drawInbox(view, guest = null) {
   const heldCard = [...inboxCards].find(([, card]) => card === active);
   // A permission card's answer button is rebuilt too: its prompt and label find its twin, so Enter never reaches the brief's approve key.
   const heldAnswer = active?.dataset?.held;
+  const heldRow = heldComing(active);
   permissionButtons = new Map();
   fields = new Map();
   const wasOpen = new Set();
   for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
-  const open = guest === null ? view.inbox.open : view.inbox.open.filter((item) => item.steer === true);
+  const open = view.inbox.open;
   const briefs = open.filter(isBrief);
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
   const heldSprints = open.filter(isHeldSprint);
-  const signins = open.filter(isSignin);
+  // A sign-in stays the owner's: the colleague's page draws none.
+  const signins = guest === null ? open.filter(isSignin) : [];
   const signinRuns = guest === null && view.signin_runs !== null && typeof view.signin_runs === "object" ? view.signin_runs : {};
   for (const [profile, run] of Object.entries(signinRuns)) {
     if (run === null || typeof run !== "object" || run.state !== "running" || !Number.isInteger(run.attempt)) continue;
@@ -5299,9 +5381,10 @@ function drawInbox(view, guest = null) {
   }
   // A sign-in card shown with no inbox item keeps its typed code like any open item's draft.
   // The open panel's rows keep their typed codes the same way.
-  const present = new Set([...open, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
+  const coming = guest === null ? comingUp(view) : [];
+  const present = new Set([...open, ...coming, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
   // A frame that shows a sent item open again supersedes the page's own "sent"; a redraw of the same view does not.
-  const reopened = new Set(fresh ? tracked.filter(answerable).map(itemId) : []);
+  const reopened = new Set(fresh ? [...tracked, ...coming].filter(answerable).map(itemId) : []);
   for (const [id, state] of answers) {
     if (state.kind === "brief") {
       if (!present.has(id)) dropBriefState(id, state, briefs);
@@ -5328,16 +5411,21 @@ function drawInbox(view, guest = null) {
     const busy = state !== undefined && (state.phase === "waiting" || state.phase === "sending" || keptWords(state));
     if (!present.has(id) && !busy) drafts.delete(key);
   }
-  const current = currentEntry(open);
+  const current = currentEntry(guest === null ? open : open.filter((item) => item.steer === true));
   currentId = current === null ? null : itemId(current.item);
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
   placeBriefCards(section, briefs);
   for (const item of briefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
-  for (const item of stalls) section.appendChild(stallCard(item));
-  for (const item of starts) section.appendChild(failedStartCard(item));
-  for (const item of progress) section.appendChild(progressCard(item));
-  for (const item of heldSprints) section.appendChild(heldSprintCard(item));
+  const seat = (item, card) => {
+    if (readOnly(item)) card.appendChild(guestWait(item));
+    else if (guest !== null) card.dataset.steer = "1";
+    section.appendChild(card);
+  };
+  for (const item of stalls) seat(item, stallCard(item));
+  for (const item of starts) seat(item, failedStartCard(item));
+  for (const item of progress) seat(item, progressCard(item));
+  for (const item of heldSprints) seat(item, heldSprintCard(item));
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
     if (present.has(id) || !keptWords(state)) continue;
@@ -5346,21 +5434,21 @@ function drawInbox(view, guest = null) {
     section.appendChild(kept);
   }
   const adoptions = open.filter(isAdoption);
-  for (const item of adoptions) section.appendChild(adoptionCard(item));
+  for (const item of adoptions) seat(item, adoptionCard(item));
   for (const [key, state] of adoptionMerges) {
     if (state.phase === "failed" && !adoptions.some((item) => item.key === state.plan && item.number === state.number && item.commit === state.commit)) section.appendChild(adoptionNotice(key, state));
   }
   const releases = open.filter(isRelease);
-  for (const item of releases) section.appendChild(releaseCard(item));
+  for (const item of releases) seat(item, releaseCard(item));
   for (const key of [...releaseAnswers.keys()]) {
     if (!releases.some((item) => item.key === key)) releaseAnswers.delete(key);
   }
   const permissions = open.filter(isPermission);
-  for (const item of permissions) section.appendChild(permissionCard(item));
+  for (const item of permissions) seat(item, permissionCard(item));
   for (const key of [...permissionAnswers.keys()]) {
     if (!permissions.some((item) => item.key === key)) permissionAnswers.delete(key);
   }
-  for (const item of looks) section.appendChild(lookCard(item));
+  for (const item of looks) seat(item, lookCard(item));
   if (briefs.length === 0 && tracked.length > 0) {
     const lead = leadItem(tracked[0]);
     cardOf.set(stateId(tracked[0]), lead);
@@ -5370,17 +5458,23 @@ function drawInbox(view, guest = null) {
   if (rows.length > 0) {
     const rest = el("ul", "rest");
     for (const item of rows) {
-      const line = itemLine(item);
-      cardOf.set(stateId(item), line);
-      rest.appendChild(line);
+      cardOf.set(stateId(item), rest.appendChild(itemLine(item)));
     }
     section.appendChild(rest);
   }
-  inboxCards = cardOf;
+  inboxCards = cardOf; comingLines(section, coming, false);
+  // Only a steerable item's card is stamped: a brief card outlives a render, so a stamp an earlier frame left is taken off.
   if (guest !== null) {
-    for (const host of cardOf.values()) (host.card !== undefined ? host.card : host).dataset.steer = "1";
+    for (const item of open) {
+      const host = cardOf.get(stateId(item));
+      if (host === undefined) continue;
+      const card = host.card !== undefined ? host.card : host;
+      if (item.steer === true) card.dataset.steer = "1";
+      else delete card.dataset.steer;
+    }
   }
-  const answered = guest === null ? view.inbox.answered : [];
+  // A colleague sees the answered cards of their own sprints, each naming who answered it.
+  const answered = guest === null ? view.inbox.answered : view.inbox.answered.filter((item) => item.steer === true);
   if (answered.length > 0) {
     const done = el("ul", "done");
     for (const item of answered) done.appendChild(answeredLine(item));
@@ -5411,7 +5505,7 @@ function drawInbox(view, guest = null) {
     focusCard(cardOf.get(heldCard[0]));
   } else if (permissionButtons.has(heldAnswer)) {
     permissionButtons.get(heldAnswer).focus({ preventScroll: true });
-  }
+  } else if (heldRow !== null) refocusComing(heldRow);
 }
 function momentLine(moment) {
   const line = el("li");
@@ -6632,29 +6726,9 @@ function renderGuestStatement(view) {
   if (steer > 0) nodes.push(el("p", "sub", steer === 1 ? "1 thing waits on you" : steer + " things wait on you"));
   document.getElementById("statement").replaceChildren(...nodes);
 }
-// The open items the colleague cannot act on, one "Waiting on the owner" row each, after the cards drawInbox drew.
+// The coming-up lines, after the cards drawInbox drew: every open item is a card there, those the colleague may not answer read-only.
 function renderGuestInbox(view) {
-  const rest = view.inbox.open.filter((item) => item.steer !== true);
-  if (rest.length > 0) {
-    const list = el("ul", "guest-items");
-    for (const item of rest) {
-      const row = el("li", "guest-item");
-      const [word, id] = kindOf(item);
-      const kind = el("span", "guest-kind");
-      kind.appendChild(icon(id));
-      kind.appendChild(el("span", "", word));
-      row.appendChild(kind);
-      if (typeof item.project_id === "string") row.appendChild(pathWords(el("span", "proj"), item.project_id));
-      row.appendChild(el("b", "guest-head", isBrief(item) ? item.title : item.headline));
-      row.appendChild(Number.isFinite(Date.parse(item.waiting_since))
-        ? phrase("span", "guest-wait", "Waiting on the owner for ", timeEl("since", item.waiting_since, ""))
-        : el("span", "guest-wait", "Waiting on the owner"));
-      if (item.stale) row.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
-      inboxCards.set(stateId(item), row);
-      list.appendChild(row);
-    }
-    document.getElementById("inbox").appendChild(list);
-  }
+  comingLines(document.getElementById("inbox"), comingUp(view), true);
 }
 function steered(node) {
   for (let n = node; n; n = n.parentNode) {
@@ -6672,6 +6746,10 @@ function sweepGuest() {
     for (const link of document.querySelectorAll("#" + id + " a")) {
       if (!String(link.href).startsWith("https:")) link.remove();
     }
+  }
+  // A read-only card keeps no empty action row once its buttons are swept; a steerable card's rows (a brief's reply status) stay.
+  for (const act of document.querySelectorAll("#inbox .act")) {
+    if (act.children.length === 0 && act.textContent.trim() === "" && !steered(act)) act.remove();
   }
 }
 function poolWindow(cls, left, name, reset) {
@@ -7166,4 +7244,4 @@ source.onerror = () => {
 };
 </script>
 </body>
-</html> <!-- suppress-standard:B17 the console page is one served file, so its top-bar panels are drawn in it -->
+</html>

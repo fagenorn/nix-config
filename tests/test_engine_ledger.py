@@ -85,9 +85,21 @@ EXAMPLES = {
     "keep_alive_ran": {"event": "keep_alive_ran", "at": AT, "step": "draft", "visit": 1,
                        "attempt": 1, "verdict": "renewed"},
     "run_continued": {"event": "run_continued", "at": AT},
+    "engine_reloading": {"event": "engine_reloading", "at": AT, "from": {"host-declaration.json": "a" * 64,
+                                                                         "platform-revision.json": None},
+                         "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
+    "run_reloaded": {"event": "run_reloaded", "at": AT, "from": {"host-declaration.json": "a" * 64,
+                                                                 "platform-revision.json": None},
+                     "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
+    "claim_handover": {"event": "claim_handover", "at": AT, "claim": 7, "holder": "host/run-1"},
+    "procedure_migrated": {"event": "procedure_migrated", "at": AT, "from": "a" * 64, "to": "b" * 64,
+                           "changed": ["land-attempt/find-pull"]},
+    "procedure_reentered": {"event": "procedure_reentered", "at": AT, "from": "a" * 64, "to": "b" * 64,
+                            "step": "expect", "stood": "push"},
     "review_round": {"event": "review_round", "at": AT, "stop": "again",
                      "findings": [{"severity": "major", "summary": "a gap"}]},
     "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
+    "answer_unread": {"event": "answer_unread", "at": AT, "stop": "again"},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -547,7 +559,7 @@ def state(name: str, probe, *, extra: bytes = b"", lines: list[bytes] | None = N
 
 def expected(**members) -> dict:
     return {"run": RUN["run"], "project": RUN["project"], "issue": RUN["issue"],
-            "engine": None, "engine_alive": False, "fanout": None, **members}
+            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, **members}
 
 
 class FoldTableTest(unittest.TestCase):
@@ -909,6 +921,16 @@ class StatusTest(unittest.TestCase):
             self.assertEqual((code, out), (2, ""))
             self.assertEqual(len(err.splitlines()), 1)
             self.assertIn("line 2", err)
+
+
+class ReportsTest(unittest.TestCase):
+    def test_a_report_stored_twice_for_the_same_wait_is_listed_once_and_a_different_one_after_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            for visit, report in ((1, "waited 3 minutes"), (2, "waited 3 minutes"), (3, "waited 5 minutes")):
+                store(run, visit=visit, result={"report": report})
+            found = engine_ledger.reports(run, lambda path: json.loads(path.read_text()))
+            self.assertEqual(found, ["waited 3 minutes", "waited 5 minutes"])
 
 
 class ReviewDefectsTest(unittest.TestCase):

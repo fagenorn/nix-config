@@ -16,15 +16,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery.suite_runner import PART_DIR_ENV, PART_ENV, PART_MEMBER_ENV
+from agent_tools.delivery.suite_runner import (
+    PART_DIR_ENV, PART_ENV, PART_MEMBER_ENV, suite_members)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import (
     COVERAGE_MODULES, ENTRIES, PROCEDURE_NAMES, UNREACHABLE, Step, StepCoverage, check_scopes, reachable, scopes)
-from tests.test_suite_tiers import SUITE_RECIPE, justfile_text, recipe_paths
+from tests.test_suite_tiers import REPO_ROOT, justfile_text
 
 TIER = "fast"  # reads the shipped procedure files and the justfile, copies a few small files
 
-STUBBED_VERIFY = "tests.test_engine_stubbed_verify"
+VERIFY = "tests.test_engine_verify"
 LAND_RECOVERY = "tests.test_engine_land_recovery"
 VERIFY_ROUNDS = "tests.test_engine_verify_rounds"
 
@@ -74,14 +75,18 @@ class ProcedureScopeTest(unittest.TestCase):
         self.assertIsNone(check_scopes(PROCEDURES, given))
         self.assertEqual(
             reachable(PROCEDURES),
-            ("close-out", "deliver", "direct", "land", "land-attempt", "look", "setup", "verify"))
+            ("close-out", "deliver", "direct", "land", "land-attempt", "look", "publish", "setup", "verify"))
         self.assertEqual(
             reachable(PROCEDURES, "outline"),
-            ("close-out", "land", "land-attempt", "look", "outline", "outline-build", "outline-slice", "setup",
-             "verify"))
-        self.assertEqual(ENTRIES, ("deliver", "outline"))
+            ("close-out", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice",
+             "publish", "setup", "verify"))
+        self.assertEqual(
+            reachable(PROCEDURES, "default"),
+            ("close-out", "default", "direct", "land", "land-attempt", "look", "outline-build", "outline-lane",
+             "outline-slice", "publish", "setup", "verify"))
+        self.assertEqual(ENTRIES, ("deliver", "default", "outline"))
         self.assertEqual(set(given), set(COVERAGE_MODULES))
-        self.assertIn("verify", given[STUBBED_VERIFY])
+        self.assertIn("verify", given[VERIFY])
         self.assertIn("verify", given[VERIFY_ROUNDS])
 
     def test_a_procedure_only_outline_reaches_is_reachable(self):
@@ -143,7 +148,7 @@ class ProcedureScopeTest(unittest.TestCase):
         self.assertIn("procedure ghost has no file", str(raised.exception))
 
     def test_every_coverage_module_runs_in_the_suite_recipe(self):
-        members = set(recipe_paths(justfile_text(), SUITE_RECIPE))
+        members = set(suite_members(justfile_text(), REPO_ROOT))
         for module in COVERAGE_MODULES:
             with self.subTest(module=module):
                 self.assertIn(module.replace(".", "/") + ".py", members)

@@ -4,15 +4,16 @@
 non-finite literal is refused, as is a document that is not an object). `open_runs` keeps the runs
 that are neither done nor superseded, and `unreadable_format` tells whether a run's procedure copy is
 in a format the engine does not read. `moved` tells whether a run's issue has been closed or edited since the
-run read it (`landed` is its part; `release_claim` ends the claim of a run it replaced, `family` lists the runs whose
-processes the replacement ends): the run's first event is the `issue_read` its
+run read it (`landed` is its part; `release_claim` ends the claim of a run it replaced, `park_claim` marks the claim of a
+root run that stopped for the owner's decision so a fresh run of the same host and sprint may take it, `family` lists the
+runs whose processes the replacement ends): the run's first event is the `issue_read` its
 creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
-of its own copy re-enters is never moved. This module does not import the shell.
-"""
+of its own copy re-enters is never moved. This module does not import the shell."""
 
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -123,6 +124,26 @@ def release_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook,
         if ran.outcome not in ("released", "not_held"):
             raise Refused(f"the claim of {replaced.name} could not be ended ({ran.outcome}); nothing was written, "
                           f"so the next deliver tries again")
+
+
+def park_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook, run_dir: Path,
+               repo: str | None, issue: int, stop: str) -> None:
+    """Mark the claim of the root run `run_dir`, which stopped at `stop` for the owner's decision, as `stopped=<stop>`
+    (`forge-claim park`), so a fresh run of the same host and sprint takes it over without a manual release. The run's
+    own renew on a continue clears the mark. A park that fails is logged on stderr and never raises: the stop stands
+    and the claim keeps today's manual release."""
+    try:
+        holder = engine_ledger.read_run(run_dir)["inputs"].get("holder")
+        if not (repo and isinstance(holder, str) and holder):
+            return
+        ran = engine_commands.run(table, "forge-claim", "park",
+                                  [("run.repo", repo), ("run.issue", issue), ("run.holder", holder),
+                                   ("run.stop", stop)],
+                                  guard=guard, on_start=lambda pid: None, timeout=table.wall_seconds("forge-claim"))
+        if ran.outcome != "parked":
+            sys.stderr.write(f"engine: the claim of {run_dir.name} was not parked at {stop} ({ran.outcome})\n")
+    except (OSError, KeyError, AttributeError, engine_ledger.LedgerError, engine_commands.UnknownCommand) as error:
+        sys.stderr.write(f"engine: the claim of {run_dir.name} was not parked at {stop} ({error})\n")
 
 
 def family(run_dir: Path) -> list[Path]:

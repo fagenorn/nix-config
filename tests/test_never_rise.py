@@ -13,7 +13,9 @@ this enforcer. `RecordHistoryTest` judges the record enforcers of
 `agent_tools.delivery.record_lint` against real git worlds.
 """
 
+import gzip
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -21,12 +23,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import never_rise, record_lint, rule_ids, size_lint
+from agent_tools.delivery import comment_lint, never_rise, record_lint, rule_ids, size_lint
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.never_rise import (
-    Enforcer, Rise, Snapshot, Violation)
+    Enforcer, Finding, Rise, Snapshot, Violation)
 
-from .never_rise_world import (commit_all, fixture_env, git, mark_base, repo, write)
+from .never_rise_world import (
+    commit_all, fixture_env, git, mark_base, merge_no_commit, repo, write)
 
 TIER = "integration"
 
@@ -655,7 +658,8 @@ class SizeRuleTest(unittest.TestCase):
         return never_rise.judge(root, "main", [size_lint.ENFORCER], timeout=60)
 
     def branch_over(self, base_files, change):
-        """Commit `base_files` as the base, apply `change(root)` on the branch, judge."""
+        """Commit `base_files` as the base, apply `change(root)` on the branch, judge: the
+        findings, the size rule being a reporting rule that never rises."""
         with tempfile.TemporaryDirectory() as tmp:
             root = repo(tmp)
             for path, count in base_files.items():
@@ -665,12 +669,19 @@ class SizeRuleTest(unittest.TestCase):
             mark_base(root)
             change(root)
             commit_all(root)
-            return self.judge(root).rises
+            verdict = self.judge(root)
+            self.assertEqual(verdict.rises, ())
+            return verdict.findings
 
-    def test_an_over_budget_file_that_grows_fails(self):
-        rises = self.branch_over(
+    def test_an_over_budget_file_that_grows_is_a_finding(self):
+        findings = self.branch_over(
             {"src/big.py": 1600}, lambda root: write(root, "src/big.py", numbered(1601)))
-        self.assertEqual(rises, (Rise("B17", 1, 1, (Violation("B17", "src/big.py", 1601),)),))
+        self.assertEqual(findings, (Finding("B17", "src/big.py", 1601, 1600, 1601),))
+
+    def test_a_file_that_crosses_the_line_reads_from_its_base_size(self):
+        findings = self.branch_over(
+            {"src/big.py": 1490}, lambda root: write(root, "src/big.py", numbered(1530)))
+        self.assertEqual(findings, (Finding("B17", "src/big.py", 1530, 1490, 1530),))
 
     def test_an_over_budget_file_that_shrinks_passes(self):
         self.assertEqual(self.branch_over(
@@ -684,29 +695,27 @@ class SizeRuleTest(unittest.TestCase):
         self.assertEqual(self.branch_over(
             {"src/big.py": 1400}, lambda root: write(root, "src/big.py", numbered(1500))), ())
 
-    def test_a_new_1501_line_file_fails(self):
-        rises = self.branch_over(
+    def test_a_new_1501_line_file_is_a_finding(self):
+        findings = self.branch_over(
             {}, lambda root: write(root, "src/new.py", numbered(1501)))
-        self.assertEqual(rises, (Rise("B17", 0, 1, (Violation("B17", "src/new.py", 1501),)),))
+        self.assertEqual(findings, (Finding("B17", "src/new.py", 1501, 0, 1501),))
 
     def test_an_extensionless_script_is_judged(self):
         for path, text in (
                 ("bin/tool", "#!/bin/sh\n" + numbered(1500)),
                 ("data/zshrc/common/50-fragment", numbered(1501))):
             with self.subTest(path=path):
-                rises = self.branch_over({}, lambda root: write(root, path, text))
-                self.assertEqual(rises, (Rise("B17", 0, 1, (Violation("B17", path, 1501),)),))
+                findings = self.branch_over({}, lambda root: write(root, path, text))
+                self.assertEqual(findings, (Finding("B17", path, 1501, 0, 1501),))
 
     def test_a_diff_attribute_does_not_hide_a_new_oversize_file(self):
         def add(root):
             write(root, ".gitattributes", "src/*.py -diff\n*.dat binary\n")
             write(root, "src/new.py", numbered(1501))
             write(root, "src/new.dat", numbered(1501))
-        rises = self.branch_over({}, add)
-        self.assertEqual(len(rises), 1)
-        self.assertEqual(
-            rises[0].new,
-            (Violation("B17", "src/new.dat", 1501), Violation("B17", "src/new.py", 1501)))
+        self.assertEqual(self.branch_over({}, add), (
+            Finding("B17", "src/new.dat", 1501, 0, 1501),
+            Finding("B17", "src/new.py", 1501, 0, 1501)))
 
     def test_a_planted_csharp_file_under_the_solution_root_counts_until_it_holds_the_budget(self):
         for path in (f"{SOLUTION_ROOT}/Planted/Oversize.cs",
@@ -714,8 +723,7 @@ class SizeRuleTest(unittest.TestCase):
                      f"{SOLUTION_ROOT}/Planted.slnx"):
             with self.subTest(path=path):
                 over = self.branch_over({}, lambda root: write(root, path, numbered(1501)))
-                self.assertEqual(
-                    over, (Rise("B17", 0, 1, (Violation("B17", path, 1501),)),))
+                self.assertEqual(over, (Finding("B17", path, 1501, 0, 1501),))
                 self.assertEqual(
                     self.branch_over({}, lambda root: write(root, path, numbered(1500))), ())
 
@@ -729,13 +737,172 @@ class SizeRuleTest(unittest.TestCase):
         self.assertEqual(self.branch_over(
             {"src/big.py": 1600}, lambda root: git(root, "mv", "src/big.py", "src/moved.py")), ())
 
-    def test_a_moved_over_budget_file_that_grows_fails(self):
+    def test_a_moved_over_budget_file_that_grows_is_a_finding(self):
         def move_and_grow(root):
             git(root, "mv", "src/big.py", "src/moved.py")
             write(root, "src/moved.py", numbered(1601))
-        rises = self.branch_over({"src/big.py": 1600}, move_and_grow)
-        self.assertEqual(len(rises), 1)
-        self.assertEqual(rises[0].new, (Violation("B17", "src/moved.py", 1601),))
+        self.assertEqual(self.branch_over({"src/big.py": 1600}, move_and_grow),
+                         (Finding("B17", "src/moved.py", 1601, 1600, 1601),))
+
+
+def bare_marker(rule):
+    """A bare suppression marker, assembled so this file holds no literal marker."""
+    return "suppress" + "-standard:" + rule
+
+
+class BareMarkerOnReportingRuleTest(unittest.TestCase):
+    """A bare marker is a rule about how suppressions are written: it gates even where the
+    rule it names only reports its size, length or count."""
+
+    def judge(self, enforcer, base_files, branch_files):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            for path, text in base_files.items():
+                write(root, path, text)
+            commit_all(root)
+            mark_base(root)
+            for path, text in branch_files.items():
+                write(root, path, text)
+            commit_all(root)
+            return never_rise.judge(root, "main", [enforcer], timeout=60)
+
+    def test_a_bare_marker_for_a_reporting_per_file_rule_rises(self):
+        verdict = self.judge(
+            size_lint.ENFORCER, {"src/a.py": "x = 1\n"},
+            {"src/a.py": "x = 1\nx = 2  # " + bare_marker("B17") + "\n"})
+        self.assertEqual(verdict.rises, (Rise("B17", 0, 1, (Violation("B17", "src/a.py", 2),)),))
+        self.assertEqual(verdict.findings, ())
+
+    def test_a_bare_marker_for_a_reporting_count_rule_rises(self):
+        verdict = self.judge(
+            comment_lint.enforcers(None)[0], {"src/a.py": "x = 1\n"},
+            {"src/a.py": "x = 1\nx = 2  # " + bare_marker("B18") + "\n"})
+        self.assertEqual(verdict.rises, (Rise("B18", 0, 1, (Violation("B18", "src/a.py", 2),)),))
+        self.assertEqual(verdict.findings, ())
+
+    def test_a_bare_marker_beside_a_growing_size_rises_and_the_growth_reports(self):
+        verdict = self.judge(
+            size_lint.ENFORCER, {"src/big.py": numbered(1600)},
+            {"src/big.py": numbered(1601) + "x = 2  # " + bare_marker("B17") + "\n"})
+        self.assertEqual(verdict.rises, (Rise("B17", 0, 1, (Violation("B17", "src/big.py", 1602),)),))
+        self.assertEqual(verdict.findings, (Finding("B17", "src/big.py", 1602, 1600, 1602),))
+
+    def test_a_real_count_growth_of_a_reporting_rule_is_a_finding_and_no_rise(self):
+        verdict = self.judge(
+            comment_lint.enforcers(None)[0], {"src/a.py": "x = 1\n"},
+            {"src/a.py": "x = 1\n# see issue 12\n"})
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (Finding("B18", "src/a.py", 2, 0, 1),))
+
+
+class ConsolePageGzipTest(unittest.TestCase):
+    """A console page over its gzip cap is a second B17 violation of the file, in compressed bytes."""
+
+    PAGE = "python/agent_tools/console/page.html"
+
+    @staticmethod
+    def snapshot(size):
+        noise = random.Random(7).randbytes(size)
+        return Snapshot("a" * 40, {}, contents={ConsolePageGzipTest.PAGE: noise})
+
+    def test_a_page_over_its_cap_reports_its_gzip_bytes_and_one_under_it_reports_nothing(self):
+        self.assertEqual(size_lint.find(self.snapshot(70000)), [])
+        over = size_lint.find(self.snapshot(80000))
+        compressed = len(gzip.compress(self.snapshot(80000).contents[self.PAGE], 9))
+        self.assertGreater(compressed, 77824)
+        self.assertEqual(over, [Violation("B17", self.PAGE, 1, compressed, "gzip")])
+
+    def test_a_page_that_grows_past_its_cap_is_a_finding_in_gzip_bytes(self):
+        rises, found = never_rise.compare_all(
+            self.snapshot(80000), self.snapshot(90000), {}, [size_lint.ENFORCER])
+        sizes = [len(gzip.compress(self.snapshot(n).contents[self.PAGE], 9)) for n in (80000, 90000)]
+        self.assertEqual((rises, found), ((), (Finding("B17", self.PAGE, 1, *sizes),)))
+
+
+class MergeOfMainTest(unittest.TestCase):
+    """The shape of the 1805 failure: main's lines and the change's own lines reach the head
+    together through a merge of main and cross a line neither crossed alone."""
+
+    LIB = "import os\n\n{block}def f():\n    return os.sep\n"
+
+    @staticmethod
+    def lines(prefix, count):
+        return "".join(f"{prefix}{i} = {i}\n" for i in range(count))
+
+    def test_growth_through_a_merge_of_main_fails_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "view.py", self.lines("v", 1450))
+            write(root, "lib.py", self.LIB.format(block="# c1\n# c2\n# c3\n"))
+            write(root, "other.py", self.lines("o", 1510))
+            write(root, "util.py", "x = 1\n")
+            commit_all(root, "fork")
+            git(root, "checkout", "-q", "-b", "side")
+            git(root, "checkout", "-q", "main")
+            write(root, "view.py", self.lines("m", 40) + self.lines("v", 1450))
+            write(root, "lib.py", self.LIB.format(block="# m0\n# c1\n# c2\n# c3\n"))
+            write(root, "other.py", self.lines("o", 1560))
+            write(root, "util.py", "# " + "w" * 128 + "\nx = 1\n")
+            commit_all(root, "main")
+            main_tip = mark_base(root)
+            git(root, "checkout", "-q", "side")
+            write(root, "view.py", self.lines("v", 1450) + self.lines("s", 40))
+            write(root, "lib.py", self.LIB.format(block="# c1\n# c2\n# c3\n# s1\n# s2\n"))
+            commit_all(root, "side")
+            merge_no_commit(root, "main")
+            write(root, "view.py", self.lines("m", 40) + self.lines("v", 1450) + self.lines("s", 40))
+            write(root, "lib.py", self.LIB.format(block="# m0\n# c1\n# c2\n# c3\n# s1\n# s2\n"))
+            write(root, "other.py", self.lines("o", 1560))
+            write(root, "util.py", "# " + "w" * 128 + "\nx = 1\n")
+            commit_all(root, "merge main")
+            verdict = never_rise.judge(
+                root, "main", [size_lint.ENFORCER, *comment_lint.enforcers(None)], timeout=60)
+        self.assertEqual(verdict.merge_base, main_tip)
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (
+            Finding("B17", "view.py", 1530, 1490, 1530),
+            Finding("B19", "lib.py", 3, 0, 1)))
+
+
+class ReportingBaseTest(unittest.TestCase):
+    """A reporting rule's base is judged before reasoned suppressions and its new count
+    violations are matched to the base through the hunks, so a shrunk file, a moved block and
+    a removed reasoned marker raise no finding."""
+
+    BLOCK = "".join(f"# comment {n}\n" for n in range(6))
+
+    @staticmethod
+    def code(count, prefix="x"):
+        return "".join(f"{prefix}{i} = {i}\n" for i in range(count))
+
+    def test_a_shrunk_file_and_a_removed_suppression_raise_no_finding(self):
+        marker = "x = 1  # " + bare_marker("B17") + " kept whole"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", self.code(99) + self.BLOCK + "y = 1\n")
+            write(root, "big.py", self.code(1599, "b") + marker + "\n")
+            commit_all(root)
+            mark_base(root)
+            write(root, "a.py", self.code(89) + self.BLOCK + "y = 1\n")
+            write(root, "b.py", "z = 1\n" + self.BLOCK)
+            write(root, "big.py", self.code(1599, "b"))
+            commit_all(root)
+            verdict = never_rise.judge(
+                root, "main", [size_lint.ENFORCER, *comment_lint.enforcers(None)], timeout=60)
+        self.assertEqual(verdict.rises, ())
+        self.assertEqual(verdict.findings, (Finding("B19", "b.py", 2, 1, 2),))
+
+    def test_a_carried_suppressed_violation_does_not_hide_an_added_one(self):
+        marked = f"# comment 0 {bare_marker('B19')} kept whole\n" + self.BLOCK.split("\n", 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp)
+            write(root, "a.py", "z = 1\n" + marked)
+            commit_all(root)
+            mark_base(root)
+            write(root, "b.py", "z = 1\n" + self.BLOCK)
+            commit_all(root)
+            verdict = never_rise.judge(root, "main", [*comment_lint.enforcers(None)], timeout=60)
+        self.assertEqual(verdict.findings, (Finding("B19", "b.py", 2, 1, 1),))
 
 
 class SizeLintOutputTest(unittest.TestCase):
@@ -832,7 +999,7 @@ class RecordHistoryTest(unittest.TestCase):
                 verdict.rises, (Rise("B22", 0, 1, (Violation("B22", self.P, 1, 1),)),))
             self.assertEqual(record_lint.added_records(verdict), [self.P])
 
-    def test_an_over_cap_guide_moved_into_a_record_rises_and_is_listed(self):
+    def test_an_over_cap_guide_moved_into_a_record_is_a_finding_and_is_listed(self):
         moved = "docs/areas/a/adr/002-b.md"
         with tempfile.TemporaryDirectory() as tmp:
             root = repo(tmp)
@@ -845,7 +1012,8 @@ class RecordHistoryTest(unittest.TestCase):
             commit_all(root)
             verdict = self.judge(root)
             self.assertEqual(dict(verdict.renamed), {moved: "docs/guides/old.md"})
-            self.assertEqual(verdict.rises, (Rise("B21", 0, 1, (Violation("B21", moved, 3, 2020),)),))
+            self.assertEqual(verdict.rises, ())
+            self.assertEqual(verdict.findings, (Finding("B21", moved, 3, 0, 2020),))
             self.assertEqual(record_lint.added_records(verdict), [moved])
 
     def test_a_guide_moved_into_a_record_is_listed_and_a_moved_record_is_not(self):
@@ -891,7 +1059,8 @@ class RecordHistoryTest(unittest.TestCase):
                 verdict = self.judge(root)
                 self.assertEqual(dict(verdict.renamed), {moved: old})
                 self.assertGreater(len((header + prose).encode()), 1500)
-                self.assertEqual(tuple(rise.rule for rise in verdict.rises),
+                self.assertEqual(verdict.rises, ())
+                self.assertEqual(tuple(finding.rule for finding in verdict.findings),
                                  ("B21",) if rises else ())
                 self.assertEqual(record_lint.added_records(verdict), [moved] if rises else [])
 

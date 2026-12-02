@@ -40,9 +40,18 @@ def to_the_lite_group() -> list[dict]:
     return reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
 
 
+def called(name: str) -> list[dict]:
+    """A `call` step's one child run that ended `done`."""
+    return reported(name, "done", {"items": [{"end": "done"}]})
+
+
 def lite_round(review: dict, independent: bool = True) -> list[dict]:
-    events = [{"type": "entered", "step": "lite-group"}] + reported("lite-review", review["verdict"], review)
-    return events + (reported("lite-independent", "pass", INDEPENDENT) if independent else [])
+    """A visit of the lite review group: the first one follows the publish call and holds the independent review and
+    the early checks; a revisit after an unusable review asks the review alone."""
+    events = (called("lite-publish") if independent else []) + [{"type": "entered", "step": "lite-group"}]
+    events += reported("lite-review", review["verdict"], review)
+    return events + (reported("lite-independent", "pass", INDEPENDENT)
+                     + reported("lite-checks", "passed", {"verdict": "passed"}) if independent else [])
 
 
 def replayed(events: list[dict], rounds=()) -> engine_core.Replay:
@@ -55,7 +64,7 @@ def fix(n: int) -> dict:
 
 
 def rereview(findings: list[dict]) -> list[dict]:
-    return reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
+    return called("lite-repush") + reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
 
 
 class DirectProcedureTest(unittest.TestCase):
@@ -180,7 +189,9 @@ class DirectProcedureTest(unittest.TestCase):
             "verify": {"need": "owner-decision", "reenter": "checks"},
             "verify-unrelated": {"need": "owner-decision", "reenter": "checks"},
             "verify-fix": {"need": "owner-decision", "reenter": "checks"},
-            "verify-fix-review": {"need": "owner-decision", "reenter": "checks"}})
+            "verify-fix-review": {"need": "owner-decision", "reenter": "checks"},
+            "verify-round": {"need": "nothing", "reenter": "round", "round": "round.problems"},
+            "verify-recheck": {"need": "nothing", "reenter": "checks", "round": "round.problems"}})
 
     def test_the_route_prompts_differ_only_by_their_producers(self):
         producers = {"lite": ("lite-review", "lite-independent", "lite-fix"),
@@ -229,6 +240,7 @@ class DirectProcedureTest(unittest.TestCase):
         finding = {**NAMED[0], "summary": "AC2 has no evidence", "kind": "other", "restates": "AC2"}
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
                   + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix)
+                  + called("lite-repush")
                   + reported("lite-rereview", "findings", {"verdict": "findings", "findings": [finding]}))
 
         replay = replayed(events)
@@ -284,7 +296,7 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual((type(third.action), third.action.step), (engine_core.StartSession, "lite-fix"))
         self.assertIn(("run.rounds", both), third.action.args)
 
-        events += reported("lite-fix", "done", fix(3)) + reported(
+        events += reported("lite-fix", "done", fix(3)) + called("lite-repush") + reported(
             "lite-rereview", "pass", {"verdict": "pass", "findings": []})
         landed = replayed(events, rounds=both)
         self.assertIsInstance(landed.action, engine_core.Done)
@@ -411,7 +423,8 @@ class DirectProcedureTest(unittest.TestCase):
         routes = {
             "escalated": to_the_lite_group() + lite_round(escalate) + reported("escalated", "pass", unusable),
             "lite-rereview": to_the_lite_group() + lite_round(lite_review("findings", NAMED))
-            + reported("lite-fix", "done", fix) + reported("lite-rereview", "pass", unusable),
+            + reported("lite-fix", "done", fix) + called("lite-repush")
+            + reported("lite-rereview", "pass", unusable),
         }
         for name, events in routes.items():
             with self.subTest(name=name):
@@ -435,14 +448,16 @@ class DirectProcedureTest(unittest.TestCase):
 
 
 class VerifyProcedureTest(unittest.TestCase):
-    def test_a_fix_range_that_could_not_be_read_still_reaches_the_full_review_and_reruns_every_id(self):
+    def test_a_fix_range_that_could_not_be_read_still_reaches_the_full_review_and_narrows_the_rerun_to_the_failed_checks(self):
         results = [{"id": "lint", "status": "pass"}, {"id": "test", "status": "fail", "named": ["a.json"]}]
-        round_read = {"head": SHA, "clean": True, "results": results, "start_head": "", "guards": [],
+        round_read = {"head": SHA, "clean": True, "results": results, "start_head": "", "guards": [], "digest": "d",
                       "problems": [{"id": "test", "status": "fail", "summary": "s", "reran": False}]}
         fix = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": ["t"],
                "outside_diff": [], "unrelated": {"test": "", "evidence": ""}}
-        unread = {"start_head": SHA, "commit": "", "whitespace_only": False, "changed_paths": []}
-        events = (reported("preflight", "clear", PREFLIGHT) + reported("checks", "failed", round_read)
+        unread = {"start_head": SHA, "commit": "b" * 40, "whitespace_only": False, "changed_paths": [], "notes": "n",
+                  "outside_diff": []}
+        events = (reported("preflight", "clear", PREFLIGHT) + reported("early", "none", {"verdict": "none"})
+                  + reported("checks", "failed", round_read)
                   + reported("round", "fix", round_read) + reported("fix", "done", fix)
                   + reported("ws-check", "unread", unread))
 
@@ -452,16 +467,17 @@ class VerifyProcedureTest(unittest.TestCase):
         passed = {"verdict": "pass", "findings": [], "whitespace_insignificant": True, "whitespace_evidence": "e"}
         narrowed = engine_core.replay(load(PROCEDURES, "verify"), SHIPPED_INPUTS,
                                       events + reported("fix-review", "pass", passed))
-        self.assertIn(("narrowing", "rerun-all"), [(t.step, t.outcome) for t in narrowed.transitions])
+        self.assertIn(("narrowing", "rerun-failed-only"), [(t.step, t.outcome) for t in narrowed.transitions])
         self.assertEqual((type(narrowed.action), narrowed.action.step, narrowed.action.command),
-                         (engine_core.RunCommand, "checks", "verified-tree"))
+                         (engine_core.RunCommand, "rerun", "verified-tree"))
+        self.assertIn("b" * 40, [value for _, value in narrowed.action.args])
 
 
 REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the implementer gave; do not run test "
                            "suites or the project's checks, which verify runs; run one named test only when a "
                            "finding depends on it.")
 # Reviewer steps that grade a hold, a regrade, a setup check or a toy fixture, not a change: out of this rule's scope.
-OTHER_REVIEWS = ("hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
+OTHER_REVIEWS = ("close-measures.md", "hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
 
 
 def review_prompts() -> list[str]:

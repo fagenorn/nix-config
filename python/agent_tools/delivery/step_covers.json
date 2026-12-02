@@ -1,0 +1,121 @@
+{
+  "steps": {
+    "land": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/land*",
+        "python/agent_tools/delivery/landing.py",
+        "tests/engine_land_support.py"
+      ],
+      "members": [
+        "tests/test_engine_land_*.py",
+        "tests/test_engine_stubbed_landing*.py",
+        "tests/test_engine_look_land.py",
+        "tests/test_engine_look_shape.py"
+      ]
+    },
+    "look": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/look*",
+        "python/agent_tools/delivery/landing.py",
+        "python/agent_tools/delivery/look_approval.py",
+        "python/agent_tools/delivery/look_shoot.py",
+        "tests/engine_look_support.py"
+      ],
+      "members": [
+        "tests/test_engine_look*.py"
+      ]
+    },
+    "verify": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/verify*",
+        "python/agent_tools/delivery/verify_rounds.py",
+        "tests/engine_verify_*"
+      ],
+      "members": [
+        "tests/test_engine_verify_*.py"
+      ]
+    },
+    "review": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/direct*",
+        "python/agent_tools/delivery/procedures/publish*",
+        "python/agent_tools/delivery/independent_review.py"
+      ],
+      "members": [
+        "tests/test_engine_stubbed_review*.py",
+        "tests/test_engine_direct_procedures.py"
+      ]
+    },
+    "outline": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/outline*",
+        "python/agent_tools/delivery/procedures/design-*",
+        "python/agent_tools/delivery/procedures/plan*",
+        "python/agent_tools/delivery/outline_record.py",
+        "python/agent_tools/delivery/outline_lanes.py",
+        "tests/engine_outline_*",
+        "tests/engine_plan_fixtures.py",
+        "tests/engine_planned_support.py"
+      ],
+      "members": [
+        "tests/test_engine_outline*.py",
+        "tests/test_engine_stubbed_planned*.py",
+        "tests/test_engine_plan_facts.py"
+      ]
+    },
+    "close-out": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/close*",
+        "python/agent_tools/delivery/procedures/hold-*",
+        "python/agent_tools/delivery/closing.py",
+        "tests/engine_close_out_support.py"
+      ],
+      "members": [
+        "tests/test_engine_stubbed_close_out*.py",
+        "tests/test_engine_close_out_main_red.py"
+      ]
+    },
+    "setup": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/setup*",
+        "python/agent_tools/delivery/issue_setup.py"
+      ],
+      "members": [
+        "tests/test_engine_check.py",
+        "tests/test_engine_cut_continue.py",
+        "tests/test_engine_direct_procedures.py",
+        "tests/test_engine_stubbed_run.py"
+      ]
+    },
+    "caps": {
+      "sources": [
+        "python/agent_tools/delivery/size_caps.py"
+      ],
+      "members": [
+        "tests/test_engine_caps.py",
+        "tests/test_engine_check*.py"
+      ]
+    }
+  },
+  "catch_all": {
+    "sources": [
+      "python/agent_tools/delivery/engine*.py",
+      "python/agent_tools/delivery/cut_save.py",
+      "python/agent_tools/delivery/session_spend.py",
+      "python/agent_tools/delivery/planner_reads.py",
+      "python/agent_tools/delivery/host_admission.py",
+      "python/agent_tools/delivery/issue_reads.py",
+      "python/agent_tools/delivery/procedure_check.py",
+      "python/agent_tools/delivery/procedure_terms.py",
+      "python/agent_tools/delivery/lane_rule.py",
+      "python/agent_tools/delivery/acceptance_criteria.py",
+      "python/agent_tools/delivery/rule_reader.py",
+      "python/agent_tools/delivery/procedures/*",
+      "tests/engine_*.py",
+      "tests/fixtures/engine-*"
+    ],
+    "members": [
+      "tests/test_engine_*.py"
+    ]
+  }
+}

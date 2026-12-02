@@ -7,11 +7,11 @@ label is only a filter over it. Contention is settled by the marker contest (D2)
 live claim comment id of the issue wins, and `acquire` never steals a claim, stale or not, except one
 whose holder provably no longer runs (the D6 early takeover).
 
-Subcommands: each of `acquire`, `renew`, `release` and `status` takes `--repo <owner/name>
+Subcommands: each of `acquire`, `renew`, `release`, `park` and `status` takes `--repo <owner/name>
 --issue <n> --holder <host>/<batch_id>` (a session without a batch uses `<host>/session-<id>`).
 `acquire` and `renew` also take an optional `--branch <name>`, recorded as the claim's `branch`
-field (the staleness activity source); `release` takes `--reason` (default `done`); `status`
-takes no more. `acquire` posts the claim and adds the `in-progress` label. `status` reports the
+field (the staleness activity source); `release` takes `--reason` (default `done`); `park` takes
+`--stop <name>` (see D12); `status` takes no more. `acquire` posts the claim and adds the `in-progress` label. `status` reports the
 verdict and never takes a claim. `acquire` and `renew` also record the caller's Claude Code session
 (`CLAUDE_CODE_SESSION_ID`) as `session` and its console sprint (`CONSOLE_SPRINT_ID`, never the sprint
 secret) as `sprint`, each only when the environment holds a value of its form, so a claim names the
@@ -32,8 +32,8 @@ that is not there is success.
 D8, output: every call, a usage error included, prints exactly one JSON object on one stdout
 line with the keys `command`, `repo`, `issue`, `holder`, `verdict`, `comment_id` and `by`.
 Exit 0 carries `acquired`, `already_held`, `renewed`, `released` and every `status` verdict
-(`free`, `held_by`, `stale`, `takeover-eligible`); exit 3 is contention (`acquire` answers `held_by` or `lost_to`,
-`renew` and `release` answer `not_held`); exit 1 is a forge error (`verdict: "error"`, `error`
+(`free`, `held_by`, `stale`, `takeover-eligible`) and `parked`; exit 3 is contention (`acquire` answers `held_by` or `lost_to`,
+`renew`, `release` and `park` answer `not_held`); exit 1 is a forge error (`verdict: "error"`, `error`
 the `ForgeError` code, `detail`, and `transient`, true when the error is a transport error: a
 `gh` timeout, an HTTP 5xx or a connection failure); exit 2 is usage (`verdict: "error"`,
 `error: "usage"`, `detail` the parser's message), and `-h`/`--help` alone prints argparse help
@@ -44,7 +44,7 @@ ids ended by a ticked owner-action box), `release` adds `label_removed`, and `st
 an object with `claim` (the taken claim's id), `holder` (its holder), `branch` (its branch, or null),
 `worktree` (the claimed worktree's path, null when it cannot be found in this repository) and
 `uncommitted` (that worktree's uncommitted paths from `git status --porcelain -z`, `[]` when clean,
-null when unreadable).
+null when unreadable); a handover (D12) adds `reason`: `handover`.
 
 D9, ending is append-only: `release` posts an `end` marker first, then edits the claim to
 `released=<reason>`, retires the issue's obsolete `owner-action` markers and removes
@@ -118,7 +118,22 @@ A takeover survives a retry and a re-call: when no claim is live and the issue's
 had, `-` for none, so a later renewal's `--branch` cannot change the replayed report); only when a new listing's winner is that claim and still records them are the owner-action prompts that were live before the edit retired (`renewed`), (a prompt posted and labelled meanwhile keeps the label, restored after the removal when a new listing shows it live) and `already_held` carries the report; a retry of that invocation retires those prompts only, and a later call none. When a listing shows the claim released, another winner or another session's identity, `acquire` goes on as it would for that winner. A claim that records the caller's session and no `took`, or another sprint, stays `already_held` with no edit.
 `status` answers `takeover-eligible` (exit 0, `by` the holder, `activity_at` null) for a claim of another holder that qualifies, judged before any activity or server-time read; it posts no owner-action prompt and adds no label, so its caller goes on to `acquire`, which decides alone and checks everything again.
 
-The `land` subcommand (`land acquire|release|status|refresh|hold`, issue 629) is the cross-host land lock
+D12, handover: `park --repo --issue --holder --stop <name>` edits the holder's live claim to record
+`stopped=<name>`, the stop a run ended at for the owner's decision (`not_held` when the holder holds no live
+claim; the claim is otherwise unchanged), and `renew` removes the field, so the run's own continue clears it. `acquire`
+hands a live claim marked `stopped` to a caller of another holder on the claim's holder host (`hostname -s`) whose
+sprint (`CONSOLE_SPRINT_ID`) equals the claim's recorded `sprint`: no session, process or day's wait is read,
+because the run stopped for the owner. It reads the claimed worktree, takes a fresh listing and goes on only when
+the fresh claim's whole body and `updated_at` are the ones it judged and it is still marked and eligible (a
+renewal, which clears `stopped`, or an edit in between keeps the claim); then it posts an `end` with
+`reason=handover`, `successor` (the caller's holder) and `sprint`, edits the claim to `released=handover` and the
+caller's claim records `took=<the handed claim's id>` and the former branch when `--branch` is absent, as for an
+early takeover (D6); only the caller whose `end` is the claim's first goes on, and a retry finishes the steps left.
+A claim not marked `stopped`, or another host's or sprint's, is `held_by` as ever.
+
+The `land` subcommand (`land acquire|release|status|refresh|hold`, issue 629; `land release --keep-place
+--since <forge seconds>` keeps the caller's place in the queue, issue 1999, and starts the hidden `land keep`
+beater) is the cross-host land lock
 of `agent_tools.claims.forge_land_lock`: `main` routes it there and reports its usage errors in its
 own one-line shape. `land acquire --release` (issue 875) acquires it for a release pull request,
 and with `--wait --follow-head` at that pull request's current head (issue 901).
@@ -170,6 +185,9 @@ OWNER_ACTION_KIND = "owner-action"
 STALE_AFTER = timedelta(hours=24)
 RELEASE_BOX = "Release this claim"
 TAKEOVER_REASON = "holder-gone"
+HANDOVER_REASON = claim_takeover.HANDOVER_REASON
+STOPPED = claim_takeover.STOPPED_FIELD
+STOP_NAME = r"[a-z][a-z0-9-]*"
 CALLER_KEYS = (*claim_takeover.IDENTITY_KEYS, *claim_takeover.PROCESS_KEYS)
 TOOK_KEYS = ("took", "tookbranch")
 NO_BRANCH = "-"
@@ -205,6 +223,12 @@ def _issue(value: str) -> int:
     return int(value)
 
 
+def _seconds(value: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a non-negative integer")
+    return int(value)
+
+
 def _hold_seconds(value: str) -> int:
     if not re.fullmatch(r"[0-9]+", value) or int(value) > forge_land_lock.HOLD_MAX:
         raise argparse.ArgumentTypeError(f"seconds {value!r} is not an integer from 0 to {forge_land_lock.HOLD_MAX}")
@@ -221,7 +245,7 @@ REASON = _pattern(r"[A-Za-z0-9._:/@+-]+", "reason")
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="forge-claim", description="Claim a forge issue so one session delivers it.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("acquire", "renew", "release", "status"):
+    for name in ("acquire", "renew", "release", "park", "status"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", required=True, type=REPO)
         sub.add_argument("--issue", required=True, type=_issue)
@@ -230,6 +254,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--branch", type=BRANCH, default=None)
         elif name == "release":
             sub.add_argument("--reason", type=REASON, default="done")
+        elif name == "park":
+            sub.add_argument("--stop", required=True, type=_pattern(STOP_NAME, "stop"))
     owner = commands.add_parser("owner-action")
     forge_owner_action.add_actions(owner)
     land = commands.add_parser("land")
@@ -244,9 +270,18 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--release", action="store_true")
             sub.add_argument("--follow-head", action="store_true")
             sub.add_argument("--lease", action="store_true")
+        elif name == "release":
+            sub.add_argument("--keep-place", action="store_true")
+            sub.add_argument("--since", type=_seconds, default=None)
         elif name == "hold":
             sub.add_argument("--seconds", type=_hold_seconds, default=0)
             sub.add_argument("--detach", action="store_true")
+            sub.add_argument("--owner", type=int, default=None, help=argparse.SUPPRESS)
+            sub.add_argument("--owner-start", default=None, help=argparse.SUPPRESS)
+        elif name == "keep":
+            sub.add_argument("--pr", required=True, type=_issue)
+            sub.add_argument("--since", required=True, type=_seconds)
+            sub.add_argument("--seconds", type=_hold_seconds, default=forge_land_lock.HOLD_BOUND)
             sub.add_argument("--owner", type=int, default=None, help=argparse.SUPPRESS)
             sub.add_argument("--owner-start", default=None, help=argparse.SUPPRESS)
     return parser
@@ -417,7 +452,10 @@ def acquire(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     held = fm.contest(markers, CLAIM_KIND, match)
     winner = held[0] if held else None
     takeover = None
-    if winner is not None and _holder_of(winner) != args.holder and _qualifies(args, winner):
+    if (winner is not None and _holder_of(winner) != args.holder
+            and claim_takeover.handover_eligible(winner, os.environ)):
+        winner, takeover, markers = _hand_over(args, winner, match)
+    elif winner is not None and _holder_of(winner) != args.holder and _qualifies(args, winner):
         winner, takeover, markers = _take_over(args, winner, match)
     elif winner is not None and _holder_of(winner) == args.holder:
         winner, takeover, markers = _own_takeover(args, markers, winner, match)
@@ -462,9 +500,10 @@ def _first_end(markers: list[Marker], claim_id: int) -> Marker | None:
 
 
 def _takeover_report(claim: Marker, report: tuple[str | None, list[str] | None],
-                     branch: str | None) -> dict[str, Any]:
-    return {"claim": claim.comment_id, "holder": _holder_of(claim), "branch": branch,
-            "worktree": report[0], "uncommitted": report[1]}
+                     branch: str | None, reason: str = TAKEOVER_REASON) -> dict[str, Any]:
+    found = {"claim": claim.comment_id, "holder": _holder_of(claim), "branch": branch,
+             "worktree": report[0], "uncommitted": report[1]}
+    return {**found, "reason": reason} if reason == HANDOVER_REASON else found
 
 
 def _taken_branch(former: Marker, claim: Marker) -> str | None:
@@ -476,13 +515,13 @@ def _taken_branch(former: Marker, claim: Marker) -> str | None:
 
 
 def _finish_takeover(args: argparse.Namespace, markers: list[Marker], claim: Marker,
-                     report: tuple[str | None, list[str] | None]) -> dict[str, Any]:
-    """The steps after the takeover's `end`; each is idempotent."""
+                     report: tuple[str | None, list[str] | None], reason: str = TAKEOVER_REASON) -> dict[str, Any]:
+    """The steps after the takeover's (or handover's) `end`; each is idempotent."""
     if "released" not in claim.fields:
-        fm.edit(args.repo, claim.comment_id, fm.with_fields(claim, released=TAKEOVER_REASON))
+        fm.edit(args.repo, claim.comment_id, fm.with_fields(claim, released=reason))
     if not retire_owner_actions(args.repo, args.issue, markers, claim.comment_id, "released"):
         _retired_owner_action_label(args.repo, args.issue, markers, claim.comment_id)
-    return _takeover_report(claim, report, claim.fields.get("branch"))
+    return _takeover_report(claim, report, claim.fields.get("branch"), reason)
 
 
 def _take_over(args: argparse.Namespace, winner: Marker, match: dict[str, str]
@@ -509,6 +548,29 @@ def _take_over(args: argparse.Namespace, winner: Marker, match: dict[str, str]
     return None, _finish_takeover(args, again, fresh, report), again
 
 
+def _hand_over(args: argparse.Namespace, winner: Marker, match: dict[str, str]
+               ) -> tuple[Marker | None, dict[str, Any] | None, list[Marker]]:
+    """End `winner`, a claim its run parked, for this caller (D12): returns the winner to go on with, the report
+    (None unless this caller's `end` is the claim's first) and the newest listing. Nothing reads the forge
+    between the fresh listing and the end."""
+    report = claim_takeover.worktree_report(args.repo, winner.fields.get("branch"))
+    markers = fm.list_markers(args.repo, args.issue)
+    held = fm.contest(markers, CLAIM_KIND, match)
+    fresh = held[0] if held else None
+    if fresh is None or not _unchanged(fresh, winner) or not claim_takeover.handover_eligible(fresh, os.environ):
+        return fresh, None, markers
+    identity = claim_takeover.identity_fields(os.environ)
+    _kept(args, "takeover_reports")[fresh.comment_id] = report
+    end_id = fm.end(args.repo, args.issue, fresh.comment_id, HANDOVER_REASON,
+                    successor=args.holder, sprint=identity["sprint"])
+    again = fm.list_markers(args.repo, args.issue)
+    first = _first_end(again, fresh.comment_id)
+    if first is None or first.comment_id != end_id:
+        held = fm.contest(again, CLAIM_KIND, match)
+        return (held[0] if held else None), None, again
+    return None, _finish_takeover(args, again, fresh, report, HANDOVER_REASON), again
+
+
 def _kept(args: argparse.Namespace, name: str) -> dict[int, Any]:
     """The store one invocation's tries share: `run_verb` hands every try the same `args`."""
     return vars(args).setdefault(name, {})
@@ -530,14 +592,31 @@ def _interrupted_takeover(markers: list[Marker], issue: int, identity: dict[str,
     return None
 
 
+def _interrupted_handover(markers: list[Marker], issue: int, holder: str, identity: dict[str, str]) -> Marker | None:
+    """The issue's newest claim when its first `end` is a handover to this holder in this sprint."""
+    claims = [m for m in markers if m.kind == CLAIM_KIND and m.fields.get("issue") == str(issue)]
+    if not claims or "sprint" not in identity:
+        return None
+    newest = max(claims, key=lambda m: m.comment_id)
+    first = _first_end(markers, newest.comment_id)
+    if (first is not None and first.fields.get("reason") == HANDOVER_REASON
+            and first.fields.get("successor") == holder and first.fields.get("sprint") == identity["sprint"]):
+        return newest
+    return None
+
+
 def _resume_takeover(args: argparse.Namespace, markers: list[Marker]) -> dict[str, Any] | None:
-    claim = _interrupted_takeover(markers, args.issue, claim_takeover.identity_fields(os.environ))
+    identity = claim_takeover.identity_fields(os.environ)
+    reason = TAKEOVER_REASON
+    claim = _interrupted_takeover(markers, args.issue, identity)
+    if claim is None:
+        claim, reason = _interrupted_handover(markers, args.issue, args.holder, identity), HANDOVER_REASON
     if claim is None:
         return None
     report = _kept(args, "takeover_reports").get(claim.comment_id)
     if report is None:
         report = claim_takeover.worktree_report(args.repo, claim.fields.get("branch"))
-    return _finish_takeover(args, markers, claim, report)
+    return _finish_takeover(args, markers, claim, report, reason)
 
 
 def _own_takeover(args: argparse.Namespace, markers: list[Marker], winner: Marker, match: dict[str, str]
@@ -647,7 +726,7 @@ def renew(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         updates["branch"] = args.branch
     identity = claim_takeover.identity_fields(os.environ)
     same = all(k in identity and identity[k] == winner.fields.get(k) for k in claim_takeover.IDENTITY_KEYS)
-    fields = {k: v for k, v in winner.fields.items() if k not in (*CALLER_KEYS, *TOOK_KEYS)}
+    fields = {k: v for k, v in winner.fields.items() if k not in (*CALLER_KEYS, *TOOK_KEYS, STOPPED)}
     fields.update(updates)
     fields.update(_caller_fields(os.environ, args.holder))
     if same:
@@ -659,6 +738,19 @@ def renew(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if not retire_owner_actions(args.repo, args.issue, again, winner.comment_id, "renewed"):
         _retired_owner_action_label(args.repo, args.issue, again, winner.comment_id)  # a retried renew
     return 0, _result(args, "renewed", winner.comment_id)
+
+
+def park(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    markers = fm.list_markers(args.repo, args.issue)
+    held = fm.contest(markers, CLAIM_KIND, {"issue": str(args.issue)})
+    winner = held[0] if held else None
+    if winner is None or _holder_of(winner) != args.holder:
+        return CONTENDED, _result(args, "not_held", None, _holder_of(winner))
+    fm.edit(args.repo, winner.comment_id, fm.rewritten(winner, {**winner.fields, STOPPED: args.stop}))
+    again = fm.list_markers(args.repo, args.issue)
+    if not any(m.comment_id == winner.comment_id and fm.is_live(m, again) for m in again):
+        return CONTENDED, _result(args, "not_held", winner.comment_id)
+    return 0, _result(args, "parked", winner.comment_id)
 
 
 def _last_release(markers: list[Marker], issue: int, holder: str, reason: str) -> Marker | None:
@@ -763,7 +855,7 @@ def status(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return 0, _result(args, "stale", *base, **report)
 
 
-COMMANDS = {"acquire": acquire, "renew": renew, "release": release, "status": status}
+COMMANDS = {"acquire": acquire, "renew": renew, "release": release, "park": park, "status": status}
 
 
 def _emit(result: dict[str, Any]) -> None:

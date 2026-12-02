@@ -334,6 +334,25 @@ class DocsTreeTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_no_area_holds_two_decision_records_under_one_number(self):
+        def clashes(names):
+            by_number = {}
+            for name in names:
+                match = re.match(r"^(\d{3})-.+\.md$", name)
+                if match:
+                    by_number.setdefault(match.group(1), []).append(name)
+            return {n: sorted(v) for n, v in by_number.items() if len(v) > 1}
+
+        self.assertEqual(clashes(["034-a.md", "034-b.md", "035-c.md", "README.md"]),
+                         {"034": ["034-a.md", "034-b.md"]})
+        self.assertEqual(clashes(["034-a.md", "035-c.md"]), {})
+        found = {}
+        for directory in sorted((REPO_ROOT / "docs/areas").glob("*/adr")):
+            repeated = clashes([p.name for p in directory.glob("*.md")])
+            if repeated:
+                found[directory.parent.name] = repeated
+        self.assertEqual(found, {})
+
     def test_project_contract_records_001_to_009_keep_the_record_form(self):
         paths = sorted((REPO_ROOT / "docs/areas/project-contract/adr").glob("00[1-9]-*.md"))
         self.assertTrue(paths)
@@ -739,6 +758,16 @@ class DocsTreeTest(unittest.TestCase):
         ]
         self.assertTrue(records)
         self.assertEqual(found, [])
+
+    def test_delivery_record_035_keeps_the_record_form_and_the_context_cites_it(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        found = sorted(directory.glob("035-*.md"))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(
+            [violation.text() for violation in record_violations(found[0].relative_to(REPO_ROOT).as_posix(), found[0].read_bytes())], [])
+        context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
+        self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
+        self.assertIn("ADR-delivery-035", context)
 
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [
@@ -1198,7 +1227,7 @@ class DocsTreeTest(unittest.TestCase):
 
         self.assertEqual(
             [path.name[:3] for path in paths],
-            ["002", "003", "005", "006", "007", "008", "010", "011", "012", "013", "015", "016"],
+            ["002", "003", "005", "006", "007", "008", "010", "011", "012", "013", "015", "016", "017"],
         )
         self.assertEqual(breaches, {})
 

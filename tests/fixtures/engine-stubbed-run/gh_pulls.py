@@ -4,10 +4,12 @@ Run as `python gh_pulls.py <state.json> <forge gh> <args...>`. It answers the pu
 a landing makes from the state file, against the bare `origin` the state names, and execs
 `<forge gh>` (the tracker fake) for every other argv:
 
-  pr create --repo S --base B --head H --title T --body Y
+  pr create --repo S --base B --head H --title T --body Y [--draft]
+  pr ready N --repo S    a draft becomes ready; a pull request that is not a draft is answered with gh's notice, exit 0
   pr list --repo S --head H --state open|merged|all --json <fields>
   pr view N --repo S --json <fields>
-  pr merge N --repo S --merge --match-head-commit SHA --delete-branch
+  pr merge N --repo S --merge --match-head-commit SHA --delete-branch   refused while the pull request is a draft
+  api -X PATCH repos/S/pulls/N -f body=T   the pull request's body becomes T
   api repos/S/commits/<sha>/pulls?per_page=100   the pull requests headed at <sha>, and open ones containing it
   api --paginate --slurp repos/S/pulls/N/commits?per_page=100   one page: each commit's `commit.message`
   api repos/S/pulls?state=<open|closed|all>&base=...&head=...
@@ -25,13 +27,17 @@ a landing makes from the state file, against the bare `origin` the state names, 
                            `rollup`/`rollups` choice as `statusCheckRollup`, registering the head): `name`,
                            lower-cased `status` and `conclusion`, `started_at` and `completed_at` from
                            `startedAt`, and `app.id` from the entry's `appId` (default `FIXTURE_APP`, 1)
+                           A <sha> of `main` that no pull request has as its head answers `main_runs_at` instead, and
+                           registers no head: the `main_runs` sequence given per run, one entry per read of the newest
+                           commit (a landing's `main` reading, issue 1999)
   api --paginate --slurp repos/S/commits/<sha>/statuses?per_page=100   one page: that rollup's
                            `StatusContext` entries as `{context, state (lower-cased), updated_at}`
   api graphql (the closingIssuesReferences query of a pull request: its body's `Closes #<n>` lines)
+  api --include rate_limit   with the state's `clock` true: the forge's clock, a `date` header of the host's time
 
 The state is `{"slug", "bare", "git", "next", "pulls", "rollup", "events", "rollups",
 "rollup_heads", "advance", "advanced", "main_change", "main_moves", "merge_behind", "merge_policy",
-"blocked_once", "forge_required"}`, read and written under an exclusive lock; `forge_required` (a list of
+"blocked_once", "strict", "forge_required"}`, read and written under an exclusive lock; `forge_required` (a list of
 the rulesets' `{context, integration_id}` entries, default empty) is what the rules read answers. A merge lands only the head named by
 `--match-head-commit` and only with `--delete-branch`; it is a real `--no-ff` merge into `main` of
 the bare, and it does not close the issue. Each event of `events` fires once. `move-head` (adds a
@@ -50,11 +56,20 @@ are listed in `rollup_heads` in order of first read) with `rollups[min(i, len(ro
 After the answer of each of the first `advance` reads of `statusCheckRollup`, one commit goes to
 the bare's `main`: `main_change` (`{"path", "text"}`) for the first, `main-<k>.txt` otherwise (k
 counts every commit this fake makes to `main`, from 1). `mergeStateStatus` reads `BEHIND` when the
-bare's `main` tip is not an ancestor of an open pull request's head, else `CLEAN`. Each of the
+bare's `main` tip is not an ancestor of an open pull request's head, else `CLEAN`; with `strict`
+false (branch protection's up-to-date rule off; the state's default is true) it reads `CLEAN` either
+way, and a merge of a head that does not contain `main` is still the real `--no-ff` merge. Each of the
 first `merge_behind` merges commits to `main` and fails (exit 1, the base is not up to date)
 and each of the next `merge_policy` merges fails with the policy refusal and makes the next read of
 `mergeStateStatus` answer `BLOCKED`, once; a refused merge changes no pull request. Every commit
 runs with `commit.gpgsign=false` and a fixed identity.
+
+Two runs of one fake forge (`tests/engine_two_runs.py`) share this state, one bare and one ref store: a run whose
+environment names
+`FORGE_REFS_WORLD` has its ref calls (the land lock's) answered from that tracker fake's state directory, and one whose
+environment names `FORGE_ISSUE_WORLDS` (a JSON object of issue number to tracker fake state directory) has each call about
+one of those issues (its comments, the claim's) answered from that issue's directory, so a landing that reads the claim of
+the run holding the lock finds it.
 
 The tracker fake answers a read of the issue from one fixed response; once the tracker fake's store
 holds the issue closed, this front lays that state over the read's `state` and `state_reason`.
@@ -67,6 +82,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from pathlib import Path
 
 PLAN_GATED = ('{"message":"Upgrade to GitHub Pro or make this repository public to enable this '
@@ -142,8 +159,8 @@ def commits_of(state: dict, pull: dict) -> list[dict]:
 
 
 def behind(state: dict, pull: dict, head: str) -> bool:
-    """True when the bare's `main` tip is not an ancestor of the open pull request's head."""
-    if pull["state"] != "OPEN" or "fixedHead" in pull:
+    """True when `strict` and the bare's `main` tip is not an ancestor of the open pull request's head."""
+    if not state.get("strict", True) or pull["state"] != "OPEN" or "fixedHead" in pull:
         return False
     done = subprocess.run([state["git"], "-C", state["bare"], "merge-base", "--is-ancestor",
                            "refs/heads/main", head], capture_output=True, text=True)
@@ -176,7 +193,7 @@ def rollup_at(state: dict, head: str, fields: str) -> list:
 
 def view(state: dict, pull: dict, fields: str = "") -> dict:
     head = head_of(state, pull)
-    return {**pull, "headRefOid": head, "mergeStateStatus": "BEHIND" if behind(state, pull, head) else "CLEAN",
+    return {**pull, "isDraft": pull.get("isDraft", False), "headRefOid": head, "mergeStateStatus": "BEHIND" if behind(state, pull, head) else "CLEAN",
             "statusCheckRollup": rollup_at(state, head, fields), "commits": commits_of(state, pull),
             "closingIssuesReferences": [], "mergeCommit": pull.get("mergeCommit")}
 
@@ -194,7 +211,7 @@ def rest(state: dict, pull: dict) -> dict:
 def rest_pull(state: dict, pull: dict) -> dict:
     """The REST pull request `api repos/S/pulls/N` answers: `rest` with its merge state."""
     merged = pull["state"] == "MERGED"
-    return {**rest(state, pull), "merged": merged,
+    return {**rest(state, pull), "merged": merged, "body": pull.get("body", ""),
             "merge_commit_sha": pull["mergeCommit"]["oid"] if merged else None}
 
 
@@ -205,6 +222,28 @@ def check_runs_at(state: dict, sha: str) -> dict:
              "started_at": e["startedAt"], "completed_at": e["startedAt"],
              "app": {"id": e.get("appId", FIXTURE_APP)}} for e in entries]
     return {"total_count": len(runs), "check_runs": runs}
+
+
+def is_main_commit(state: dict, sha: str) -> bool:
+    """Whether `sha` is a commit of the bare's `main` that no pull request has as its head."""
+    if any(head_of(state, pull) == sha for pull in state["pulls"]):
+        return False
+    done = subprocess.run([state["git"], "-C", state["bare"], "merge-base", "--is-ancestor", sha, "refs/heads/main"],
+                          capture_output=True, text=True)
+    return done.returncode == 0
+
+
+def main_runs_at(state: dict, sha: str) -> dict:
+    """The check-runs page of a commit of `main` (issue 1999): `main_runs` answers the newest commit, the i-th read of it
+    with `main_runs[min(i, len(main_runs) - 1)]` (a run is `{name, status, conclusion, started_at, completed_at}`), and
+    every older commit of `main` has no run. With `main_runs` null the newest commit has one green `Fixture Checks` run."""
+    runs = state.get("main_runs") or [[{"name": "Fixture Checks", "status": "completed", "conclusion": "success",
+                                        "started_at": "2026-11-06T09:00:00Z", "completed_at": "2026-11-06T09:05:00Z"}]]
+    if sha != tip(state, "main"):
+        return {"total_count": 0, "check_runs": []}
+    reads = state["main_reads"] = state.get("main_reads", 0) + 1
+    found = [{**run, "app": {"id": FIXTURE_APP}} for run in runs[min(reads - 1, len(runs) - 1)]]
+    return {"total_count": len(found), "check_runs": found}
 
 
 def statuses_at(state: dict, sha: str) -> list[dict]:
@@ -299,7 +338,7 @@ def fire(state: dict, read: dict) -> None:
 
 def set_lock(sha: str | None) -> None:
     """Move the land lock of `main` in the tracker fake's ref store to `sha`; None deletes it."""
-    forge = Path(os.environ["FORGE_WORLD"])
+    forge = Path(os.environ.get("FORGE_REFS_WORLD") or os.environ["FORGE_WORLD"])
     with open(forge / "refs.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         store = json.loads((forge / "refs.json").read_text("utf-8"))
@@ -320,7 +359,7 @@ def create(state: dict, flags: dict) -> None:
     state["next"] += 1
     url = f"https://github.com/{state['slug']}/pull/{number}"
     state["pulls"].append({"number": number, "state": "OPEN", "baseRefName": flags["--base"],
-                           "headRefName": flags["--head"], "headRefOid": head,
+                           "headRefName": flags["--head"], "headRefOid": head, "isDraft": "--draft" in flags,
                            "title": flags["--title"], "body": flags.get("--body", ""), "url": url})
     print(url)
 
@@ -330,6 +369,8 @@ def merge(state: dict, number: str, flags: dict) -> None:
     head = head_of(state, pull)
     if pull["state"] != "OPEN":
         fail(f"pull request {number} is not open")
+    if pull.get("isDraft"):
+        fail(f"Pull request #{number} is still a draft")
     if "--delete-branch" not in flags:
         fail("this fake lands only with --delete-branch")
     if flags.get("--match-head-commit") != head:
@@ -349,6 +390,17 @@ def merge(state: dict, number: str, flags: dict) -> None:
     git(state, "-C", state["bare"], "update-ref", "-d", f"refs/heads/{pull['headRefName']}")
     pull.update(state="MERGED", headRefOid=head,
                 mergeCommit={"oid": tip(state, pull["baseRefName"])})
+
+
+def ready(state: dict, number: str) -> None:
+    pull = find(state, number)
+    if pull["state"] != "OPEN":
+        fail(f"pull request {number} is not open")
+    if not pull.get("isDraft"):
+        sys.stderr.write(f'! Pull request #{number} is already "ready for review"\n')
+        return
+    pull["isDraft"] = False
+    sys.stderr.write(f"✓ Pull request #{number} is marked as \"ready for review\"\n")
 
 
 def listing(state: dict, flags: dict) -> list[dict]:
@@ -396,7 +448,10 @@ def api(state: dict, path: str, paged: bool = False) -> object:
             "parameters": {"required_status_checks": state["forge_required"]}}]
         return [page] if paged else page
     if len(rest_of) == 3 and rest_of[0] == "commits" and rest_of[2] in ("check-runs", "statuses"):
-        page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
+        if is_main_commit(state, rest_of[1]):
+            page = main_runs_at(state, rest_of[1]) if rest_of[2] == "check-runs" else []
+        else:
+            page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
         return [page] if paged else page
     if len(rest_of) == 4 and rest_of[0] == "branches" and rest_of[2:] == ["protection", "required_status_checks"]:
         return {"checks": [], "contexts": []}
@@ -437,8 +492,19 @@ def handle(state: dict, argv: list[str]) -> bool:
             fire(state, pull)
             advance(state)
         return True
+    if argv[:2] == ["pr", "ready"] and len(argv) > 2 and flags.get("--repo") == state["slug"]:
+        ready(state, argv[2])
+        return True
     if argv[:2] == ["pr", "merge"] and len(argv) > 2 and flags.get("--repo") == state["slug"]:
         merge(state, argv[2], flags)
+        return True
+    patched = None
+    if argv[:3] == ["api", "-X", "PATCH"] and len(argv) > 3:
+        patched = re.fullmatch(rf"repos/{re.escape(state['slug'])}/pulls/(\d+)", argv[3])
+    if patched is not None:
+        pull = find(state, patched.group(1))
+        pull["body"] = next((a[len("body="):] for a in argv if a.startswith("body=")), pull["body"])
+        print(json.dumps(rest_pull(state, pull)))
         return True
     if argv[:2] == ["api", "graphql"] and "closingIssuesReferences" in " ".join(argv):
         number = next((a[len("number="):] for a in argv if a.startswith("number=")), "")
@@ -446,6 +512,9 @@ def handle(state: dict, argv: list[str]) -> bool:
         closes = re.findall(r"^Closes #(\d+)", pull["body"], re.MULTILINE) if pull else []
         print(json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
             "nodes": [{"number": int(n)} for n in closes]}}}}}))
+        return True
+    if state.get("clock") and argv == ["api", "--include", "rate_limit"]:
+        print(f"HTTP/2.0 200 OK\ndate: {format_datetime(datetime.now(timezone.utc), usegmt=True)}\n\n{{}}")
         return True
     paged = argv[:3] == ["api", "--paginate", "--slurp"] and len(argv) == 4
     if (paged and re.search(r"/(pulls/\d+/commits|rules/branches/[^/?]+|commits/[^/?]+/(check-runs|statuses))\?", argv[3])
@@ -478,6 +547,25 @@ def issue_read(state: dict, forge: str, argv: list[str]) -> bool:
     return True
 
 
+def ref_call(slug: str, argv: list[str]) -> bool:
+    """Whether `argv` is a call the tracker fake answers from its ref store (the land lock's refs)."""
+    if argv[:1] != ["api"] or len(argv) < 2:
+        return False
+    return (any(word.startswith(f"repos/{slug}/git/") for word in argv[1:])
+            or argv[1:] == [f"repos/{slug}", "--jq", ".node_id"]
+            or (argv[1] == "graphql" and any("updateRefs(" in word for word in argv)))
+
+
+def issue_world(slug: str, argv: list[str]) -> str | None:
+    """The tracker fake's state directory of the issue `argv` is about, when `FORGE_ISSUE_WORLDS` names it."""
+    worlds = json.loads(os.environ.get("FORGE_ISSUE_WORLDS") or "{}")
+    for word in argv[1:]:
+        match = re.fullmatch(rf"repos/{re.escape(slug)}/issues/(\d+)(?:/.*)?", word.partition("?")[0])
+        if match and match.group(1) in worlds:
+            return worlds[match.group(1)]
+    return None
+
+
 def main() -> None:
     state_path, forge, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
@@ -494,6 +582,10 @@ def main() -> None:
                 scratch_file.write_text(json.dumps(state), encoding="utf-8")
                 os.replace(scratch_file, state_path)
     if not handled and not issue_read(state, forge, argv):
+        if os.environ.get("FORGE_REFS_WORLD") and ref_call(state["slug"], argv):
+            os.environ["FORGE_WORLD"] = os.environ["FORGE_REFS_WORLD"]
+        elif issue_world(state["slug"], argv):
+            os.environ["FORGE_WORLD"] = issue_world(state["slug"], argv)
         os.execv(forge, [forge, *argv])
 
 

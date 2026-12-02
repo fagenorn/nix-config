@@ -309,6 +309,35 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(comparison.growth, 0.0)
 
 
+class RefreshTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def test_refresh_writes_each_member_and_its_seconds_slowest_first_from_a_report(self):
+        (self.directory / "report.json").write_text(
+            json.dumps(report({"a": 10.5, "b": 30.2, "c": 20.0})), encoding="utf-8")
+
+        result = run_module(self.directory, "refresh", "--report", "report.json",
+                            "--out", "timings.json")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.directory / "timings.json").read_text(encoding="utf-8"),
+                         '{\n "tests/test_b.py": 30.2,\n "tests/test_c.py": 20.0,\n'
+                         ' "tests/test_a.py": 10.5\n}\n')
+
+    def test_refresh_refuses_an_invalid_report_and_writes_nothing(self):
+        (self.directory / "report.json").write_text('{"version": 2}', encoding="utf-8")
+
+        result = run_module(self.directory, "refresh", "--report", "report.json",
+                            "--out", "timings.json")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.startswith("suite-timing: "), result.stderr)
+        self.assertFalse((self.directory / "timings.json").exists())
+
+
 class JoinTest(unittest.TestCase):
     def test_join_reports_orders_rows_slowest_first_ties_by_shard(self):
         joined = join_reports([shard_report(2, 2, {"c": 5, "d": 1}),
@@ -394,6 +423,22 @@ class JoinCommandTest(unittest.TestCase):
             *(f"suite-timing: shard {i} of 4 failed: it wrote no report" for i in range(1, 5)),
             "suite-timing: failed shards: 1, 2, 3, 4"])
         self.assertFalse(self.out.exists())
+
+    def test_the_real_workflow_join_names_a_failed_and_a_missing_shard_of_eight(self):
+        for index in (1, 2, 3, 4, 5, 6, 8):
+            failed = index == 3
+            write_artifact(self.shards, shard_report(index, 8, {f"m{index}": 10, f"n{index}": 5},
+                                                     failed=(f"m{index}",) if failed else ()),
+                           status="failure" if failed else "success")
+        result = run_module(
+            self.root, "join", "--workflow", str(REPO_ROOT / ".github/workflows/ci.yaml"),
+            "--shard-job", "agent-workflow-tests-shard", "--shards-dir", str(self.shards),
+            "--out", str(self.out), "--needs-result", "failure")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("suite-timing: shard 3 of 8 failed: 1 of 2 members failed: tests/test_m3.py",
+                      self.lines(result))
+        self.assertIn("suite-timing: shard 7 of 8 failed: it wrote no report", self.lines(result))
+        self.assertEqual(self.lines(result)[-1], "suite-timing: failed shards: 3, 7")
 
     def test_a_shard_whose_job_failed_is_named_though_its_report_passed(self):
         workflow(self.root)

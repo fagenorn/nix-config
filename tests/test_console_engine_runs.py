@@ -80,6 +80,13 @@ def step_line(at="2026-11-21T16:00:02Z"):
     return line(at=at, event="step_entered", stage="verifying", step="verify", visit=1)
 
 
+class ModuleRulesTest(unittest.TestCase):
+    def test_each_rule_id_of_the_module_docstring_names_one_rule(self):
+        ids = re.findall(r"^- (P\d+)\. ", engine_runs.__doc__, re.M)
+        self.assertTrue(ids)
+        self.assertEqual(sorted({i for i in ids if ids.count(i) > 1}), [])
+
+
 class ReadingTest(unittest.TestCase):
     def test_each_recorded_file_reads_its_one_reading(self):
         cases = {
@@ -192,6 +199,14 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(lines, {
             "acme/app": [engine_runs.engine_entry(states[1], None), engine_runs.engine_entry(states[0], None)],
             "other/app": [engine_runs.engine_entry(states[2], None)]})
+
+
+class EngineRunsTest(unittest.TestCase):
+    def test_a_slice_conflict_stop_reads_as_work_overlapping_other_work_or_main(self):
+        state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
+                           last_event=LAST_AT)
+        self.assertEqual(engine_runs.line_text(state),
+                         "stopped at work that overlaps other work or main, needs your decision")
 
 
 class SprintEngineTest(unittest.TestCase):

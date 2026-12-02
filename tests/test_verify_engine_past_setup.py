@@ -126,6 +126,19 @@ class PastSetupVerdictTest(unittest.TestCase):
         self.assertEqual(report["at"], stamp(2 * HOUR))
         self.assertEqual(report["anchor"], stamp(timedelta(0)))
 
+    def test_a_direct_child_of_the_default_entry_is_met(self):
+        write_run(self.root, "r", HOUR, direct_root_events(), "default")
+        write_run(self.root, "d", HOUR, [entry(2 * HOUR)], "direct", parent="r")
+        code, report = self.verdict(3 * HOUR)
+        self.assertEqual((code, report["verdict"], report["run"], report["child"]), (0, "met", rid("r"), rid("d")))
+
+    def test_an_outline_plan_run_that_graded_no_lane_does_not_mask_a_later_direct_delivery(self):
+        write_run(self.root, "o", HOUR, [entry(HOUR, step="start")], "outline")
+        write_run(self.root, "r", 2 * HOUR, direct_root_events(2 * HOUR), "default")
+        write_run(self.root, "d", 2 * HOUR, [entry(3 * HOUR)], "direct", parent="r")
+        code, report = self.verdict(4 * HOUR)
+        self.assertEqual((code, report["verdict"], report["run"]), (0, "met", rid("r")))
+
     def test_the_lane_grade_is_the_transition_the_engine_writes_for_a_decide_step(self):
         write_run(self.root, "r", HOUR, direct_root_events(), "deliver")
         write_run(self.root, "d", HOUR, [entry(2 * HOUR)], "direct", parent="r")
@@ -392,8 +405,16 @@ class LedgerContractTest(unittest.TestCase):
             "call": {**step, "child": rid("c"), "index": 0, "items": 1},
             "keep_alive_ran": {**step, "attempt": 1, "verdict": "v"},
             "run_continued": {"step": "s", "visit": 1},
+            "procedure_migrated": {"from": "a" * 64, "to": "b" * 64, "changed": ["deliver/plan"]},
+            "procedure_reentered": {"from": "a" * 64, "to": "b" * 64, "step": "expect", "stood": "push"},
+            "engine_reloading": {"from": {"host-declaration.json": "a" * 64, "platform-revision.json": None},
+                                 "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
+            "run_reloaded": {"from": {"host-declaration.json": "a" * 64, "platform-revision.json": None},
+                             "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
+            "claim_handover": {"claim": 7, "holder": "host/run-1"},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
+            "answer_unread": {"stop": "x"},
             "run_done": {},
         }
         self.assertEqual(set(valid), set(engine_ledger.EVENT_MEMBERS))
@@ -403,7 +424,8 @@ class LedgerContractTest(unittest.TestCase):
         named = [{"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}]
         samples += [(kind, {"event": kind, "at": at, **valid[kind], **extra}) for kind, extra in (
             ("run_continued", {"answer": "A"}), ("stop_reached", {"named": named}),
-            ("transition_taken", {"named": named}), ("review_round", {"findings": [{"summary": "s"}]}))]
+            ("transition_taken", {"named": named}), ("review_round", {"findings": [{"summary": "s"}]}),
+            ("process_started", {"answered": True}))]
         samples += [("call", {"event": "call", "at": at, **valid["call"], "index": 1}),
                     ("run_continued", {"event": "run_continued", "at": at, "visit": 1}),
                     ("wait_started", {"event": "wait_started", "at": at, "wait": "lock", "until": None})]

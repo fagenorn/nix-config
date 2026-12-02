@@ -14,18 +14,19 @@ from agent_tools.delivery.engine_ledger import creation_lock_path
 from tests.test_engine_deliver import (
     LAUNCH, EngineProject, run_continued, start_deliver, step, wait_for_process_started,
 )
+from tests.test_engine_check import Verdict
 from tests.test_engine_resume import history, rewrite, seed
 
 TIER = "integration"
 
 BROKEN = [step("a", "standin-record", "b"), step("b", "no-such-command", "done")]
-REFUSED = {
+REFUSED = Verdict({
     "breaches": [],
     "refusals": [{"defect": "unknown_command",
                   "detail": "'no-such-command' is not a command-table id.",
                   "procedure": "deliver", "step": "b"}],
     "verdict": "refused",
-}
+})
 
 
 def runs_root(project: EngineProject):
@@ -69,22 +70,14 @@ class StartCheckTest(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertFalse(runs_root(project).exists())
 
-    def test_a_cap_breach_alone_refuses_the_new_run_naming_the_breach(self):
+    def test_a_cap_breach_alone_does_not_refuse_the_new_run(self):
         project = EngineProject(self)
-        root = runs_root(project)
-        root.mkdir(parents=True, exist_ok=True)
-        before = listing(root)
         procedures = project.procedures([step("a", "standin-record", "done")])
         (procedures / "oversize.md").write_bytes(b"x" * 8193)
         done = project.deliver(procedures)
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "")
-        self.assertEqual(json.loads(done.stdout), {
-            "breaches": [{"cap": 8192, "size": 8193, "thing": "prompt oversize.md",
-                          "unit": "bytes"}],
-            "refusals": [], "verdict": "refused"})
-        self.assertEqual(listing(root), before)
-        self.assertFalse(project.record.exists())
+        self.assertEqual(len(project.runs()), 1)
 
     def test_a_set_with_no_entry_file_is_refused_by_the_verdict_not_on_stderr(self):
         project = EngineProject(self)
@@ -138,8 +131,8 @@ class StartCheckTest(unittest.TestCase):
         edited.write_text(json.dumps(document), encoding="utf-8")
         _, options = project.command()
         process = subprocess.run(
-            [sys.executable, "-c", LAUNCH, str(edited), "deliver", "1512", "--procedures",
-             str(procedures)], capture_output=True, timeout=120, **options)
+            [sys.executable, "-c", LAUNCH, str(edited), "deliver", "1512", "--plan", "blueprint",
+             "--procedures", str(procedures)], capture_output=True, timeout=120, **options)
         self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
         self.assertEqual(process.stderr, "")
         self.assertEqual(json.loads(process.stdout), REFUSED)

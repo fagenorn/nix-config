@@ -21,13 +21,17 @@ Inputs
                      produced at; `reentry` compares it with the current one.
                  {"type": "continued", "step": <id>, "visit": <int> | None}
                      the run was continued at step X (see Continuing).
+                 {"type": "reentered", "step": <id>, "visits": {<step>: <int>}}
+                     the run's procedure was replaced by one the earlier events no longer replay through; the
+                     walk starts again at step X (see Re-entry).
                A `decide` step publishes `{"verdict": <outcome>}` as its result
                each time it grades, so `<decide step>.verdict` is readable.
                Shell outcomes such as `no-reply`, `out-of-bounds` and `refused`
                are ordinary outcomes: they are followed through the step's `on`.
 
 Actions (`Action`)
-    RunCommand    run a `command` step (`visit` is the 1-based entry count).
+    RunCommand    run a `command` step (`visit` is the 1-based entry count); `model` names its `in` paths read from an
+                  `agent` step, the model text a command line must not carry (issue 2165).
     StartSession  start an `agent` step's session.
     RunGroup      run a `group` step's members beside each other: `members` are
                   the `RunCommand`/`StartSession` of every member with no
@@ -42,75 +46,69 @@ Actions (`Action`)
     An `entered` event for the pending step does not change the action.
 
 Visits
-    An arrival is the walk reaching a `command`, `agent`, `decide`, `group` or `call` step within
-    its visit bound (a group's members have none of their own); `decide` arrivals are recorded too. An action's `visit` is
-    the count of every arrival of the step in the run, rewound ones included,
-    so a number is never reused. Every entry of a step counts a visit. Entry `max_visits + 1` (`max_visits`
-    defaults to 1) takes `on["exhausted"]` with no action and records
-    `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step grades
-    `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]`
-    and follows the returned outcome; the transition carries the findings the grader's `drops` lists
-    (`Transition.dropped`) and its `names` lists (`Transition.named`); no event is involved. A decide step reads
-    `run.rounds` as `engine_graders.visible_rounds` shows it after the `continued` events walked so far.
+    An arrival is the walk reaching a `command`, `agent`, `decide`, `group` or `call` step within its visit bound (a
+    group's members have none of their own); `decide` arrivals are recorded too. An action's `visit` is the count of
+    every arrival of the step in the run, rewound ones included, so a number is never reused. Every entry of a step
+    counts a visit. Entry `max_visits + 1` (`max_visits` defaults to 1) takes `on["exhausted"]` with no action and
+    records `Transition(step, "exhausted", target, visit)` (every transition names the visit it left). A `decide` step
+    grades `{path: value for path in in}` with `engine_graders.GRADERS[step["grader"]]` and follows the returned
+    outcome; the transition carries the findings the grader's `drops` lists (`Transition.dropped`) and its `names` lists
+    (`Transition.named`); no event is involved. A decide step reads `run.rounds` as `engine_graders.visible_rounds`
+    shows it after the `continued` events walked so far.
 
 Groups
-    Entering a group counts a visit of the group and of every member (each member visit number is
-    the member's total arrivals, never reused). A member
-    past its own `max_visits` takes the outcome `exhausted` with no action; a
-    `decide` member is graded at once and publishes `{"verdict": ...}` under
-    its own id; a member that is a `call` raises `CoreError`. The members left
-    run beside each other. The shell reports the group's `entered` first, then
-    for each member in any order its `entered` and `outcome`; a member's
-    `result` is stored under the member's own id. When no member waits, the
-    group follows `pass` if every member outcome is in that member's `pass`,
-    else `blocked`, and records `Transition(group, outcome, target)`. A group
-    with no member to run is graded at once. `Replay.graded` lists every group
-    grade, one `Graded(group, visit, outcome, target)` per graded visit, in
-    order; it never holds `exhausted`, since a group past its bound is not
-    graded. A `decide` step reads `None` for a member of a group member's result that is absent:
-    no reply, a fired bound, a refusal or `exhausted` store none.
+    Entering a group counts a visit of the group and of every member (each member visit number is the member's total
+    arrivals, never reused). A member past its own `max_visits` takes the outcome `exhausted` with no action; a `decide`
+    member is graded at once and publishes `{"verdict": ...}` under its own id; a member that is a `call` raises
+    `CoreError`. The members left run beside each other. The shell reports the group's `entered` first, then for each
+    member in any order its `entered` and `outcome`; a member's `result` is stored under the member's own id. When no
+    member waits, the group follows `pass` if every member outcome is in that member's `pass`, else `blocked`, and
+    records `Transition(group, outcome, target)`. A group with no member to run is graded at once. `Replay.graded` lists
+    every group grade, one `Graded(group, visit, outcome, target)` per graded visit, in order; it never holds
+    `exhausted`, since a group past its bound is not graded. A `decide` step reads `None` for a member of a group
+    member's result that is absent: no reply, a fired bound, a refusal or `exhausted` store none.
 
 Continuing
-    `continued(X, v)` rewinds the walk to the arrival of X's visit v: the visit
-    counts, stored results, recorded heads and transitions return to their
-    values at that arrival, which is then arrived at again under a new visit
-    number without counting a visit (a `command`, `agent`, `group` or `call` step is pending and
-    not entered; a `decide` step is graded again and the walk settles from its
-    target). Rewinding to the pending arrival that has no `entered` event
-    changes nothing. `continued(X, None)` enters X fresh and is valid only at a
-    stop. A rewind owes a check for every entered arrival it discards:
-    `owed[step, args]` grows by those arrivals (keyed by the step and the
-    arguments resolved at the arrival), shrinks by one at each later `entered`
-    event of the same step and arguments and is never restored by a snapshot;
-    `RunCommand.recheck` is true exactly for a pending `command` step, or a
-    waiting `command` member of a pending group, with `mutates` true whose
-    `owed` for its step is above zero; a group member entered in a discarded
-    group arrival is owed too. `RunCall.recheck` is true exactly for a pending
-    `call` step whose `owed` is above zero: the shell then checks the first
-    visit of every mutating command in the call's child runs.
-    `reentry(procedure, inputs, events, head)` answers where a continue should
-    re-enter: the earliest stale result by arrival order (`live` and `read` are always
-    stale, `head` is stale when the recorded head is absent, `head` is None or
-    they differ, `run` never; only a step's latest outcome is judged), else the
-    pending step, else the stop's `reenter` step with its latest arrival's visit
-    (None when never reached); a run at a stop declared `pinned` skips the stale rule and
-    re-enters at the stop's `reenter` step with an empty `stale` (the stop comes after an effect no
-    earlier step may redo, such as a merge). `stale` lists every stale step in arrival order; a stale
-    group member names its group and the group's visit, once.
+    `continued(X, v)` rewinds the walk to the arrival of X's visit v: the visit counts, stored results, recorded heads
+    and transitions return to their values at that arrival, which is then arrived at again under a new visit number
+    without counting a visit (a `command`, `agent`, `group` or `call` step is pending and not entered; a `decide` step
+    is graded again and the walk settles from its target). Rewinding to the pending arrival that has no `entered` event
+    changes nothing. `continued(X, None)` enters X fresh and is valid only at a stop. A rewind owes a check for every
+    entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
+    resolved at the arrival), shrinks by one at each later `entered` event of the same step and arguments and is never
+    restored by a snapshot; `RunCommand.recheck` is true exactly for a pending `command` step, or a waiting `command`
+    member of a pending group, with `mutates` true whose `owed` for its step is above zero; a group member entered in a
+    discarded group arrival is owed too. `RunCall.recheck` is true exactly for a pending `call` step whose `owed` is
+    above zero: the shell then checks the first visit of every mutating command in the call's child runs.
+    `reentry(procedure, inputs, events, head)` answers where a continue should re-enter: the earliest stale result by
+    arrival order (`live` and `read` are always stale, `head` is stale when the recorded head is absent, `head` is None
+    or they differ, `run` never; only a step's latest outcome is judged), else the pending step, else the stop's
+    `reenter` step with its latest arrival's visit (None when never reached); a run at a stop declared `pinned` skips
+    the stale rule and re-enters at the stop's `reenter` step with an empty `stale` (the stop comes after an effect no
+    earlier step may redo, such as a merge). `stale` lists every stale step in arrival order; a stale group member names
+    its group and the group's visit, once.
+
+Re-entry
+    The events before the latest `reentered` are not walked: they were made under another copy of the procedure.
+    They count only for the steps the procedure still has: the latest `outcome` result of each stays readable and
+    stale-checkable as an arrival of its own (its `visit` the event's, when it carries one), the `continued` events
+    still count for `run.rounds`, and `visits[step]` (the highest visit the ledger recorded for the step, decides and
+    group members included) sets the step's visit number, so a number is never reused; the `max_visits` bounds count
+    again from the re-entry, as after a continue that rewinds to the first arrival. The walk then starts at the event's step, which must be a step of the procedure. A mutating
+    `command` step or a `call` step the walk starts at (or reaches through `decide` steps) owes its check, as after a
+    rewind (`recheck`), and so does each mutating `command` member of a group it opens.
 
 Calls
-    A call's items are the list `each` reads: every item is a string or a
-    non-boolean integer (a child run input), checked before the action is
-    returned. The shell reports `entered` then an `outcome` whose `result` is
-    `{"items": [{"end": <end>, ...}, ...]}`, one entry per item (one entry for
-    a call without `each`; a `sequential` call that halted reports the children
-    that ran, the last one the only end that is not `done`). The outcome must be `call_outcome` of those ends:
-    `done` when every end is `done` (and for no ends), else the first end that
-    is not `done`, in list order. The result may carry other members beside
-    `items` (those the call's `returns` names), readable as `<call>.<member>`.
+    A call's items are the list `each` reads: every item is a string or a non-boolean integer (a child run input),
+    checked before the action is returned. The shell reports `entered` then an `outcome` whose `result` is `{"items":
+    [{"end": <end>, ...}, ...]}`, one entry per item (one entry for a call without `each`; a `sequential` call that
+    halted reports the children that ran, the last one the only end that is not `done`). The outcome must be
+    `call_outcome` of those ends: `done` when every end is `done` (and for no ends), else the first end that is not
+    `done`, in list order. The result may carry other members beside `items` (those the call's `returns` names),
+    readable as `<call>.<member>`.
 
-`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; an
-`entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
+`CoreError` is raised for: an event that is not a dict or whose type is not in `EVENT_TYPES`, at any position; a `reentered` naming no step of the
+procedure; an `entered` naming a step but the pending one (for a pending group: the group itself, then a waiting member), or a second
 `entered` for the same visit; an `outcome` naming a step but the pending one, or before its `entered`; an `outcome`
 naming a pending group; any event once the run ended in a stop or `done`; an `outcome` reporting `exhausted`; any
 outcome (reported, graded or `exhausted`) the step's `on` does not map; a member outcome that is not a string; a
@@ -121,8 +119,7 @@ without one entry per item; a group member that is a `call` step; a `continued` 
 procedure or no step at all, naming an arrival the current walk lacks, or with no visit while a step is pending;
 `reentry` on a run that reached `done`.
 
-Later slices: waits.
-"""
+Later slices: waits."""
 
 from __future__ import annotations
 
@@ -130,97 +127,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from agent_tools.delivery import engine_graders
+from agent_tools.delivery.engine_actions import (
+    Action, Done, Graded, Replay, RunCall, RunCommand, RunGroup, StartSession, Stop, Transition)
 
 EXHAUSTED = "exhausted"
-EVENT_TYPES = ("entered", "outcome", "continued")
+EVENT_TYPES = ("entered", "outcome", "continued", "reentered")
 CORE_KINDS = ("command", "agent", "decide", "group", "call")
 
 
 class CoreError(ValueError):
     """The procedure, inputs and events do not describe a walk of the core.
 
-    `graded` holds the group grades the walk reached before it raised, so the shell can still record them.
-    """
+    `graded` holds the group grades the walk reached before it raised, so the shell can still record them."""
 
     graded: tuple["Graded", ...] = ()
-
-
-@dataclass(frozen=True)
-class RunCommand:
-    step: str
-    visit: int
-    command: str
-    subcommand: str | None
-    args: tuple[tuple[str, object], ...]
-    recheck: bool = False
-
-
-@dataclass(frozen=True)
-class StartSession:
-    step: str
-    visit: int
-    role: str
-    prompt: str
-    reply: str
-    args: tuple[tuple[str, object], ...]
-
-
-@dataclass(frozen=True)
-class RunGroup:
-    step: str
-    visit: int
-    members: tuple[RunCommand | StartSession, ...]
-
-
-@dataclass(frozen=True)
-class RunCall:
-    step: str
-    visit: int
-    procedure: str
-    items: tuple[object, ...] | None
-    parallel: int
-    args: tuple[tuple[str, object], ...]
-    recheck: bool = False
-
-
-@dataclass(frozen=True)
-class Stop:
-    name: str
-    need: str
-    reenter: str
-
-
-@dataclass(frozen=True)
-class Done:
-    pass
-
-
-Action = RunCommand | StartSession | RunGroup | RunCall | Stop | Done
-
-
-@dataclass(frozen=True)
-class Transition:
-    step: str
-    outcome: str
-    target: str
-    visit: int = field(default=0, compare=False)  # the step's visit number the transition left
-    dropped: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader dropped
-    named: tuple[dict, ...] = field(default=(), compare=False)  # findings the step's grader names
-
-
-@dataclass(frozen=True)
-class Graded:
-    step: str
-    visit: int
-    outcome: str
-    target: str
-
-
-@dataclass(frozen=True)
-class Replay:
-    action: Action
-    transitions: tuple[Transition, ...]
-    graded: tuple[Graded, ...] = ()
 
 
 @dataclass
@@ -240,10 +160,17 @@ def call_outcome(ends: Sequence[str]) -> str:
     return next((end for end in ends if end != "done"), "done")
 
 
+def model_paths(step: Mapping, steps: Mapping[str, Mapping]) -> frozenset[str]:
+    """The `in` paths of `step` read from an `agent` step of the procedure: model text, whatever it holds (issue 2165)."""
+    return frozenset(path for path in step.get("in", [])
+                     if steps.get(path.partition(".")[0], {}).get("kind") == "agent")
+
+
 def _run_step(step: Mapping, visit: int, args: tuple[tuple[str, object], ...],
-              recheck: bool = False) -> RunCommand | StartSession:
+              recheck: bool, steps: Mapping[str, Mapping]) -> RunCommand | StartSession:
     if step["kind"] == "command":
-        return RunCommand(step["id"], visit, step["command"], step.get("subcommand"), args, recheck)
+        return RunCommand(step["id"], visit, step["command"], step.get("subcommand"), args, recheck,
+                          model_paths(step, steps))
     return StartSession(step["id"], visit, step["role"], step["prompt"], step["reply"], args)
 
 
@@ -475,7 +402,59 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             return position, pending
         return rewind(arrival)
 
-    position, pending = settle(procedure["steps"][0]["id"])
+    def owe(waiting: _Pending) -> None:
+        """A step a re-entry starts at owes its check, as one a rewind discards does."""
+        step = waiting.step
+        if step["kind"] == "group":
+            for member in step["members"]:
+                owner = steps[member["step"]]
+                if member["step"] in waiting.waiting and owner["kind"] == "command" and owner.get("mutates") is True:
+                    key = _owed_key(member["step"], waiting.waiting[member["step"]])
+                    owed[key] = owed.get(key, 0) + 1
+        elif step["kind"] == "call" or (step["kind"] == "command" and step.get("mutates") is True):
+            key = _owed_key(step["id"], waiting.args)
+            owed[key] = owed.get(key, 0) + 1
+
+    def start_over(earlier: Sequence[Mapping], event: Mapping) -> tuple[str, _Pending | None]:
+        """Where a `reentered` event starts the walk; `earlier` are the events before it, which only leave their
+        results and visit numbers."""
+        target = event.get("step")
+        if not isinstance(target, str) or target not in steps:
+            raise CoreError(f"reentered names {target!r}, which is no step of the procedure")
+        latest: dict[str, tuple[int, Mapping]] = {}
+        for index, before in enumerate(earlier):
+            if not isinstance(before, Mapping) or before.get("type") not in EVENT_TYPES:
+                kind = before.get("type") if isinstance(before, Mapping) else before
+                raise CoreError(f"unknown event type {kind!r}")
+            if before["type"] == "continued":
+                continues.append(before)
+            elif before["type"] == "outcome" and before.get("step") in steps:
+                if not isinstance(before.get("result", {}), dict):
+                    raise CoreError(f"result of {before['step']!r} is not an object")
+                latest[before["step"]] = (index, before)
+        counted = event.get("visits", {})
+        for name, count in (counted.items() if isinstance(counted, Mapping) else ()):
+            if name in steps and isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                total[name] = count
+        for _, before in sorted(latest.values(), key=lambda item: item[0]):
+            name = before["step"]
+            visit = before.get("visit") if isinstance(before.get("visit"), int) else total.get(name, 1)
+            total[name] = max(total.get(name, 0), visit)
+            arrivals.append(_Arrival(name, visit, ({name: 1}, dict(results), dict(produced), 0), (), True))
+            results[name] = before.get("result", {})
+            produced[name] = (len(arrivals) - 1, visit, before.get("head"))
+        where, waiting = settle(target)
+        if waiting is not None:
+            owe(waiting)
+        return where, waiting
+
+    cut = max((index for index, event in enumerate(events)
+               if isinstance(event, Mapping) and event.get("type") == "reentered"), default=None)
+    if cut is None:
+        position, pending = settle(procedure["steps"][0]["id"])
+    else:
+        position, pending = start_over(events[:cut], events[cut])
+        events = events[cut + 1:]
     for event in events:
         if not isinstance(event, Mapping) or event.get("type") not in EVENT_TYPES:
             kind = event.get("type") if isinstance(event, Mapping) else event
@@ -536,7 +515,7 @@ def replay(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Ma
         if step["kind"] == "group":
             members = tuple(
                 _run_step(steps[member["step"]], walk.total[member["step"]], pending.waiting[member["step"]],
-                          _owes(steps[member["step"]], walk.owed))
+                          _owes(steps[member["step"]], walk.owed), steps)
                 for member in step["members"]
                 if member["step"] in pending.waiting
             )
@@ -546,7 +525,7 @@ def replay(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Ma
             action = RunCall(step["id"], visit, step["procedure"], pending.items, step.get("parallel", 1),
                              pending.args, owes)
         else:
-            action = _run_step(step, visit, pending.args, _owes(step, walk.owed))
+            action = _run_step(step, visit, pending.args, _owes(step, walk.owed), steps)
     elif walk.position == "done":
         action = Done()
     else:

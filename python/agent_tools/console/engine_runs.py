@@ -30,19 +30,32 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
 - P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
-  issues are its engine sessions.
+  issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
+  manager session (`sprint_engine`'s `is_manager`) is the sprint's too, whether or not its report names the run's issue:
+  it is read and shown like the others, and `sprint_started` gives the issues of such runs.
+- P11. A run's `delivery_reruns` (not in `as_json`) are the reruns its land attempts' own `ci-rerun` steps started (issue
+  2166): each `unrelated` visit of a child `land-attempt` run graded `rerun` whose next `ci-rerun` visit graded `ok` starts a
+  run, read from that visit's stored result (`results/unrelated.<visit>.json`); the runs of one delivery (root run) at one
+  head are one `DeliveryRerun(head, run, members)` (its first run, the members of them all), because the delivery's rerun
+  is once per head. The shown run (the issue's newest root) holds the reruns of every delivery of the issue, the earlier
+  ones' included, listed oldest delivery first. The permit counts them toward a head's two reruns (ADR-console-108); a
+  result that cannot be read is reported as unreadable and skipped.
 - P10. A shown run that ended (read done, or stopped with need `nothing`) is logged once as `engine_run.ended`
   (`ENGINE_RUN_ENDED`, project column the run's project, payload `{"run_id", "issue", "stage", "done"}`), so the digest
   names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
   a run already hidden a day after it ended is never logged.
 
+- P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
+  the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
+import json
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Collection, Iterable, Mapping
+from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import spend as spend_module, sprints
@@ -52,6 +65,8 @@ from agent_tools.delivery import engine_ledger
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
+ATTEMPT = "land-attempt"
+UNRELATED, CI_RERUN = "unrelated", "ci-rerun"
 
 READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
@@ -62,8 +77,11 @@ NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the
 # The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
 STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
+             "verify-round": "another round of fixing a failed test", "verify-recheck": "testing the change again",
              "look-not-on-engine": "a check of the pictures it cannot run",
-             "standard-not-on-engine": "a task it cannot run"}
+             "standard-not-on-engine": "a task it cannot run",
+             "slice-conflict": "work that overlaps other work or main",
+             "split-slice": "a part of the work too big for one session, to be split"}
 NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 EVENTS_NAME = "events.jsonl"
@@ -92,8 +110,16 @@ def wait_text(state: RunState) -> str | None:
     return WAIT_TEXT[state.wait["wait"]] if reading(state) == "waiting" else None  # type: ignore[index]
 
 
+UNREAD_TEXT = "your instruction was not read by any step"
+
+
 def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage."""
+    """The run's one line; the run has a stage. It ends with `UNREAD_TEXT` while the run's answer was read by no step."""
+    text = _line_reading(state)
+    return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
+
+
+def _line_reading(state: RunState) -> str:
     kind = reading(state)
     if kind == "done":
         return "done"
@@ -209,12 +235,29 @@ class SprintEngine:
 NO_ENGINE = SprintEngine()
 
 
+class DeliveryRerun(NamedTuple):
+    """One run the delivery's own `ci-rerun` started again: the head it failed at and the failing suite members."""
+
+    head: str
+    run: int
+    members: tuple[str, ...]
+
+
+def _started(state: RunState, is_manager: Callable[[str], bool] | None) -> bool:
+    return is_manager is not None and state.starter is not None and is_manager(state.starter)
+
+
+def sprint_started(states: Iterable[RunState], project: str, is_manager: Callable[[str], bool]) -> set[int]:
+    """The issues of the runs of `project` that a session `is_manager` admits started; see P9."""
+    return {state.issue for state in states if state.project == project and _started(state, is_manager)}
+
+
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
-                  now_ms: int | None) -> SprintEngine:
-    """The reading of the runs of `project` whose issue is in `issues`; see P9."""
+                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None) -> SprintEngine:
+    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of; see P9."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     for state in states:
-        if state.project != project or state.issue not in issues:
+        if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
         sessions.update(state.sessions)
         if engine_entry(state, now_ms) is None:
@@ -268,6 +311,16 @@ def _root_of(name: str, parents: dict[str, str]) -> str:
     return name
 
 
+def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
+    """One `DeliveryRerun` for each head of one delivery's: its first run, and the members of all its runs (P11)."""
+    merged: dict[str, DeliveryRerun] = {}
+    for rerun in found:
+        first = merged.get(rerun.head)
+        merged[rerun.head] = rerun if first is None else DeliveryRerun(
+            rerun.head, first.run, tuple(dict.fromkeys((*first.members, *rerun.members))))
+    return list(merged.values())
+
+
 class EngineRuns:
     def __init__(self, root: Path, alive: Callable[[int, str], bool] = engine_ledger.process_alive,
                  opener: Callable[[Path], BinaryIO] = _open_binary):
@@ -285,6 +338,7 @@ class EngineRuns:
         unreadable: list[tuple[str, str]] = []
         self._documents = {name: doc for name, doc in self._documents.items() if name in names}
         newest: dict[tuple[str, int], tuple[tuple[int, str], str]] = {}
+        issue_of: dict[str, tuple[str, int]] = {}
         parents: dict[str, str] = {}
         for name in names:
             document = self._document(name, unreadable)
@@ -294,25 +348,37 @@ class EngineRuns:
                 parents[name] = document[engine_ledger.PARENT_MEMBER]
                 continue
             key = (document["project"], document["issue"])
+            issue_of[name] = key
             order = (document["sequence"], name)
             if key not in newest or order > newest[key][0]:
                 newest[key] = (order, name)
         chosen = {name for _, name in newest.values()}
-        descendants = {name: root for name in parents if (root := _root_of(name, parents)) in chosen}
+        descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
         for cache in (self._tails, self._states):
             for name in [name for name in cache if name not in chosen and name not in descendants]:
                 del cache[name]
         for name in sorted(chosen):
             self._fold(name, unreadable)
         child_sessions: dict[str, list[str]] = {}
+        delivered: dict[str, list[DeliveryRerun]] = {}
         for name, root in sorted(descendants.items()):
-            child_sessions.setdefault(root, []).extend(self._child_sessions(name, unreadable))
-        for name, found in child_sessions.items():
+            events = self._child_events(name, unreadable)
+            if root in chosen:
+                child_sessions.setdefault(root, []).extend(
+                    event["session"] for event in events
+                    if event["event"] in ("session_starting", "session_resuming", "session_answered"))
+            delivered.setdefault(root, []).extend(self._delivery_reruns(name, events, unreadable))
+        child_reruns: dict[str, list[DeliveryRerun]] = {}
+        for root in sorted(delivered, key=lambda root: (newest[issue_of[root]][1], root)):
+            # an earlier delivery of the issue counts for the run the poll shows, as the delivery's one rerun of a head
+            child_reruns.setdefault(newest[issue_of[root]][1], []).extend(_one_per_head(delivered[root]))
+        for name in chosen:
             if name in self._states:
                 known = self._states[name].sessions
                 self._states[name] = replace(
-                    self._states[name], sessions=known + tuple(dict.fromkeys(
-                        session for session in found if session not in known)))
+                    self._states[name], delivery_reruns=tuple(child_reruns.get(name, ())),
+                    sessions=known + tuple(dict.fromkeys(
+                        session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
                         key=lambda state: (state.project, state.issue))
         return EnginePoll(tuple(states), tuple(sorted(unreadable)))
@@ -348,15 +414,44 @@ class EngineRuns:
         self._states[name] = engine_ledger.fold(self._documents[name], events, self._alive,
                                                 engine_ledger.read_holder(run_dir))
 
-    def _child_sessions(self, name: str, unreadable: list[tuple[str, str]]) -> list[str]:
-        """The session ids a child run's events name, in first-seen order; none for a child it cannot read."""
+    def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
+        """A child run's events; none for a child it cannot read."""
         try:
-            events = self._events(name, self._root / name / EVENTS_NAME)
+            return self._events(name, self._root / name / EVENTS_NAME)
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
+            return ()
+
+    def _delivery_reruns(self, name: str, events: Iterable[dict],
+                         unreadable: list[tuple[str, str]]) -> list[DeliveryRerun]:
+        """A land attempt's reruns (P11): each `unrelated` visit graded `rerun` that the next `ci-rerun` visit graded `ok` follows."""
+        if self._documents[name].get("procedure") != ATTEMPT:
             return []
-        return [event["session"] for event in events
-                if event["event"] in ("session_starting", "session_resuming", "session_answered")]
+        events = list(events)
+        graded = {(event["step"], event["visit"]): event["outcome"] for event in events
+                  if event["event"] == "outcome_graded"}
+        found: list[DeliveryRerun] = []
+        pending = None
+        for event in events:
+            if event["event"] != "step_entered":
+                continue
+            step, visit = event["step"], event["visit"]
+            if step == UNRELATED:
+                pending = visit if graded.get((step, visit)) == "rerun" else None
+            elif step == CI_RERUN and pending is not None and graded.get((step, visit)) == "ok":
+                path = self._root / name / "results" / f"{UNRELATED}.{pending}.json"
+                pending = None
+                try:
+                    result = json.loads(path.read_text(encoding="utf-8"))
+                    head, run, members = result["head"], result["run"], result.get("members", [])
+                    if (not isinstance(head, str) or type(run) is not int
+                            or not isinstance(members, list) or not all(isinstance(m, str) for m in members)):
+                        raise ValueError("the stored result names no head, run and members")
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    unreadable.append((name, _reason(error)))
+                    continue
+                found.append(DeliveryRerun(head, run, tuple(members)))
+        return found
 
     def _events(self, name: str, path: Path) -> tuple[dict, ...]:
         try:

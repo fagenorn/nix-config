@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
+import subprocess
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-from agent_tools.delivery import holding
+from agent_tools.delivery import holding, landing, look_approval, look_marker
+from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import verify_block
+from tests.forge_world import ForgeWorld
+from tests.test_look_approval import BODY as MARKED_BODY, ISSUE_ARGV, comment
 
 TIER = "fast"
 
@@ -200,6 +209,71 @@ class StaleTest(unittest.TestCase):
                 self.assertEqual(holding.stale([entry], ["AC2"], 41, HUMAN_CRITERIA),
                                  [{**entry, "acs": ["AC2"]}])
                 self.assertEqual(holding.stale([fence(50, check)], ["AC2"], 41, HUMAN_CRITERIA), [])
+
+
+class LookStatusTest(unittest.TestCase):
+    """`look_status` runs `look-approval status` as a child of this interpreter and reads the one line it prints. The
+    child's `subprocess.run` is answered here by `look_approval.main` in this process, over the fake forge."""
+
+    SLUG, ISSUE, PR, HEAD = "octo/widgets", 7, 12, "1a2b3c4" + "d" * 33
+
+    def setUp(self):
+        self.forge = ForgeWorld(self)
+        self.children: list[tuple[list[str], dict]] = []
+        self.fault: BaseException | None = None
+        patch = mock.patch.object(holding, "subprocess", SimpleNamespace(
+            run=self.child, TimeoutExpired=subprocess.TimeoutExpired, DEVNULL=subprocess.DEVNULL))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def child(self, argv, **kwargs):
+        self.children.append((argv, kwargs))
+        if self.fault is not None:
+            raise self.fault
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = look_approval.main(argv[argv.index("agent_tools.delivery.look_approval") + 1:])
+        return subprocess.CompletedProcess(argv, code, out.getvalue(), "")
+
+    def seed(self, comments, body=MARKED_BODY) -> None:
+        self.forge.comment_store(self.SLUG, self.ISSUE, comments)
+        self.forge.respond_json("gh", ISSUE_ARGV, {"number": self.ISSUE, "body": body})
+
+    def status(self) -> dict:
+        return holding.look_status(repo=self.SLUG, issue=self.ISSUE, pr=self.PR, head=self.HEAD, merge=MERGE)
+
+    def test_the_status_of_the_head_is_the_line_of_the_look_approval_child_run_without_a_forge_token(self):
+        self.seed([comment(5, look_marker.approval_body(self.ISSUE, self.PR, self.HEAD, "approved", "m1"))])
+
+        approved = self.status()
+
+        self.assertEqual((approved["verdict"], approved["comment_id"], approved["answer"]), ("approved", 5, "approved"))
+        argv, kwargs = self.children[0]
+        self.assertEqual(argv, [*sibling_argv("delivery.look_approval"), "status", "--repo", self.SLUG, "--issue", "7",
+                                "--pr", "12", "--head", self.HEAD, "--merge-commit", MERGE])
+        self.assertEqual(os.environ["GITHUB_TOKEN"], "harness-token")  # the world gives this process one
+        self.assertNotIn("GITHUB_TOKEN", kwargs["env"])
+        self.assertNotIn("GH_TOKEN", kwargs["env"])
+        self.assertEqual(kwargs["timeout"], holding.LOOK_TIMEOUT)
+        self.seed([])
+        self.assertEqual(self.status()["verdict"], "needed")
+        self.seed([], body="## Acceptance criteria\n\n- [ ] [code] greet() exists\n")
+        self.assertEqual(self.status()["verdict"], "unmarked")
+
+    def test_a_child_that_cannot_run_or_prints_no_verdict_is_a_failure_naming_why(self):
+        self.seed([])
+        for name, fault, transient in (("a timeout", subprocess.TimeoutExpired(["x"], 1), True),
+                                       ("a missing interpreter", OSError("no such file"), False)):
+            with self.subTest(name):
+                self.fault = fault
+                with self.assertRaises(landing.Failure) as raised:
+                    self.status()
+                self.assertEqual((raised.exception.code, raised.exception.transient), ("look_status_failed", transient))
+        self.fault = None
+        self.forge.respond("gh", ISSUE_ARGV, exit=1, stderr="boom")
+        with self.assertRaises(landing.Failure) as raised:
+            self.status()
+        self.assertEqual(raised.exception.code, "gh_failed")  # the child's own error line names the fault
 
 
 class TextTest(unittest.TestCase):

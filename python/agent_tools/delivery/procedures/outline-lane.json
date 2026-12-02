@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
+  "inputs": ["holder", "issue", "item", "repo", "repo_root"],
+  "stops": {
+    "setup": {"need": "owner-decision", "reenter": "outline-lane"},
+    "task": {"need": "owner-decision", "reenter": "build-slices"},
+    "split-slice": {"need": "owner-decision", "reenter": "build-slices"},
+    "claim-lost": {"need": "owner-decision", "reenter": "build-slices"}
+  },
+  "steps": [
+    {"id": "outline-lane", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-lane", "holds": "run",
+     "in": ["run.holder", "run.issue", "run.item"],
+     "on": {"read": "build-slices", "error": "setup", "refused": "setup"}},
+    {"id": "build-slices", "stage": "building", "kind": "call", "procedure": "outline-slice", "holds": "run",
+     "in": ["outline-lane.slices"], "each": "outline-lane.slices", "sequential": true,
+     "on": {"done": "done", "setup": "setup", "task": "task", "split-slice": "split-slice",
+            "claim-lost": "claim-lost"}}
+  ]
+}

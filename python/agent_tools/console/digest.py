@@ -189,6 +189,7 @@ from agent_tools.console.sessions import (
 from agent_tools.console.sprints import (
     BALL_TEXT, MANAGER_SESSION_NAME, SprintState, actor_of, goal_title, merge_refused,
     sprint_states, sprint_title)
+from agent_tools.console.inbox import is_not_ready
 from agent_tools.console.view import (
     INBOX_CHANGED, INBOX_SEEN, InboxRecord, inbox_records, is_waiting, item_headline, repo_name,
     sprint_ball, sprint_state, sprint_waiting)
@@ -289,8 +290,10 @@ def _inbox_moment(event: Event, before: InboxRecord | None) -> tuple[str, str] |
     answered = event.payload.get("answered")
     if event.kind == INBOX_SEEN and isinstance(event.payload.get("wait"), Mapping):
         return None
+    if answered is False and is_not_ready(event.payload):
+        return None
     if (event.kind == INBOX_CHANGED and answered is False and before is not None
-            and isinstance(before.item.get("wait"), Mapping)
+            and (isinstance(before.item.get("wait"), Mapping) or is_not_ready(before.item))
             and not isinstance(event.payload.get("wait"), Mapping)):
         return INBOX_APPEARED, f"{project_id} needs you: {headline}"
     if event.kind == INBOX_SEEN and answered is False:
@@ -412,7 +415,7 @@ def _report_moment(event: Event, before: Mapping[str, SprintState],
         return None
     open_items = [r for r in records.values()
                   if r.item.get("project_id") == new.project_id and not r.item.get("answered")
-                  and not is_waiting(r.item)]
+                  and not is_waiting(r.item) and not is_not_ready(r.item)]
     waiting = sprint_waiting(new, open_items)
     was = _shown_words(old, sprint_waiting(old, open_items))
     now = _shown_words(new, waiting)

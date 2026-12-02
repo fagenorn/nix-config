@@ -28,7 +28,14 @@ A `ci` run (no other purpose) also writes one stderr line, `ADDED_RECORD_PREFIX`
 and the path, for each decision record the never-rise check found the branch
 adds, so the job log names every one whatever their number and length; control
 characters and backslashes in a path are backslash-escaped to keep it one line,
-and the report's facts keep their bounds and list at most `MAX_FACT_LIST` of them.
+and the report's facts keep their bounds and list at most `MAX_FACT_LIST` of them. A `ci`
+run also writes one `size finding <rule> <path> <base>-><head>` line for each finding of a
+reporting rule (`never_rise.Finding`), the full list the facts bound, and then one GitHub
+`::warning` annotation for each of those findings and each size-cap breach of the shipped
+procedures the merge base with the integration branch does not already carry
+(`size_findings.change_breaches`; `size_findings.annotation`: the file and line, an engine
+breach with none), all of them, so the job log carries every finding. The report's check keeps
+every breach of the tree; only the change's own are annotated.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ import sys
 from agent_tools.delivery import lint_time
 from agent_tools.project_contract import conformance_checks as CHECKS_MODULE
 from agent_tools.project_contract import conformance_registry as registry
-from agent_tools.project_contract import resolve_project
+from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.project_contract.conformance_checks import bounded_run
 from agent_tools.project_contract.conformance_registry import (
     CHECK_MEMBERS, Check, Context, DOMAINS, FORBIDDEN_MEMBER_NAMES,
@@ -679,6 +686,18 @@ def command_run(args: argparse.Namespace) -> int:
     if args.purpose == "ci":
         for path in context.added_records:
             sys.stderr.write(ADDED_RECORD_PREFIX + escape_line_breaks(path) + "\n")
+        for finding in context.findings:
+            sys.stderr.write(finding.log_line() + "\n")
+        engine = context.engine_findings
+        if engine:
+            commands = CHECKS_MODULE.engine_commands.CommandTable(
+                CHECKS_MODULE.engine_commands.PLATFORM_MODULES, context.bindings["commands"],
+                str(context.root))
+            engine = size_findings.change_breaches(
+                context.root, context.bindings["vcs"]["integration_branch"], engine,
+                commands.project_ids(), size_findings.CHECK_SECONDS)
+        for record in size_findings.size_findings(context.findings, engine):
+            sys.stderr.write(size_findings.annotation(record) + "\n")
     record = stopwatch.record() if stopwatch is not None else None
     if record is not None:
         sys.stderr.write(lint_time.record_line(record) + "\n")

@@ -102,7 +102,7 @@ spend, a permission escalation), never on a design choice.
 
 A question with an `action` must be `owner_only`: the action names one exact Bash command, one line of
 at most 4096 characters, that is no merge, rerun or release, and `approve` names the option that approves
-it (`ACTION_*` refusals). When the owner picks that option with no words, the manager's `sprint permit`
+it (`ACTION_*` refusals). When the owner, or the sprint's starter, picks that option with no words, the manager's `sprint permit`
 hook lets that exact command run once within 60 minutes of the answer
 (`agent_tools.console.permit.judge_action`); the command sends it as given.
 

@@ -8,8 +8,8 @@ the three rules in the order B18, B19, B20 and each rule's lines by path and lin
 exits 1 when it printed any and 0 when none. It exits 2 with `comment-lint: <reason>` on
 stderr for a relative or missing root, a root below the repository's top level, an
 unresolvable revision, a failed git read or a `--repository` that is not `<owner>/<name>`.
-`enforcers(repository)` gives the three rules as count enforcers for the never-rise check,
-which, not this command's exit, is the gate.
+`enforcers(repository)` gives the three rules as count enforcers for the never-rise check;
+B18 and B19 report their rises as findings and B20 gates.
 
 A file is judged by its committed bytes, decoded as UTF-8 with replacement and without a leading byte order mark. A line is a line
 of a block in the sense of `comment_syntax`, so text in a string, a heredoc or a block
@@ -129,8 +129,10 @@ def enforcers(repository: str | None) -> tuple[Enforcer, Enforcer, Enforcer]:
     """The rules B18, B19 and B20 as count enforcers, in that order."""
     references_judge = _reference_lines(repository)
     return (
-        Enforcer(REFERENCE_RULE, lambda snap: _find(snap, REFERENCE_RULE, references_judge)),
-        Enforcer(LENGTH_RULE, lambda snap: _find(snap, LENGTH_RULE, _length_lines)),
+        Enforcer(REFERENCE_RULE, lambda snap: _find(snap, REFERENCE_RULE, references_judge),
+                 reports=True),
+        Enforcer(LENGTH_RULE, lambda snap: _find(snap, LENGTH_RULE, _length_lines),
+                 reports=True),
         Enforcer(MARKER_RULE, lambda snap: _find(snap, MARKER_RULE, _marker_lines)),
     )
 

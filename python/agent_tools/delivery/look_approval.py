@@ -12,6 +12,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
     look-approval marked --repo <owner/name> --issue <n>
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> [--before <path>] [--after <path>] [--picture <path> ...]
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> --own-files
+    look-approval latest --repo <owner/name> --issue <n> --pr <n>
     look-approval judge            (no options; reads stdin; no network)
 
 1. `post` writes `look_marker.approval_body(...)` with `forge_markers.post`, then reads the issue's
@@ -64,6 +65,17 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    `status`: an issue object with no `body` key is a forge error. The delivery programs (issue
    1139) use it to decide whether a delivery stops at awaiting look. Output keys: `repo`, `issue`,
    `verdict`, `covers`, `acs`.
+3a. `latest` reads the issue body and comments and names the approval a resume may carry
+   from: the newest trusted live `look` marker naming this issue and pull request, whatever its head,
+   when its answer is `approved` (`look_marker.latest_approval`). A
+   marker for another pull request is never named. `verdict` is `unmarked` (the body carries no look
+   marker), `approved` (that marker; adds `head` and `comment_id`), `none` (no such marker, or the
+   newest one is a `changes`, `fix` or answerless marker, so a later changes answer outranks an earlier
+   approval) or `error` (a `forge_api.ForgeError`, with `error` the code and `detail`, or `malformed`
+   when that approval's head is not 40 lowercase hex; exit 1). Exit 0
+   otherwise. Output keys: `command`, `action`, `repo`, `issue`, `pr`, `verdict`, then `head` and
+   `comment_id` for `approved`. It writes nothing and reads no pull request or compare: carrying the
+   approval is `carry`'s decision.
 4. `judge` reads `{"pr": <positive int>, "head": <40 lowercase hex or null>, "issues":
    [{"number": <positive int>, "body": <string or null>, "comments": [<REST issue comment>, ...]}]}`
    from stdin and prints `verdict` `admit` (exit 0) with `marked` (the numbers of the marked issues
@@ -141,6 +153,12 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    names the smallest such trusted live line, and no such line is `untrusted`. A forge error is the
    `status` forge error, `look_marker.Unreadable` being `payload_invalid`. `carry` never posts a
    `look` marker.
+   The command is a wrapper: `carry_result(repo, issue, pr, head, from_head, own_files, paths, digest)` is
+   the in-process form, which returns the object `carry` prints (`carry` emits it and exits 1 for `moved` and
+   `untrusted`, else 0), with `from_head` None meaning the head of `look_marker.carry_candidate`'s approval.
+   `carry_own_files(repo, issue, pr, head)` is that form with `--own-files` and no pictures; its caller is
+   `landing.held`, which carries the approval over a merge of the integration branch. A forge failure is
+   raised as `forge_api.ForgeError`.
    With `--own-files` (a flag with no value; `--before`, `--after` and `--picture` are then not read
    before any `gh` call, see the picture-match paragraph) the rule is `own-files` and `pictures` is null:
    no pictures or set file is read, so an approval with a pictures digest and one without are
@@ -194,7 +212,7 @@ from agent_tools.delivery import look_marker as lm
 from agent_tools.system import forge_api
 
 COMMAND = "look-approval"
-VERBS = ("post", "status", "tick", "marked", "carry", "judge")
+VERBS = ("post", "status", "tick", "marked", "carry", "latest", "judge")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 NUMBER = re.compile(r"[0-9]+")
 USAGE = 2
@@ -239,6 +257,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = verbs.add_parser("marked")
     sub.add_argument("--repo", required=True, type=_repo)
     sub.add_argument("--issue", required=True, type=_number)
+    sub = verbs.add_parser("latest")
+    sub.add_argument("--repo", required=True, type=_repo)
+    sub.add_argument("--issue", required=True, type=_number)
+    sub.add_argument("--pr", required=True, type=_number)
     sub = verbs.add_parser("carry")
     sub.add_argument("--repo", required=True, type=_repo)
     sub.add_argument("--issue", required=True, type=_number)
@@ -307,6 +329,26 @@ def marked(args: argparse.Namespace) -> int:
     emit({"command": COMMAND, "action": "marked", "repo": args.repo, "issue": args.issue,
           "verdict": "marked" if look.marked else "unmarked", "covers": list(look.covers),
           "acs": _look_acs(body)})
+    return 0
+
+
+def latest(args: argparse.Namespace) -> int:
+    """Name the approval a resume may carry from: the newest trusted live look marker, if approved."""
+    body = _issue_body(args)
+    out: dict[str, Any] = {"command": COMMAND, "action": "latest", "repo": args.repo, "issue": args.issue,
+                           "pr": args.pr}
+    if not lm.read_look(body).marked:
+        emit({**out, "verdict": "unmarked"})
+        return 0
+    found = lm.latest_approval(forge_markers.list_comments(args.repo, args.issue), args.issue, args.pr)
+    if found is None:
+        emit({**out, "verdict": "none"})
+    elif not lm.head_is_full(found):
+        emit({**out, "verdict": "error", "error": "malformed",
+              "detail": f"the newest recorded approval (comment {found.comment_id}) names a head that is not a full sha"})
+        return 1
+    else:
+        emit({**out, "verdict": "approved", "head": found.fields["head"], "comment_id": found.comment_id})
     return 0
 
 
@@ -433,18 +475,37 @@ def _seen(args: argparse.Namespace, base: str, read: Callable[[str], Any], conte
 
 
 def carry(args: argparse.Namespace) -> int:
-    """Record the carry line of `--from`'s approval at `--head` once only merges came in (issues 1566, 1597)."""
+    """The `carry` command: emit what `carry_result` returns; `moved` and `untrusted` exit 1, every other verdict 0."""
+    out = carry_result(args.repo, args.issue, args.pr, args.head, args.from_head, args.own_files, args.paths,
+                       args.digest)
+    emit(out)
+    return 1 if out["verdict"] in ("moved", "untrusted") else 0
+
+
+def carry_own_files(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
+    """The own-files carry of the latest approval to `head`, in process: `carry --own-files` with no pictures."""
+    return carry_result(repo, issue, pr, head, None, True, [], None)
+
+
+def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | None, own_files: bool,
+                 paths: list[tuple[str | None, str]], digest: str | None = None) -> dict[str, Any]:
+    """Record the carry line of `from_head`'s approval at `head` once only merges came in (issues 1566, 1597).
+
+    Returns the object `carry` prints. `from_head` None is the head of `look_marker.carry_candidate`'s approval.
+    `digest` is the digest of `paths` when they were read before any `gh` call (`_carry_usage`). A forge failure
+    is a `forge_api.ForgeError`."""
+    args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, from_head=from_head, own_files=own_files,
+                              paths=paths, digest=digest)
     body = _issue_body(args)
     state: dict[str, Any] = {"from": None, "reason": None, "rule": None, "comment_id": None}
 
-    def finish(verdict: str, code: int = 0, **found: Any) -> int:
+    def finish(verdict: str, **found: Any) -> dict[str, Any]:
         state.update(found)
-        emit({"command": COMMAND, "action": "carry", "repo": args.repo, "issue": args.issue, "pr": args.pr,
-              "head": args.head, "verdict": verdict, "from": state["from"], "reason": state["reason"],
-              "rule": state["rule"], "pictures": args.digest, "comment_id": state["comment_id"]})
-        return code
+        return {"command": COMMAND, "action": "carry", "repo": args.repo, "issue": args.issue, "pr": args.pr,
+                "head": args.head, "verdict": verdict, "from": state["from"], "reason": state["reason"],
+                "rule": state["rule"], "pictures": args.digest, "comment_id": state["comment_id"]}
 
-    def needed(reason: str) -> int:
+    def needed(reason: str) -> dict[str, Any]:
         return finish("needed", reason=reason)
 
     if not lm.read_look(body).marked:
@@ -457,6 +518,8 @@ def carry(args: argparse.Namespace) -> int:
     if candidate is None or candidate.answer != "approved":
         return needed("no-approval")
     state["from"] = candidate.head
+    if args.from_head is None:
+        args.from_head = candidate.head
     if candidate.head != args.from_head:
         return needed("source-differs")
     rule = lm.carry_rule(comments, candidate)
@@ -479,7 +542,7 @@ def carry(args: argparse.Namespace) -> int:
     head = pull.get("head") if isinstance(pull, dict) else None
     if not isinstance(pull, dict) or pull.get("state") != "open" or not isinstance(head, dict) \
             or head.get("sha") != args.head:
-        return finish("moved", 1)
+        return finish("moved")
     read = _memo(_reader(args.repo))
     try:
         base = _base_tip(args, pull)
@@ -534,9 +597,9 @@ def carry(args: argparse.Namespace) -> int:
     if result.won:
         trusted = any(m.comment_id == result.own_id
                       for m in forge_markers.list_markers(args.repo, args.issue, lm.TRUSTED))
-        return finish("carried", comment_id=result.own_id) if trusted else finish("untrusted", 1)
+        return finish("carried", comment_id=result.own_id) if trusted else finish("untrusted")
     if result.winner is None:
-        return finish("untrusted", 1)
+        return finish("untrusted")
     return finish("carried", comment_id=result.winner.comment_id)
 
 
@@ -665,7 +728,8 @@ def main(argv: list[str] | None = None) -> int:
     except (UsageError, ValueError) as error:
         return usage_out(argv[0] if argv and argv[0] in VERBS else None, str(error))
     try:
-        return {"post": post, "status": status, "tick": tick, "marked": marked, "carry": carry}[args.action](args)
+        return {"post": post, "status": status, "tick": tick, "marked": marked, "carry": carry,
+                "latest": latest}[args.action](args)
     except forge_api.ForgeError as error:
         return forge_out(args, error)
 

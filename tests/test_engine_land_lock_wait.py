@@ -1,6 +1,8 @@
-"""Scenario tests for the land procedures' wait on the lock another pull request holds, each run as a whole stubbed
-`engine deliver` on the fixture project (`tests/engine_stubbed_world.py`). The module checks the coverage of the `land-
-attempt` steps it judges (`JUDGED`) from its own runs, and its runs take their fixtures from its own `FIXTURES`."""
+"""Scenario test of the land procedures' wait on the lock another pull request holds, run as a whole stubbed
+`engine deliver` on the fixture project (`tests/engine_stubbed_world.py`). The branches of a lock lost at the re-check
+and of the retake are in-process step tests in `tests/test_land_attempt_lock_steps.py`. The module checks the coverage
+of the `land-attempt` steps it judges (`JUDGED`) from its own run, and its run takes its fixtures from its own
+`FIXTURES`."""
 
 from __future__ import annotations
 
@@ -15,12 +17,12 @@ from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
-TIER = "integration"  # every run case builds a repository and runs the engine as a child process
+TIER = "integration"  # the run builds a repository and runs the engine as a child process
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "create", "opened", "probe", "gate",
-          "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake")
+JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "opened", "probe", "gate",
+          "lock", "lock-wait")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
 
@@ -51,31 +53,6 @@ class LockTest(Landing):
         self.assertIs(land_tally.lock_budget(answers), False)
         self.assertIs(land_tally.lock_budget(answers[:-1] + [answers[-1][:-1]]), True)
         self.assertEqual(run.lock_refs(), {"refs/agent-locks/land/main": run.stolen_sha})
-
-    def test_a_lock_lost_at_the_re_check_is_waited_for_again(self):
-        run = self.stubbed(forge_events=("steal-lock-at-head",))
-
-        self.finish(run, "land-contended", "retry")
-
-        walk = self.walk(run)
-        self.assert_in_order(walk, ("recheck", "contended"), ("relock", "contended"), ("lock-wait", "again"))
-        self.assertEqual([o for s, o in walk if s == "lock-wait"][-1], "spent")
-        self.assertEqual(run.lock_refs(), {"refs/agent-locks/land/main": run.stolen_sha})
-
-    def test_a_re_check_that_took_the_lock_again_polls_once_more_and_merges(self):
-        run = self.stubbed(forge_events=("drop-lock-at-head",))
-
-        self.finish(run, "done")
-
-        self.assert_in_order(self.walk(run), ("recheck", "retaken"), ("retake", "green"), ("recheck", "held"))
-
-    def test_a_second_retake_stops_land_contended(self):
-        run = self.stubbed(forge_events=("drop-lock-at-head", "drop-lock-at-head"))
-
-        self.finish(run, "land-contended", "retry")
-
-        self.assertEqual(self.walk(run).count(("retake", "green")), 1)
-        self.assertEqual(run.lock_refs(), {})
 
 
 if __name__ == "__main__":

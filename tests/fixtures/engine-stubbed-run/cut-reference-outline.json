@@ -1,0 +1,54 @@
+{
+  "end": "done",
+  "state": {
+    "issue state": "closed",
+    "issue labels": [],
+    "issues created": 0,
+    "comments": [
+      "claim",
+      "end",
+      "text"
+    ],
+    "live claims": 0,
+    "released claims": 1,
+    "lock refs": [],
+    "pull requests": [
+      [
+        1,
+        "MERGED",
+        "issue-41-add-a-greeting"
+      ]
+    ],
+    "main change": [
+      ":000000 100644 0000000000000000000000000000000000000000 765e01743850d6d670639ae6f3f4238eb6ba4835 A\tfixture/one.txt",
+      ":000000 100644 0000000000000000000000000000000000000000 99eeb5f08e9fc28e20385789e48682c064307ea1 A\tfixture/two.txt"
+    ],
+    "main subjects": [
+      "Merge remote-tracking branch 'origin/issue-41-add-a-greeting'",
+      "Merge slice 2 of issue 41",
+      "Merge slice 1 of issue 41",
+      "stub change",
+      "stub change"
+    ],
+    "local main at origin": true,
+    "branch on origin": false,
+    "local branches": [
+      "refs/heads/adopt-*",
+      "refs/heads/main"
+    ],
+    "worktree": false
+  },
+  "effects": {
+    "comment posted": 3,
+    "issue created": 0,
+    "pull request created": 1,
+    "pull request merged": 1
+  },
+  "fresh_steps": {
+    "applies": 1,
+    "build": 2,
+    "design-review": 1,
+    "lite-review": 1,
+    "outline": 1
+  }
+}

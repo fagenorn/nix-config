@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers as fm
+from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.verification import verify_exec as vx
 from agent_tools.verification import verify_facts as vf
 from agent_tools.verification import verify_issues as vi
@@ -1985,4 +1986,4 @@ class RecipeTest(unittest.TestCase):
         start = lines.index("verify host *args:")
         self.assertEqual(lines[start + 1],
                          '  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}')
-        self.assertIn("    tests/test_verify_pending.py \\", lines)
+        self.assertIn("tests/test_verify_pending.py", suite_members("\n".join(lines), REPO_ROOT))

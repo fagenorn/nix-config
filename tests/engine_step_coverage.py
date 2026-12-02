@@ -24,7 +24,7 @@ and joins when no teardown did.
 cannot narrow it, and leaves out each test a decorator skips: a decorator skip is part of the module's
 shape, so the check then fails if the skip lost a step. It names only the tests of `base`.
 Across modules, `check_scopes` holds the coverage modules to one rule: every procedure `deliver` reaches,
-through `call` steps (or `outline`, the entry of `--plan outline`: the `ENTRIES`), is in the scope of at least one
+through `call` steps (or `default` and `outline`, the entries of no `--plan` and of `--plan outline`: the `ENTRIES`), is in the scope of at least one
 module of `COVERAGE_MODULES`, every judged procedure is reachable from an entry, and every procedure file is
 reachable or named in `UNREACHABLE`. A new coverage module is registered in `COVERAGE_MODULES` and in `modules`.
 `toy` and `toy-child` are exempt because the engine refuses to run `toy` and nothing calls either; the exemption
@@ -46,22 +46,29 @@ from agent_tools.delivery.suite_runner import PART_DIR_ENV, PART_ENV, PART_MEMBE
 Step = tuple[str, str]
 PROCEDURE_NAMES = ("setup", "deliver", "direct", "verify", "land", "close-out")
 UNREACHABLE = ("toy", "toy-child")
-ENTRIES = ("deliver", "outline")
+ENTRIES = ("deliver", "default", "outline")
 COVERAGE_MODULES = (
     "tests.test_engine_stubbed_run", "tests.test_engine_stubbed_planned", "tests.test_engine_stubbed_planned_stops",
     "tests.test_engine_stubbed_review", "tests.test_engine_stubbed_review_fixes",
-    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_verify",
-    "tests.test_engine_stubbed_verify_selection", "tests.test_engine_stubbed_verify_continue",
+    "tests.test_engine_stubbed_review_stops", "tests.test_engine_stubbed_review_early", "tests.test_engine_verify",
+    "tests.test_engine_verify_selection", "tests.test_engine_verify_continue", "tests.test_engine_verify_checks_continue",
     "tests.test_engine_stubbed_landing", "tests.test_engine_stubbed_landing_stops",
     "tests.test_engine_stubbed_close_out", "tests.test_engine_stubbed_close_out_checks",
-    "tests.test_engine_stubbed_close_out_continue", "tests.test_engine_land_recovery", "tests.test_engine_land_sweep",
+    "tests.test_engine_stubbed_close_out_continue", "tests.test_engine_close_out_main_red", "tests.test_engine_land_recovery", "tests.test_engine_land_sweep",
     "tests.test_engine_land_conflict", "tests.test_engine_land_conflict_review", "tests.test_engine_land_red_check",
-    "tests.test_engine_land_red_check_stops", "tests.test_engine_land_lock", "tests.test_engine_land_lock_wait",
-    "tests.test_engine_look", "tests.test_engine_look_stops", "tests.test_engine_look_closed",
+    "tests.test_engine_land_red_check_stops", "tests.test_engine_land_unrelated_rerun", "tests.test_engine_land_lock", "tests.test_engine_land_lock_wait",
+    "tests.test_engine_land_sync_verified", "tests.test_engine_look", "tests.test_engine_look_stops",
+    "tests.test_engine_look_closed",
     "tests.test_engine_look_red_check", "tests.test_engine_look_sync", "tests.test_engine_look_land",
-    "tests.test_engine_look_moves", "tests.test_engine_verify_rounds", "tests.test_engine_verify_rounds_stops",
-    "tests.test_engine_verify_retest", "tests.test_engine_verify_fix_review", "tests.test_engine_outline", "tests.test_engine_outline_build", "tests.test_engine_outline_slices",
-    "tests.test_engine_outline_refusal")
+    "tests.test_engine_look_moves", "tests.test_engine_look_shoot", "tests.test_engine_verify_rounds",
+    "tests.test_engine_verify_rounds_stops",
+    "tests.test_engine_verify_retest", "tests.test_engine_verify_fix_review", "tests.test_engine_outline",
+    "tests.test_engine_outline_build", "tests.test_engine_outline_parallel", "tests.test_engine_outline_route_steps",
+    "tests.test_engine_outline_refusal",
+    "tests.test_engine_default_entry", "tests.test_engine_default_entry_continue", "tests.test_engine_slice_split")
+
+
+BaseTypes = type[unittest.TestCase] | tuple[type[unittest.TestCase], ...]
 
 
 class StepCoverage:
@@ -130,12 +137,12 @@ class StepCoverage:
             raise AssertionError(f"tests no part selected: {missing}")
         self._compare({(procedure, step) for entry in records for procedure, step in entry["recorded"]})
 
-    def finish_part(self, module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> None:
+    def finish_part(self, module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> None:
         """The member's `part_finished`: `finish` for a part whose module teardown never ran."""
         if not self._finished and _part_of(module) is not None:
             self.finish(module, base)
 
-    def finish(self, module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> None:
+    def finish(self, module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> None:
         self._finished = True
         entered = [test for test in _flattened(unittest.TestLoader().loadTestsFromModule(module))
                    if vars(type(test)).get("_classSetupFailed")]
@@ -230,7 +237,7 @@ def _flattened(suite: unittest.TestSuite) -> Iterable[unittest.TestCase]:
             yield test
 
 
-def test_ids(module: types.ModuleType, base: type[unittest.TestCase] = unittest.TestCase) -> set[str]:
+def test_ids(module: types.ModuleType, base: BaseTypes = unittest.TestCase) -> set[str]:
     ids = set()
     for test in _flattened(unittest.TestLoader().loadTestsFromModule(module)):
         method = getattr(test, test._testMethodName, None)

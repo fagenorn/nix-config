@@ -210,7 +210,7 @@ class StatementTest(unittest.TestCase):
                     "sentence": sentence,
                     "stale": False,
                 })
-                self.assertEqual(result["inbox"], {"open": [], "answered": []})
+                self.assertEqual(result["inbox"], {"open": [], "answered": [], "coming_up": []})
                 if n == 0:
                     self.assertEqual(result["entries"], [])
 
@@ -859,7 +859,7 @@ class InboxStatementTest(unittest.TestCase):
         result = derive_view([state("p", 1)], records,
                              {"q": ReadState(False, "r1")})
         self.assertEqual(result["statement"]["inbox_items"], 0)
-        self.assertEqual(result["inbox"], {"open": [], "answered": []})
+        self.assertEqual(result["inbox"], {"open": [], "answered": [], "coming_up": []})
         self.assertIs(result["statement"]["stale"], False)
 
 
@@ -885,7 +885,7 @@ def decision_prompt(extra):
 def held_node(number, comments):
     return {"__typename": "Issue", "number": number, "issueDependenciesSummary": {"blocking": 0},
             "repository": {"defaultBranchRef": {"name": "main"}},
-            "blocking": {"totalCount": 0, "nodes": []},
+            "blocking": {"totalCount": 0, "nodes": []}, "blockedBy": {"totalCount": 0, "nodes": []},
             "comments": {"totalCount": len(comments), "nodes": comments}}
 
 
@@ -907,7 +907,7 @@ class HeldVerificationViewTest(unittest.TestCase):
         quiet_comments = [owner_comment(100 + n, body) for n, body in enumerate(quiet)]
         quiet_comments.append(owner_comment(200, fm.end_body(105, "resolved")))
         held = inbox_view(held_node(21, quiet_comments))
-        self.assertEqual(held["inbox"], {"open": [], "answered": []})
+        self.assertEqual(held["inbox"], {"open": [], "answered": [], "coming_up": []})
         self.assertEqual(held["statement"]["inbox_items"], 0)
         live = inbox_view(held_node(22, [*quiet_comments[:5], owner_comment(105, ask_prompt())]))
         self.assertEqual([i["kind"] for i in live["inbox"]["open"]], ["manual-check"])
@@ -2656,7 +2656,7 @@ class SessionSignalViewTest(unittest.TestCase):
                          {"session_id": "s1", "manager": True, "read_at": None}],
             "nudged_at": iso(now - 30 * MIN),
             "base_at": utc(R),
-            "issues": [1, 2, 3, 4, 5, 6, 7], "engine": {"moving": False, "waits": []},
+            "issues": [1, 2, 3, 4, 5, 6, 7], "engine": {"moving": False, "waits": []}, "engine_issues": [],
             "waits": {"ci_at": None, "commit_at": None, "release_at": None, "lock_at": None}})
         self.assertEqual(self.shown(None, sprint_state=s)["movement"]["sessions"], [])
 
@@ -2947,7 +2947,7 @@ class SprintViewTest(unittest.TestCase):
             "state_until": None, "pictures": [], "permission_text": None,
         "movement": {"sessions": [], "nudged_at": None,
                      "base_at": "2026-11-12T10:00:00+00:00",
-                     "issues": [], "engine": {"moving": False, "waits": []},
+                     "issues": [], "engine": {"moving": False, "waits": []}, "engine_issues": [],
                      "waits": {"ci_at": None, "commit_at": None, "release_at": None,
                                "lock_at": None}}}])
 

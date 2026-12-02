@@ -116,6 +116,21 @@ class ForgeTest(unittest.TestCase):
         self.opened(fresh)
         self.assertEqual(self.view(fresh, "mergeStateStatus")["mergeStateStatus"], "CLEAN")
 
+    def test_with_strict_off_a_pull_request_behind_main_reads_clean(self):
+        for strict, expected in ((False, "CLEAN"), (True, "BEHIND")):
+            with self.subTest(strict=strict):
+                run = StubbedRun(self, advance_main=1, strict=strict,
+                                 main_change={"path": "notes.txt", "text": "x\n"})
+                head = self.opened(run)
+                self.view(run, "statusCheckRollup")
+                self.assertEqual(self.view(run, "mergeStateStatus")["mergeStateStatus"], expected)
+                if not strict:
+                    self.assertEqual(self.merge(run, head).returncode, 0)
+                    merged = bare_git(run, "rev-list", "--parents", "-n", "1", "main").split()
+                    self.assertEqual(len(merged), 3)
+                    self.assertEqual(merged[2], head)
+                    self.assertEqual(bare_git(run, "show", "main:notes.txt"), "x")
+
     def test_merge_behind_moves_main_and_refuses_the_first_n_merges(self):
         run = StubbedRun(self, merge_behind=1)
         head = self.opened(run)
@@ -380,7 +395,7 @@ class StubTest(unittest.TestCase):
                         "upstream": {"bare": run.bare, "path": "up/stream.txt", "text": "up\n"}})
         self.assertEqual(bare_git(run, "show", "main:up/stream.txt"), "up")
         self.assertEqual(bare_git(run, "rev-parse", "main^"), before)
-        self.assertEqual(bare_git(run, "log", "-1", "--format=%an"), "stub upstream")
+        self.assertEqual(bare_git(run, "log", "-1", "--format=%an|%cn"), "stub upstream|stub upstream")
 
     def test_answer_rewrites_one_reply_for_the_next_delivery(self):
         run = StubbedRun(self)

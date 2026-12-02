@@ -1,47 +1,59 @@
 """Finding, running and grading one command step of an engine procedure (#1512).
 
-A `command` step names an id, looked up in the platform table (`PLATFORM_MODULES`) first, then in the
-snapshot's project commands; an id in neither is an `UnknownCommand` that starts no process. A
-platform id runs as its packaged sibling module (`siblings.sibling_argv`, agent-helpers rule 3) in
-the snapshot's project root, with its subcommand then its arguments, each as the flag its member
-names (`run.repo_root` is `--repo-root`) except an id in `POSITIONAL`, whose arguments are bare
-words; a project id runs its snapshot argv then its arguments, in the entry's own cwd, with no
-subcommand. `PLATFORM_MODULES` mirrors the `lib/agent-tools.nix` rows of the commands that have a declaration in `command_verdicts.json`;
-tests/test_engine_commands.py pins the mirror.
+A `command` step names an id, looked up in the platform table (`PLATFORM_MODULES`) first, then in the snapshot's project
+commands; an id in neither is an `UnknownCommand` that starts no process. A platform id runs as its packaged sibling
+module (`siblings.sibling_argv`, agent-helpers rule 3) in the snapshot's project root, with its subcommand then its
+arguments, each as the flag its member names (`run.repo_root` is `--repo-root`) except an id in `POSITIONAL`, whose
+arguments are bare words; a project id runs its snapshot argv then its arguments, in the entry's own cwd, with no
+subcommand. `PLATFORM_MODULES` mirrors the `lib/agent-tools.nix` rows of the commands that have a declaration in
+`command_verdicts.json`; tests/test_engine_commands.py pins the mirror.
 
-Grading: stdout is parsed strictly as one JSON document; the outcome is its `verdict` when that is a
-non-empty string, else `ok` for exit 0 and `failed` otherwise. A document that is not an object is no
-result (`{}`).
+Grading: stdout is parsed strictly as one JSON document; the outcome is its `verdict` when that is a non-empty string,
+else `ok` for exit 0 and `failed` otherwise. A document that is not an object is no result (`{}`).
 
-A command that cannot start (an `OSError` from the spawn) is `failed` with exit 127 and no pid, and
-`on_start` is not called. When `on_start` raises, the process is killed and reaped before the error
-propagates. Every run is the leader of its own process group, and any exception while it waits (a
-SIGTERM to the engine, raised as `SystemExit`, and a failing `on_start` included) kills that group
-and closes its pipes without waiting for EOF. A timed run (`timeout` given) also has captured
-stderr, kills the group at the timeout and bounds the drain by `DRAIN_SECONDS`; the timeout counts
-from the spawn, `on_start` included. The deadline is armed (a `Watchdog` thread) before `on_start`
-runs, so a stalled `on_start` cannot keep the group past its bound; the SIGTERM handler is
-installed before the spawn, timed or not, and defers a signal until the group is owned, so a
-SIGTERM in the spawn interval still ends the group, and the previous handler returns with the run.
-`Ran.timed_out` says the timeout fired. A run given `stop` raises `Stopped` when it is true before
-the process starts, polls it while the process runs (`engine_stop.communicate`) and raises
-`Stopped` once it is true, also when the process has already ended. `Ran.stdout`/`stderr` are what
-it printed (stderr is empty untimed).
+A command that cannot start (an `OSError` from the spawn) is `failed` with exit 127 and no pid, and `on_start` is not
+called. When `on_start` raises, the process is killed and reaped before the error propagates. Every run is the leader of
+its own process group, and any exception while it waits (a SIGTERM to the engine, raised as `SystemExit`, and a failing
+`on_start` included) kills that group and closes its pipes without waiting for EOF. A timed run (`timeout` given) also
+has captured stderr, kills the group at the timeout and bounds the drain by `DRAIN_SECONDS`; the timeout counts from the
+spawn, `on_start` included. The deadline is armed (a `Watchdog` thread) before `on_start` runs, so a stalled `on_start`
+cannot keep the group past its bound; the SIGTERM handler is installed before the spawn, timed or not, and defers a
+signal until the group is owned, so a SIGTERM in the spawn interval still ends the group, and the previous handler
+returns with the run. `Ran.timed_out` says the timeout fired. A run given `stop` raises `Stopped` when it is true before
+the process starts, polls it while the process runs (`engine_stop.communicate`) and raises `Stopped` once it is true,
+also when the process has already ended. `Ran.stdout`/`stderr` are what it printed (stderr is empty untimed).
 
-Four lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only
-slot values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them
-like any command.
+Six lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
+values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
+`pr-create-draft` is `pr-create` with `--draft` right after `--repo <slug>`, the form the guard accepts for a draft. `run-rerun` is `gh run rerun {0} --failed
+--repo {1}` (issue 2166), the permit's rerun spelling, which is the guard's `pull_request_rerun_form`: the guard judges it
+first like every command, so a project rule naming `gh run rerun` exempts it only when the forge proves a pull request run.
 
-The platform command table holds each platform id's wall bound (`PLATFORM_WALL_SECONDS`) and the one
-bound of every project command (`PROJECT_WALL_SECONDS`); the engine times every step run by it and
-captures its stderr. The module runs processes, so the pure engine core never imports it.
+A test may supply a lifecycle id's result by name (`INJECTED`, issue 2090): `run` then returns that exit status and stdout
+graded as a run one, with no guard and no process, and `on_start` is not called; a `stop` already true still
+raises `Stopped`. `INJECTED` is empty in production.
 
-Every command passes the lifecycle guard first, in the guard's accepted spelling (`command_text`),
-and runs marked as an agent session so the pre-push hook judges a push it makes (issue 1515). A
-refusal, a timeout or an unusable guard is the outcome `refused`, with the guard's reason as the
-result and no process. A run given `stop` polls it while the guard runs and checks it before a
-refusal is returned: a stop raises `Stopped` there, the guard reaped, and no refusal is graded.
-"""
+The platform command table holds each platform id's wall bound (`PLATFORM_WALL_SECONDS`) and the one bound of every
+project command (`PROJECT_WALL_SECONDS`); the engine times every step run by it and captures its stderr. The module runs
+processes, so the pure engine core never imports it.
+
+Every command passes the lifecycle guard first, in the guard's accepted spelling (`command_text`), and runs marked as an
+agent session so the pre-push hook judges a push it makes (issue 1515). A refusal, a timeout or an unusable guard is the
+outcome `refused`, with the guard's reason as the result and no process. A run given `stop` polls it while the guard
+runs and checks it before a refusal is returned: a stop raises `Stopped` there, the guard reaped, and no refusal is
+graded.
+
+Model text (issue 2165) is a value an agent step wrote; the caller names the argument paths that carry it (`model`). It never
+rides a command line, which the guard reads as text. `STDIN_ARGS` names the platform ids whose module expands
+`--stdin-args` (`stdin_args.expand`). For such an id `invocation` leaves out of argv each argument that is model text
+and each argument whose word holds a `SHELL_ACTIVE` character, whichever step wrote it: a command step relays model
+text too (an issue's criteria, a builder's acceptance), and a word the builder would have to single-quote is one the
+guard may refuse. It ends argv with the one word `--stdin-args` and puts those arguments, as one JSON list of
+`[flag, word]` pairs, in `Invocation.stdin`; `run` feeds that to the child's standard input through
+`engine_stop.communicate` (`stdin_args` reads it there), and a run with no payload keeps its standard input at DEVNULL.
+For any other id (a lifecycle id, a project id, a platform id outside `STDIN_ARGS`) nothing moves: marked model text
+makes `invocation` raise `ModelTextInArgument`, and `run` answers `refused` with no guard call and no process, the
+injected lifecycle path included; an unmarked word stays in argv and the guard judges it. """
 
 from __future__ import annotations
 
@@ -69,6 +81,7 @@ PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "issue-setup": "delivery.issue_setup",
     "landing": "delivery.landing",
     "look-approval": "delivery.look_approval",
+    "look-shoot": "delivery.look_shoot",
     "resolve-project": "project_contract.resolve_project",
     "verified-tree": "verification.verified_tree",
     "verify-rounds": "delivery.verify_rounds",
@@ -77,13 +90,17 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "git-push": ("git", "-C", "{0}", "push", "origin", "{1}"),
     "pr-create": ("gh", "pr", "create", "--repo", "{0}", "--base", "{1}", "--head", "{2}",
                   "--title", "{3}", "--body", "{4}"),
+    "pr-create-draft": ("gh", "pr", "create", "--repo", "{0}", "--draft", "--base", "{1}", "--head", "{2}",
+                        "--title", "{3}", "--body", "{4}"),
     "pr-merge": ("gh", "pr", "merge", "{0}", "--repo", "{1}", "--merge", "--match-head-commit",
                  "{2}", "--delete-branch"),
     "branch-delete": ("git", "-C", "{0}", "branch", "-d", "{1}"),
+    "run-rerun": ("gh", "run", "rerun", "{0}", "--failed", "--repo", "{1}"),
 })
 LIFECYCLE_WALL_SECONDS = 600
 SLOT_RE = re.compile(r"^\{(\d+)\}$")
 POSITIONAL: frozenset[str] = frozenset({"diff-scope"})
+STDIN_ARGS: frozenset[str] = frozenset({"closing", "independent-review", "issue-setup", "landing"})
 PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "closing": 1200,
     "diff-scope": 300,
@@ -92,6 +109,7 @@ PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "issue-setup": 1200,
     "landing": 3600,
     "look-approval": 300,
+    "look-shoot": 2400,  # two screenshot runs of look_shoot.RUN_SECONDS each, plus the checkouts
     "resolve-project": 300,
     "verified-tree": 14400,
     "verify-rounds": 300,
@@ -105,8 +123,22 @@ SHELL_ACTIVE = frozenset('"\\$`!')
 SESSION_MARKER = "CLAUDECODE"
 
 
+@dataclass(frozen=True)
+class Injection:
+    """The exit status and stdout a test supplies for a lifecycle id."""
+    exit_code: int
+    stdout: bytes = b""
+
+
+INJECTED: dict[str, Injection] = {}
+
+
 class UnknownCommand(LookupError):
     """A command id (or a subcommand of a project id) that neither table holds."""
+
+
+class ModelTextInArgument(ValueError):
+    """A step passes model text to a command that has no standard input channel for it."""
 
 
 def argument(value: object) -> str:
@@ -145,6 +177,7 @@ def command_text(argv: Sequence[str]) -> str:
 class Invocation:
     argv: tuple[str, ...]
     cwd: str
+    stdin: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -164,16 +197,30 @@ class CommandTable:
         return tuple(sorted(name for name in self.project if name not in self.platform))
 
     def invocation(self, command: str, subcommand: str | None,
-                   args: Sequence[tuple[str, object]]) -> Invocation:
+                   args: Sequence[tuple[str, object]],
+                   model: frozenset[str] = frozenset()) -> Invocation:
+        expands = command in self.platform and command in STDIN_ARGS
+        marked = [path for path, _ in args if path in model]
+        if marked and not expands and (command in self.platform or command in LIFECYCLE_ARGV
+                                       or command in self.project):
+            raise ModelTextInArgument(
+                f"{command}: {marked[0]} holds model text, which a command line of this command cannot carry")
         words = tuple(argument(value) for _, value in args)
         if command in self.platform:
+            stdin = None
             if command not in POSITIONAL:
-                words = tuple(word for path, value in args for word in (
-                    "--" + path.split(".", 1)[1].replace("_", "-"), argument(value)))
+                flagged = [("--" + path.split(".", 1)[1].replace("_", "-"), word,
+                            expands and (path in model or bool(SHELL_ACTIVE.intersection(word))))
+                           for (path, _), word in zip(args, words)]
+                pairs = [[flag, word] for flag, word, off in flagged if off]
+                words = tuple(each for flag, word, off in flagged if not off for each in (flag, word))
+                if pairs:
+                    words += ("--stdin-args",)
+                    stdin = json.dumps(pairs, separators=(",", ":")).encode("utf-8")
             return Invocation(
                 (*sibling_argv(self.platform[command]),
                  *([subcommand] if subcommand else []), *words),
-                self.root)
+                self.root, stdin)
         if command in LIFECYCLE_ARGV:
             if subcommand is not None:
                 raise UnknownCommand(f"{command}: a lifecycle command takes no subcommand")
@@ -269,11 +316,21 @@ def _refused(reason: str, started: float) -> Ran:
 def run(table: CommandTable, command: str, subcommand: str | None,
         args: Sequence[tuple[str, object]], *, guard: engine_guard.Hook | engine_guard.Unavailable,
         on_start: Callable[[int], None], timeout: float | None = None,
-        stop: Callable[[], bool] | None = None) -> Ran:
-    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once,
-    before waiting."""
-    invocation = table.invocation(command, subcommand, args)
+        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset()) -> Ran:
+    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting."""
     started = time.monotonic()
+    try:
+        invocation = table.invocation(command, subcommand, args, model)
+    except ModelTextInArgument as refusal:
+        if stop is not None and stop():
+            raise engine_stop.Stopped from None
+        return _refused(str(refusal), started)
+    if command in LIFECYCLE_ARGV and command in INJECTED:
+        if stop is not None and stop():
+            raise engine_stop.Stopped
+        injection = INJECTED[command]
+        outcome, result = grade(injection.stdout, injection.exit_code)
+        return Ran(outcome, result, injection.exit_code, time.monotonic() - started, injection.stdout)
     text = command_text(invocation.argv)
     if shlex.split(text) != list(invocation.argv):
         if stop is not None and stop():
@@ -294,7 +351,8 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     try:
         try:
             process = subprocess.Popen(
-                shlex.split(text), cwd=invocation.cwd, stdin=subprocess.DEVNULL,
+                shlex.split(text), cwd=invocation.cwd,
+                stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
                 env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
                 start_new_session=True)
@@ -302,7 +360,7 @@ def run(table: CommandTable, command: str, subcommand: str | None,
             if deferred:  # no group to end, but the engine was told to stop
                 raise SystemExit(128 + deferred[0])
             return Ran("failed", {}, NOT_STARTED, time.monotonic() - started)
-        return _wait(process, on_start, started, timeout, deferred, stop)
+        return _wait(process, on_start, started, timeout, deferred, stop, invocation.stdin)
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
@@ -317,7 +375,8 @@ def _kill(process: subprocess.Popen) -> None:
 
 
 def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: float,
-          timeout: float | None, deferred: list[int], stop: Callable[[], bool] | None) -> Ran:
+          timeout: float | None, deferred: list[int], stop: Callable[[], bool] | None,
+          stdin: bytes | None = None) -> Ran:
     guard = None
     try:
         try:  # the deferred signals end here: from now on the group is owned
@@ -340,7 +399,7 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
         remaining = None if timeout is None else started + timeout - time.monotonic()
         if overran or (remaining is not None and remaining <= 0):
             raise subprocess.TimeoutExpired(process.args, timeout)
-        stdout, stderr = engine_stop.communicate(process, None, stop=stop, timeout=remaining)
+        stdout, stderr = engine_stop.communicate(process, stdin, stop=stop, timeout=remaining)
     except subprocess.TimeoutExpired:
         _kill(process)
         try:

@@ -1325,15 +1325,15 @@ class ActionJudgeTest(unittest.TestCase):
     def now(self, seconds):
         return datetime.fromisoformat(ANSWERED) + timedelta(seconds=seconds)
 
-    def judged(self, *cards, digest=None, seconds=1):
-        verdict = permit.judge_action(digest or self.DIGEST, cards, self.now(seconds))
+    def judged(self, *cards, digest=None, seconds=1, started_by=None):
+        verdict = permit.judge_action(digest or self.DIGEST, cards, self.now(seconds), started_by)
         return verdict.decision, verdict.reason, verdict.verb, dict(verdict.target)
 
-    def test_only_the_owners_own_answer_on_an_owner_only_card_approves(self):
-        for changes in ({"answered_by": "colleague-login"}, {"owner_only": False}):
-            with self.subTest(changes=changes):
-                card = dataclasses.replace(self.CARD, **changes)
-                self.assertEqual(self.judged(card)[:2], ("deny", permit.ACTION_NOT_OWNERS))
+    def test_only_an_owner_only_card_answered_by_the_owner_or_the_starter_approves(self):
+        card = dataclasses.replace(self.CARD, owner_only=False)
+        self.assertEqual(self.judged(card)[:2], ("deny", permit.ACTION_NOT_OWNERS))
+        self.assertEqual(self.judged(card, started_by="colleague-login")[:2],
+                         ("deny", permit.ACTION_NOT_OWNERS))
         self.assertEqual(self.judged(self.CARD),
                          ("allow", "", "action", {"round": 41, "index": 0}))
 
@@ -1369,6 +1369,28 @@ class ActionJudgeTest(unittest.TestCase):
                 self.assertNotEqual(permit.action_reply_mac(*other), wanted)
         self.assertNotEqual(permit.action_request_auth("s", b"x"), prompt_card.request_auth("s", b"x"))
         self.assertEqual(permit.signed_bytes({"b": 1, "a": 2, "auth": "z"}), b'{"a":2,"b":1}')
+
+
+class ActionStarterTest(unittest.TestCase):
+    """The starter of a sprint approves an action of it like the owner (ADR-console-107)."""
+
+    CARD = ActionJudgeTest.CARD
+    LIVE = ("allow", "", "action", {"round": 41, "index": 0})
+    REFUSED = ("deny", permit.ACTION_NOT_OWNERS)
+
+    def judged(self, card, started_by):
+        now = datetime.fromisoformat(ANSWERED) + timedelta(seconds=1)
+        verdict = permit.judge_action(ActionJudgeTest.DIGEST, [card], now, started_by)
+        return verdict.decision, verdict.reason, verdict.verb, dict(verdict.target)
+
+    def test_the_starters_approval_is_live_and_another_colleagues_is_not(self):
+        by = lambda login: dataclasses.replace(self.CARD, answered_by=login)  # noqa: E731
+        self.assertEqual(self.judged(by("starter"), "starter"), self.LIVE)
+        self.assertEqual(self.judged(by("other"), "starter")[:2], self.REFUSED)
+        self.assertEqual(self.judged(by("other"), None)[:2], self.REFUSED)
+        self.assertEqual(self.judged(by("starter"), None)[:2], self.REFUSED)
+        self.assertEqual(self.judged(self.CARD, "starter"), self.LIVE)
+        self.assertEqual(self.judged(self.CARD, None), self.LIVE)
 
 
 if __name__ == "__main__":

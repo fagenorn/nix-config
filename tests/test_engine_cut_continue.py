@@ -97,7 +97,9 @@ class ReentryTest(unittest.TestCase):
 
                 point = self.reentry(events)
 
-                self.assertEqual((point.step, point.visit), ("verification", 1))
+                # a checks stop re-enters `reverified`, which verifies again only when the head moved
+                self.assertEqual((point.step, point.visit),
+                                 ("reverified", None) if stop.startswith("checks") else ("verification", 1))
 
     def marked_walk(self) -> tuple[dict, list[dict]]:
         """The shipped `deliver` with the standard lane sent to `direct-lane`, and a marked delivery's ledger prefix."""

@@ -24,10 +24,11 @@ from typing import Callable
 from unittest import mock
 
 from agent_tools.delivery import (
-    engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
+    engine_actions, engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
 )
 from agent_tools.delivery.engine_admission import Admission
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.outline_runs import AT, RunTree
 from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
 from tests.test_engine_check import step as check_step
 from tests.test_engine_deliver import EngineProject, step
@@ -389,6 +390,27 @@ class CallTest(unittest.TestCase):
             self.assertEqual(items[call["index"]]["run"], call["child"])
         for kid in kids:
             self.assertEqual(project.events(kid)[-1]["event"], "run_done")
+
+    def test_a_call_whose_named_child_already_ended_takes_its_end_and_runs_nothing(self):
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        tree = RunTree(self, scratch / "runs")
+        steps = [{"id": "fan", "kind": "call"}]
+        parent = tree.run("deliver", steps, issue=1517, inputs={})
+        engine_ledger.append_event(parent, {"event": "step_entered", "at": AT, "step": "fan", "visit": 1,
+                                            "stage": "final review"})
+        child = tree.run("fan-child", steps, issue=1517, inputs={}, parent=parent.name)
+        tree.done(child)
+        tree.call(parent, "fan", 1, child, 0, 1)
+        action = engine_actions.RunCall(step="fan", visit=1, procedure="fan-child", items=("approve",),
+                                        parallel=1, args=())
+        before = (child / "events.jsonl").read_bytes()
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a process was started")) as popen:
+            answer = engine_shell._child(parent, None, engine_ledger.read_run(parent), steps[0], action,
+                                         "approve", 0, 1, None)
+        self.assertEqual(answer, {"end": "done", "item": "approve", "run": child.name})
+        popen.assert_not_called()
+        self.assertEqual((child / "events.jsonl").read_bytes(), before)
 
     def test_the_parent_records_each_call_event_before_its_child_walks(self):
         project = EngineProject(self)
@@ -1130,7 +1152,7 @@ def alive(pid: int) -> bool:
 
 class SigtermTest(unittest.TestCase):
     def start(self, project: EngineProject, directory: Path) -> subprocess.Popen:
-        argv, options = project.command("deliver", "1517", "--procedures", str(directory))
+        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
         engine = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
         self.addCleanup(self.reap, engine)
         return engine

@@ -18,7 +18,9 @@ its closing references list the issue.
 `plan-preflight --repo-root <path> --issue <n> --branch <b> --worktree-path <p>` takes no holder: it runs
 `preflight` (same verdicts, exit codes and forge reads) for the branch and worktree the setup adopted, which
 it is handed and never derives again (a title edited since may select another branch), and prints its members
-but `merged_refs`, plus `routed` and `route_detail`.
+but `merged_refs`, plus `routed`, `route_detail` and `adopted`.
+`adopted` is `{branch, merge_base, commits}` (`commits` the `{sha, subject}` of the branch's commits beyond its
+merge base with `origin/<integration>`, oldest first), or null when the worktree is absent or the branch holds none.
 `routed` is `router`'s document at `planning` for the paths the issue text names (the lane rule's path
 grammar after a `:<line>` reference is dropped; a file the issue proposes to create counts), read in the
 issue worktree, never `--repo-root`; it is null, with `route_detail` saying why, when the text names no
@@ -78,17 +80,74 @@ record when the run's own comment of this outline exists, else `{verdict: "absen
 `outline-note` step: the claim is renewed before the comment is published).
 
 `outline-preflight --holder <h> --issue <n>` prints `{verdict: "clear", worktree_path, branch, integration_branch,
-slices}`, `slices` the approved slices' numbers in order. The location is the approved record's, never derived again.
+slices, digest}`, `slices` the approved slices' numbers in order and `digest` the approved outline's. The location is the
+approved record's, never derived again.
+
+`outline-lanes --holder <h> --issue <n>` splits the approved slices into lanes (`outline_lanes.lanes`). One lane is
+`{verdict: "one"}`: the slices build one after another in the issue worktree. Several are `{verdict: "several", lanes}`,
+`lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane: the
+worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
+`<digest8>` the first eight characters of the approved digest and `k` the lane's place from 1, both made from the issue
+branch head. A lane whose slices are all built under the approved digest gets none made. Before it makes any lane,
+and only when at least one lane to build has no worktree, branch or path yet (a lane that exists is reused at its own
+head, so a retry never moves the issue branch under it), it checks that the issue worktree is on the approved branch
+(else `error` `branch_mismatch`, nothing merged), fetches `origin/<integration>` into its tracking ref and, when the issue worktree's HEAD
+is a strict ancestor of it (the branch holds no commit of its own and is behind), fast-forwards HEAD with
+`git merge --ff-only`, so every lane starts from a head that holds current main. A branch that already contains
+origin/<integration> is left as it is. A branch that is behind it and has commits of its own takes it in with
+`git merge --no-ff` (the message `Merge origin/<integration> into <branch>`). When that merge leaves unmerged paths it is
+aborted (`git merge --abort`), so the issue worktree is clean at its pre-merge head, no lane worktree or branch is made,
+and the step prints `{verdict: "conflict", against: "origin/<integration>", files}`; a merge that fails without an
+unmerged path is `error` `merge_failed`, with the MERGE_HEAD it left aborted; a merge already in progress in the issue
+worktree (the owner's, on a conflict) is never started over or aborted: `error` `merge_failed`. The build ends at the `slice-conflict` stop, which
+re-enters `lanes`, and what the owner does before continuing depends on the stop's output. A conflict with main (it carries
+`against`): in the issue worktree run `git merge origin/<integration>`, resolve the named files and commit, then
+`engine deliver <issue>`; the re-entered step finds main contained (a no-op) and makes the lanes from that head. A conflict
+between slices (it carries `slice` and `lane`, from `outline-merge`): merge the named slice's lane branch into the issue
+branch by hand and resolve it, then continue. A failed fetch is `error` `git_failed` (transient true), which ends at the
+`setup` route. An existing lane worktree is reused only when it is on its lane branch, else `error` `lane_mismatch`.
+
+`outline-lane --holder <h> --issue <n> --item <k>` prints `{verdict: "read", slices}`, the numbers of the slices of the
+lane whose first slice is `k`, in order; a `k` that starts no lane is `error` `lane_unknown`.
+
+`outline-merge --holder <h> --issue <n>` merges the built slices into the issue branch in slice order: each slice
+whose built commit is not yet an ancestor of the issue worktree's HEAD gets `git merge --no-ff <commit>`, with the
+message `Merge slice <k> of issue <n>`. Once every slice's commit is in HEAD it removes the lane worktrees and deletes
+the lane branches (`git branch -d`). It prints `{verdict: "merged", merged}`, `merged` the slices it merged now, none on a
+repeat. A slice without a done build is `error` `slice_unbuilt`; a merge that fails without an unmerged path (the signing of
+its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed` with git's stderr, every
+lane kept: the build ends at the `task` stop, which re-enters `lanes`. A merge
+that leaves unmerged paths (`git diff --name-only --diff-filter=U`) is aborted (`git merge --abort`), so the issue worktree
+is clean at its pre-merge head, and prints `{verdict: "conflict", slice, lane, files}`: the slice, its lane's slices and the
+conflicting files. Every lane worktree and branch is kept; a later visit, after the owner's resolution, merges only the
+slices not yet in HEAD and removes them.
 
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
 `{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
-route_detail, reads, diff}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in the
-worktree); a `k` the approved outline lacks is `error` `slice_unknown`.
+route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in
+the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
+With several lanes `worktree_path` and `branch` are those of slice `k`'s lane and `commits` are the lane's own non-merge
+commits that are in neither the issue branch nor origin/<integration>: the lane's earlier slices only. `diff` is taken in
+the lane worktree against a base tree, the merge (`git merge-tree --write-tree`) of the merge bases of HEAD and the
+issue branch with the merge base of HEAD and origin/<integration> (where the lane forked plus the main it took in; the
+issue branch's own head is not used, for it may have taken in main since the lane forked): a lane that took no newer main gets the tree it forked
+from, and a lane that merged main shows no main change. When that merge-tree conflicts, `diff` is the patches
+of the lane's own non-merge commits.
+
+`open-findings --holder <h> --issue <n>` prints `{verdict: "read", findings, text?}` for the revise step of a plan or outline
+route: `findings` those of the run's latest review (a first review or a re-review), `[]` when it has none, and, on an
+outline route, `text` the latest outline rendered; an outline refused at its mapping before any review has one finding
+naming the refusal. A plan-refused stop re-enters this step.
+
+`criteria-form --repo-root <path> --repo <owner/name> --issue <n>` reads the issue body from the forge and prints
+`{verdict, detail}`: `plain` when the `Acceptance criteria` sections, outside fences, hold plain `AC<n>` lines
+(`acceptance_criteria.plain_ids`) and no checkbox criterion, whose `detail` names the form the outline route reads
+(`- [ ] [code|evidence|human|note] ... — measured: ...`); otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
-start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the last slice's
-commit and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
+start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the head of the
+issue branch (the merged head when the slices built in lanes), `notes` each slice's notes followed by `Holds: <the commit its build reported in `holds`>` and, for each approved criterion in order, its acceptance entry from the build of the slice the outline
 assigns it to (none at all for an outline with no criterion); a slice without a done build is `error`
 `slice_unbuilt`, and a criterion whose slice returned no entry for it is `error` `acceptance_missing`. Git output is
 decoded as UTF-8 with undecodable bytes replaced.
@@ -130,7 +189,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import issue_branch, lane_rule, look_marker, outline_record, planner_reads, router
+from agent_tools.delivery import (acceptance_criteria, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
+                                  outline_record, planner_reads, router, stdin_args)
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -225,19 +285,8 @@ def _forge_failure(error: forge_api.ForgeError) -> Failure:
     return Failure(error.code, error.detail, error.transient)
 
 
-def _issue(slug: str, number: int) -> dict:
-    issue = forge_api.api_get(f"repos/{slug}/issues/{number}")
-    if not isinstance(issue, dict):
-        raise forge_api.ForgeError("payload_invalid", "issue is not an object")
-    return issue
-
-
-def _comments(slug: str, number: int) -> list[dict]:
-    comments = [c for page in forge_api.api_pages(f"repos/{slug}/issues/{number}/comments?per_page=100")
-                for c in page]
-    if not all(isinstance(c, dict) for c in comments):
-        raise forge_api.ForgeError("payload_invalid", "comment is not an object")
-    return comments
+_issue = issue_reads.issue
+_comments = issue_reads.comments
 
 
 def _resolve(repo_root: str) -> dict:
@@ -282,11 +331,41 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
             "merged_refs": merged_refs(pulls, args.issue)}
 
 
+def _commit_list(path: str, *span: str) -> list[dict] | None:
+    """The `{sha, subject}` of the commits of `span` (revision arguments) in `path`, oldest first; None when git refuses."""
+    log = _git(path, "log", "--reverse", "--format=%H%x00%s", *span, check=False)
+    if log.returncode != 0:
+        return None
+    return [{"sha": sha, "subject": subject} for sha, _, subject in (line.partition("\0") for line in log.stdout.splitlines())]
+
+
+def _branch_commits(path: str, integration: str) -> tuple[str, list[dict]]:
+    """(merge base, commits) of HEAD in `path` beyond its merge base with origin/`integration`; ("", []) when unknown."""
+    if not Path(path).is_dir():
+        return "", []
+    try:
+        base = _git(path, "merge-base", f"origin/{integration}", "HEAD", check=False)
+        if base.returncode != 0 or not base.stdout.strip():
+            return "", []
+        merge_base = base.stdout.strip()
+        commits = _commit_list(path, f"{merge_base}..HEAD")
+    except Failure:
+        return "", []
+    return (merge_base, commits) if commits is not None else ("", [])
+
+
+def adopted_work(path: str, branch: str, integration: str) -> dict | None:
+    """The work an adopted branch already holds, or None when it holds none (see `plan-preflight`)."""
+    merge_base, commits = _branch_commits(path, integration)
+    return {"branch": branch, "merge_base": merge_base, "commits": commits} if commits else None
+
+
 def plan_preflight(args: argparse.Namespace) -> dict:
     adopted = {"branch": args.branch, "worktree_path": args.worktree_path}
     out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
     del out["merged_refs"]
     out["routed"] = None
+    out["adopted"] = adopted_work(out["worktree_path"], args.branch, out["integration_branch"])
     worktree = Path(out["worktree_path"])
     paths = planning_paths(out["issue_text"])
     if not paths:
@@ -335,6 +414,22 @@ def lane_paths(repo_root: str) -> dict[str, list[str]] | None:
 def _entry(entry: object) -> bool:
     return (isinstance(entry, str) and re.fullmatch(lane_rule.SHAPE, entry) is not None
             and not entry.startswith("/") and not {".", ".."} & set(entry.split("/")))
+
+
+CRITERIA_FORM = "- [ ] [code|evidence|human|note] ... \u2014 measured: ..."
+
+
+def criteria_form(args: argparse.Namespace) -> dict:
+    try:
+        body = _issue(args.repo, args.issue).get("body") or ""
+    except forge_api.ForgeError as error:
+        raise _forge_failure(error) from None
+    plain = acceptance_criteria.plain_ids(body)
+    if not plain or acceptance_criteria.acceptance_criteria(body) or lane_rule.criteria(body):
+        return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form or absent"}
+    return {"verdict": "plain",
+            "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
+                      f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
 
 
 def lane(args: argparse.Namespace) -> dict:
@@ -554,11 +649,42 @@ def _outline_record(args: argparse.Namespace, *, post: bool) -> dict:
     return {**posted, "digest": digest, "text": text, "outline": reply, "reads": reads, **facts}
 
 
+REVIEW_REPLY = "plan-review.reply.json"
+REFUSED_OUTLINE = {
+    "severity": "important", "file": "outline", "kind": "other",
+    "failing_input": "the outline was refused before any review: a criterion of the issue is mapped to no slice of it, "
+                     "or a slice names no proving test and assertion",
+    "summary": "revise the outline so that every criterion of the issue is mapped to a slice and every slice names its "
+               "proving test and what it asserts"}
+
+
+def open_findings(args: argparse.Namespace) -> dict:
+    """The findings a revise step answers, from the root run's store: `{verdict: "read", findings, text?}`.
+
+    `findings` are those of the run's latest review (a first review or a re-review: the last stored result of a step whose
+    reply is `plan-review.reply.json`), `[]` when it holds none. On an outline route `text` is the run's latest outline,
+    rendered; an outline refused at its mapping before the review that is stored read it (none, or a revision made after
+    it) adds one finding that names the refusal."""
+    run = outline_record.root_run(args.holder, args.issue)
+    found = outline_record.latest_at(run, lambda step: step.get("reply") == REVIEW_REPLY,
+                                     lambda result: isinstance(result.get("findings"), list))
+    review = found[1] if found else None
+    out: dict = {"verdict": "read", "findings": [f for f in review["findings"] if isinstance(f, dict)] if review else []}
+    try:
+        out["text"] = outline_record.render(args.issue, outline_record.outline(run))
+    except outline_record.RecordError:
+        return out  # a route that plans no outline
+    drafted = outline_record.latest_at(run, lambda step: step.get("reply") == outline_record.OUTLINE_REPLY)
+    if found is None or (drafted is not None and drafted[0] > found[0]):
+        out["findings"] = [*out["findings"], REFUSED_OUTLINE]  # the latest outline was refused before a review read it
+    return out
+
+
 def outline_preflight(args: argparse.Namespace) -> dict:
     record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
     return {"verdict": "clear", "worktree_path": record["worktree_path"], "branch": record["branch"],
             "integration_branch": record["integration_branch"],
-            "slices": [s["n"] for s in record["outline"]["slices"]]}
+            "slices": [s["n"] for s in record["outline"]["slices"]], "digest": record["digest"]}
 
 
 def _slice_acceptance(record: Mapping, item: int, result: Mapping) -> tuple[list, list]:
@@ -577,24 +703,232 @@ def _slice_acceptance(record: Mapping, item: int, result: Mapping) -> tuple[list
     return found, absent
 
 
+def _is_built(record: Mapping, built: Mapping[int, Mapping], item: int) -> bool:
+    """Whether slice `item` has a done build that left no assigned criterion without an acceptance entry."""
+    return item in built and not _slice_acceptance(record, item, built[item])[1]
+
+
+def _lane_names(record: Mapping, k: int) -> tuple[str, str]:
+    """(worktree path, branch) of lane `k` of the approved outline: those of the issue, suffixed by its digest and `k`."""
+    suffix = f"-lane-{record['digest'][:8]}-{k}"
+    return record["worktree_path"] + suffix, record["branch"] + suffix
+
+
+def _lane_of(lanes: Sequence[Sequence[Mapping]], item: int) -> int:
+    return next(k for k, lane in enumerate(lanes, 1) if any(s["n"] == item for s in lane))
+
+
+def _lane_worktree(record: Mapping, k: int) -> None:
+    """Make lane `k`'s worktree and branch from the issue branch head, or find them as a stop left them."""
+    path, branch = _lane_names(record, k)
+    issue_path = record["worktree_path"]
+    registered = {entry["real"]: entry for entry in _worktrees(issue_path)}
+    found = registered.get(os.path.realpath(path))
+    if found is not None:
+        if found.get("branch") != f"refs/heads/{branch}":
+            raise Failure("lane_mismatch", f"the lane worktree {path} is not on its branch {branch}")
+    elif Path(path).exists():
+        raise Failure("lane_mismatch", f"{path} exists and is no worktree of the repository")
+    elif _rev(issue_path, f"refs/heads/{branch}"):  # a stop left the branch behind its removed worktree
+        _git(issue_path, "worktree", "add", path, branch)
+    else:
+        _git(issue_path, "worktree", "add", "--no-track", "-b", branch, path, _issue_head(record))
+
+
+def _lane_present(record: Mapping, k: int) -> bool:
+    """Whether lane `k` already has a worktree, a branch or a path: `_lane_worktree` reuses (or refuses) it, never makes it."""
+    path, branch = _lane_names(record, k)
+    issue_path = record["worktree_path"]
+    return (os.path.realpath(path) in {entry["real"] for entry in _worktrees(issue_path)} or Path(path).exists()
+            or _rev(issue_path, f"refs/heads/{branch}") is not None)
+
+
+def _issue_head(record: Mapping) -> str:
+    return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
+
+
+def _sync_issue_branch(record: Mapping) -> dict | None:
+    """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
+
+    The issue worktree must be on the approved branch (else `error` `branch_mismatch`, nothing merged). A branch that
+    already contains origin/<integration> is left alone; one that holds no commit of its own is fast-forwarded to it,
+    and one with commits of its own takes it in with `git merge --no-ff`.
+    """
+    path, integration = record["worktree_path"], record["integration_branch"]
+    remote = f"origin/{integration}"
+    checked_out = _git(path, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    if checked_out != f"refs/heads/{record['branch']}":
+        raise Failure("branch_mismatch", f"the issue worktree {path} is on {checked_out or 'a detached HEAD'}, "
+                                         f"not on its branch {record['branch']}")
+    try:  # explicit destination: a restricted fetch refspec would otherwise leave the tracking ref stale or absent
+        _git(path, "fetch", "--quiet", "origin", f"+refs/heads/{integration}:refs/remotes/{remote}")
+    except Failure as failure:
+        raise Failure(failure.code, failure.detail, True) from None
+    if _rev(path, remote) is None or _contains(path, remote):
+        return None
+    ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
+    if ahead.returncode > 1:
+        raise Failure("git_failed", ahead.stderr.strip())
+    if ahead.returncode == 0:
+        _git(path, "merge", "--ff-only", "--quiet", remote)
+        return None
+    conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
+    return {"verdict": "conflict", "against": remote, "files": conflicting} if conflicting else None
+
+
+def outline_lane_worktrees(args: argparse.Namespace) -> dict:
+    """Split the approved slices into lanes and make the worktree of each lane that still has a slice to build."""
+    run = outline_record.root_run(args.holder, args.issue)
+    record = outline_record.approved(run)
+    lanes = outline_lanes.lanes(record["outline"]["slices"])
+    if len(lanes) < 2:
+        return {"verdict": "one"}
+    built = outline_record.built(run, record["digest"])
+    unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
+    # a lane that already exists is reused at its own head, so main is taken in only for a lane still to be made
+    if any(not _lane_present(record, k) for k in unbuilt) and (conflict := _sync_issue_branch(record)):
+        return conflict
+    for k in unbuilt:
+        _lane_worktree(record, k)
+    return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes]}
+
+
+def outline_lane(args: argparse.Namespace) -> dict:
+    """The numbers of the slices of the lane whose first slice is `--item`."""
+    record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
+    lane = next((found for found in outline_lanes.lanes(record["outline"]["slices"]) if found[0]["n"] == args.item), None)
+    if lane is None:
+        raise Failure("lane_unknown", f"no lane of the approved outline starts at slice {args.item}")
+    return {"verdict": "read", "slices": [s["n"] for s in lane]}
+
+
+def _entitled_tree(path: str, issue_branch: str, remote: str) -> str | None:
+    """The tree a lane may hold before its own slices: where it forked from the issue branch, plus the main it took in.
+
+    The fork points are the merge bases of HEAD and the issue branch (more than one when both took in the same main),
+    and the merge base of HEAD and `remote`; their trees are merged (`git merge-tree`). The issue branch's head is not
+    one of them, for it may have moved on since the lane forked. None when that merge conflicts.
+    """
+    bases = _git(path, "merge-base", "--all", "HEAD", issue_branch).stdout.split()
+    bases.append(_git(path, "merge-base", "HEAD", remote).stdout.strip())
+    bases = list(dict.fromkeys(bases))
+    tree, commit = None, bases[0]
+    for other in bases[1:]:
+        merged = _git(path, "merge-tree", "--write-tree", commit, other, check=False)
+        if merged.returncode == 1:
+            return None
+        if merged.returncode != 0:
+            raise Failure("git_failed", merged.stderr.strip())
+        tree = merged.stdout.split()[0]
+        # a throwaway commit read only to find the next merge base: it needs no identity of the user's
+        commit = _git(path, "-c", "commit.gpgsign=false", "-c", "user.name=entitled", "-c", "user.email=entitled@localhost",
+                      "commit-tree", tree, "-p", commit, "-p", other,
+                      "-m", "entitled").stdout.strip()
+    return tree or _git(path, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+
+def _lane_view(path: str, issue_branch: str, remote: str) -> tuple[str, list[dict]]:
+    """(diff, commits) of the lane worktree `path`: its own earlier slices, and no main it took in.
+
+    The commits are the lane's non-merge commits in neither the issue branch nor `remote`. The diff is taken against
+    the tree the lane was entitled to (`_entitled_tree`), whatever the issue branch took in after the lane forked;
+    when that merge conflicts, it is the patches of those commits.
+    """
+    own = [f"{issue_branch}..HEAD", f"^{remote}", "--no-merges"]
+    commits = _commit_list(path, *own) or []
+    base = _entitled_tree(path, issue_branch, remote)
+    if base is not None:
+        return _git(path, "diff", base, "HEAD").stdout, commits
+    return _git(path, "log", "--reverse", "--patch", "--format=", *own).stdout, commits
+
+
 def outline_slice(args: argparse.Namespace) -> dict:
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
     # a built slice whose reply left out an assigned criterion is built again: keeping it would fail every build
-    built = outline_record.built(run, record["digest"]).get(args.item)
-    if built is not None and not _slice_acceptance(record, args.item, built)[1]:
+    built = outline_record.built(run, record["digest"])
+    if _is_built(record, built, args.item):
         return {"verdict": "built"}
     chosen = _approved_slice(record, args.item)
-    path, integration = record["worktree_path"], record["integration_branch"]
-    diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
-    return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": record["branch"],
+    path, branch, integration = record["worktree_path"], record["branch"], record["integration_branch"]
+    lanes = outline_lanes.lanes(record["outline"]["slices"])
+    if len(lanes) > 1:  # the lane's own worktree, and only the slices built there before this one
+        path, branch = _lane_names(record, _lane_of(lanes, args.item))
+        diff, commits = _lane_view(path, record["branch"], f"origin/{integration}")
+    else:
+        diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
+        commits = _branch_commits(path, integration)[1]
+    return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
             "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
-            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff}
+            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
+            "commits": commits}
+
+
+def _contains(path: str, commit: str) -> bool:
+    """Whether `commit` is an ancestor of HEAD in `path`."""
+    done = _git(path, "merge-base", "--is-ancestor", commit, "HEAD", check=False)
+    if done.returncode > 1:
+        raise Failure("git_failed", done.stderr.strip())
+    return done.returncode == 0
+
+
+def _remove_lanes(record: Mapping, lanes: Sequence[Sequence[Mapping]]) -> None:
+    """Remove each lane's worktree and delete its branch, whatever a stop or an earlier merge left of them."""
+    issue_path = record["worktree_path"]
+    registered = {entry["real"] for entry in _worktrees(issue_path)}
+    for k in range(1, len(lanes) + 1):
+        path, branch = _lane_names(record, k)
+        if os.path.realpath(path) in registered:
+            _git(issue_path, "worktree", "remove", path)
+        if _rev(issue_path, f"refs/heads/{branch}"):
+            _git(issue_path, "branch", "-d", branch)
+
+
+def _merge(path: str, *args: str) -> list[str]:
+    """`git merge --no-ff <args>` in `path`: the conflicting files after a textual conflict, else `[]`.
+
+    A conflict is aborted, so the worktree is back at its pre-merge head. A failure with no unmerged path (the signing
+    of its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed`.
+    """
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:  # not ours to abort
+        raise Failure("merge_failed", f"a merge is already in progress in {path}: conclude or abort it first")
+    done = _git(path, "merge", "--no-ff", *args, check=False)
+    if done.returncode == 0:
+        return []
+    conflicting = [name for name in _git(path, "diff", "--name-only", "-z", "--diff-filter=U", check=False)
+                   .stdout.split("\0") if name]
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        _git(path, "merge", "--abort")
+    if conflicting:
+        return conflicting
+    raise Failure("merge_failed", (done.stderr or done.stdout).strip())
+
+
+def outline_merge(args: argparse.Namespace) -> dict:
+    """Merge the built slices into the issue branch in slice order, then remove the lanes."""
+    run = outline_record.root_run(args.holder, args.issue)
+    record = outline_record.approved(run)
+    built = outline_record.built(run, record["digest"])
+    path, merged = record["worktree_path"], []
+    lanes = outline_lanes.lanes(record["outline"]["slices"])
+    for item in sorted(s["n"] for s in record["outline"]["slices"]):
+        if item not in built:
+            raise Failure("slice_unbuilt", f"no built slice {item}")
+        commit = built[item]["commit"]
+        if _contains(path, commit):
+            continue
+        conflicting = _merge(path, "-m", f"Merge slice {item} of issue {args.issue}", commit)
+        if conflicting:
+            lane = next(found for found in lanes if any(s["n"] == item for s in found))
+            return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
+        merged.append(item)
+    _remove_lanes(record, lanes)
+    return {"verdict": "merged", "merged": merged}
 
 
 def outline_built(args: argparse.Namespace) -> dict:
-    """The slices' builds as one build result: the first slice's start and the last slice's commit.
+    """The slices' builds as one build result: the first slice's start and the issue branch's head.
 
     The acceptance is each approved criterion's entry from the build of the slice the outline assigns it to, in the
     outline's order; a criterion whose slice returned none is `error` `acceptance_missing`.
@@ -614,9 +948,9 @@ def outline_built(args: argparse.Namespace) -> dict:
     if absent:
         raise Failure("acceptance_missing", f"the build of the slice assigned to {absent} returned no acceptance for it")
     return {"verdict": "built", "status": "done", "start_head": results[0]["start_head"],
-            "commit": results[-1]["commit"], "acceptance": acceptance,
+            "commit": _issue_head(record), "acceptance": acceptance,
             "sensitive": any(r["sensitive"] for r in results), "ineligible": False,
-            "notes": "\n\n".join(r["notes"] for r in results),
+            "notes": "\n\n".join(f"{r['notes']}\nHolds: {r.get('holds', '')}" for r in results),
             "tests": list(dict.fromkeys(t for r in results for t in r["tests"]))}
 
 
@@ -826,17 +1160,21 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub.add_argument("--digest", required=True)
     sub.add_argument("--task-numbers", required=True, type=task_numbers)
-    for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-slice",
-                 "outline-built"):
+    for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-lanes", "outline-lane",
+                 "outline-slice", "outline-merge", "outline-built", "open-findings"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
         if name.startswith("outline-note"):
             sub.add_argument("--repo", required=True)
             sub.add_argument("--digest", required=True)
-        if name == "outline-slice":
+        if name in ("outline-slice", "outline-lane"):
             sub.add_argument("--item", required=True, type=number)
     sub = commands.add_parser("read")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("criteria-form")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
@@ -849,14 +1187,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
-            "plan-note": plan_note, "read": read, "lane": lane, "outline-read": outline_read,
+            "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
-            "outline-preflight": outline_preflight,
-            "outline-slice": outline_slice, "outline-built": outline_built}
+            "outline-preflight": outline_preflight, "open-findings": open_findings,
+            "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
+            "outline-merge": outline_merge, "outline-built": outline_built}
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
         emit(COMMANDS[args.command](args))
     except Failure as failure:

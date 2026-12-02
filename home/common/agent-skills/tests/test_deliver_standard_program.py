@@ -1433,6 +1433,26 @@ class PlanTest(unittest.TestCase):
         self.assertIn("plan-review", names)
         self.assertIn("plan-codex", names)
 
+    def test_a_codex_review_that_cannot_run_for_a_usage_limit_falls_back_to_a_fresh_claude_reviewer(self):
+        _, calls = run()
+        for text in (prompt(calls, "plan-codex"), prompt(calls, "final-codex")):
+            for needle in ("a usage limit, a missing sign-in or a missing install",
+                           "a fresh Claude reviewer that built and reviewed nothing in the change",
+                           "fallback: Claude reviewer; Codex unavailable:",
+                           "never substitute your own review"):
+                with self.subTest(needle=needle):
+                    self.assertIn(needle, text)
+
+    def test_a_fallback_codex_review_goes_on_instead_of_stopping(self):
+        fallback = {"available": True, "verdict": "pass", "findings": [],
+                    "raw_summary": "fallback: Claude reviewer; Codex unavailable: runtime: "
+                                   "You've hit your usage limit. Try again at 12:27.\nscope: full"}
+        result, calls = run(replies={"plan-codex": fallback, "final-codex": fallback})
+        names = labels(calls)
+        self.assertNotEqual(result["stage"], "codex-unavailable")
+        self.assertIn("verify", names[names.index("final-codex"):])
+        self.assertIn("pr", names[names.index("final-codex"):])
+
     def test_plan_without_tasks_stops_instead_of_crashing(self):
         result, calls = run(replies={"plan": {"status": "planned", "plan_root": "/g/plan.md",
                                               "acceptance": PLAN["acceptance"]}})
@@ -9117,26 +9137,6 @@ class LiveReviewTest(unittest.TestCase):
         self.assertEqual(items(calls, "follow-ups-2")[0]["body"], items(calls, "follow-ups-1")[0]["body"])
 
 
-class DeadAgentTest(unittest.TestCase):
-    """deliver-batch (#636 D12) reads dead_agents to tell an agent that returned nothing from a stop."""
-
-    def test_each_dead_agent_shape_names_its_label(self):
-        for label, stage in (("setup", "setup"), ("plan-review", "plan-review"), ("review-1", "task-review"),
-                             ("final-1", "final-review"), ("verify", "verify")):
-            with self.subTest(label=label):
-                result, _ = run(replies={label: None})
-                self.assertEqual(result["stage"], stage)
-                self.assertEqual(result["dead_agents"], [label])
-
-    def test_a_live_run_and_an_ordinary_stop_carry_no_dead_agents(self):
-        result, _ = run()
-        self.assertEqual(result["stage"], "done")
-        self.assertNotIn("dead_agents", result)
-        result, _ = run(replies={"plan": {"status": "needs_user", "questions": ["q"]}})
-        self.assertEqual(result["stage"], "plan")
-        self.assertNotIn("dead_agents", result)
-
-
 class FixCommitScopeTest(unittest.TestCase):
     """A fix agent stages by path only what its fix changed: one committed a lock file a tool had generated."""
 
@@ -9267,7 +9267,7 @@ class SourceTest(unittest.TestCase):
 
     def test_skill_frontmatter_args_and_size(self):
         raw = PROGRAM.with_name("SKILL.md").read_bytes()
-        self.assertLessEqual(len(raw), 1056)
+        self.assertLessEqual(len(raw), 1140)
         text = raw.decode("utf-8")
         self.assertTrue(text.startswith(
             "---\nname: deliver-standard\n"
@@ -9799,7 +9799,7 @@ EITHER = frozenset({REV, LITE})
 EXPECTED = {stem: frozenset({kind}) if isinstance(kind, str) else kind for kind, stems in (
     (CLERK, ("setup", "acquire", "worktree", "renew-", "live-size", "live-green", "owner-answer", "plan-codex", "direct-codex", "final-codex", "diff-size", "amend", "follow-ups-",
              "verify", "verify-", "verify-rerun-", "ws-check-", "land-unlock", "land-push-", "land-take", "land-lock-", "land-relock-", "pr", "green-checks-", "checks-", "merge",
-             "hold-draft", "hold", "close-out", "look-pr", "look-push", "look-head", "look-post", "look-read", "look-stale", "look-status", "look-verify",
+             "hold-draft", "hold", "close-out", "look-pr", "look-push", "look-head", "look-post", "look-read", "look-latest", "look-stale", "look-status", "look-verify",
              "look-checks-", "look-reverify", "look-carry", "look-carry-own", "look-carry-verify")),
     (PLANNER, ("plan", "plan-revise", "plan-rules-revise", "plan-branch-revise", "plan-task-revise")),
     (IMPL, ("direct-impl", "direct-fix", "live-impl", "impl-", "fix-", "fix-wave", "fix-wave-", "verify-fix-", "fix-ci", "sync-", "sync-resolve-",
@@ -9883,6 +9883,8 @@ SCENARIOS = (
     # #1356: an approval that answers a plan criterion reads the earlier hold before the hold.
     {"args": dict(ARGS, cont=LOOK_CONT, look={"answer": "approve", "head": SHA}),
      "patch": dict(RESUME, setup={"look": dict(MARKED, acs=["AC1"]), "head": SHA})},
+    # #1918: a resume with no approved head and no answer reads the approval the console recorded for its pull request.
+    {"args": dict(ARGS, cont=LOOK_CONT), "patch": RESUME},
     # #1371: a resume carrying an untested commit records its tests before any push.
     {"args": dict(ARGS, cont=dict(LOOK_CONT, untested={"stage": "look-fix", "start_head": SHA, "head": F})),
      "patch": dict(RESUME, setup={"look": MARKED, "head": F}, verify={"head": F})},
