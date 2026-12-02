@@ -54,7 +54,7 @@ COVERAGE_MODULES = (
     "tests.test_engine_verify_selection", "tests.test_engine_verify_continue",
     "tests.test_engine_stubbed_landing", "tests.test_engine_stubbed_landing_stops",
     "tests.test_engine_stubbed_close_out", "tests.test_engine_stubbed_close_out_checks",
-    "tests.test_engine_stubbed_close_out_continue", "tests.test_engine_land_recovery", "tests.test_engine_land_sweep",
+    "tests.test_engine_stubbed_close_out_continue", "tests.test_engine_close_out_main_red", "tests.test_engine_land_recovery", "tests.test_engine_land_sweep",
     "tests.test_engine_land_conflict", "tests.test_engine_land_conflict_review", "tests.test_engine_land_red_check",
     "tests.test_engine_land_red_check_stops", "tests.test_engine_land_lock", "tests.test_engine_land_lock_wait",
     "tests.test_engine_land_sync_verified", "tests.test_engine_look", "tests.test_engine_look_stops",

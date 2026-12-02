@@ -65,7 +65,8 @@ which the land lock's queue reads; without it the queue is never read. `holds` i
 
 `main_runs` is the check runs of `main` a landing's `main` step reads (issue 1999): one list of check-run dicts
 (`name`, `status`, `conclusion`, `started_at`, `completed_at`) for each read of `main`'s newest commit, the last one
-standing for every later read; none (the default) is one green `Fixture Checks` run.
+standing for every later read; none (the default) is one green `Fixture Checks` run. After a merge `main`'s newest commit
+is the merge commit, so the close-out's `main-run` reads the next of the sequence (`tests/test_engine_close_out_main_red.py`).
 
 `forge_required` is the rulesets' required checks (`{"context", "integration_id"}` entries; none by
 default): the fake forge's rules read answers them and its check-run and status reads answer the

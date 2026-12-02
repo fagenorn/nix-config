@@ -28,7 +28,7 @@ from agent_tools.verification import verify_block
 from tests.engine_close_out_support import CloseOut
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import MERGE, READ, CloseOutWalk, edges_of, reported
+from tests.engine_route_walk import GREEN_PUSH_RUN, MERGE, READ, CloseOutWalk, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import held_label, hold_comments
 from tests.engine_stubbed_world import EVIDENCE_BODY, EVIDENCE_CHECK, drafted
@@ -157,7 +157,8 @@ class CloseOutStepsTest(LedgerMaker, CloseOutWalk):
             {"finding": "AC2", "restates": "no posted result: post the before and after numbers"}])
 
         verdict = missing["verdict"]
-        replay = self.close_out(reported("read", "merged", READ), reported("measures", "some", asked),
+        replay = self.close_out(reported("read", "merged", READ), reported("main-run", "green", GREEN_PUSH_RUN),
+                                reported("measures", "some", asked),
                                 reported("measure-read", "cited", NO_RESULT), reported("measured", verdict, missing))
 
         self.assertEqual(replay.action, Stop("close-out", "owner-decision", "read"))

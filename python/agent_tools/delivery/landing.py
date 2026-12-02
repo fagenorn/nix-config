@@ -853,6 +853,21 @@ def _main_reading(args: argparse.Namespace) -> dict:
     return {"verdict": verdict, "failing": failing, "commit": commit}
 
 
+def push_run(repo_root: str, repo: str, sha: str) -> tuple[str, list[str]]:
+    """(`green`, `red` or `pending`, the failing check names) of the push run of the commit `sha` (issue 1999).
+
+    Each check the contract declares as required is judged by its newest completed run on `sha` alone, as `main` judges it
+    over `main`'s commits: `red` as soon as one concluded other than `RUN_PASSED`, `pending` while another has no completed
+    run, else `green`; a contract declaring no check judges nothing and is `green`."""
+    declared = _resolve(repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
+    runs = _run_pages(repo, sha)
+    judged = {name: _newest_completed(runs, name) for name in declared}
+    failing = sorted(name for name, run in judged.items() if run is not None and run.get("conclusion") not in RUN_PASSED)
+    if failing:
+        return "red", failing
+    return ("pending" if any(run is None for run in judged.values()) else "green"), []
+
+
 def main_red(args: argparse.Namespace) -> dict:
     return _main_reading(args)
 

@@ -143,6 +143,7 @@ BRANCH = "issue-41-add-a-greeting"
 MERGE = "d" * 40
 READ = {"verdict": "merged", "pr": 7, "merge_commit": MERGE, "worktree_path": "/w", "integration_branch": "main",
         "branch": BRANCH}
+GREEN_PUSH_RUN = {"verdict": "green", "commit": MERGE}
 
 
 class CloseOutWalk(Replayed):
@@ -161,7 +162,8 @@ class CloseOutWalk(Replayed):
     @classmethod
     def to_the_draft(cls, criteria: list[dict], draft: dict, **facts) -> list[dict]:
         """A merged pull request with no posted result to measure, to the hold's drafted checks `draft`."""
-        return (reported("read", "merged", READ) + reported("measures", "none", {"verdict": "none", "asked": []})
+        return (reported("read", "merged", READ) + reported("main-run", "green", GREEN_PUSH_RUN)
+                + reported("measures", "none", {"verdict": "none", "asked": []})
                 + reported("hold-facts", "open", cls.facts(criteria, **facts))
                 + reported("hold-look", "clear", {"verdict": "clear", "answered": []})
                 + reported("hold-draft", "drafted", draft))

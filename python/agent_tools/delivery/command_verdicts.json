@@ -13,6 +13,7 @@
   "closing": {
     "subcommands": {
       "read": ["merged", "unmerged", "error"],
+      "main-run": ["green", "pending", "red", "error"],
       "measures": ["none", "some", "error"],
       "measured": ["posted", "missing", "error"],
       "worktree": ["removed", "dirty", "error"],
