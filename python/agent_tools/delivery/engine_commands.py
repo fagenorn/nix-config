@@ -39,7 +39,15 @@ Every command passes the lifecycle guard first, in the guard's accepted spelling
 agent session so the pre-push hook judges a push it makes (issue 1515). A refusal, a timeout or an unusable guard is the
 outcome `refused`, with the guard's reason as the result and no process. A run given `stop` polls it while the guard
 runs and checks it before a refusal is returned: a stop raises `Stopped` there, the guard reaped, and no refusal is
-graded. """
+graded.
+
+Model text (issue 2165) is a value an agent step wrote; the caller names the argument paths that carry it (`model`). It never
+rides a command line, which the guard reads as text. For a platform id that is not `POSITIONAL`, `invocation` leaves each
+such argument out of argv, ends argv with the one word `--stdin-args` and puts the arguments, as one JSON list of
+`[flag, word]` pairs, in `Invocation.stdin`; `run` feeds that to the child's standard input through
+`engine_stop.communicate` (`stdin_args` reads it there), and a run with no payload keeps its standard input at DEVNULL.
+For a lifecycle, project or `POSITIONAL` id `invocation` raises `ModelTextInArgument`, and `run` answers `refused` with no
+guard call and no process, the injected lifecycle path included. """
 
 from __future__ import annotations
 
@@ -119,6 +127,10 @@ class UnknownCommand(LookupError):
     """A command id (or a subcommand of a project id) that neither table holds."""
 
 
+class ModelTextInArgument(ValueError):
+    """A step passes model text to a command that has no standard input channel for it."""
+
+
 def argument(value: object) -> str:
     """A step argument as one argv word: text as is, an integer as digits, else compact JSON."""
     if isinstance(value, str):
@@ -155,6 +167,7 @@ def command_text(argv: Sequence[str]) -> str:
 class Invocation:
     argv: tuple[str, ...]
     cwd: str
+    stdin: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -174,16 +187,29 @@ class CommandTable:
         return tuple(sorted(name for name in self.project if name not in self.platform))
 
     def invocation(self, command: str, subcommand: str | None,
-                   args: Sequence[tuple[str, object]]) -> Invocation:
+                   args: Sequence[tuple[str, object]],
+                   model: frozenset[str] = frozenset()) -> Invocation:
+        marked = [(path, value) for path, value in args if path in model]
+        if marked and (command in LIFECYCLE_ARGV or command in POSITIONAL
+                       or (command not in self.platform and command in self.project)):
+            raise ModelTextInArgument(
+                f"{command}: {marked[0][0]} holds model text, which a command line of this command cannot carry")
         words = tuple(argument(value) for _, value in args)
         if command in self.platform:
+            stdin = None
             if command not in POSITIONAL:
-                words = tuple(word for path, value in args for word in (
-                    "--" + path.split(".", 1)[1].replace("_", "-"), argument(value)))
+                def flag(path: str) -> str:
+                    return "--" + path.split(".", 1)[1].replace("_", "-")
+                words = tuple(word for path, value in args if path not in model
+                              for word in (flag(path), argument(value)))
+                if marked:
+                    words += ("--stdin-args",)
+                    stdin = json.dumps([[flag(path), argument(value)] for path, value in marked],
+                                       separators=(",", ":")).encode("utf-8")
             return Invocation(
                 (*sibling_argv(self.platform[command]),
                  *([subcommand] if subcommand else []), *words),
-                self.root)
+                self.root, stdin)
         if command in LIFECYCLE_ARGV:
             if subcommand is not None:
                 raise UnknownCommand(f"{command}: a lifecycle command takes no subcommand")
@@ -279,10 +305,15 @@ def _refused(reason: str, started: float) -> Ran:
 def run(table: CommandTable, command: str, subcommand: str | None,
         args: Sequence[tuple[str, object]], *, guard: engine_guard.Hook | engine_guard.Unavailable,
         on_start: Callable[[int], None], timeout: float | None = None,
-        stop: Callable[[], bool] | None = None) -> Ran:
+        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset()) -> Ran:
     """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting."""
-    invocation = table.invocation(command, subcommand, args)
     started = time.monotonic()
+    try:
+        invocation = table.invocation(command, subcommand, args, model)
+    except ModelTextInArgument as refusal:
+        if stop is not None and stop():
+            raise engine_stop.Stopped from None
+        return _refused(str(refusal), started)
     if command in LIFECYCLE_ARGV and command in INJECTED:
         if stop is not None and stop():
             raise engine_stop.Stopped
@@ -309,7 +340,8 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     try:
         try:
             process = subprocess.Popen(
-                shlex.split(text), cwd=invocation.cwd, stdin=subprocess.DEVNULL,
+                shlex.split(text), cwd=invocation.cwd,
+                stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
                 env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
                 start_new_session=True)
@@ -317,7 +349,7 @@ def run(table: CommandTable, command: str, subcommand: str | None,
             if deferred:  # no group to end, but the engine was told to stop
                 raise SystemExit(128 + deferred[0])
             return Ran("failed", {}, NOT_STARTED, time.monotonic() - started)
-        return _wait(process, on_start, started, timeout, deferred, stop)
+        return _wait(process, on_start, started, timeout, deferred, stop, invocation.stdin)
     finally:
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
@@ -332,7 +364,8 @@ def _kill(process: subprocess.Popen) -> None:
 
 
 def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: float,
-          timeout: float | None, deferred: list[int], stop: Callable[[], bool] | None) -> Ran:
+          timeout: float | None, deferred: list[int], stop: Callable[[], bool] | None,
+          stdin: bytes | None = None) -> Ran:
     guard = None
     try:
         try:  # the deferred signals end here: from now on the group is owned
@@ -355,7 +388,7 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
         remaining = None if timeout is None else started + timeout - time.monotonic()
         if overran or (remaining is not None and remaining <= 0):
             raise subprocess.TimeoutExpired(process.args, timeout)
-        stdout, stderr = engine_stop.communicate(process, None, stop=stop, timeout=remaining)
+        stdout, stderr = engine_stop.communicate(process, stdin, stop=stop, timeout=remaining)
     except subprocess.TimeoutExpired:
         _kill(process)
         try:
