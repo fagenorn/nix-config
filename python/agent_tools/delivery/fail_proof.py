@@ -23,7 +23,11 @@ step reported is model text, which never rides this command's line.
    A deleted path is never a test to run.
 3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
    made with `git worktree add`, so the project's own worktree is never touched. The checkout and its
-   results file are removed on every exit of the call.
+   results file are removed on every exit of the call. A call that was killed cannot remove them, so every call
+   starts by removing what a killed one left under `<run-dir>/fail-proof/`: each checkout directory and each
+   registration that names a path there, with `git worktree remove --force --force` and the deletion of only that
+   registration's administrative directory, never `git worktree prune`, which would take every registration whose
+   directory is missing.
 4. Run one is the declared command with its argv, then the base sha, then the changed test paths,
    its `cwd` moved from the project root onto the checkout, stdin closed, only the environment
    variable names its entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through. It gives
@@ -108,6 +112,37 @@ def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
 def remove_checkout(root: Path, checkout: Path) -> None:
     git(root, "worktree", "remove", "--force", str(checkout), check=False)
     shutil.rmtree(checkout, ignore_errors=True)
+
+
+def registered_under(root: Path, directory: Path) -> list[Path]:
+    """The paths of the worktrees `root`'s repository registers under `directory`, missing ones too."""
+    done = git(root, "worktree", "list", "--porcelain")
+    paths = [Path(line[len("worktree "):]) for line in done.stdout.splitlines() if line.startswith("worktree ")]
+    base = os.path.realpath(directory)
+    return [path for path in paths if os.path.realpath(path).startswith(base + os.sep)]
+
+
+def drop_registration(root: Path, checkout: Path) -> None:
+    """Delete the administrative directory of the registration that names `checkout`, and no other."""
+    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    for admin in (common / "worktrees").glob("*"):
+        try:
+            named = (admin / "gitdir").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if os.path.realpath(Path(named).parent) == os.path.realpath(checkout):
+            shutil.rmtree(admin, ignore_errors=True)
+
+
+def clear_leftovers(root: Path, fail_proof_dir: Path) -> None:
+    """Remove what a killed proof left under `fail_proof_dir`: its checkouts and the registrations that name them."""
+    found = {os.path.realpath(path): path for path in fail_proof_dir.glob("checkout-*")}
+    for path in registered_under(root, fail_proof_dir):
+        found.setdefault(os.path.realpath(path), path)
+    for path in found.values():
+        git(root, "worktree", "remove", "--force", "--force", str(path), check=False)
+        shutil.rmtree(path, ignore_errors=True)
+        drop_registration(root, path)
 
 
 def command_env(entry: dict) -> dict[str, str]:
@@ -211,6 +246,8 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     if declared is None:
         return unmeasured(NO_DECLARATION)
     root = Path(snapshot["project"]["root"])
+    fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
+    clear_leftovers(root, fail_proof_dir)
     if head is None:
         head = local_tip(root, branch or "")
     base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
@@ -223,7 +260,6 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
-    fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     checkout = fail_proof_dir / f"checkout-{head}"
     fail_proof_dir.mkdir(parents=True, exist_ok=True)
     try:
