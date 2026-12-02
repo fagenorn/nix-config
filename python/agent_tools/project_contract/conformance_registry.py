@@ -265,6 +265,9 @@ REPAIRS = {
     "contract.commands.destructure": {
         "module": "resolve-project", "safety_class": "user_action",
         "operation": None},
+    "contract.workflow.screenshot_output": {
+        "module": "resolve-project", "safety_class": "user_action",
+        "operation": None},
     # v1 reports residue and executes nothing, so all three operations are null
     # and none is `destructive` (D10). Retaining is the reader's own call;
     # removing touches only the worktree the run directory lives in (D26).
@@ -425,6 +428,10 @@ REGISTRY: tuple[Check, ...] = (
           "required", ("repository.contract.valid",),
           (("shell_indirection", "contract.commands.destructure"),),
           "check_commands_no_shell_indirection"),
+    Check("verification.screenshot.output_untracked", "verification", "path",
+          "required", ("repository.contract.valid",),
+          (("screenshot_output_tracked", "contract.workflow.screenshot_output"),),
+          "check_screenshot_output_untracked"),
     Check("verification.conformance_workflow.fresh", "verification", "projection",
           "required", ("repository.contract.valid",),
           (("conformance_workflow_stale", "conformance.workflow.regenerate"),),

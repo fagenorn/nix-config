@@ -629,6 +629,33 @@ def check_commands_no_shell_indirection(context: "Context") -> "Outcome":
                    {"commands": bound_facts(offending), "count": len(offending)})
 
 
+def check_screenshot_output_untracked(context: "Context") -> "Outcome":
+    """Contract: passed with `{"declared": False}` when no `workflow.screenshot`
+    is declared; failed with `screenshot_output_tracked` when `git ls-files`
+    lists a file under its `output` at the project root; passed otherwise.
+
+    Issue 2169: the resolver starts no child, so the check that needs git is
+    here. The authored contract is read, so `output` is the text the author
+    wrote; `--literal-pathspecs` keeps a glob character in it a name. A git
+    that cannot answer is no finding: the shoot checks again at each commit.
+    """
+    screenshot = context.contract["bindings"]["workflow"].get("screenshot")
+    if screenshot is None:
+        return Outcome("passed", facts={"declared": False})
+    env = {key: value for key, value in os.environ.items()
+           if key not in never_rise.SELECTION_VARIABLES}
+    done = bounded_run(["git", "--literal-pathspecs", "-C", str(context.root),
+                        "ls-files", "-z", "--", screenshot["output"]],
+                       context.root, env)
+    tracked = sorted(entry for entry in (done.stdout.split("\0") if done else [])
+                     if entry) if done is not None and done.returncode == 0 else []
+    if not tracked:
+        return Outcome("passed", facts={"declared": True})
+    return Outcome("failed", "screenshot_output_tracked", "contract.workflow.screenshot_output",
+                   {"output": bound_fact(screenshot["output"]), "count": len(tracked),
+                    "paths": bound_facts(tracked)})
+
+
 def check_conformance_workflow_fresh(context: "Context") -> "Outcome":
     """Contract: failed when the committed conformance workflow differs from
     the renderer's bytes for the contract's integration branch, schema version
