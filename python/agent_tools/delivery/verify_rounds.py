@@ -6,6 +6,7 @@ contract and its worktree; nothing here writes.
     verify-rounds fix-range --worktree-path P --head S [--holder H]
     verify-rounds retested --holder H --worktree-path P
     verify-rounds early --holder H --worktree-path P
+    verify-rounds verified --holder H --worktree-path P
 
 No engine module imports this module, so it is outside the engine package's line cap. A procedure cannot hold
 a count a continue resets, so each is read here from the ledger, as `deliver-standard.js` held it in memory.
@@ -105,6 +106,16 @@ Nothing is stored: the ledger and the worktree are read on every call. `round`, 
 unreviewed-head rule read an `early` result that is `current` as a verification (its `reading` as the verdict), and
 read a `moved` or `none` one as no verification.
 
+`verified` (issue 2167) says whether the delivery's verification passed at the worktree as it is now, so a continue from a
+checks stop need not verify again. It reads the delivery's latest verify run (`verify_runs(holder)[-1]`) and answers:
+- `current` (with `head`): that run reached `done`, the head of its latest `VERIFICATION_STEPS` result is the worktree's HEAD
+  and the tree is clean.
+- `moved` (with `head`, the verified one, and `commit`, the worktree's HEAD): that run reached `done` and the head differs or
+  the tree is dirty, so the verification no longer speaks for the worktree.
+- `none`: the delivery has no verify run, its latest one did not reach `done` (it stopped), or its latest verification has no
+  well formed head, or the worktree's HEAD is unreadable.
+Nothing is stored: the ledgers and the worktree are read on every call, so no answer goes stale.
+
 `round` also answers `digest`, `verified_tree.results_digest` of the read's results: the narrowed `rerun` passes it
 back, so only the results this round graded can be carried.
 """
@@ -127,6 +138,7 @@ LOOK = "look"
 OWNER_FIX = "owner-fix"
 VERIFICATION_STEPS = ("checks", "rerun", "early", "narrowed")
 EARLY = "early"
+VERIFIED = "verified"
 EARLY_RUNS = ("direct", "outline-build")
 EARLY_CHECKS = ("lite-checks", "full-checks")
 CURRENT, MOVED_HEAD, NONE = "current", "moved", "none"
@@ -547,6 +559,33 @@ def early(holder: str, worktree: str, root: Path | None = None) -> dict:
     return {"verdict": NONE}
 
 
+def _reached_done(run: Path) -> bool:
+    return any(event["event"] == "run_done" for event in _events(run))
+
+
+def verified(holder: str, worktree: str, root: Path | None = None) -> dict:
+    """`current`, `moved` or `none` for the delivery's latest verify run against the worktree's HEAD and status."""
+    try:
+        run = verify_runs(holder, root)[-1]
+    except TallyError as error:
+        if error.code == "no_verify_run":
+            return {"verdict": NONE}
+        raise
+    read = _latest_reading(run) if _reached_done(run) else None
+    head = (read or {}).get("head")
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+        return {"verdict": NONE}
+    tree = Path(worktree)
+    try:
+        live = verified_tree._git(["rev-parse", "HEAD"], tree)
+        clean = verified_tree._clean(tree)
+    except verified_tree.VerifiedTreeError:
+        return {"verdict": NONE}
+    if live == head and clean:
+        return {"verdict": CURRENT, "head": head}
+    return {"verdict": MOVED_HEAD, "head": head, "commit": live}
+
+
 def emit(value: Mapping) -> None:
     sys.stdout.write(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
 
@@ -567,7 +606,8 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
     for name, flags in (("round", ("holder", "worktree-path")), (ROUND_REVIEWED, ("holder", "worktree-path")),
                         ("fix-range", ("worktree-path", "head")),
-                        (RETESTED, ("holder", "worktree-path")), (EARLY, ("holder", "worktree-path"))):
+                        (RETESTED, ("holder", "worktree-path")), (EARLY, ("holder", "worktree-path")),
+                        (VERIFIED, ("holder", "worktree-path"))):
         command = commands.add_parser(name)
         for flag in flags:
             command.add_argument(f"--{flag}", required=True)
@@ -585,6 +625,8 @@ def main(argv: list[str] | None = None) -> int:
             emit(answer(args.holder, args.worktree_path, reviewed=args.command == ROUND_REVIEWED))
         elif args.command == EARLY:
             emit(early(args.holder, args.worktree_path))
+        elif args.command == VERIFIED:
+            emit(verified(args.holder, args.worktree_path))
         else:
             emit(retested(args.holder, args.worktree_path))
     except TallyError as error:

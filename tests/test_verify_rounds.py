@@ -7,7 +7,9 @@ the contract or the worktree run against the committed fixture repository.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -666,6 +668,48 @@ class EarlyTest(RoundCase):
         self.fixed()
 
         self.assertEqual(verify_rounds.early(self.holder, str(self.repo)), {"verdict": "none"})
+
+
+class VerifiedTest(RoundCase):
+    """`verified`: a delivery whose verify run passed and reached done, read against the worktree's HEAD."""
+
+    def done_at_head(self, head: str | None = None) -> Path:
+        run = self.verified(document("passed", head=head or self.git("rev-parse", "HEAD")))
+        engine_ledger.append_event(run, {"event": "run_done", "at": "2026-11-24T09:00:00Z"})
+        return run
+
+    def test_a_done_verify_run_at_the_worktrees_head_answers_current_and_a_later_commit_answers_moved(self):
+        head = self.git("rev-parse", "HEAD")
+        self.done_at_head()
+
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
+                         {"verdict": "current", "head": head})
+
+        (self.repo / "later.txt").write_text("a later commit\n")
+        self.commit_all("a later commit")
+
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
+                         {"verdict": "moved", "head": head, "commit": self.git("rev-parse", "HEAD")})
+
+    def test_a_dirty_tree_at_the_verified_head_answers_moved(self):
+        head = self.git("rev-parse", "HEAD")
+        self.done_at_head()
+        (self.repo / "edit.txt").write_text("an uncommitted edit\n")
+
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)),
+                         {"verdict": "moved", "head": head, "commit": head})
+
+    def test_a_verify_run_that_stopped_answers_none(self):
+        self.verified(document("passed", head=self.git("rev-parse", "HEAD")))
+
+        self.assertEqual(verify_rounds.verified(self.holder, str(self.repo)), {"verdict": "none"})
+
+    def test_the_command_prints_the_verdict_and_a_delivery_with_no_verify_run_answers_none(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verify_rounds.main(["verified", "--holder", self.holder, "--worktree-path", str(self.repo)])
+
+        self.assertEqual((code, json.loads(out.getvalue())), (0, {"verdict": "none"}))
 
 
 class CutSessionTest(RoundCase):
