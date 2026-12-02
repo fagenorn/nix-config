@@ -118,6 +118,7 @@
       "outline-lanes": [
         "one",
         "several",
+        "conflict",
         "error"
       ],
       "outline-merge": [
