@@ -24,9 +24,9 @@ public static partial class ForgeMarkers
     public static async Task<string?> ReadRefAsync(Forge forge, string slug, string reference, CancellationToken cancellationToken)
     {
         var path = $"repos/{slug}/git/ref/{Quoted(reference.RemovePrefix("refs/"))}";
-        if (await forge.GetAllowingAsync(path, [404], cancellationToken) is not { } payload)
+        if (await forge.GetAllowingAsync(path, [404], cancellationToken) is not { } payload || payload.ValueKind == JsonValueKind.Null)
         {
-            return null;
+            return null; // as Python: HTTP 404 and a JSON null answer both read as absent
         }
 
         var sha = payload.ValueKind == JsonValueKind.Object ? ObjectSha(payload) : null;
@@ -181,7 +181,7 @@ public static partial class ForgeMarkers
     public static async Task<bool> PullOpenAsync(Forge forge, string slug, BigInteger number, CancellationToken cancellationToken)
     {
         var path = string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/pulls/{number}");
-        if (await forge.GetAllowingAsync(path, [404], cancellationToken) is not { } payload)
+        if (await forge.GetAllowingAsync(path, [404], cancellationToken) is not { } payload || payload.ValueKind == JsonValueKind.Null)
         {
             return false;
         }

@@ -60,6 +60,17 @@ public sealed class ForgeRefsWorld : IGh
         }
     }
 
+    /// <summary>Records a call that a wrapper answers itself, so <see cref="Calls"/> still shows it.</summary>
+    public Task Record(IReadOnlyList<string> argv)
+    {
+        lock (gate)
+        {
+            calls.Add([.. argv]);
+        }
+
+        return Task.CompletedTask;
+    }
+
     public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
     {
         lock (gate)
@@ -81,7 +92,7 @@ public sealed class ForgeRefsWorld : IGh
 
         if (argv is ["api", var read] && read.StartsWith(one, StringComparison.Ordinal))
         {
-            var name = "refs/" + read[one.Length..];
+            var name = "refs/" + Uri.UnescapeDataString(read[one.Length..]);
             return refs.TryGetValue(name, out var sha)
                 ? Ok(new JsonObject { ["ref"] = name, ["node_id"] = "REF_x", ["object"] = Object(sha) }.ToJsonString())
                 : new ProcessResult(1, "", "gh: Not Found (HTTP 404)", false);
@@ -89,7 +100,7 @@ public sealed class ForgeRefsWorld : IGh
 
         if (argv is ["api", var list] && list.StartsWith(many, StringComparison.Ordinal))
         {
-            var prefix = "refs/" + list[many.Length..].Split('?')[0];
+            var prefix = "refs/" + Uri.UnescapeDataString(list[many.Length..].Split('?')[0]);
             return Ok(new JsonArray([
                 .. refs.OrderBy(pair => pair.Key, StringComparer.Ordinal).Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
                     .Select(pair => (JsonNode)new JsonObject { ["ref"] = pair.Key, ["object"] = Object(pair.Value) }),

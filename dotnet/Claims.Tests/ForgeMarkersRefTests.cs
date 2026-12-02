@@ -30,6 +30,38 @@ public sealed class ForgeMarkersRefTests
     }
 
     [Fact]
+    public async Task AUrlEncodedRefNameIsCreatedAndReadBack()
+    {
+        var world = new ForgeRefsWorld();
+        const string Name = "refs/heads/topic#1";
+
+        Assert.True(await ForgeMarkers.CreateRefAsync(world.Forge, Slug, Name, OidA, Token));
+        Assert.Equal(["api", $"repos/{Slug}/git/ref/heads/topic%231"], await ReadCall(world, Name));
+        Assert.Equal(OidA, await ForgeMarkers.ReadRefAsync(world.Forge, Slug, Name, Token));
+        Assert.Equal(
+            new Dictionary<string, string> { [Name] = OidA },
+            await ForgeMarkers.MatchingRefsAsync(world.Forge, Slug, "refs/heads/topic#", Token));
+    }
+
+    private static async Task<IReadOnlyList<string>> ReadCall(ForgeRefsWorld world, string name)
+    {
+        await ForgeMarkers.ReadRefAsync(world.Forge, Slug, name, Token);
+        return world.Calls[^1];
+    }
+
+    [Fact]
+    public async Task AJsonNullAnswerIsAnAbsentRefAndAnAbsentPull()
+    {
+        var gh = new InMemoryGh();
+        gh.Respond(["api", $"repos/{Slug}/git/ref/agent-locks/land/main"], stdout: "null");
+        gh.Respond(["api", $"repos/{Slug}/pulls/7"], stdout: "null\n");
+        var forge = new Forge(gh, NullLogger<Forge>.Instance);
+
+        Assert.Null(await ForgeMarkers.ReadRefAsync(forge, Slug, Ref, Token));
+        Assert.False(await ForgeMarkers.PullOpenAsync(forge, Slug, 7, Token));
+    }
+
+    [Fact]
     public async Task MatchingRefsListsAPrefixAndPullOpenReadsOneState()
     {
         var wait = "refs/agent-locks/land-wait/main/";
@@ -126,7 +158,10 @@ public sealed class ForgeMarkersRefTests
         Assert.Equal(
             ["api", "graphql", "-f", $"query={ForgeMarkers.UpdateRefs}", "-f", $"repositoryId={ForgeRefsWorld.Node}", "-f", $"name={Ref}", "-f", $"before={OidA}", "-f", $"after={OidB}"],
             world.Calls[^1]);
-        Assert.Contains("force: true", ForgeMarkers.UpdateRefs, StringComparison.Ordinal);
+        var sent = world.Calls[^1][3]; // the query field as sent: the mutation binds the observed oid as beforeOid
+        Assert.Contains("beforeOid: $before", sent, StringComparison.Ordinal);
+        Assert.Contains("afterOid: $after", sent, StringComparison.Ordinal);
+        Assert.Contains("force: true", sent, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -203,18 +238,30 @@ public sealed class ForgeMarkersRefTests
     public async Task ACasTransportFailureIsReturnedWithItsClass()
     {
         var world = new ForgeRefsWorld([KeyValuePair.Create(Ref, OidA)]);
-        var gh = new InMemoryGh();
-        gh.Respond(
-            ["api", "graphql", "-f", $"query={ForgeMarkers.UpdateRefs}", "-f", $"repositoryId={ForgeRefsWorld.Node}", "-f", $"name={Ref}", "-f", $"before={OidA}", "-f", $"after={OidB}"],
-            exit: 1,
-            stderr: "gh: Bad Gateway (HTTP 502)\n");
+        var failing = new FailingGh(world, "gh: Bad Gateway (HTTP 502)\n");
 
-        var failure = await ForgeMarkers.CasRefAsync(new Forge(gh, NullLogger<Forge>.Instance), Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token);
+        var failure = await ForgeMarkers.CasRefAsync(new Forge(failing, NullLogger<Forge>.Instance), Slug, ForgeRefsWorld.Node, Ref, OidA, OidB, Token);
         Assert.Equal(("gh_failed", true), (failure?.Code, failure?.Transient));
         Assert.Equal(new Dictionary<string, string> { [Ref] = OidA }, world.Refs());
+        Assert.Contains(world.Calls, argv => argv.Contains($"after={OidB}"));
 
         var refused = await Cas(world, OidB, OidB); // the fake's GraphQL error answer: not a transport error
         Assert.Equal(("gh_failed", false), (refused?.Code, refused?.Transient));
+    }
+
+    // The world's own gh, but its GraphQL mutation answers a transport failure instead of reaching the ref store.
+    private sealed class FailingGh(ForgeRefsWorld world, string stderr) : IGh
+    {
+        public Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
+            argv.Contains("graphql")
+                ? RecordedFailure(argv, cancellationToken)
+                : world.RunAsync(argv, cancellationToken);
+
+        private async Task<ProcessResult> RecordedFailure(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+        {
+            await world.Record(argv);
+            return new ProcessResult(1, "", stderr, false);
+        }
     }
 
     private static Task<ForgeError?> Cas(ForgeRefsWorld world, string before, string after) =>

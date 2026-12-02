@@ -188,13 +188,19 @@ public sealed class ForgeMarkersPullTests
         Assert.Single(await ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidA, Token));
         Assert.Equal(2, Reads("state=closed"));
 
-        for (var page = 1; page <= ForgeMarkers.ClosedPagesLimit + 1; page++)
+        // The bound is five pages, written here, not read from the constant: a holder on page five is found, one on page six is not.
+        for (var page = 1; page <= 6; page++)
         {
-            ClosedPage(page, full);
+            ClosedPage(page, FullPage(number => ClosedItem(number, OidB)));
         }
 
-        Assert.Equal(100 * ForgeMarkers.ClosedPagesLimit, (await ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidB, Token)).Count);
-        Assert.Equal(2 + ForgeMarkers.ClosedPagesLimit, Reads("state=closed"));
+        ClosedPage(5, FullPage(number => ClosedItem(number, number == 150 ? OidA : OidB)));
+        ClosedPage(6, FullPage(number => ClosedItem(number + 1000, OidA)));
+
+        var found = await ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidA, Token);
+
+        Assert.Equal([150], found.Select(pull => (int)pull.Number));
+        Assert.Equal(2 + 5, Reads("state=closed"));
     }
 
     [Fact]
@@ -234,13 +240,19 @@ public sealed class ForgeMarkersPullTests
         Assert.Equal([5], (await ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token)).Select(pull => (int)pull.Number));
         Assert.Equal(2, Reads("state=open&base=dev"));
 
-        for (var page = 1; page <= ForgeMarkers.OpenPagesLimit + 1; page++)
+        // The bound is five pages, written here, not read from the constant: a holder on page five is found, one on page six is not.
+        for (var page = 1; page <= 6; page++)
         {
-            OpenPage(page, page > ForgeMarkers.OpenPagesLimit ? Page(OpenItem(5, OidA)) : full);
+            OpenPage(page, FullPage(number => OpenItem(number, OidB)));
         }
 
-        Assert.Empty(await ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token)); // beyond the bound: not found
-        Assert.Equal(2 + ForgeMarkers.OpenPagesLimit, Reads("state=open&base=dev"));
+        OpenPage(5, FullPage(number => OpenItem(number, number == 150 ? OidA : OidB)));
+        OpenPage(6, FullPage(number => OpenItem(number + 1000, OidA)));
+
+        var found = await ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token);
+
+        Assert.Equal([150], found.Select(pull => (int)pull.Number));
+        Assert.Equal(2 + 5, Reads("state=open&base=dev"));
     }
 
     [Fact]
