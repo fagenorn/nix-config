@@ -18,7 +18,7 @@ The tiers are:
 
 ### P16. A new test file declares its tier
 
-A Python module has a top-level `TIER = "<tier>"`, a shell member a line `TIER=<tier>`; `tests/test_suite_tiers.py` checks every test file added after commit 9282d2a404f2, found by its name or by its place in a runner recipe. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
+A Python module has a top-level `TIER = "<tier>"`, a shell member a line `TIER=<tier>`; `tests/test_suite_tiers.py` checks every test file added after commit 9282d2a404f2, found by its name or by its place in a runner recipe. A branch that adds a test file also runs the judges that `python/agent_tools/delivery/new_test_judges.json` lists (`tests/test_suite_tiers.py` and `tests/test_suite_runner_split.py`, which asks a new `tests/test_engine_*` member for its row in `suite_timings.json`): `test-touched` selects them and a builder's `test-files --changed-since` run brings them in. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
 
 ### P17. A test joins its tier's runner
 
