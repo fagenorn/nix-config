@@ -22,7 +22,10 @@ keeps the `owner-action` label while one live marker stands) counts only a trust
 `agent:human-required` (D8). A decision whose post was lost is posted by the next pass (D13), and
 `--report` touches nothing (D12). `apply_labels` removes a label an answered prompt `clears`.
 `ask_sentence(ac)` is an ask prompt's first sentence; the console reads the check id back from it
-(`verify_answer.ask_check_id`).
+(`verify_answer.ask_check_id`). `trigger_words(when)` says in plain words which trigger of a check
+has fired, for the line an ask prompt carries (issue 2183): an `ask` check's own question, and the
+body of the ask the runner posts for a command outside `workflow.verification`, which no host runs
+unattended (ADR-verification-003) so the owner performs it by hand.
 """
 import hashlib
 import json
@@ -85,6 +88,28 @@ def box(label: str, ticked: bool = False) -> str:
 def ask_sentence(ac: str) -> str:
     """The first sentence of an ask prompt for criterion `ac`."""
     return f"{ac}: the owner's answer is needed."
+
+
+def trigger_words(when: Mapping) -> str:
+    """The members of a check's `when`, each in plain words as a fact that now holds, joined by `and`.
+
+    The runner asks only once the check is due, so every member holds: `not_before` names its time,
+    `days_after` its days and event, and the sha and CI members their subject."""
+    words: list[str] = []
+    if "not_before" in when:
+        words.append(f"the time {when['not_before']} has passed")
+    if "days_after" in when:
+        after = when["days_after"]
+        days = after.get("days")
+        words.append(f"{days} day{'' if days == 1 else 's'} have passed since the change was {after.get('event')}")
+    if "deployed_includes" in when:
+        words.append(f"commit {when['deployed_includes']} is deployed")
+    if "released_includes" in when:
+        words.append(f"commit {when['released_includes']} is released")
+    if "ci_run_includes" in when:
+        ci = when["ci_run_includes"]
+        words.append(f"the {ci.get('workflow')} workflow passed on {ci.get('branch')} for commit {ci.get('sha')}")
+    return " and ".join(words) or "the check's trigger"
 
 
 def ticked(marker: Marker, label: str) -> bool:
