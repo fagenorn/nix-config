@@ -5898,6 +5898,38 @@ class HoldTest(unittest.TestCase):
                 self.assertEqual(result["stage"] == "done", row["shape"] == "prose", result)
                 self.assertEqual("human_checks" in result, row["shape"] != "prose")
 
+    def test_a_prose_evidence_criterion_is_never_held_by_a_machine_check_drafted_posted_or_planned(self):
+        machine = {"ac": "AC2", "kind": "evidence", "host": "h1", "when": {"deployed_includes": SHA},
+                   "run": {"command": "build"}}
+        drafted = self.evidence_with(self.PROSE, verify=None)
+        result, calls = run(args=DIRECT, patch={"direct-impl": {"acceptance": [self.CODE, drafted]},
+                                                "hold-draft": {"written": [machine]}})
+        self.assertEqual((result["stage"], result["missing_checks"]), ("hold", ["AC2"]))
+        self.assertNotIn("hold", labels(calls))
+        posted = [{"issue": 51, "merge": self.MERGE, "checks": [machine]}]
+        prose = self.evidence_with(self.PROSE, **self.PROSE_ASK)
+        result, calls = self.ship(prose, **{"hold-draft": {"posted": posted}})
+        self.assertEqual((result["stage"], result["owner_checks"], result["posted_holds"]), ("hold", ["AC2"], [51]))
+        self.assertNotIn("hold", labels(calls))
+        held = self.held(machine)
+        result, calls = self.ship(prose, hold=held)
+        self.assertEqual((result["stage"], result["owner_checks"]), ("hold", ["AC2"]))
+        planned = self.evidence_with(self.PROSE, verify_run={"command": "build"})
+        result, calls = run(replies={"plan": with_criteria(planned), "plan-revise": with_criteria(planned),
+                                     "plan-rules-revise": with_criteria(planned)})
+        self.assertEqual(result["stage"], "plan-review")
+        self.assertIn(("R4", "AC2"), [(r["rule"], r["ac"]) for r in result["rules"]])
+
+    def test_a_prose_evidence_ask_is_split_to_its_own_issue_when_the_issue_blocks_another(self):
+        prose = self.evidence_with(self.PROSE, **self.PROSE_ASK)
+        ask = json.loads(json.dumps(prose["verify"]).replace(SHA, self.MERGE))
+        child = dict(self.CHILD, ac="AC2", issue=51, block={"v": 1, "merge": self.MERGE, "checks": [ask]})
+        result, calls = self.ship(prose, hold={"blocks": [12], "split": [child], "issue_state": "CLOSED",
+                                              "block": None, "lint": None, "verify_run": None}, close="CLOSED")
+        self.assertEqual((result["stage"], [x["ac"] for x in result["hold"]["split"]]), ("done", ["AC2"]))
+        result, calls = self.ship(prose, hold=self.held(ask, blocks=[12]))
+        self.assertEqual((result["stage"], result["missing_split"]), ("hold", ["AC2"]))
+
     def test_blocking_issue_moves_its_human_row_to_a_held_child_issue(self):
         result, _ = self.ship(HUMAN, hold={"blocks": [12], "split": [self.CHILD], "issue_state": "CLOSED",
                                            "lint": None, "verify_run": None, "block": None}, close="CLOSED")

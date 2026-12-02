@@ -1068,6 +1068,10 @@ const commandClause = text => {
 const proseEvidence = a => !!a && a.kind === 'evidence' && (c => c !== null && c.shape === 'prose')(commandClause(a.text))
 const asksOnly = v => !!v && typeof v === 'object' && v.kind === 'human' && !!v.run && typeof v.run === 'object' && Object.prototype.hasOwnProperty.call(v.run, 'ask')
 
+// A criterion only a person settles, held as its own issue when the issue blocks another (R7): a human one, or a prose-command
+// evidence one, whose check must be a kind human ask (an act or a machine check does not settle it).
+const splitKind = a => !!a && (a.kind === 'human' || proseEvidence(a))
+const ownerCheckFor = (a, c) => proseEvidence(a) ? asksOnly(c) : asksOwner(c)
 const OPEN_KINDS = ['evidence', 'human']
 const isOpen = a => !!(a && OPEN_KINDS.includes(a.kind))
 const ACCEPT_KINDS = ['code', 'evidence', 'human', 'note']
@@ -1159,9 +1163,10 @@ const closeOut = async (PR, mergeCommit, W, prHead, lock = null) => {
   const machineOf = v => { const a = machine.find(m => upId(m.id) === upId(v)); return a ? a.id : null }
   // The code or evidence criteria an owner check names, bar a kind human ask for an evidence criterion whose command is prose.
   const humanFor = checks => [...new Set(checks.filter(c => asksOwner(c)).map(c => ({ c, a: machine.find(m => upId(m.id) === upId(c.ac)) })).filter(({ c, a }) => a && !(proseEvidence(a) && asksOnly(c))).map(({ a }) => a.id))]
-  const humans = acceptance.filter(a => a && a.kind === 'human' && typeof a.id === 'string')
-  const humanOf = v => { const a = humans.find(m => upId(m.id) === upId(v)); return a ? a.id : null }
-  const notOwnerFor = checks => [...new Set(checks.filter(c => c && typeof c === 'object' && !asksOwner(c)).map(c => humanOf(c.ac)).filter(id => id !== null))]
+  const persons = acceptance.filter(a => a && splitKind(a) && typeof a.id === 'string')
+  const personOf = v => persons.find(m => upId(m.id) === upId(v)) || null
+  // The criteria only a person settles that a check names without being the owner check they need.
+  const notOwnerFor = checks => [...new Set(checks.filter(c => c && typeof c === 'object').map(c => ({ c, a: personOf(c.ac) })).filter(({ c, a }) => a && !ownerCheckFor(a, c)).map(({ a }) => a.id))]
   // Ship regrades the code rows for every plan; a plan with a non-code row is then held by the acceptance-planning
   // rules' "Linting a hold" procedure. A replay of a PR merged indirectly has already resolved the landing commit
   // (landedCommit), so the hold and the look-stale read are given it, not asked to resolve it again.
@@ -1170,7 +1175,7 @@ const closeOut = async (PR, mergeCommit, W, prHead, lock = null) => {
   const indirect = known ? '' : INDIRECT_FOR(PR, 'merge_commit_local false')
   const heldBlock = authorized => noHold ? '' : `
 4. Read the issues this one blocks: gh api repos/${SLUG}/issues/${ISSUE}/dependencies/blocking (their numbers, returned as blocks).
-5. When blocks is non-empty, move each human criterion into its own new issue that blocks no other issue (forge-issue create --repo ${SLUG}, its body naming #${ISSUE}), hold that issue by step 6 with only that criterion's check (no --blocks flag; its once-run uses --issue <child>${answered.length ? `; no child's verify fence may hold a check for ${answered.join(', ')}: when a hold of that child already exists and its fence names any of them, edit that comment in place as step 6 does, before that child's once-run` : ''}), and return one split entry per moved criterion with its issue, block, lint, verify_run and issue_state.
+5. When blocks is non-empty, move each human criterion, and each evidence criterion whose command is prose (its check is a kind human ask), into its own new issue that blocks no other issue (forge-issue create --repo ${SLUG}, its body naming #${ISSUE}), hold that issue by step 6 with only that criterion's check (no --blocks flag; its once-run uses --issue <child>${answered.length ? `; no child's verify fence may hold a check for ${answered.join(', ')}: when a hold of that child already exists and its fence names any of them, edit that comment in place as step 6 does, before that child's once-run` : ''}), and return one split entry per moved criterion with its issue, block, lint, verify_run and issue_state.
 6. For the criteria left (evidence or human, not split): none left means close #${ISSUE} with a comment naming the evidence and the split issues. Otherwise assemble one hold comment: a line per criterion, then exactly one \`\`\`verify fence holding {"v": 1, "merge": <the merge commit>, "checks": [...]} built from each criterion's verify member with every occurrence of the base sha ${setup.base_sha} replaced by the merge commit (a criterion without a verify member gets one written per ~/.agents/standards/acceptance-planning.md; an unattended evidence command run should be one of ${JSON.stringify(VERIFY_IDS)}, else a script or a probe; a command the contract declares outside that list is held and asked of the owner, one it does not declare is refused by the lint; ${PROSE_RULE}). Write it to a file outside any work tree and run verify-pending lint --input <file> --repo-root ${REPO} --pr-head ${prHead || '<the headRefOid read in step 1>'} --pr-branch ${setup.branch} plus one --pr-workflow <name> per distinct workflow of gh pr checks ${PR} --repo ${SLUG} --json workflow and one --blocks <n> per blocked issue. On refusal post nothing and return its verdict as lint. Otherwise, when no hold comment with a verify fence exists yet, gh issue comment ${ISSUE} --repo ${SLUG} --body-file <file> (when one exists, post nothing: write its fence JSON to the file and lint that, so lint is still returned), add the needs-verification label (create it if missing), then run alone, once, even when an earlier attempt ran it: verify-pending run --host ${setup.host} --repo ${SLUG} --issue ${ISSUE}. ${answered.length ? `The owner's look approval answers ${answered.join(', ')}, so no check for it may stand in the verify fence: when a hold comment with a verify fence already exists and its checks name any of them, remove those checks (an id compared ignoring case) from the fence JSON and their lines from the comment text, edit that comment in place (gh api --method PATCH repos/${SLUG}/issues/comments/<comment id> --field body=@<file>), then lint the reduced fence and run the once-run, never before the edit. ` : ''}Return block (the posted JSON, as it stands in the comment after any such edit), lint, verify_run (ran, exit) and issue_state read back from the tracker. The program has built and checked those checks: post exactly the checks of the Checks line below, unchanged, never one of your own; this issue's fence holds those of the criteria not split, a split child's fence only its own criterion's check.
 Checks: ${JSON.stringify(authorized)}`
   // A hold posted before the approval was read (by an earlier landing, or on a child it split) may still check a
@@ -1218,7 +1223,7 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold-draft', phase: 'Ship', agentTyp
     const mergeSha = known || draft.merge
     const subMerge = v => JSON.parse(JSON.stringify(v).split(setup.base_sha).join(mergeSha))
     authorized = openCriteria.map(a => a.verify && typeof a.verify === 'object' ? subMerge(a.verify) : draft.written.find(c => isEntry(c) && upId(c.ac) === upId(a.id)))
-    const lacking = openCriteria.filter((a, i) => !isEntry(authorized[i]) || (a.kind === 'human' && !asksOwner(authorized[i]))).map(a => a.id)
+    const lacking = openCriteria.filter((a, i) => !isEntry(authorized[i]) || (splitKind(a) && !ownerCheckFor(a, authorized[i]))).map(a => a.id)
     if (lacking.length) return stop('hold', { pr: PR, draft, missing_checks: lacking })
     const ids = [...new Set([...humanFor(authorized), ...posted.flatMap(e => humanFor(e.checks))])]
     const posted_holds = posted.filter(e => humanFor(e.checks).length).map(e => e.issue)
@@ -1253,7 +1258,7 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold-draft', phase: 'Ship', agentTyp
     // criterion may be absent only when a posted fence of another issue for this merge holds it (a split child).
     const parentFence = posted.find(e => e.issue === ISSUE)
     if (parentFence) {
-      const absent = openCriteria.filter(a => !parentFence.checks.some(c => c && upId(c.ac) === upId(a.id)) && !(a.kind === 'human' && posted.some(e => e.issue !== ISSUE && e.merge === mergeSha && e.checks.some(c => c && upId(c.ac) === upId(a.id))))).map(a => a.id)
+      const absent = openCriteria.filter(a => !parentFence.checks.some(c => c && upId(c.ac) === upId(a.id)) && !(splitKind(a) && posted.some(e => e.issue !== ISSUE && e.merge === mergeSha && e.checks.some(c => c && upId(c.ac) === upId(a.id))))).map(a => a.id)
       if (absent.length) return stop('hold', { pr: PR, draft, missing_checks: absent })
     }
   }
@@ -1286,14 +1291,14 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold', phase: 'Ship', agentType: 'cl
     if (!Array.isArray(held.blocks) || !Array.isArray(held.split)) return stop('hold', { pr: PR, hold: held })
     const splitIds = held.split.map(x => x && x.ac)
     if (held.blocks.length) {
-      const missing = acceptance.filter(a => a.kind === 'human' && !splitIds.includes(a.id)).map(a => a.id)
+      const missing = acceptance.filter(a => splitKind(a) && !splitIds.includes(a.id)).map(a => a.id)
       if (missing.length) return stop('hold', { pr: PR, hold: held, missing_split: missing })
     }
     const noteIds = notes.map(a => a.id)
     const splitLook = [...new Set(held.split.flatMap(x => (x && x.block && Array.isArray(x.block.checks) ? x.block.checks : []).filter(c => c && isAnswered(c.ac)).map(c => upId(c.ac))))]
     if (splitLook.length) return stop('hold', { pr: PR, hold: held, look_checks: splitLook })
-    const humanIds = acceptance.filter(a => a.kind === 'human').map(a => upId(a.id))
-    const badSplit = held.split.filter(x => !(x && humanIds.includes(upId(x.ac)) && !noteIds.includes(x.ac) && x.lint && x.lint.ok === true && RUN_OK(x.verify_run) && STATES.includes(x.issue_state) && x.block && Array.isArray(x.block.checks) && covers(x.block.checks, [x.ac]).length === 0 && x.block.checks.some(c => c && upId(c.ac) === upId(x.ac) && asksOwner(c)) && !x.block.checks.some(c => c && noteIds.includes(c.ac)))).map(x => (x && x.ac) || null)
+    const humanIds = acceptance.filter(splitKind).map(a => upId(a.id))
+    const badSplit = held.split.filter(x => !(x && humanIds.includes(upId(x.ac)) && !noteIds.includes(x.ac) && x.lint && x.lint.ok === true && RUN_OK(x.verify_run) && STATES.includes(x.issue_state) && x.block && Array.isArray(x.block.checks) && covers(x.block.checks, [x.ac]).length === 0 && x.block.checks.some(c => c && upId(c.ac) === upId(x.ac) && ownerCheckFor(acceptance.find(a => upId(a.id) === upId(x.ac)), c)) && !x.block.checks.some(c => c && noteIds.includes(c.ac)))).map(x => (x && x.ac) || null)
     if (badSplit.length) return stop('hold', { pr: PR, hold: held, bad_split: badSplit })
     const remaining = openCriteria.filter(a => !splitIds.includes(a.id))
     if (remaining.length && !closedBefore) {
@@ -1305,7 +1310,7 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold', phase: 'Ship', agentType: 'cl
       const uncovered = covers(held.block.checks, remaining.map(a => a.id))
       if (uncovered.length) return stop('hold', { pr: PR, hold: held, missing_checks: uncovered })
       const ownerOnly = notOwnerFor(held.block.checks)
-      const ownerMissing = remaining.filter(a => a.kind === 'human' && !held.block.checks.some(c => c && upId(c.ac) === upId(a.id) && asksOwner(c))).map(a => a.id)
+      const ownerMissing = remaining.filter(a => splitKind(a) && !held.block.checks.some(c => c && upId(c.ac) === upId(a.id) && ownerCheckFor(a, c))).map(a => a.id)
       if (ownerOnly.length || ownerMissing.length) return stop('hold', { pr: PR, hold: held, owner_checks: [...new Set([...ownerOnly, ...ownerMissing])], posted_holds: [ISSUE], details: OWNER_REFUSED([...new Set([...ownerOnly, ...ownerMissing])], [ISSUE]) })
       const unscripted = remaining.filter(a => wantedRun.has(upId(a.id))).filter(a => {
         const own = held.block.checks.filter(c => c && upId(c.ac) === upId(a.id))
@@ -1525,6 +1530,7 @@ const planRules = p => {
     if (!v || typeof v !== 'object') { hit('R4', `no verify block: add one, or ${CODE_FIX}`); continue }
     // A prose-command evidence criterion is held as a kind human ask check: its verify member may be one.
     const proseAsk = proseEvidence(a) && asksOnly(v)
+    if (proseEvidence(a) && !proseAsk) { hit('R4', `the criterion's command is prose, so only a person can perform it: ${PROSE_RULE}`); continue }
     if (v.ac !== a.id || (v.kind !== a.kind && !proseAsk)) { hit('R4', `the verify block names another criterion or kind: set its ac and kind to this criterion's`); continue }
     if (v.kind === 'human' && !HUMAN_REASONS.includes(v.reason)) hit('R3', `the human reason is not one of the listed reasons: ${HUMAN_FIX}`)
     const l = a.lint
