@@ -34,6 +34,13 @@ is used by its name alone. A changed path that is not a test file maps to the su
 `touched_tests.parse_cover_table`; no table, no lookup), each as a whole file with the reason `step <name> of
 the step map names it for <path>`. A path that only the `catch_all` matches adds nothing: the checks step
 runs it. A member that also has case targets or other reasons is one whole entry, its reasons joined.
+
+New test judges: when the working tree adds a test file (one new at the base, added or untracked, of the kinds the
+tier gate knows: `new_test_judges.adds_test_file`, not only a `.py` file), each judge that
+`<root>/python/agent_tools/delivery/new_test_judges.json` lists (read through `new_test_judges.parse`; no list file,
+no judges) and that is a suite member is a whole-file entry with the reason `judges the new test file <path>`, one
+per new file. The same list is what `touched_tests --new-test-judges` reads, so `test-files --changed-since` brings
+a builder the judges that verification will run.
 """
 
 from __future__ import annotations
@@ -47,6 +54,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
+from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES, added_since, adds_test_file, judges, nightly_files
+from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.delivery.touched_tests import parse_cover_table
 
@@ -307,6 +316,18 @@ def cases(root: Path, base: str) -> list[Entry]:
             wholes.setdefault(path, []).extend(reasons)
         else:
             found[path] = names
+    list_path = root / NEW_TEST_JUDGES
+    new_files = sorted({*added_since(root, base), *untracked}) if list_path.is_file() else []
+    listed = parse_judges(_Refusing(), str(list_path)) if new_files else []
+    try:
+        nightly = nightly_files((root / "justfile").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        nightly = set()
+    for member in judges(new_files, all_members, listed, nightly):
+        for path in (p for p in new_files if adds_test_file([p], all_members, nightly)):
+            reason = f"judges the new test file {path}"
+            if reason not in wholes.setdefault(member, []):
+                wholes[member].append(reason)
     targets: list[Entry] = []
     for path in sorted({*wholes, *found}):
         if path in wholes:

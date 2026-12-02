@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
 [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -45,6 +45,14 @@ non-member. A missing file, JSON that does not parse or a table of another shape
 (exit 2), as is a bad `--cover`. The selection file's `rules` gains `cover_table`, the parsed table,
 only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays
 with no table).
+
+New test judges: `--new-test-judges PATH` reads the JSON list `agent_tools.delivery.new_test_judges` parses (a missing
+file, JSON that does not parse or a list that is not non-empty strings is a usage error, exit 2). When
+`git diff --no-renames --diff-filter=A <base>...HEAD` adds a test file (a `.py` path that is a member or is named
+`test_*.py`), every listed judge that is a member is selected, so a new test file with no tier line or no timing
+row fails there; a branch that adds none selects none. The selection file's `rules` gains `new_test_judges`, the
+parsed list, only when the flag is given, and `compare` replays it (`rules.get`, so a record without it replays with
+no judges).
 
 Full rule: `full_because` is every changed path, in diff order, matching a `--build-when` glob
 (`fnmatch`, so `*` also matches `/`), and the selection is full when it is not empty. A full
@@ -157,6 +165,8 @@ from typing import NamedTuple
 from agent_tools.delivery.dotnet_format_lint import (
     Refusal, child_env, listed_projects, solution, sources, tools_directory)
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
+from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
+from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
     REPORT_ENV, REPORT_VERSION, suite_members, write_report)
 
@@ -337,7 +347,8 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
            pairs: Mapping[str, Sequence[str]] = {},
            covers: Mapping[str, Sequence[str]] = {},
            cover_table: Mapping | None = None,
-           exact: Sequence[str] = ()) -> list[str]:
+           exact: Sequence[str] = (),
+           judges: Sequence[str] = ()) -> list[str]:
     modules = [m for m in (module_name(p, source_roots) for p in changed) if m]
     stems = [Path(p).stem for p in changed
              if p.endswith(".py") and not Path(p).name.startswith("test_")]
@@ -354,6 +365,7 @@ def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str],
                        if any(fnmatch.fnmatchcase(p, source) for p in changed)
                        for g in globs)
                 or any(fnmatch.fnmatchcase(member, g) for g in table_globs)
+                or member in judges
                 or any(p in text or (Path(p).parent == Path(member).parent
                                      and Path(p).name in text) for p in changed)):
             selected.append(member)
@@ -369,7 +381,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               covers: Mapping[str, Sequence[str]] = {},
               cover_table: Mapping | None = None,
               exact: Sequence[str] = (),
-              build_globs: Sequence[str] = ()) -> dict:
+              build_globs: Sequence[str] = (),
+              judges: Sequence[str] = ()) -> dict:
     full_because = [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     if full_because:
         selected = list(members)
@@ -378,7 +391,8 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                 selected.extend(t for t in tests if t not in selected)
     else:
         selected = select(changed, members, read, source_roots=source_roots,
-                          pairs=pairs, covers=covers, cover_table=cover_table, exact=exact)
+                          pairs=pairs, covers=covers, cover_table=cover_table, exact=exact,
+                          judges=judges)
     return {"changed": list(changed), "full": bool(full_because),
             "full_because": full_because, "selected": selected}
 
@@ -537,6 +551,7 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     texts = tree_texts(root, tree, [rules["suite_file"]])
     tree_files = tree_paths(root, tree)
     members = suite_members(texts[rules["suite_file"]], tree_files)
+    nightly = nightly_files(texts[rules["suite_file"]])
     roots = rules["source_roots"]
     module_paths = {p: names[0] for p in tree_files if (names := module_names(p, roots))}
     texts.update(tree_texts(root, tree, [*members, *module_paths]))
@@ -566,13 +581,16 @@ def compare(root: Path, base: str, rules: Mapping) -> dict:
     for name, moved in (("branch", False), ("moved", True)):
         changed = exact_changed_paths(root, base, moved=moved)
         own_members, own = tips[name]
+        listed, new_files = rules.get("new_test_judges") or [], added_files(root, base, moved=moved)
         chosen = selection(changed, members, merged, source_roots=roots,
                            pairs=rules["pairs"], covers=rules["covers"],
-                           cover_table=rules.get("cover_table"), build_globs=rules["build_when"])
+                           cover_table=rules.get("cover_table"), build_globs=rules["build_when"],
+                           judges=judges(new_files, members, listed, nightly))
         tip_chosen = selection(changed, own_members, lambda path: own.get(path, ""),
                                source_roots=roots, pairs=rules["pairs"],
                                covers=rules["covers"], cover_table=rules.get("cover_table"),
-                               build_globs=rules["build_when"])
+                               build_globs=rules["build_when"],
+                               judges=judges(new_files, own_members, listed, nightly))
         chosen = {**chosen, "selected": [*chosen["selected"],
                                          *(m for m in tip_chosen["selected"] if m not in chosen["selected"])]}
         reached = reaching(changed, modules_text, roots, packages)
@@ -717,6 +735,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--pair", action="append", default=[])
     parser.add_argument("--cover", action="append", default=[])
     parser.add_argument("--cover-table", default=None)
+    parser.add_argument("--new-test-judges", default=None)
     parser.add_argument("--suite-file", default="justfile")
     parser.add_argument("--build-when", action="append", default=[])
     parser.add_argument("--build-command", default=None)
@@ -728,6 +747,7 @@ def main(argv: Sequence[str] | None = None, *,
     pairs = parse_pairs(parser, args.pair)
     covers = parse_covers(parser, args.cover)
     cover_table = parse_cover_table(parser, args.cover_table) if args.cover_table else None
+    listed_judges = parse_judges(parser, args.new_test_judges) if args.new_test_judges else None
     if args.build_when and not args.build_command:
         parser.error("--build-when needs --build-command")
     env_commands = _parse_mapping(parser, "--env-from", "MEMBER=CMD", args.env_from)
@@ -752,7 +772,8 @@ def main(argv: Sequence[str] | None = None, *,
     try:
         changed = changed_paths(root, base)
         exact = exact_changed_paths(root, base)
-    except GitError as error:
+        new_files = added_files(root, args.base) if listed_judges else []  # the integration base, never the retry's
+    except (GitError, OSError) as error:
         _say(sys.stderr, str(error))
         return 2
 
@@ -764,7 +785,8 @@ def main(argv: Sequence[str] | None = None, *,
 
     members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
-                       covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when)
+                       covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
+                       judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
@@ -794,6 +816,8 @@ def main(argv: Sequence[str] | None = None, *,
                  "source_roots": args.source_root, "suite_file": args.suite_file}
         if cover_table is not None:
             rules["cover_table"] = cover_table
+        if listed_judges is not None:
+            rules["new_test_judges"] = listed_judges
         held = {} if added is None else {"members": added}
         document = json.dumps({"base": base, **chosen, **held, "rules": rules}, sort_keys=True,
                               separators=(",", ":")) + "\n"
