@@ -67,6 +67,14 @@ SCREENSHOTS = {
     "fail": "import sys\nsys.stderr.write('browser missing\\n')\nsys.exit(3)\n",
 }
 SCREENSHOT_OUTPUT = "shots"
+# The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
+# writes `out/results.json` in the common form, every test it is given passing.
+TESTS = {
+    "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+                 "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+                 "[{'name': name, 'passed': True, 'seconds': 0.1} for name in sys.argv[2:]]}))\n"),
+}
+TESTS_PATHS = ["checks/check_*.py"]
 
 
 class FixtureProject:
@@ -78,12 +86,13 @@ class FixtureProject:
                  slug: str = "example/fixture", review_code: bool = False,
                  conditions: dict | None = None, required_checks=REQUIRED_CHECKS,
                  before_pull_request: bool = False, extra_files: Mapping[str, str] | None = None,
-                 screenshot: str | None = None) -> None:
+                 screenshot: str | None = None, tests: str | None = None) -> None:
         self.world = world
         self.extra_files = dict(extra_files or {})
         self.required_checks = list(required_checks)
         self.before_pull_request = before_pull_request
         self.screenshot = screenshot
+        self.tests = tests
         self.slug = slug
         self.review_code = review_code
         self.conditions = conditions
@@ -133,6 +142,7 @@ class FixtureProject:
         fixture.required_checks = list(template.required_checks)
         fixture.before_pull_request = template.before_pull_request
         fixture.screenshot = template.screenshot
+        fixture.tests = template.tests
         fixture.extra_files = dict(template.extra_files)
         fixture.adoption = copy.deepcopy(template.adoption)
         fixture.branch_pattern = template.branch_pattern
@@ -174,6 +184,10 @@ class FixtureProject:
             commands["screenshot"] = {"argv": [sys.executable, "-c", SCREENSHOTS[self.screenshot]],
                                       "cwd": ".", "env": []}
             draft["bindings"]["workflow"]["screenshot"] = {"command": "screenshot", "output": SCREENSHOT_OUTPUT}
+        if self.tests is not None:
+            commands["test-proof"] = {"argv": [sys.executable, "-c", TESTS[self.tests]], "cwd": ".", "env": []}
+            draft["bindings"]["workflow"]["tests"] = {"paths": list(TESTS_PATHS), "run": "test-proof",
+                                                      "results": {"file": "out/results.json"}}
         # The fixture has no devenv and signs nothing: the adoption commit runs plain and unsigned.
         commands.pop("commit-environment")
         draft["bindings"]["vcs"]["commit"].update(signed=False)

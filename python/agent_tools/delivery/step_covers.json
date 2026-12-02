@@ -87,6 +87,16 @@
         "tests/test_engine_stubbed_run.py"
       ]
     },
+    "prove": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/direct.json",
+        "python/agent_tools/delivery/procedures/outline-build.json",
+        "python/agent_tools/delivery/fail_proof.py"
+      ],
+      "members": [
+        "tests/test_engine_fail_proof.py"
+      ]
+    },
     "caps": {
       "sources": [
         "python/agent_tools/delivery/size_caps.py"

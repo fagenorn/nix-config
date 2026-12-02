@@ -32,6 +32,7 @@ FINDING = {"severity": "important", "file": "fixture/farewell.py:2", "failing_in
            "summary": "s", "kind": "other"}
 LITE_CLEAN = {"verdict": "pass", "findings": [], "acceptance": GRADING, "escalate": False}
 FULL_CLEAN = {"verdict": "pass", "findings": [], "acceptance": GRADING}
+UNMEASURED = {"verdict": "unmeasured", "measured": False, "reason": "no tests declaration", "tests": [], "passing": []}
 REREVIEW_CLEAN = {"verdict": "pass", "findings": []}
 INDEPENDENT = {"verdict": "pass", "findings": []}
 NO_INDEPENDENT = {"verdict": "none", "findings": []}
@@ -97,8 +98,10 @@ class DirectWalk(Replayed):
 
     @staticmethod
     def built(**members) -> list[dict]:
-        """The preflight and the implementer's reply, `members` overriding the reply's."""
-        return reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", {**IMPLEMENTED, **members})
+        """The preflight, the implementer's reply (`members` overriding the reply's) and the proof of a project that
+        declares no tests."""
+        return (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", {**IMPLEMENTED, **members})
+                + reported("prove", "unmeasured", UNMEASURED))
 
     @staticmethod
     def group(name: str, review: dict, independent: dict | None) -> list[dict]:

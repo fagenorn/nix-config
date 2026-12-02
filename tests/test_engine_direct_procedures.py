@@ -13,6 +13,7 @@ from agent_tools.delivery import engine_core, engine_reply, engine_session, issu
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
+from tests.engine_route_walk import UNMEASURED
 from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
@@ -37,7 +38,8 @@ def lite_review(verdict: str, findings: list[dict]) -> dict:
 
 
 def to_the_lite_group() -> list[dict]:
-    return reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
+    return (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
+            + reported("prove", "unmeasured", UNMEASURED))
 
 
 def called(name: str) -> list[dict]:
@@ -239,6 +241,7 @@ class DirectProcedureTest(unittest.TestCase):
         fix = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": [], "declines": []}
         finding = {**NAMED[0], "summary": "AC2 has no evidence", "kind": "other", "restates": "AC2"}
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+                  + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix)
                   + called("lite-repush")
                   + reported("lite-rereview", "findings", {"verdict": "findings", "findings": [finding]}))
@@ -328,6 +331,7 @@ class DirectProcedureTest(unittest.TestCase):
         plain = dict(NAMED[0], summary="AC2 has no evidence")
         code = dict(G, restates="round-1:1")  # a reference to a round that is not recorded when it is graded
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+                  + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix(1))
                   + rereview([plain, code]) + [{"type": "continued", "step": "lite-fix", "visit": 1}])
         recorded = {"round": 1, "findings": [plain, code], "from": 1, "until": None}

@@ -1281,7 +1281,8 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(len(err.getvalue().splitlines()), 1)
 
 
-SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", **ROUND_INPUTS}
+SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r",
+                 **ROUND_INPUTS}
 
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}

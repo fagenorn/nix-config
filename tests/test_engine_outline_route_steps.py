@@ -41,6 +41,7 @@ from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FIN
                                            SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import UNMEASURED
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
@@ -73,7 +74,7 @@ FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
-BUILD_INPUTS = {**INPUTS, "rounds": [], "answers": []}
+BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "rounds": [], "answers": []}
 SHA = "a" * 40
 BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": BODY,
                    "plan": "", "slices": [1]}
@@ -221,7 +222,7 @@ def to_the_implement() -> list[dict]:
 
 
 def to_the_review(built: dict = BUILT) -> list[dict]:
-    return to_the_implement() + reported("implement", "built", built)
+    return to_the_implement() + reported("implement", "built", built) + reported("prove", "unmeasured", UNMEASURED)
 
 
 def group(*members: tuple[str, dict]) -> list[dict]:

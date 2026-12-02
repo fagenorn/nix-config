@@ -1,7 +1,7 @@
 {
   "format": 1,
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
-  "inputs": ["holder", "issue", "repo", "repo_root", "rounds", "answers"],
+  "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "rounds", "answers"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight"},
     "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
@@ -36,7 +36,10 @@
      "on": {"merged": "implement", "conflict": "slice-conflict", "error": "task", "refused": "task"}},
     {"id": "implement", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-built", "holds": "run",
      "in": ["run.holder", "run.issue"],
-     "on": {"built": "implemented", "error": "task", "refused": "task"}},
+     "on": {"built": "prove", "error": "task", "refused": "task"}},
+    {"id": "prove", "stage": "building", "kind": "command", "command": "fail-proof", "subcommand": "prove", "holds": "run",
+     "in": ["run.repo_root", "preflight.integration_branch", "preflight.branch", "run.root_dir"],
+     "on": {"proved": "implemented", "unmeasured": "implemented", "passing": "task", "error": "task", "refused": "task"}},
     {"id": "implemented", "stage": "building", "kind": "decide", "grader": "outline-implemented", "holds": "run",
      "in": ["implement.ineligible", "implement.status", "implement.start_head", "implement.commit", "implement.acceptance", "implement.sensitive"],
      "on": {"ineligible": "ineligible", "task": "task", "lite": "lite-publish", "full": "full-publish"}},

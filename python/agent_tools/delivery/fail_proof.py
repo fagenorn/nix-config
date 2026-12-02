@@ -9,7 +9,11 @@ is read: a repository-relative file or another command, whose stdout is the one 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
 `passing` and `unmeasured`, 1 for `error`, 2 for usage.
 
-    fail-proof prove --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path>
+    fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
+                     --run-dir <path>
+
+`--branch` names the local branch whose tip is the head: the engine's build steps pass it, since a head an agent
+step reported is model text, which never rides this command's line.
 
 1. With no `tests` member, `prove` prints `{"verdict": "unmeasured", "measured": false, "reason":
    "no tests declaration", "tests": [], "passing": []}`; with no changed test it says so the same way.
@@ -80,6 +84,13 @@ def tip_of(root: Path, branch: str) -> str:
         if done.returncode == 0 and HEAD.fullmatch(done.stdout.strip()):
             return done.stdout.strip()
     raise ProofError(f"the integration branch {branch!r} names no commit")
+
+
+def local_tip(root: Path, branch: str) -> str:
+    done = git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}", check=False)
+    if done.returncode != 0 or not HEAD.fullmatch(done.stdout.strip()):
+        raise ProofError(f"the branch {branch!r} names no commit")
+    return done.stdout.strip()
 
 
 def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
@@ -179,12 +190,15 @@ def unmeasured(reason: str) -> dict:
     return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": []}
 
 
-def prove(repo_root: str, integration_branch: str, head: str, run_dir: str) -> dict:
+def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
+          branch: str | None = None) -> dict:
     snapshot = resolve_project.resolve(repo_root)
     declared = snapshot["bindings"]["workflow"].get("tests")
     if declared is None:
         return unmeasured(NO_DECLARATION)
     root = Path(snapshot["project"]["root"])
+    if head is None:
+        head = local_tip(root, branch or "")
     base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
     changed = changed_paths(root, base, head)
     is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
@@ -232,8 +246,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("prove", help="prove the tests a head adds or changes")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--integration-branch", required=True)
-    sub.add_argument("--head", required=True, type=lambda text: text if HEAD.fullmatch(text)
-                     else parser.error("--head must be 40 lowercase hex"))
+    which = sub.add_mutually_exclusive_group(required=True)
+    which.add_argument("--head", type=lambda text: text if HEAD.fullmatch(text)
+                       else parser.error("--head must be 40 lowercase hex"))
+    which.add_argument("--branch")
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     return parser
 
@@ -241,7 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir)
+        result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir, args.branch)
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})
