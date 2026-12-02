@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import sys
 import unittest
+from unittest import mock
 
-from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery import landing
+from agent_tools.delivery.engine_core import StartSession, Stop
 from tests.engine_land_replay import (CONFLICTED, FINDINGS, FIXING, H1, H2, H3, PASS, RESOLVED, LandReplay, fix_reply,
                                       lock_held, merged, published, read, republished)
 from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.test_landing import CHECKS_VIEW
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
@@ -120,6 +123,51 @@ class ConflictTest(Replayed):
         self.assertEqual(edges[-1], ("merge-fixed", "untested"))
         self.assertEqual(self.count(steps, "merge-fix"), 1)
         self.assertNotIn("push", {step for step, _ in edges[edges.index(("merge-fix", "done")):]})
+
+    def test_a_gate_reading_a_conflicting_pull_request_goes_to_presync_without_waiting(self):
+        forge = self.forge(None)
+        forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": H1, "mergeable": "CONFLICTING", "statusCheckRollup": []})
+        sleeping = self.enterContext(mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")))
+
+        answer = self.command("land-attempt", "gate", "host-a/unused")
+
+        self.assertEqual(answer, {"verdict": "conflicted"})
+        sleeping.assert_not_called()
+        self.assertEqual(sum(argv == CHECKS_VIEW for argv in forge.argvs("gh")), 1)
+        result = self.attempt(*published(), ("probe", "clean"), ("gate", answer["verdict"], answer))
+        self.assertIsInstance(result.action, StartSession)
+        self.assertEqual((result.action.step, result.action.visit), ("presync", 1))
+        self.assertEqual(edges_of(result)[-1], ("gate", "conflicted"))
+
+    def test_a_gate_reading_no_check_run_while_mergeability_is_unknown_goes_to_presync_after_the_grace(self):
+        now = [1000.0]
+        slept = []
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            now[0] += seconds
+
+        clock = (mock.patch.object(landing, "sleep", sleep), mock.patch.object(landing, "monotonic", lambda: now[0]))
+        for mergeable, verdict in (("UNKNOWN", "conflicted"), ("MERGEABLE", "pending")):
+            with self.subTest(mergeable):
+                forge = self.forge(None)
+                forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": H1, "mergeable": mergeable,
+                                                           "statusCheckRollup": []})
+                slept.clear()
+                now[0] = 1000.0
+                with clock[0], clock[1]:
+                    answer = self.command("land-attempt", "gate", "host-a/unused")
+                reads = sum(argv == CHECKS_VIEW for argv in forge.argvs("gh"))
+                self.assertEqual(answer, {"verdict": verdict})
+                if verdict == "pending":
+                    self.assertGreaterEqual(sum(slept), landing.CHECK_BOUND_SECONDS)
+                    continue
+                self.assertEqual(reads, landing.NO_RUN_GRACE_SECONDS // landing.CHECK_POLL_SECONDS + 1)
+                self.assertEqual(slept, [landing.CHECK_POLL_SECONDS] * (reads - 1))
+                self.assertLess(sum(slept), landing.CHECK_BOUND_SECONDS)
+                result = self.attempt(*published(), ("probe", "clean"), ("gate", answer["verdict"], answer))
+                self.assertIsInstance(result.action, StartSession)
+                self.assertEqual((result.action.step, result.action.visit), ("presync", 1))
 
 
 if __name__ == "__main__":

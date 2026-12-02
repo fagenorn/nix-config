@@ -251,10 +251,12 @@ class ShapeTest(unittest.TestCase):
                                               **{name: name for name in STOPS}, "awaiting-look": "looking"})
         for name in STOPS:
             stop = deliver["stops"][name]
-            # a stop after a merge-less change is verified again; a pinned one follows an effect nothing may redo
+            # a stop after a merge-less change is verified again, a checks stop only when the head moved (`reverified`
+            # reads that); a pinned one follows an effect nothing may redo
             wanted = ("start" if name in ("claim", "claim-lost") else
                       "looking" if name == "awaiting-look" else
-                      "landing" if stop.get("pinned") else "verification")
+                      "landing" if stop.get("pinned") else
+                      "reverified" if name.startswith("checks") else "verification")
             self.assertEqual(stop["reenter"], wanted, name)
             self.assertEqual(stop["need"], need_of(name), name)
         for name in ("merge", "unreleased-lock", "awaiting-look"):

@@ -199,7 +199,8 @@
       "looked": ["first", "open", "closed", "moved", "error"],
       "merged": ["merged", "open", "error"],
       "lock": ["held", "contended", "no-pull", "error"],
-      "checks": ["green", "red", "pending", "moved", "error"],
+      "checks": ["green", "red", "pending", "moved", "conflicted", "error"],
+      "mergeable": ["clear", "conflicted", "moved", "error"],
       "required": ["green", "red", "pending", "moved", "closed", "error"],
       "held": ["held", "retaken", "contended", "no-pull", "look", "look-refused", "error"],
       "pending": ["wait", "spent", "error"],
@@ -287,7 +288,8 @@
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
       "fix-range": ["read", "unread", "uncommitted", "error"],
       "retested": ["done", "untested", "dirty", "cut", "committed", "error"],
-      "early": ["current", "moved", "none", "error"]
+      "early": ["current", "moved", "none", "error"],
+      "verified": ["current", "moved", "none", "error"]
     }
   },
   "verify-slot": null

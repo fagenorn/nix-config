@@ -13,7 +13,8 @@ source still has its procedure: the migration commits and appends `procedure_ree
 it and the ledger replays from it (every earlier step's result is still there for its inputs), else the nearest earlier
 entered step of the ledger that does. `engine_core` replays from the latest such event, so a continue re-enters there, and
 a step that mutates is checked first as on any continue. Only a ledger that replays through the source to another pending
-action stays `Moved`."""
+action stays `Moved`, except that a run at a stop is not held to that action: a continue re-enters it where `engine_core.reentry`
+puts it, so a ledger that reaches the same re-entry (step, visit and stale steps) through the source is migrated."""
 
 from __future__ import annotations
 
@@ -50,13 +51,24 @@ def digest(directory: Path) -> str | None:
     return hashlib.sha256(sums.read_bytes()).hexdigest() if sums.is_file() else None
 
 
-def _pending(run_dir: Path, directory: Path, run: dict, reentered: dict | None = None) -> engine_core.Action:
-    """The pending action the ledger reaches through `directory`'s procedure, `reentered` an event added to its end."""
+def _walked(run_dir: Path, directory: Path, run: dict, reentered: dict | None = None) -> tuple[dict, dict, list[dict]]:
+    """`directory`'s procedure, the run's inputs for it and the core's events of the ledger, `reentered` an event added."""
     from agent_tools.delivery import engine_shell  # engine_shell imports this module
     procedure = load(directory / f"{run['procedure']}.json")
     ledger = engine_ledger.replay(run_dir / "events.jsonl") + ([reentered] if reentered else [])
     events = engine_shell.core_events(run_dir, ledger, engine_core.group_ids(procedure))
-    return engine_core.replay(procedure, engine_rounds.run_inputs(run_dir, procedure, run["inputs"]), events).action
+    return procedure, engine_rounds.run_inputs(run_dir, procedure, run["inputs"]), events
+
+
+def _pending(run_dir: Path, directory: Path, run: dict, reentered: dict | None = None) -> engine_core.Action:
+    """The pending action the ledger reaches through `directory`'s procedure, `reentered` an event added to its end."""
+    return engine_core.replay(*_walked(run_dir, directory, run, reentered)).action
+
+
+def _same_continue(run_dir: Path, copy: Path, staged: Path, run: dict) -> bool:
+    """Whether a continue of the run enters the same step through both procedures, as it does of a run at a stop."""
+    return engine_core.reentry(*_walked(run_dir, copy, run), None) == engine_core.reentry(
+        *_walked(run_dir, staged, run), None)
 
 
 def _reentry(run_dir: Path, staged: Path, run: dict, source: str, target: str) -> dict:
@@ -130,7 +142,7 @@ def migrate(run_dir: Path, source: Path, table: CommandTable, answer: bool = Fal
         except (engine_core.CoreError, KeyError):  # the ledger does not replay through the source: re-enter in it
             reentered = _reentry(run_dir, staged, run, digest(copy), digest(staged))
         else:
-            if before != reached:
+            if before != reached and not (isinstance(before, engine_core.Stop) and _same_continue(run_dir, copy, staged, run)):
                 raise engine_core.CoreError("the ledger reaches another pending action through the source")
         if answer:  # an answer the staged copy would drop is refused before the swap is committed
             engine_rounds.refuse_answer([run_dir], None, staged)

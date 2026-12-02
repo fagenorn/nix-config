@@ -53,7 +53,7 @@ OTHER = "2" * 40
 PULL_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-41-x", "--state", "open", "--json",
              "number,headRefOid,baseRefName,url"]
 PULL_VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "state,headRefOid,mergeCommit"]
-CHECKS_VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid,statusCheckRollup"]
+CHECKS_VIEW = ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid,mergeable,statusCheckRollup"]
 LOCK_REF = "refs/agent-locks/land/main"
 FORGE_NOW = ["api", "--include", "rate_limit"]
 
