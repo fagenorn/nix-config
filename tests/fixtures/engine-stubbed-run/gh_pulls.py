@@ -27,6 +27,9 @@ a landing makes from the state file, against the bare `origin` the state names, 
                            `rollup`/`rollups` choice as `statusCheckRollup`, registering the head): `name`,
                            lower-cased `status` and `conclusion`, `started_at` and `completed_at` from
                            `startedAt`, and `app.id` from the entry's `appId` (default `FIXTURE_APP`, 1)
+                           A <sha> of `main` that no pull request has as its head answers `main_runs_at` instead, and
+                           registers no head: the `main_runs` sequence given per run, one entry per read of the newest
+                           commit (a landing's `main` reading, issue 1999)
   api --paginate --slurp repos/S/commits/<sha>/statuses?per_page=100   one page: that rollup's
                            `StatusContext` entries as `{context, state (lower-cased), updated_at}`
   api graphql (the closingIssuesReferences query of a pull request: its body's `Closes #<n>` lines)
@@ -219,6 +222,28 @@ def check_runs_at(state: dict, sha: str) -> dict:
              "started_at": e["startedAt"], "completed_at": e["startedAt"],
              "app": {"id": e.get("appId", FIXTURE_APP)}} for e in entries]
     return {"total_count": len(runs), "check_runs": runs}
+
+
+def is_main_commit(state: dict, sha: str) -> bool:
+    """Whether `sha` is a commit of the bare's `main` that no pull request has as its head."""
+    if any(head_of(state, pull) == sha for pull in state["pulls"]):
+        return False
+    done = subprocess.run([state["git"], "-C", state["bare"], "merge-base", "--is-ancestor", sha, "refs/heads/main"],
+                          capture_output=True, text=True)
+    return done.returncode == 0
+
+
+def main_runs_at(state: dict, sha: str) -> dict:
+    """The check-runs page of a commit of `main` (issue 1999): `main_runs` answers the newest commit, the i-th read of it
+    with `main_runs[min(i, len(main_runs) - 1)]` (a run is `{name, status, conclusion, started_at, completed_at}`), and
+    every older commit of `main` has no run. With `main_runs` null the newest commit has one green `Fixture Checks` run."""
+    runs = state.get("main_runs") or [[{"name": "Fixture Checks", "status": "completed", "conclusion": "success",
+                                        "started_at": "2026-11-06T09:00:00Z", "completed_at": "2026-11-06T09:05:00Z"}]]
+    if sha != tip(state, "main"):
+        return {"total_count": 0, "check_runs": []}
+    reads = state["main_reads"] = state.get("main_reads", 0) + 1
+    found = [{**run, "app": {"id": FIXTURE_APP}} for run in runs[min(reads - 1, len(runs) - 1)]]
+    return {"total_count": len(found), "check_runs": found}
 
 
 def statuses_at(state: dict, sha: str) -> list[dict]:
@@ -423,7 +448,10 @@ def api(state: dict, path: str, paged: bool = False) -> object:
             "parameters": {"required_status_checks": state["forge_required"]}}]
         return [page] if paged else page
     if len(rest_of) == 3 and rest_of[0] == "commits" and rest_of[2] in ("check-runs", "statuses"):
-        page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
+        if is_main_commit(state, rest_of[1]):
+            page = main_runs_at(state, rest_of[1]) if rest_of[2] == "check-runs" else []
+        else:
+            page = (check_runs_at if rest_of[2] == "check-runs" else statuses_at)(state, rest_of[1])
         return [page] if paged else page
     if len(rest_of) == 4 and rest_of[0] == "branches" and rest_of[2:] == ["protection", "required_status_checks"]:
         return {"checks": [], "contexts": []}

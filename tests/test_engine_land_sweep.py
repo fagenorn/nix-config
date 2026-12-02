@@ -30,7 +30,7 @@ from tests.test_landing import LOCK_REF
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
 JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "opened", "undraft", "probe",
-          "gate", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
+          "gate", "main", "main-wait", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
           "policy", "sync-unlock", "resync-unlock", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
           "merge-fix", "merge-fixed")
 
@@ -117,6 +117,32 @@ class ReleaseSweepTest(Replayed):
                 self.assertFalse(land_tally.held_shas(holder) & set(forge.refs().values()), forge.refs())
                 self.assertEqual(held, land_tally.held_shas(holder))
                 self.assertEqual(forge.refs().get(LOCK_REF), None if ref in held else ref)
+
+
+class RedMainTest(Replayed):
+    def test_a_red_main_holds_the_landing_before_the_lock_and_stops_main_red_with_nothing_to_free(self):
+        red = ("main", "red", {"verdict": "red", "failing": ["Fixture Checks"], "commit": H3})
+        steps = [*published(), ("probe", "clean"), ("gate", "green", {"verdict": "green", "head": H1}),
+                 red, ("main-wait", "again"), red, ("main-wait", "again"), red, ("main-wait", "spent")]
+
+        result = self.attempt(*steps)
+
+        self.assertEqual(result.action, Stop("main-red", "retry", "renew"))
+        self.assertEqual(edges_of(result)[-2:], [("main", "red"), ("main-wait", "spent")])
+        self.assertNotIn("lock", {step for step, _ in edges_of(result)})
+        landed = self.landed(("attempt", "main-red", {"items": [{"end": "main-red"}]}), ("release", "main-red"))
+        self.assertEqual(edges_of(landed)[-1], ("release", "main-red"))
+        holder = self.ledger(steps)
+        forge = self.forge(None)
+        self.assertEqual(self.released(holder, "main-red")["verdict"], "main-red")
+        self.assertEqual(forge.refs(), {})
+
+    def test_a_head_that_is_the_fix_of_a_red_main_goes_to_the_lock(self):
+        fixing = ("main", "fixing", {"verdict": "fixing", "failing": ["Fixture Checks"], "commit": H3})
+        result = self.attempt(*published(), ("probe", "clean"), ("gate", "green", {"verdict": "green", "head": H1}),
+                              fixing, lock_held(H1))
+
+        self.assertEqual(edges_of(result)[-2:], [("main", "fixing"), ("lock", "held")])
 
 
 if __name__ == "__main__":

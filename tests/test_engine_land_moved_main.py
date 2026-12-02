@@ -2,8 +2,9 @@
 
 The branch changes `fixture/greet.py` before the pull request, so the verification records the
 touched-tests selection with its rules. `main` then moves once, after the first check read. With
-branch protection's up-to-date rule off (`strict=False`) and only an unrelated file moved, the lock-time
-`fresh` reading finds nothing shared and the landing merges on the first green checks; when `main` moves
+branch protection's up-to-date rule off (`strict=False`) and only an unrelated file moved, the landing's `main`
+reading finds `main`'s latest required run red and holds it, with no lock taken, until a newer run is green (issue 1999);
+the lock-time `fresh` reading then finds nothing shared and the landing merges on its first green checks; when `main` moves
 `checks/check_greet.py`, the test the branch's change selects, it frees the lock to sync, and reads checks at a
 second head with the lock free (issue 1999). The runs are counted by the fake forge's `rollup_heads` (kept when
 `rollups` is given). The cases with the rule on are in tests/test_engine_land_forced_wait.py and
@@ -18,7 +19,7 @@ import unittest
 
 from agent_tools.delivery import land_tally
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_land_moved_support import SELECTED_TEST, UNRELATED, MovedMain
+from tests.engine_land_moved_support import MAIN_GREEN, MAIN_RED, SELECTED_TEST, UNRELATED, MovedMain
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
@@ -40,13 +41,19 @@ def tearDownModule() -> None:
 
 
 class MovedMainTest(MovedMain):
-    def test_with_strict_off_main_moving_only_an_unrelated_file_merges_on_the_first_green_checks(self):
-        run = self.moved(UNRELATED)
+    def test_with_strict_off_a_green_landing_takes_no_lock_while_mains_latest_required_run_is_red_and_then_merges_without_a_sync_when_only_an_unrelated_file_moved(self):
+        run = self.moved(UNRELATED, main_runs=[MAIN_RED, MAIN_GREEN])
 
         self.finish(run, "done")
 
         walk = run.transitions(self.attempt(run))
-        self.assertIn(("fresh", "disjoint"), walk)
+        red, green = walk.index(("main", "red")), walk.index(("main", "green"))  # red main, then a newer green run
+        self.assertLess(red, green)
+        self.assertNotIn("lock", [step for step, _ in walk[:green]])
+        self.assertNotIn("merge-pr", [step for step, _ in walk[:green]])
+        self.assertIn(("main-wait", "again"), walk[red:green])
+        self.assertIn(("lock", "held"), walk[green:])
+        self.assertIn(("fresh", "disjoint"), walk[green:])
         self.assertNotIn("lock-sync", [step for step, _ in walk])
         heads = self.rollup_heads(run)
         self.assertEqual(len(heads), 1)

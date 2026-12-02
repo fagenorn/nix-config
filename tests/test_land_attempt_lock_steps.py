@@ -218,7 +218,8 @@ class MergeRefusalStepsTest(Walk):
         self.resynced_to(OTHER)
         self.assertEqual(self.stub("expect", "clean", result={"verdict": "clean", "head": OTHER}), ("clean", "push"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": OTHER, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("gate"), ("green", "lock"))
+        self.assertEqual(self.go("gate"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
         self.lock_held_at_head()  # the lock, the fresh and head steps and the re-check run at the resynced head
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merge_lands()
@@ -381,7 +382,69 @@ class SyncUnlockStepsTest(Walk):
         for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock"):
             self.assertEqual(attempt[step]["subcommand"], "unlock")
             self.assertEqual(attempt[step]["on"]["unreleased"], "unreleased-lock")
-        self.assertEqual(attempt["gate"]["on"]["green"], "lock")  # the checks after a sync are awaited with the lock free
+        self.assertEqual(attempt["gate"]["on"]["green"], "main")  # the checks after a sync are awaited with the lock free
+        self.assertEqual(attempt["main"]["on"]["green"], "lock")
+
+
+class MainStepsTest(Walk):
+    """ADR-delivery-031 (issue 1999): a red `main` holds a landing at `main` and `main-wait`, with no lock taken, within the
+    attempt's `main-wait` budget; a head that is the fix goes to the lock. The `main` reading itself is the unit cases of
+    `tests/test_landing_main.py`: here its answers are stubbed and the budget step is run."""
+
+    RED = {"verdict": "red", "failing": ["Fixture Checks"], "commit": OTHER}
+
+    def setUp(self):
+        super().setUp()
+        self.sleeps: list[float] = []
+        self.enterContext(mock.patch.object(landing, "sleep", self.sleeps.append))
+
+    def test_a_red_main_that_outlasts_the_main_wait_budget_stops_main_red_with_no_lock_taken(self):
+        self.assertEqual(self.stub("gate", "green"), ("green", "main"))
+        answers = []
+        while True:
+            self.assertEqual(self.stub("main", "red", result=self.RED), ("red", "main-wait"))
+            outcome, target = self.go("main-wait")
+            answers.append(outcome)
+            if outcome != "again":
+                break
+            self.assertEqual(target, "main")
+
+        self.assertEqual(answers, ["again"] * land_tally.MAIN_WAITS + ["spent"])
+        self.assertEqual(target, "main-red")
+        self.assertEqual(self.sleeps, [landing.MAIN_POLL_SECONDS] * land_tally.MAIN_WAITS)
+        self.assertEqual(land_tally.main_waits(self.attempt), land_tally.MAIN_WAITS)
+        self.assertNotIn("lock", [step for step, _ in self.taken])
+        self.assertEqual(self.release("main-red"), ("main-red", "main-red"))
+        self.assertEqual(self.forge.refs(), {})
+        self.assertIn("main-red", steps(UNIT)["main-wait"]["on"].values())
+        self.assertEqual(steps("land")["attempt"]["on"]["main-red"], "release")
+        self.assertEqual(steps("land")["release"]["on"]["main-red"], "main-red")
+        self.assertEqual(json.loads((PROCEDURES / "land.json").read_text("utf-8"))["stops"]["main-red"],
+                         {"need": "retry", "reenter": "attempt"})
+        self.assertEqual(json.loads((PROCEDURES / f"{UNIT}.json").read_text("utf-8"))["stops"]["main-red"],
+                         {"need": "retry", "reenter": "renew"})
+
+    def test_a_new_attempt_counts_the_main_wait_budget_from_zero(self):
+        for _ in range(land_tally.MAIN_WAITS):
+            self.assertEqual(self.go("main-wait"), ("again", "main"))
+        self.assertEqual(self.go("main-wait"), ("spent", "main-red"))
+        land = self.run_of("land", parent=self.root)  # a new attempt of the delivery: another land call
+        self.call(self.root, land, 3)
+        self.attempt = self.run_of("land-attempt", parent=land)
+        self.call(land, self.attempt)
+        self.visits.clear()
+
+        self.assertEqual(self.go("main-wait"), ("again", "main"))
+
+    def test_a_head_that_is_the_fix_of_a_red_main_and_a_green_main_go_to_the_lock(self):
+        for verdict in ("green", "fixing"):
+            with self.subTest(verdict):
+                self.assertEqual(self.stub("main", verdict, result={**self.RED, "verdict": verdict}), (verdict, "lock"))
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
+
+    def test_a_main_that_cannot_be_read_stops_the_landing_with_no_lock_taken(self):
+        self.assertEqual(self.stub("main", "error"), ("error", "land"))
+        self.assertNotIn("lock", [step for step, _ in self.taken])
 
 
 if __name__ == "__main__":

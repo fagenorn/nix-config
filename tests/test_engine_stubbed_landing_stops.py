@@ -155,18 +155,18 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
         register_lock(self.forge, None, {OTHER: PR})  # the pull request now heads at OTHER: no open pull at SHA
         self.forge.respond_json("gh", ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid"],
                                 {"headRefOid": OTHER})
-        self.handed("lock", *PUBLISHED, ("gate", "green"))
+        self.handed("lock", *PUBLISHED, ("gate", "green"), ("main", "green"))
         status, locked = self.command(ATTEMPT, "lock")
         self.assertEqual((status, locked["verdict"]), (0, "no-pull"), locked)
-        self.handed("head", *PUBLISHED, ("gate", "green"), ("lock", locked["verdict"], locked))
+        self.handed("head", *PUBLISHED, ("gate", "green"), ("main", "green"), ("lock", locked["verdict"], locked))
         status, moved = self.command(ATTEMPT, "head")  # the lock answered no-pull, then the head is read again
         self.assertEqual((status, moved["verdict"], moved["remote"]), (0, "head-moved", OTHER), moved)
 
-        attempt = self.attempt(*PUBLISHED, ("gate", "green"), ("lock", locked["verdict"], locked),
+        attempt = self.attempt(*PUBLISHED, ("gate", "green"), ("main", "green"), ("lock", locked["verdict"], locked),
                                ("head", moved["verdict"], moved))
 
         self.assertEqual(attempt.action, Stop("head-moved", "owner-decision", "renew"))
-        self.assertEqual(edges_of(attempt)[-3:], [("gate", "green"), ("lock", "no-pull"), ("head", "head-moved")])
+        self.assertEqual(edges_of(attempt)[-3:], [("main", "green"), ("lock", "no-pull"), ("head", "head-moved")])
         self.unreached(attempt, "recheck", "merge-pr")
 
         result = self.stop("head-moved")
@@ -219,7 +219,7 @@ class LandStopTest(LedgerMaker, unittest.TestCase):
         self.forge.respond_json("gh", ["pr", "view", "7", "--repo", SLUG, "--json", "headRefOid"],
                                 {"headRefOid": SHA})
         self.forge.respond_json("gh", PULL_VIEW, {"state": "OPEN", "headRefOid": SHA, "mergeCommit": None})
-        steps = [*PUBLISHED, ("gate", "green")]
+        steps = [*PUBLISHED, ("gate", "green"), ("main", "green")]
         # the commands the landing's steps name run in order, each over the steps before it; `fresh`, which reads a
         # worktree, is the one the replay supplies, and `merge-pr` runs the merge, the one that changes the pull request
         for step, outcome in (("lock", "held"), ("fresh", "clean"), ("head", "pushed"), ("recheck", "held"),

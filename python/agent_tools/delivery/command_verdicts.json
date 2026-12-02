@@ -204,6 +204,8 @@
       "pending": ["wait", "spent", "error"],
       "red": ["stale", "presync", "sync", "fix", "checks", "error"],
       "lock-budget": ["again", "spent", "error"],
+      "main": ["green", "red", "fixing", "error"],
+      "main-wait": ["again", "spent", "error"],
       "sync-fixes": ["fix", "spent", "error"],
       "head": ["clean", "dirty", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
@@ -219,7 +221,7 @@
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
         "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-        "unreleased-lock", "awaiting-look", "unreleased"
+        "unreleased-lock", "awaiting-look", "main-red", "unreleased"
       ]
     }
   },
