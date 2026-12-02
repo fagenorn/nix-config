@@ -632,12 +632,14 @@ def check_commands_no_shell_indirection(context: "Context") -> "Outcome":
 def check_screenshot_output_untracked(context: "Context") -> "Outcome":
     """Contract: passed with `{"declared": False}` when no `workflow.screenshot`
     is declared; failed with `screenshot_output_tracked` when `git ls-files`
-    lists a file under its `output` at the project root; passed otherwise.
+    lists a file under its `output` at the project root; failed with
+    `screenshot_output_unreadable` when git cannot list the index (a timeout, a
+    launch failure or a non-zero exit); passed otherwise.
 
     Issue 2169: the resolver starts no child, so the check that needs git is
     here. The authored contract is read, so `output` is the text the author
-    wrote; `--literal-pathspecs` keeps a glob character in it a name. A git
-    that cannot answer is no finding: the shoot checks again at each commit.
+    wrote; `--literal-pathspecs` keeps a glob character in it a name. The shoot
+    checks again at each commit it shoots.
     """
     screenshot = context.contract["bindings"]["workflow"].get("screenshot")
     if screenshot is None:
@@ -647,8 +649,10 @@ def check_screenshot_output_untracked(context: "Context") -> "Outcome":
     done = bounded_run(["git", "--literal-pathspecs", "-C", str(context.root),
                         "ls-files", "-z", "--", screenshot["output"]],
                        context.root, env)
-    tracked = sorted(entry for entry in (done.stdout.split("\0") if done else [])
-                     if entry) if done is not None and done.returncode == 0 else []
+    if done is None or done.returncode != 0:
+        return Outcome("failed", "screenshot_output_unreadable", "contract.workflow.screenshot_output",
+                       {"output": bound_fact(screenshot["output"])})
+    tracked = sorted(entry for entry in done.stdout.split("\0") if entry)
     if not tracked:
         return Outcome("passed", facts={"declared": True})
     return Outcome("failed", "screenshot_output_tracked", "contract.workflow.screenshot_output",

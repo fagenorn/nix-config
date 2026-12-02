@@ -338,6 +338,16 @@ class ScreenshotOutputCheckTest(ReportAssertions, unittest.TestCase):
                 [repair["module"], repair["safety_class"], repair["operation"]],
                 ["resolve-project", "user_action", None])
 
+    def test_a_git_that_cannot_list_the_index_is_a_failure_not_a_pass(self):
+        binding = {"command": "nix-build", "output": "shots"}
+        with fixture() as tmp:
+            root = self.with_screenshot(make_root(tmp), binding)
+            (root / ".git/index").write_bytes(b"not an index")
+            check = self.check(root)
+            self.assertEqual(
+                [check["status"], check["reason_code"], check["repair_id"]],
+                ["failed", "screenshot_output_unreadable", self.REPAIR_ID])
+
     def test_no_screenshot_binding_skips_the_check(self):
         for label, binding in (("absent", "absent"), ("null", None)):
             with self.subTest(binding=label), fixture() as tmp:
