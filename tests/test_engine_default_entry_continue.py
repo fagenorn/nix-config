@@ -27,8 +27,8 @@ from tests.test_engine_outline_route_steps import (FIRST_READ, INPUTS, PREFLIGHT
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("default.open-findings", "default.outline-fix", "default.fix-mapped", "default.fix-proven",
-          "default.outline-revise", "default.revise-mapped", "default.revise-proven", "default.outline-reread",
+JUDGED = ("default.open-findings", "default.outline-fix", "default.fix-mapped", "default.fix-proven", "default.fix-tested",
+          "default.outline-revise", "default.revise-mapped", "default.revise-proven", "default.revise-tested", "default.outline-reread",
           "default.design-rereview", "default.design-regraded", "default.outline-revised-note")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
 

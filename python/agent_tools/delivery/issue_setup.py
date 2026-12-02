@@ -632,9 +632,10 @@ REVIEW_REPLY = "plan-review.reply.json"
 REFUSED_OUTLINE = {
     "severity": "important", "file": "outline", "kind": "other",
     "failing_input": "the outline was refused before any review: a criterion of the issue is mapped to no slice of it, "
-                     "or a slice names no proving test and assertion",
+                     "or a slice names no proving test and assertion, or a slice lacks its decided_in, extends "
+                     "or expensive_reason",
     "summary": "revise the outline so that every criterion of the issue is mapped to a slice and every slice names its "
-               "proving test and what it asserts"}
+               "proving test and what it asserts, and names its decided_in, extends and expensive_reason"}
 
 
 def open_findings(args: argparse.Namespace) -> dict:

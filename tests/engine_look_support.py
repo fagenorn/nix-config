@@ -107,7 +107,7 @@ DELIVERED = [("start", "done", ended("done", details="d", merged_refs=[], branch
              ("issue", "read", {"body": MARKED, "marked": True, "lane_paths": {}}),
              ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": "b",
                                           "integration_branch": "main", "routed": [], "route_detail": ""}),
-             ("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+             ("plan", "planned", {"task_numbers": [1], "tasks": []}), ("plan-read", "read", {"text": "p", "digest": "d"}),
              ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
              ("direct-lane", "done", ended("done")), ("verification", "done", ended("done"))]
 

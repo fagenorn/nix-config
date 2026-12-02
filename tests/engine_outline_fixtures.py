@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import copy
 
+PLAN_FIELDS = {"decided_in": "the fixture module", "extends": "none", "expensive_reason": ""}
 SLICE_ONE = {"n": 1, "change": "Add greet() to the fixture module", "files": ["fixture/greet.py"],
              "test": "checks/check_greet.py", "assertion": "greet() returns the greeting",
-             "carries": ""}
+             "carries": "", **PLAN_FIELDS}
 SLICE_TWO = {"n": 2, "change": "SECOND SLICE CHANGE", "files": ["fixture/farewell.py"],
              "test": "checks/check_greet.py", "assertion": "farewell() returns the farewell",
-             "carries": ""}
+             "carries": "", **PLAN_FIELDS}
 SLICE_THREE = {"n": 3, "change": "THIRD SLICE CHANGE", "files": ["fixture/greet.py"],
-               "test": "checks/check_greet.py", "assertion": "greet() returns the greeting twice", "carries": ""}
+               "test": "checks/check_greet.py", "assertion": "greet() returns the greeting twice", "carries": "", **PLAN_FIELDS}
 CRITERION = {"id": "AC1", "text": "greet() returns the greeting", "kind": "code", "slice": 1}
 OUTLINE = {"status": "planned", "approach": "Add greet() to the fixture module.",
            "rejected": "Rewrite the module around a class.", "slices": [SLICE_ONE], "criteria": [CRITERION],
@@ -26,6 +27,7 @@ STATEFUL_CHANGE = "Cache the last greeting in fixture/cache.json between runs"
 UNSTATED = dict(OUTLINE, slices=[dict(SLICE_ONE, change=STATEFUL_CHANGE, carries="")])
 CARRIES = "fixture/cache.json keeps the last greeting between runs; deleted when the greeting text changes"
 STATED = dict(OUTLINE, slices=[dict(SLICE_ONE, change=STATEFUL_CHANGE, carries=CARRIES)])
+UNTESTED = dict(OUTLINE, slices=[{key: value for key, value in SLICE_ONE.items() if key != "extends"}])
 NO_CARRIES = dict(OUTLINE, slices=[{key: value for key, value in SLICE_ONE.items() if key != "carries"}])
 
 FINDING = {"severity": "important", "file": "slice 1", "failing_input": "the proving test passes without the change",
