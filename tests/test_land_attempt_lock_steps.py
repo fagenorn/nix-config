@@ -73,6 +73,8 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.enterContext(mock.patch.object(landing, "_resolve",
                                             return_value={"bindings": {"vcs": {"merge": {}}}}))
         self.enterContext(mock.patch.object(landing, "placement", return_value={"integration_branch": "main"}))
+        # a release that keeps the delivery's place starts a beater process: none is started here
+        self.keeper = self.enterContext(mock.patch.object(forge_land_lock, "spawn_keeper", return_value=4343))
         self.visits: Counter = Counter()
         self.taken: list[tuple[str, str]] = []
 
@@ -188,13 +190,15 @@ class Walk(LedgerMaker, unittest.TestCase):
 
 class MergeRefusalStepsTest(Walk):
     def test_three_merge_refusals_for_being_behind_stop_merge_and_free_the_lock(self):
+        self.stub("opened", "open", result={"verdict": "open", "pr": 7})
         self.lock_held_at_head()
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BEHIND"})
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
 
         for resynced in (("done", "merge-of"), ("done", "merge-of"), ("exhausted", "merge")):
             self.merging()  # `resync` allows two entries: the third behind is past them
-            self.assertEqual(self.go("merge-state"), ("behind", "resync"))
+            self.assertEqual(self.go("merge-state"), ("behind", "resync-unlock"))
+            self.assertEqual(self.go("resync-unlock"), ("released", "resync"))  # the sync is made with the lock free
             self.assertEqual(self.stub("resync", "done"), resynced)
 
         self.assertEqual(self.count(("merge-state", "behind")), 3)
@@ -207,36 +211,54 @@ class MergeRefusalStepsTest(Walk):
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merging()
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BEHIND"})
-        self.assertEqual(self.go("merge-state"), ("behind", "resync"))
+        self.assertEqual(self.go("merge-state"), ("behind", "resync-unlock"))
+        self.assertEqual(self.go("resync-unlock"), ("released", "resync"))
         self.assertEqual(self.stub("resync", "done"), ("done", "merge-of"))
 
         self.resynced_to(OTHER)
         self.assertEqual(self.stub("expect", "clean", result={"verdict": "clean", "head": OTHER}), ("clean", "push"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": OTHER, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("gate"), ("green", "lock"))
+        self.assertEqual(self.go("gate"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
         self.lock_held_at_head()  # the lock, the fresh and head steps and the re-check run at the resynced head
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merge_lands()
         self.assertEqual(self.go("merged"), ("merged", "done"))
         self.assertEqual(self.go("waited", "land"), ("forced", "release"))
+        minutes = self.run_command(steps("land")["waited"])
+        self.assertEqual((minutes["gate_minutes"], minutes["lock_minutes"]), (0.0, 0.0))
         self.assertEqual(engine_ledger.reports(self.root, lambda path: json.loads(path.read_text("utf-8"))), [
             f"Branch protection's up-to-date rule ({land_tally.FORCED_RULE}) made this landing wait 0.0 minutes for "
             "a second green check after main moved; a merge queue would replace that wait, a decision for the "
-            "project lead and owner."])
+            "project lead and owner. This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock."])
         self.assertEqual([wait["rule"] for wait in land_tally.forced_waits(self.holder)], [land_tally.FORCED_RULE])
         self.assertEqual(self.release("done"), ("done", "done"))
         self.assertEqual(self.forge.refs(), {})
+
+    def test_an_ordinary_landing_reports_its_gate_and_lock_minutes_to_the_engines_summary(self):
+        self.lock_held_at_head()
+        self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
+        self.merge_lands()
+        self.assertEqual(self.go("merged"), ("merged", "done"))
+
+        self.assertEqual(self.go("waited", "land"), ("none", "release"))
+
+        self.assertEqual(engine_ledger.reports(self.root, lambda path: json.loads(path.read_text("utf-8"))),
+                         ["This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock."])
 
     def test_a_policy_refusal_is_polled_once_more_and_then_merges(self):
         self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merging()
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BLOCKED"})
-        self.assertEqual(self.go("merge-state"), ("blocked", "policy"))
+        self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("policy"), ("green", "head"))
+        self.assertEqual(self.go("policy-unlock"), ("released", "policy"))
+        self.assertNotIn(LOCK_REF, self.forge.refs())  # the checks are polled with the lock free
+        self.assertEqual(self.go("policy"), ("green", "main"))
 
-        self.assertEqual(self.go("head"), ("pushed", "recheck"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.finish()
 
@@ -246,14 +268,16 @@ class MergeRefusalStepsTest(Walk):
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BLOCKED"})
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
         self.merging()
-        self.assertEqual(self.go("merge-state"), ("blocked", "policy"))
-        self.assertEqual(self.go("policy"), ("green", "head"))
-        self.assertEqual(self.go("head"), ("pushed", "recheck"))
+        self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
+        self.assertEqual(self.go("policy-unlock"), ("released", "policy"))
+        self.assertEqual(self.go("policy"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
 
         self.merging()
-        self.assertEqual(self.go("merge-state"), ("blocked", "policy"))
-        self.assertEqual(self.go("policy"), ("exhausted", "merge"))  # `policy` allows one entry
+        self.assertEqual(self.go("merge-state"), ("blocked", "policy-unlock"))
+        self.assertEqual(self.go("policy-unlock"), ("exhausted", "merge"))  # the policy poll allows one entry
 
         self.assertEqual(self.count(("policy", "green")), 1)
         self.assertEqual(self.count(("merge-state", "blocked")), 2)
@@ -294,11 +318,13 @@ class LockWaitStepsTest(Walk):
         self.lock_held_at_head()
         self.forge.set_ref(LOCK_REF, None)
 
-        self.assertEqual(self.go("recheck"), ("retaken", "retake"))
+        self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
-        self.assertEqual(self.go("retake"), ("green", "fresh"))
-        self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
-        self.assertEqual(self.go("head"), ("pushed", "recheck"))
+        self.assertEqual(self.go("retake-unlock"), ("released", "retake"))
+        self.assertNotIn(LOCK_REF, self.forge.refs())  # the checks are polled with the lock free
+        self.assertEqual(self.go("retake"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.lock_held_at_head()
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.assertEqual(self.forge.refs()[LOCK_REF], SHA)
         self.finish()
@@ -307,18 +333,169 @@ class LockWaitStepsTest(Walk):
         self.lock_held_at_head()
         self.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": GREEN})
         self.forge.set_ref(LOCK_REF, None)
-        self.assertEqual(self.go("recheck"), ("retaken", "retake"))
-        self.assertEqual(self.go("retake"), ("green", "fresh"))
+        self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
+        self.assertEqual(self.go("retake-unlock"), ("released", "retake"))
+        self.assertEqual(self.go("retake"), ("green", "main"))
+        self.assertEqual(self.stub("main", "green"), ("green", "lock"))
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
         self.assertEqual(self.stub("fresh", "clean"), ("clean", "head"))
         self.assertEqual(self.go("head"), ("pushed", "recheck"))
         self.forge.set_ref(LOCK_REF, None)
 
-        self.assertEqual(self.go("recheck"), ("retaken", "retake"))
-        self.assertEqual(self.go("retake"), ("exhausted", "land-contended"))  # `retake` allows one entry
+        self.assertEqual(self.go("recheck"), ("retaken", "retake-unlock"))
+        self.assertEqual(self.go("retake-unlock"), ("exhausted", "land-contended"))  # the retake allows one entry
 
         self.assertEqual(self.count(("retake", "green")), 1)
         self.assertEqual(self.release("land-contended"), ("land-contended", "land-contended"))
         self.assertEqual(self.forge.refs(), {})
+
+
+class MainRedUnderTheLockStepsTest(Walk):
+    """ADR-delivery-033: a landing reads `main` again once it holds the lock; a red one frees the lock, keeping the place,
+    and waits as at the first reading."""
+
+    def test_a_main_gone_red_while_the_landing_waited_for_the_lock_frees_it_and_waits_for_main_again(self):
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
+        self.assertEqual(self.forge.refs()[LOCK_REF], self.head)
+
+        self.assertEqual(self.stub("fresh", "red", result={"verdict": "red", "failing": ["Fixture Checks"],
+                                                           "commit": OTHER}), ("red", "main-unlock"))
+        self.assertEqual(self.go("main-unlock"), ("released", "main-wait"))
+
+        self.assertNotIn(LOCK_REF, self.forge.refs())
+        self.assertEqual(steps(UNIT)["main-wait"]["on"]["again"], "main")
+        self.assertEqual(steps(UNIT)["main"]["on"]["green"], "lock")
+        self.assertEqual(self.release("main-red"), ("main-red", "main-red"))
+        self.assertEqual(self.forge.refs().get(LOCK_REF), None)
+
+    def test_only_an_unlock_leads_to_the_polls_of_the_checks_a_landing_makes_while_it_holds_the_lock(self):
+        """`retake` and `policy` poll the pull request's checks for minutes: each is entered from an unlock, never under
+        the lock `recheck` and `merge-state` were read under."""
+        table = steps(UNIT)
+        for waiting, unlock in (("retake", "retake-unlock"), ("policy", "policy-unlock")):
+            with self.subTest(waiting):
+                before = {step["id"] for step in table.values() if waiting in step["on"].values()}
+                self.assertEqual(before, {unlock})
+                self.assertEqual(table[unlock]["subcommand"], "unlock")
+                self.assertEqual(table[waiting]["on"]["green"], "main")  # and the lock is taken again after the green
+
+
+class SyncUnlockStepsTest(Walk):
+    """ADR-claims-013, ADR-delivery-033: every unlock before a sync or a fix keeps the delivery's place in the land
+    lock's queue, and the lock it takes again is first in line."""
+
+    RETURN = "refs/agent-locks/land-return/main/"
+
+    def returned(self) -> list[str]:
+        return sorted(ref[len(self.RETURN):] for ref in self.forge.refs() if ref.startswith(self.RETURN))
+
+    def test_a_landing_behind_at_the_lock_frees_it_with_its_place_kept_and_takes_it_again_first(self):
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
+        since = land_tally.first_since(self.holder)
+        self.assertIsInstance(since, int)
+        self.assertEqual(self.stub("fresh", "behind"), ("behind", "sync-unlock"))
+
+        self.assertEqual(self.go("sync-unlock"), ("released", "lock-sync"))
+
+        self.assertNotIn(LOCK_REF, self.forge.refs())
+        self.assertEqual(sorted(name.split("-")[0] for name in self.returned()), sorted(["freed", str(since)]))
+        self.assertEqual(self.keeper.call_count, 1)
+        self.assertEqual(self.keeper.call_args.args[1:3], (7, since))
+        self.assertEqual(self.go("lock"), ("held", "fresh"))  # after the sync and the unlocked gate
+        self.assertEqual(land_tally.first_since(self.holder), since)  # the ledger's first place is the one kept
+        self.assertEqual(land_tally.stored(self.attempt, "lock", 2)["lock"]["since"], since)
+        self.assertEqual(self.returned(), [])  # the lock taken again deletes the registration
+
+    def test_each_unlock_before_a_sync_or_a_fix_keeps_the_place_and_the_final_release_deletes_what_is_left(self):
+        self.stub("opened", "open", result={"verdict": "open", "pr": 7})
+        for step, after in (("sync-unlock", "lock-sync"), ("resync-unlock", "resync"), ("resolve-unlock", "resolve"),
+                            ("fix-unlock", "ci-fix")):
+            with self.subTest(step):
+                self.assertEqual(self.go("lock")[0], "held")
+                self.assertEqual(self.go(step), ("released", after))
+                self.assertEqual(len(self.returned()), 2, self.returned())
+        self.assertEqual(self.keeper.call_count, 4)  # each unlock after the lock was taken again keeps the place anew
+        self.assertEqual(self.release("sync"), ("sync", "sync"))
+        self.assertEqual(self.returned(), [])
+        self.assertEqual(self.forge.refs(), {})
+
+    def test_the_unlock_steps_are_reached_from_every_sync_and_fix_route(self):
+        attempt = steps(UNIT)
+        for step, outcome, target in (("fresh", "behind", "sync-unlock"), ("fresh", "forced", "sync-unlock"),
+                                      ("fresh", "conflicted", "sync-unlock"), ("red", "sync", "sync-unlock"),
+                                      ("red", "fix", "fix-unlock"), ("merge-state", "behind", "resync-unlock"),
+                                      ("lock-sync", "conflicted", "resolve-unlock"),
+                                      ("resync", "conflicted", "resolve-unlock"),
+                                      ("sync-unlock", "released", "lock-sync"),
+                                      ("resync-unlock", "released", "resync")):
+            with self.subTest(step=step, outcome=outcome):
+                self.assertEqual(attempt[step]["on"][outcome], target)
+        for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock"):
+            self.assertEqual(attempt[step]["subcommand"], "unlock")
+            self.assertEqual(attempt[step]["on"]["unreleased"], "unreleased-lock")
+        self.assertEqual(attempt["gate"]["on"]["green"], "main")  # the checks after a sync are awaited with the lock free
+        self.assertEqual(attempt["main"]["on"]["green"], "lock")
+
+
+class MainStepsTest(Walk):
+    """ADR-delivery-033 (issue 1999): a red `main` holds a landing at `main` and `main-wait`, with no lock taken, within the
+    attempt's `main-wait` budget; a head that is the fix goes to the lock. The `main` reading itself is the unit cases of
+    `tests/test_landing_main.py`: here its answers are stubbed and the budget step is run."""
+
+    RED = {"verdict": "red", "failing": ["Fixture Checks"], "commit": OTHER}
+
+    def setUp(self):
+        super().setUp()
+        self.sleeps: list[float] = []
+        self.enterContext(mock.patch.object(landing, "sleep", self.sleeps.append))
+
+    def test_a_red_main_that_outlasts_the_main_wait_budget_stops_main_red_with_no_lock_taken(self):
+        self.assertEqual(self.stub("gate", "green"), ("green", "main"))
+        answers = []
+        while True:
+            self.assertEqual(self.stub("main", "red", result=self.RED), ("red", "main-wait"))
+            outcome, target = self.go("main-wait")
+            answers.append(outcome)
+            if outcome != "again":
+                break
+            self.assertEqual(target, "main")
+
+        self.assertEqual(answers, ["again"] * land_tally.MAIN_WAITS + ["spent"])
+        self.assertEqual(target, "main-red")
+        self.assertEqual(self.sleeps, [landing.MAIN_POLL_SECONDS] * land_tally.MAIN_WAITS)
+        self.assertEqual(land_tally.main_waits(self.attempt), land_tally.MAIN_WAITS)
+        self.assertNotIn("lock", [step for step, _ in self.taken])
+        self.assertEqual(self.release("main-red"), ("main-red", "main-red"))
+        self.assertEqual(self.forge.refs(), {})
+        self.assertIn("main-red", steps(UNIT)["main-wait"]["on"].values())
+        self.assertEqual(steps("land")["attempt"]["on"]["main-red"], "release")
+        self.assertEqual(steps("land")["release"]["on"]["main-red"], "main-red")
+        self.assertEqual(json.loads((PROCEDURES / "land.json").read_text("utf-8"))["stops"]["main-red"],
+                         {"need": "retry", "reenter": "attempt"})
+        self.assertEqual(json.loads((PROCEDURES / f"{UNIT}.json").read_text("utf-8"))["stops"]["main-red"],
+                         {"need": "retry", "reenter": "renew"})
+
+    def test_a_new_attempt_counts_the_main_wait_budget_from_zero(self):
+        for _ in range(land_tally.MAIN_WAITS):
+            self.assertEqual(self.go("main-wait"), ("again", "main"))
+        self.assertEqual(self.go("main-wait"), ("spent", "main-red"))
+        land = self.run_of("land", parent=self.root)  # a new attempt of the delivery: another land call
+        self.call(self.root, land, 3)
+        self.attempt = self.run_of("land-attempt", parent=land)
+        self.call(land, self.attempt)
+        self.visits.clear()
+
+        self.assertEqual(self.go("main-wait"), ("again", "main"))
+
+    def test_a_head_that_is_the_fix_of_a_red_main_and_a_green_main_go_to_the_lock(self):
+        for verdict in ("green", "fixing"):
+            with self.subTest(verdict):
+                self.assertEqual(self.stub("main", verdict, result={**self.RED, "verdict": verdict}), (verdict, "lock"))
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
+
+    def test_a_main_that_cannot_be_read_stops_the_landing_with_no_lock_taken(self):
+        self.assertEqual(self.stub("main", "error"), ("error", "land"))
+        self.assertNotIn("lock", [step for step, _ in self.taken])
 
 
 if __name__ == "__main__":

@@ -16,6 +16,9 @@ from .land_ledger_support import ZERO_TOKENS, LedgerMaker
 from .test_landing import SLUG, LandingWorld, commit_text, publish
 
 TIER = "integration"
+# Every `forced-wait` answer reports the minutes the landing waited (issue 1999); these ledgers hold no visit times.
+NONE_WAITED = {"verdict": "none", "waits": [], "gate_minutes": 0.0, "lock_minutes": 0.0,
+               "report": "This landing waited 0.0 minutes for checks and 0.0 minutes for the land lock."}
 
 
 class FreshTest(LedgerMaker, unittest.TestCase):
@@ -168,10 +171,10 @@ class ForcedWaitTest(LedgerMaker, unittest.TestCase):
         land, holder, first = self.world()
         self.stamp(first, "fresh", 1, "disjoint", "2026-11-24T09:01:00Z")
         self.stamp(first, "gate", 1, "green", "2026-11-24T09:02:00Z")
-        self.assertEqual(land.call("forced-wait", "--holder", holder), (0, {"verdict": "none", "waits": []}))
+        self.assertEqual(land.call("forced-wait", "--holder", holder), (0, NONE_WAITED))
         self.stamp(first, "fresh", 2, "forced", "2026-11-24T09:03:00Z")
         self.stamp(first, "gate", 2, "red", "2026-11-24T09:04:00Z")
-        self.assertEqual(land.call("forced-wait", "--holder", holder), (0, {"verdict": "none", "waits": []}))
+        self.assertEqual(land.call("forced-wait", "--holder", holder), (0, NONE_WAITED))
 
     def test_a_holder_with_no_run_is_an_error(self):
         land, _, _ = self.world()

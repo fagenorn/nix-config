@@ -78,8 +78,10 @@ the same MEMBER twice.
 
 Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECTION_ENV`)
 names a path, the selection is written there before anything runs, as one line of JSON with
-sorted keys: `base`, `changed`, `full`, `full_because`, `rules` and `selected`, even when nothing
-is selected. `rules` is the flags as given: `build_when`, `covers` and `pairs` (each source to its
+sorted keys: `base`, `changed`, `full`, `full_because`, `rules`, `selected` and `unmatched`, even when nothing
+is selected. `unmatched` is the cover table's source and member globs that match no file of the working tree
+(tracked or untracked, not ignored), once each in table order, `[]` with no table. A glob a rename left naming nothing selects
+nothing and is a finding there and one stderr line, never a failure of the selection or of a test. `rules` is the flags as given: `build_when`, `covers` and `pairs` (each source to its
 list), `cover_table` (when given), `dotnet_tests`, `source_roots` and `suite_file`, so a later reading can select again. A file that cannot be written prints `test-touched: cannot write the selection to
 <path>: <error>` on stderr and changes no exit code. The build and the suite runner start
 without the variable.
@@ -158,7 +160,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -340,6 +342,28 @@ def _table_globs(changed: Sequence[str], table: Mapping | None) -> list[str]:
             matched = [table["catch_all"]["members"]]
         globs.extend(g for members in matched for g in members)
     return globs
+
+
+def unmatched_globs(table: Mapping | None, files: Iterable[str]) -> list[str]:
+    """The cover table's source and member globs that match no file of `files`, once each, in table order.
+
+    A glob a rename left naming nothing selects nothing; it is a finding to report, never a failure."""
+    if not table:
+        return []
+    names = list(files)
+    groups = [*table["steps"].values(), table["catch_all"]]
+    globs = dict.fromkeys(g for group in groups for kind in ("sources", "members") for g in group[kind])
+    return [g for g in globs if not any(fnmatch.fnmatchcase(name, g) for name in names)]
+
+
+def tree_files(root: Path) -> list[str]:
+    """The files of the working tree at `root` as git lists them, tracked or not and not ignored."""
+    result = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+                             "--exclude-standard"], capture_output=True)
+    if result.returncode != 0:
+        raise GitError(result.stderr.decode("utf-8", errors="replace").rstrip("\n"))
+    return [name.decode("utf-8", errors="replace") for name in result.stdout.split(b"\0")
+            if name and (root / name.decode("utf-8", errors="replace")).is_file()]
 
 
 def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str], str], *,
@@ -791,6 +815,10 @@ def main(argv: Sequence[str] | None = None, *,
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
+    chosen["unmatched"] = unmatched_globs(cover_table, tree_files(root)) if cover_table else []
+    if chosen["unmatched"]:
+        _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
+                         + " ".join(chosen["unmatched"]))
     if added is not None:
         targets = {t for tests in pairs.values() for t in tests}  # a pair's target may lie outside the suite
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])

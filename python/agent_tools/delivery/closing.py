@@ -11,6 +11,14 @@ error is exit 2 with `error` `usage`. Nothing here forces, resets or stashes, an
 Given `--head`, only a merged pull request whose head is `<sha>` counts, so an earlier merged pull
 request on the same branch at another head is `unmerged`.
 
+`main-run --repo-root <path> --repo <owner/name> --integration-branch <i> --merge-commit <sha>` (issue 1999, ADR-delivery-033)
+reads the push run of the merge commit `<sha>` that merged the pull request into `<i>`, with `landing.push_run`, every
+`MAIN_RUN_POLL_SECONDS` for at most `MAIN_RUN_BOUND_SECONDS` (under this command's wall bound): `green` when each check the
+contract declares as required has a completed passing run on it, `red` (`failing`, the names, `commit`, `branch`, and `named`,
+one `{finding: <check>, restates: a red push run on <i> at <sha>}` each, which the stop names in the run table) as soon as one
+failed unless `landing main` reads `<i>` green (a later commit's passing run has superseded the red one, so a retry after
+the fix gets past it), `pending` when the bound passes with a check still without a completed run. A pending run goes on unreported.
+
 `worktree --repo-root <path> --worktree-path <w>` runs `git worktree remove <w>` with no
 `--force`: `removed` (removed now, or `<w>` is no worktree of the repository) or `dirty` (git
 refused for changes: the worktree is kept). It first removes, the same way, each registered worktree
@@ -118,6 +126,8 @@ GIT_TIMEOUT = 120
 MERGED_FIELDS = "number,mergeCommit,headRefOid"
 COMMENT_URL = re.compile(r"https://github\.com/(?P<slug>[^/\s]+/[^/\s]+)/(?:issues|pull)/(?P<number>\d+)#issuecomment-(?P<id>\d+)")
 DIRTY = "contains modified or untracked files"
+MAIN_RUN_POLL_SECONDS = landing.CHECK_POLL_SECONDS
+MAIN_RUN_BOUND_SECONDS = 1100  # `main-run` polls under the 1200 s wall of `closing` in the engine's command table
 
 
 def _run(root: str, *args: str) -> subprocess.CompletedProcess:
@@ -172,6 +182,26 @@ def read(args: argparse.Namespace) -> dict:
             "integration_branch": place["integration_branch"],
             "closes": landing.criteria_close(body if isinstance(body, str) else ""),
             "pr": pull["number"], "merge_commit": oid}
+
+
+def main_run(args: argparse.Namespace) -> dict:
+    started = landing.monotonic()
+    while True:
+        state, failing = landing.push_run(args.repo_root, args.repo, args.merge_commit, args.integration_branch)
+        if state == "red" and landing.main_red(argparse.Namespace(
+                repo_root=args.repo_root, repo=args.repo, integration_branch=args.integration_branch,
+                head=args.merge_commit))["verdict"] == "green":
+            return {"verdict": "green", "commit": args.merge_commit}  # a newer passing run of each check supersedes it
+        if state == "red":
+            return {"verdict": "red", "failing": failing, "commit": args.merge_commit, "branch": args.integration_branch,
+                    "named": [{"finding": name,
+                               "restates": f"a red push run on {args.integration_branch} at {args.merge_commit}"}
+                              for name in failing]}
+        if state == "green":
+            return {"verdict": "green", "commit": args.merge_commit}
+        if landing.monotonic() - started >= MAIN_RUN_BOUND_SECONDS:
+            return {"verdict": "pending", "commit": args.merge_commit}
+        landing.sleep(MAIN_RUN_POLL_SECONDS)
 
 
 def _worktrees(root: str) -> list[dict]:
@@ -478,6 +508,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--head")
+    sub = commands.add_parser("main-run")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--merge-commit", required=True)
     sub = commands.add_parser("worktree")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--worktree-path", required=True)
@@ -573,7 +608,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"read": read, "measures": measures, "measured": measured, "worktree": worktree, "forward": forward, "branch": branch, "issue": issue,
+COMMANDS = {"read": read, "main-run": main_run, "measures": measures, "measured": measured, "worktree": worktree, "forward": forward, "branch": branch, "issue": issue,
             "hold-facts": hold_facts, "hold-graded": hold_graded, "hold-look": hold_look, "hold-gate": hold_gate, "hold-lint": hold_lint,
             "hold-split": hold_split, "hold-split-check": hold_split_check, "hold-post": hold_post,
             "hold-posted": hold_posted, "hold-label": hold_label, "hold-labelled": hold_labelled,

@@ -1198,7 +1198,7 @@ class DocsTreeTest(unittest.TestCase):
 
         self.assertEqual(
             [path.name[:3] for path in paths],
-            ["002", "003", "005", "006", "007", "008", "010", "011", "012", "013", "015", "016"],
+            ["002", "003", "005", "006", "007", "008", "010", "011", "012", "013", "015", "016", "017"],
         )
         self.assertEqual(breaches, {})
 

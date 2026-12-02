@@ -70,7 +70,8 @@
         "tests/engine_close_out_support.py"
       ],
       "members": [
-        "tests/test_engine_stubbed_close_out*.py"
+        "tests/test_engine_stubbed_close_out*.py",
+        "tests/test_engine_close_out_main_red.py"
       ]
     },
     "setup": {
