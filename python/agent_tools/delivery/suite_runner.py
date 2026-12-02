@@ -1100,6 +1100,10 @@ def _parser() -> argparse.ArgumentParser:
         help="run the test cases (a method, a class, or a whole file when they cannot be named) "
              "that the working tree changed since REF, ahead of any named members")
     parser.add_argument(
+        "--proof-base", metavar="REF", default=None,
+        help="the members are test paths: run each test case of them that the working tree changed since REF "
+             "(a new file's every case) as a member of its own, and no other file; not with --changed-since")
+    parser.add_argument(
         "--results", metavar="PATH", default=None,
         help="write each member's name, verdict and seconds to PATH, relative to the working directory, "
              "as the fail proof's common results form")
@@ -1137,6 +1141,20 @@ def changed_targets(cwd: Path, ref: str, out: BinaryIO) -> list[str]:
     return targets
 
 
+def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> list[str]:
+    """The suite runner targets of `touched_cases.proof_cases(cwd, ref, paths)`: one per test case of the named test
+    paths. A git failure raises `UsageError`."""
+    from agent_tools.delivery import touched_cases  # imports this module: a top-level import would cycle
+
+    try:
+        return touched_cases.proof_cases(cwd, ref, paths)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or "").strip() or f"git exited {error.returncode}"
+        raise UsageError(f"--proof-base {ref}: {detail}") from None
+    except OSError as error:
+        raise UsageError(f"--proof-base {ref}: {error}") from None
+
+
 def with_changed(selected: Sequence[str], named: Sequence[str]) -> list[str]:
     """`selected` ahead of `named`, without duplicates: a file, selected or named, absorbs the cases of
     that file."""
@@ -1157,8 +1175,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         except UsageError as error:
             parser.error(str(error))
     results_path = None if args.results is None else Path.cwd() / args.results
+    if args.proof_base is not None and args.changed_since is not None:
+        parser.error("--proof-base and --changed-since are not given together")
     try:
-        args.members = expand(args.members, directory_listing(Path.cwd()))
+        if args.proof_base is not None:
+            args.members = proof_targets(Path.cwd(), args.proof_base, args.members)
+            if not args.members:
+                sys.stdout.buffer.write(_line(f"{PREFIX} no test case changed since {args.proof_base}"))
+                sys.stdout.buffer.flush()
+                if results_path is not None:
+                    write_report(results_path, results_form([]))
+                return 0
+        else:
+            args.members = expand(args.members, directory_listing(Path.cwd()))
         if args.changed_since is not None:
             selected = changed_targets(Path.cwd(), args.changed_since, sys.stdout.buffer)
             if not selected and not args.members:

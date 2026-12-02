@@ -190,6 +190,9 @@ class FixtureProject:
             commands["screenshot"] = {"argv": [sys.executable, "-c", SCREENSHOTS[self.screenshot]],
                                       "cwd": ".", "env": []}
             draft["bindings"]["workflow"]["screenshot"] = {"command": "screenshot", "output": SCREENSHOT_OUTPUT}
+        # This repository's own contract declares `workflow.tests`: a fixture declares it only with `tests=`.
+        draft["bindings"]["workflow"].pop("tests", None)
+        commands.pop("test-proof", None)
         if self.tests is not None:
             commands["test-proof"] = {"argv": [sys.executable, "-c", TESTS[self.tests]], "cwd": ".", "env": []}
             draft["bindings"]["workflow"]["tests"] = {"paths": list(TESTS_PATHS), "run": "test-proof",
