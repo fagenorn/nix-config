@@ -21,7 +21,7 @@
      "in": ["run.repo_root", "run.issue", "run.holder"],
      "on": {"clear": "implement", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
     {"id": "implement", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "direct-implement.md", "reply": "direct-implement.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true,
-     "in": ["run.issue", "run.repo", "preflight.issue_text", "preflight.plan", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch"],
+     "in": ["run.issue", "run.repo", "preflight.issue_text", "preflight.plan", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.fail_proof"],
      "on": {"done": "prove", "blocked": "prove", "no-reply": "task", "out-of-bounds": "task"}},
     {"id": "prove", "stage": "building", "kind": "command", "command": "fail-proof", "subcommand": "prove", "holds": "run", "max_visits": 2,
      "in": ["run.repo_root", "preflight.integration_branch", "preflight.branch", "run.root_dir", "run.documents"],

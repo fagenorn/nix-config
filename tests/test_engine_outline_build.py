@@ -66,7 +66,8 @@ def slice_read(slice_: dict, diff: str = "") -> dict:
     return {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
             "slice": slice_, "outline": outline_record.render(41, TWO_SLICES), "details": "SETUP FACT: greet() is missing",
             "merged_refs": [{"closes": False, "number": 5}], "routed": None, "route_detail": None,
-            "reads": [path.replace("<worktree>", "/w") for path in READS], "diff": diff, "commits": []}
+            "reads": [path.replace("<worktree>", "/w") for path in READS], "diff": diff, "commits": [],
+            "fail_proof": "builder"}
 
 
 def slice_reply(**members) -> dict:

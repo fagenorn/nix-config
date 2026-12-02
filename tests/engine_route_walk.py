@@ -24,7 +24,7 @@ FIXED_SHA = "b" * 40
 GRADING = [{"id": "AC1", "met": True, "evidence": "checks/check_greet.py:8"}]
 CLOSE_OUT_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
 PREFLIGHT = {"branch": "issue-41-add-a-greeting", "worktree_path": "/w", "integration_branch": "main",
-             "issue_text": "t", "plan": ""}
+             "issue_text": "t", "plan": "", "fail_proof": "builder"}
 IMPLEMENTED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": ["checks/check_greet.py"],
                "acceptance": [{"id": "AC1", "text": "greet() returns the greeting", "kind": "code", "result": "r"}],
                "sensitive": False, "ineligible": False}

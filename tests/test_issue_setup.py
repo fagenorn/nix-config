@@ -20,11 +20,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import issue_setup, outline_record
+from agent_tools.delivery import engine_session, issue_setup, outline_record
 from agent_tools.project_contract import resolve_project
 
 from .forge_world import ForgeWorld
 from .guard_policy_world import REPO_ROOT, GuardPolicyWorld, install_platform_manifest_in_environ
+from .engine_procedure_copies import PROCEDURES
 from .outline_runs import RunTree
 
 TIER = "integration"
@@ -883,7 +884,7 @@ class OutlineCommandsTest(unittest.TestCase):
         (plans / "outline.json").write_text(json.dumps(altered), encoding="utf-8")
         (plans / "plan.md").write_text("ALTERED", encoding="utf-8")
 
-        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "2")
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "2")
 
         self.assertEqual((code, report["verdict"]), (0, "read"), report)
         self.assertEqual(report["slice"], OUTLINE_SLICES[1])
@@ -902,7 +903,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.world.git(self.worktree, "add", "fixture/latin.txt")
         self.world.git(self.worktree, "commit", "--quiet", "-m", "latin")
 
-        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "2")
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "2")
 
         self.assertEqual((code, report["verdict"]), (0, "read"), report)
         self.assertIn("fixture/latin.txt", report["diff"])
@@ -970,9 +971,9 @@ class OutlineCommandsTest(unittest.TestCase):
         self.built_parents = []
         self.build_slice(1, {"status": "done", "commit": "b", "acceptance": [{"id": "AC1"}]})
 
-        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "1"),
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "1"),
                          (0, {"verdict": "built"}))
-        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "3")
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "3")
         self.assertEqual((code, report["error"]), (1, "slice_unknown"), report)
 
     def test_outline_slice_of_a_built_slice_without_acceptance_for_its_criterion_is_built_again(self):
@@ -980,7 +981,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.built_parents = []
         self.build_slice(1, {"status": "done", "commit": "b", "acceptance": []})
 
-        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "1")
 
         self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
 
@@ -989,11 +990,11 @@ class OutlineCommandsTest(unittest.TestCase):
         self.built_parents = []
         self.build_slice(1, {"status": "done", "commit": "", "acceptance": [{"id": "AC1"}]}, stopped=True)
 
-        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "1")
 
         self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
         self.build_slice(1, {"status": "done", "commit": "b", "acceptance": [{"id": "AC1"}]})
-        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "1"),
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "1"),
                          (0, {"verdict": "built"}))
 
     def test_outline_slice_of_a_slice_built_under_an_earlier_approved_outline_is_built_again(self):
@@ -1001,11 +1002,11 @@ class OutlineCommandsTest(unittest.TestCase):
         self.built_parents = []
         self.build_slice(1, {"status": "done", "commit": "b"}, digest="an-earlier-outline")
 
-        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "1")
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "1")
 
         self.assertEqual((code, report["verdict"], report["slice"]), (0, "read", OUTLINE_SLICES[0]), report)
         self.build_slice(1, {"status": "done", "commit": "b", "acceptance": [{"id": "AC1"}]})
-        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--item", "1"),
+        self.assertEqual(self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "1"),
                          (0, {"verdict": "built"}))
 
     def test_outline_built_of_slices_built_under_an_earlier_approved_outline_is_refused(self):
@@ -1116,13 +1117,76 @@ class OutlineCommandsTest(unittest.TestCase):
 
     def test_outline_commands_refuse_an_unknown_holder_or_another_issue(self):
         self.store_note()
-        extra = {"outline-note": ["--repo", SLUG, "--digest", "d"], "outline-slice": ["--item", "1"],
+        extra = {"outline-note": ["--repo", SLUG, "--digest", "d"],
+                 "outline-slice": ["--repo-root", str(self.root), "--item", "1"],
                  "outline-note-check": ["--repo", SLUG, "--digest", "d"]}
         for name in OUTLINE_SUBCOMMANDS:
             for holder, issue in (("h/nope", "7"), (self.holder, "8")):
                 with self.subTest(name, holder=holder, issue=issue):
                     code, report = self.command(name, *self.holder_issue(holder, issue), *extra.get(name, []))
                     self.assertEqual((code, report["error"]), (1, "run_unknown"), report)
+
+
+class FailProofSwitchTests(unittest.TestCase):
+    """Decision A of issue 2139: who proves the tests, the engine or the builder, follows the contract."""
+
+    def setUp(self):
+        self.world = GuardPolicyWorld(self)
+        self.plain = self.world.project(SLUG, SLUG, register=False)
+        other = "example/declared"
+        self.declared = self.world.project(other, other, register=False, mutate=self.declare)
+        self.env = {**self.world.env, "CLAUDE_CONFIG_DIR": str(self.world.tmp / "claude")}
+        self.tree = RunTree(self, self.world.tmp / "runs")
+        self.run_dir = self.tree.run("outline", OUTLINE_STEPS, issue=7, inputs={"issue": 7})
+        self.worktree = self.world.tmp / "issue-worktree"
+        self.world.git(self.plain, "worktree", "add", "--no-track", "-b", OUTLINE_BRANCH, str(self.worktree),
+                       "origin/main")
+        self.tree.result(self.run_dir, "outline-note", 1, {
+            "verdict": "posted", "comment_id": 9, "digest": "d", "text": "TEXT", "outline": REPLY,
+            "reads": [], "branch": OUTLINE_BRANCH, "worktree_path": str(self.worktree), **SNAPSHOT_FACTS})
+
+    @staticmethod
+    def declare(contract):
+        contract["bindings"]["workflow"]["tests"] = {
+            "paths": ["tests/**"], "run": "test-files", "results": {"file": "out/results.json"}}
+
+    def command(self, *argv):
+        out = io.StringIO()
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                mock.patch.object(issue_setup, "_issue", return_value=issue), \
+                mock.patch.object(issue_setup, "_comments", return_value=[]), \
+                mock.patch.object(issue_setup.issue_branch, "derive", return_value={
+                    "branch": OUTLINE_BRANCH, "worktree_path": str(self.worktree)}), \
+                mock.patch.object(issue_setup.forge_api, "gh_json", return_value=[]):
+            code = issue_setup.main(list(argv))
+        report = json.loads(out.getvalue())
+        self.assertEqual((code, report.get("verdict")) in ((0, "clear"), (0, "read")), True, report)
+        return report
+
+    def rendered(self, procedure: str, step: str, report: dict, prefix: str) -> str:
+        found = next(s for s in json.loads((PROCEDURES / procedure).read_text())["steps"] if s["id"] == step)
+        text = (PROCEDURES / found["prompt"]).read_text(encoding="utf-8")
+        args = [(word, report[word.split(".", 1)[1]] if word.startswith(prefix + ".") else "x") for word in found["in"]]
+        return engine_session.render_prompt(text, args)
+
+    def test_preflight_and_slice_name_who_proves_the_tests(self):
+        proofs = {}
+        for name, root in (("builder", self.plain), ("engine", self.declared)):
+            direct = self.command("preflight", "--repo-root", str(root), "--issue", "7")
+            sliced = self.command("outline-slice", "--holder", f"host-a/{self.run_dir.name}", "--issue", "7",
+                                  "--repo-root", str(root), "--item", "2")
+            self.assertEqual((direct["fail_proof"], sliced["fail_proof"]), (name, name))
+            proofs[name] = (self.rendered("direct.json", "implement", direct, "preflight"),
+                            self.rendered("outline-slice.json", "build", sliced, "slice"))
+        for index in (0, 1):
+            builder, engine = proofs["builder"][index], proofs["engine"][index]
+            self.assertIn("Fail proof, run by the builder:", builder)
+            self.assertNotIn("Fail proof, run by the engine:", builder)
+            self.assertIn("Fail proof, run by the engine:", engine)
+            self.assertNotIn("Fail proof, run by the builder:", engine)
+            self.assertIn("when it is builder", builder)
+            self.assertIn("the builder makes no removal run", engine)
 
 
 if __name__ == "__main__":

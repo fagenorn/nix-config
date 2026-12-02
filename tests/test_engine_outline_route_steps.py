@@ -297,7 +297,7 @@ class OutlinePromptTest(Replayed):
         """The implementer's prompt for `slice_` of `outline`, the slice command's reply being the approved record's."""
         read = {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
                 "slice": slice_, "outline": outline_record.render(41, outline), "details": details, "merged_refs": [],
-                "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": []}
+                "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": [], "fail_proof": "builder"}
         action = engine_core.replay(SLICE_PROCEDURE, SLICE_INPUTS, reported("slice", "read", read)).action
         self.assertEqual(getattr(action, "step", None), "build")
         return self.rendered(action)
