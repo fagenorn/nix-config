@@ -23,6 +23,8 @@ public sealed class ForgeClaimWorld : IGh
     public static readonly IReadOnlyList<string> Add = ["api", "-X", "POST", $"repos/{Slug}/issues/{Issue}/labels", "-f", "labels[]=in-progress"];
     public static readonly IReadOnlyList<string> Remove = ["api", "-X", "DELETE", $"repos/{Slug}/issues/{Issue}/labels/in-progress"];
     public static readonly IReadOnlyList<string> OwnerActionRemove = ["api", "-X", "DELETE", $"repos/{Slug}/issues/{Issue}/labels/owner-action"];
+    public static readonly IReadOnlyList<string> OwnerActionEnsure = ["api", "-X", "POST", $"repos/{Slug}/labels", "-f", "name=owner-action", "-f", "color=D93F0B"];
+    public static readonly IReadOnlyList<string> OwnerActionAdd = ["api", "-X", "POST", $"repos/{Slug}/issues/{Issue}/labels", "-f", "labels[]=owner-action"];
     public static readonly IReadOnlyList<string> Now = ["api", "--include", "rate_limit"];
 
     private readonly object gate = new();
@@ -51,12 +53,12 @@ public sealed class ForgeClaimWorld : IGh
 
     public static string ClaimBody(string holder, params KeyValuePair<string, string>[] extra) => ForgeMarkersWorld.ClaimBody(holder, extra);
 
-    public static string OwnerActionBody(int claimId, string holder) =>
+    public static string OwnerActionBody(int claimId, string holder, bool ticked = false) =>
         ForgeMarkers.Render(
             "owner-action",
             [.. ForgeMarkersWorld.Match, KeyValuePair.Create("reason", "stale-claim"), KeyValuePair.Create("claim", claimId.ToString())],
             $"The claim of {holder} has had no renewal, push or pull request activity for 24 hours.",
-            "- [ ] Release this claim");
+            $"- [{(ticked ? 'x' : ' ')}] Release this claim");
 
     public static string EndBody(int of, string reason) => ForgeMarkers.EndBody(of, reason);
 

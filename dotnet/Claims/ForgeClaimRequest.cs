@@ -16,3 +16,7 @@ public sealed record ReleaseRequest(string Repo, BigInteger Issue, string Holder
 /// <summary><c>park</c>, recording <paramref name="Stop"/> as the claim's <c>stopped</c> field (D12).</summary>
 public sealed record ParkRequest(string Repo, BigInteger Issue, string Holder, string Stop)
     : ForgeClaimRequest("park", Repo, Issue, Holder);
+
+/// <summary><c>status</c>: reports the claim, honouring a ticked release box first and posting the stale-claim owner-action.</summary>
+public sealed record StatusRequest(string Repo, BigInteger Issue, string Holder)
+    : ForgeClaimRequest("status", Repo, Issue, Holder);

@@ -445,7 +445,7 @@ public static partial class ForgeMarkers
     }
 
     // str.splitlines: \n, \r, \r\n, \v, \f, \x1c-\x1e, \x85, U+2028 and U+2029 end a line.
-    private static List<string> Lines(string text)
+    internal static List<string> Lines(string text)
     {
         var lines = new List<string>();
         var start = 0;

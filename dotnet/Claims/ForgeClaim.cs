@@ -1,4 +1,6 @@
+using global::System.Globalization;
 using global::System.Numerics;
+using global::System.Text.RegularExpressions;
 using AgentTools.System;
 
 namespace AgentTools.Claims;
@@ -6,14 +8,21 @@ namespace AgentTools.Claims;
 /// <summary>The claim verbs of <c>agent_tools.claims.forge_claim</c> over <see cref="ForgeMarkers"/> and <see cref="Forge"/>:
 /// one session at a time delivers a forge issue, every fact held in issue comments. A <see cref="ForgeError"/> is the
 /// caller's to answer; every reading of the machine goes through <see cref="IClaimHost"/>.</summary>
-public sealed class ForgeClaim(Forge forge, IClaimHost host)
+public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
 {
     public const string ClaimKind = "claim";
     public const string OwnerActionKind = "owner-action";
     public const string Stopped = ClaimTakeover.StoppedField;
 
+    public const string ReleaseBox = "Release this claim";
+
+    /// <summary>A claim is stale once this long has passed since its latest activity, by the server's clock.</summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
+
     private const string InProgress = "in-progress";
     private const string InProgressColor = "FBCA04";
+    private const string OwnerActionLabel = "owner-action";
+    private const string OwnerActionColor = "D93F0B";
 
     private static readonly string[] CallerKeys = [.. ClaimTakeover.IdentityKeys, .. ClaimTakeover.ProcessKeys];
     private static readonly string[] TookKeys = ["took", "tookbranch"];
@@ -23,6 +32,7 @@ public sealed class ForgeClaim(Forge forge, IClaimHost host)
         RenewRequest renew => await RenewAsync(renew, cancellationToken),
         ReleaseRequest release => await ReleaseAsync(release, cancellationToken),
         ParkRequest park => await ParkAsync(park, cancellationToken),
+        StatusRequest status => await StatusAsync(status, cancellationToken),
         _ => throw new ArgumentException($"unknown forge-claim request {request.GetType().Name}", nameof(request)),
     };
 
@@ -119,13 +129,42 @@ public sealed class ForgeClaim(Forge forge, IClaimHost host)
         return (true, markers);
     }
 
+    /// <summary>The time of the claim's latest activity: its <c>updated_at</c> and, only when it records a branch, that
+    /// branch's last push and the newest <c>updated_at</c> of its pull requests (D4).</summary>
+    public async Task<DateTimeOffset> ActivityAtAsync(string slug, Marker claim, CancellationToken cancellationToken) =>
+        new[] { claim.UpdatedAt }.Concat(await BranchActivityAsync(slug, claim, cancellationToken)).Max();
+
+    public static bool IsStale(DateTimeOffset activity, DateTimeOffset now) => now - activity >= StaleAfter;
+
+    private async Task<IReadOnlyList<DateTimeOffset>> BranchActivityAsync(string slug, Marker claim, CancellationToken cancellationToken)
+    {
+        if (Field(claim, "branch") is not { Length: > 0 } branch)
+        {
+            return [];
+        }
+
+        var push = await ForgeMarkers.LatestPushAsync(forge, slug, branch, cancellationToken);
+        var pull = await ForgeMarkers.LatestPrEventAsync(forge, slug, branch, cancellationToken);
+        return [.. new[] { push, pull }.OfType<DateTimeOffset>()];
+    }
+
     private static ForgeClaimResult Result(
         ForgeClaimRequest request,
         string verdict,
         BigInteger? commentId = null,
         string? by = null,
-        bool? labelRemoved = null) =>
-        new(request.Command, request.Repo, request.Issue, request.Holder, verdict, commentId, by, labelRemoved);
+        bool? labelRemoved = null,
+        StatusReport? status = null) =>
+        new(request.Command, request.Repo, request.Issue, request.Holder, verdict, commentId, by, labelRemoved, status);
+
+    // The release box, ticked, on a line after the marker's own (the box's text is all the line holds).
+    [GeneratedRegex(@"\A[\s\x1c-\x1f]*[-*] \[[xX]\] Release this claim[\s\x1c-\x1f]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex TickedBox();
+
+    private static bool Ticked(Marker marker) => ForgeMarkers.Lines(marker.Body).Skip(1).Any(line => TickedBox().IsMatch(line));
+
+    private static Marker? ClaimNamed(IReadOnlyList<Marker> markers, Marker ownerAction) =>
+        markers.FirstOrDefault(marker => marker.Kind == ClaimKind && marker.CommentId.ToString() == Field(ownerAction, "claim"));
 
     private static IReadOnlyList<KeyValuePair<string, string>> IssueMatch(BigInteger issue) =>
         [KeyValuePair.Create("issue", issue.ToString())];
@@ -268,5 +307,228 @@ public sealed class ForgeClaim(Forge forge, IClaimHost host)
 
         var (labelRemoved, _) = await SettleInProgressAsync(request.Repo, request.Issue, null, cancellationToken);
         return new(Result(request, "released", claim.CommentId, labelRemoved: labelRemoved), ForgeClaimExit.Ok);
+    }
+
+    /// <summary>Honours the ticked release boxes of the issue's live stale-claim <c>owner-action</c> markers (D6). Returns
+    /// the markers to continue with (a fresh listing when anything was ended) and the claim ids released, ascending. The
+    /// server clock is read at most once, and only when a ticked box exists.</summary>
+    public async Task<(IReadOnlyList<Marker> Markers, IReadOnlyList<BigInteger> Released)> HonourTicksAsync(
+        string slug,
+        BigInteger issue,
+        IReadOnlyList<Marker> markers,
+        CancellationToken cancellationToken)
+    {
+        var ticked = LiveOwnerActions(markers)
+            .Where(marker => Field(marker, "issue") == issue.ToString() && Field(marker, "reason") == "stale-claim" && Ticked(marker))
+            .ToList();
+        if (ticked.Count == 0)
+        {
+            return (markers, []);
+        }
+
+        DateTimeOffset? now = null;
+        var released = new List<BigInteger>();
+
+        // The named claim, the verdict and the branch activity judged. `early` is the claim as an earlier listing showed it
+        // and its branch activity, read before `snapshot` was taken, so only the `updated_at` comparison follows `snapshot`.
+        async Task<(Marker? Claim, string Verdict, IReadOnlyList<DateTimeOffset> Moments)> Judge(
+            Marker ownerAction,
+            IReadOnlyList<Marker> snapshot,
+            (Marker Claim, IReadOnlyList<DateTimeOffset> Moments)? early = null)
+        {
+            var claim = ClaimNamed(snapshot, ownerAction);
+            if (claim is null || released.Contains(claim.CommentId) || !ForgeMarkers.IsLive(claim, snapshot))
+            {
+                return (claim, "released", []);
+            }
+
+            now ??= await forge.ServerNowAsync(cancellationToken);
+            IReadOnlyList<DateTimeOffset> moments;
+            if (early is null)
+            {
+                moments = await BranchActivityAsync(slug, claim, cancellationToken);
+            }
+            else if (Field(claim, "branch") != Field(early.Value.Claim, "branch"))
+            {
+                return (claim, "renewed", []); // only a renewal since the earlier listing changes the branch
+            }
+            else
+            {
+                moments = early.Value.Moments;
+            }
+
+            var latest = new[] { claim.UpdatedAt }.Concat(moments).Max();
+            return (claim, IsStale(latest, now.Value) ? "stale" : "renewed", moments);
+        }
+
+        static Marker? StillTicked(Marker ownerAction, IReadOnlyList<Marker> snapshot) =>
+            LiveOwnerActions(snapshot).FirstOrDefault(marker => marker.CommentId == ownerAction.CommentId && Ticked(marker));
+
+        foreach (var marker in ticked)
+        {
+            var current = StillTicked(marker, markers);
+            if (current is null)
+            {
+                continue; // ended, or unticked, since the listing this loop started from
+            }
+
+            var (claim, verdict, moments) = await Judge(current, markers);
+            if (verdict == "stale")
+            {
+                // The snapshot can be old: a renewal ends the box and moves the claim. The branch activity was read after
+                // that snapshot; judge once more, on it and a fresh listing, immediately before the irreversible end of the
+                // claim, so no forge read sits between that listing and the end.
+                var early = (claim!, moments);
+                markers = await ForgeMarkers.ListMarkersAsync(forge, slug, issue, null, cancellationToken);
+                current = StillTicked(current, markers);
+                if (current is null)
+                {
+                    continue;
+                }
+
+                (claim, verdict, _) = await Judge(current, markers, early);
+            }
+
+            if (verdict == "stale")
+            {
+                await ForgeMarkers.EndAsync(forge, slug, issue, claim!.CommentId, "owner-action", cancellationToken: cancellationToken);
+                var edit = ForgeMarkers.WithFields(claim, [KeyValuePair.Create("released", "owner-action")]);
+                await ForgeMarkers.EditAsync(forge, slug, claim.CommentId, edit, cancellationToken);
+                await ForgeMarkers.EndAsync(forge, slug, issue, current.CommentId, "released", cancellationToken: cancellationToken);
+                released.Add(claim.CommentId);
+            }
+            else
+            {
+                await ForgeMarkers.EndAsync(forge, slug, issue, current.CommentId, verdict, cancellationToken: cancellationToken);
+            }
+        }
+
+        var again = await ForgeMarkers.ListMarkersAsync(forge, slug, issue, null, cancellationToken);
+        if (released.Count > 0)
+        {
+            // Like release: a claim acquired between `again` and the removal gets its label back.
+            (_, again) = await SettleInProgressAsync(slug, issue, again, cancellationToken);
+        }
+
+        if (LiveOwnerActions(again).Count == 0)
+        {
+            await forge.RemoveLabelAsync(slug, issue, OwnerActionLabel, cancellationToken);
+        }
+
+        return (again, [.. released.Order()]);
+    }
+
+    /// <summary>Ends every live stale-claim <c>owner-action</c> of the issue naming a claim other than <paramref name="keep"/>
+    /// (D10). An <c>owner-action</c> of any other reason (a verify-pending prompt, say) is never ended here but still counts
+    /// as live, and a marker with no <c>claim</c> field is never ended and still counts as live for the label. The reason is
+    /// <c>renewed</c> when that claim is live in <paramref name="markers"/>, else <c>released</c>. When at least one was ended
+    /// and no live <c>owner-action</c> of any reason remains, the label goes. Returns the ended ids, ascending.</summary>
+    public async Task<IReadOnlyList<BigInteger>> RetireObsoleteAsync(
+        string slug,
+        BigInteger issue,
+        IReadOnlyList<Marker> markers,
+        BigInteger? keep,
+        CancellationToken cancellationToken)
+    {
+        var live = LiveOwnerActions(markers);
+        var kept = keep?.ToString();
+        var obsolete = live
+            .Where(marker => Field(marker, "reason") == "stale-claim" && Field(marker, "claim") is { } claim && claim != kept)
+            .ToList();
+        foreach (var marker in obsolete)
+        {
+            var claimLive = markers.Any(claim => claim.Kind == ClaimKind
+                && claim.CommentId.ToString() == Field(marker, "claim")
+                && ForgeMarkers.IsLive(claim, markers));
+            await ForgeMarkers.EndAsync(forge, slug, issue, marker.CommentId, claimLive ? "renewed" : "released", cancellationToken: cancellationToken);
+        }
+
+        if (obsolete.Count > 0 && obsolete.Count == live.Count)
+        {
+            await forge.RemoveLabelAsync(slug, issue, OwnerActionLabel, cancellationToken);
+        }
+
+        return [.. obsolete.Select(marker => marker.CommentId).Order()];
+    }
+
+    // claim_takeover.qualifies, with the proof a claim that records no process also needs: 24 hours unrenewed (read from the
+    // forge now) and no live session in its worktree (read locally). The host's own readings come first and the forge reads
+    // last, so a claim the host does not read gone costs none; a claim that records a process needs neither.
+    private async Task<bool> QualifiesAsync(string slug, Marker claim, CancellationToken cancellationToken)
+    {
+        if (!ClaimTakeover.Qualifies(claim, host, () => true))
+        {
+            return false;
+        }
+
+        if (Field(claim, "pid") is not null)
+        {
+            return true;
+        }
+
+        var report = host.WorktreeReport(slug, Field(claim, "branch"));
+        var stale = IsStale(await ActivityAtAsync(slug, claim, cancellationToken), await forge.ServerNowAsync(cancellationToken));
+        var caller = host.Identity().GetValueOrDefault("session", "");
+        return stale && !host.WorktreeHeld(report.Worktree, caller);
+    }
+
+    private async Task<ForgeClaimOutcome> StatusAsync(StatusRequest request, CancellationToken cancellationToken)
+    {
+        var listed = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        var (markers, freed) = await HonourTicksAsync(request.Repo, request.Issue, listed, cancellationToken);
+        var held = ForgeMarkers.Contest(markers, ClaimKind, IssueMatch(request.Issue));
+        var report = new StatusReport(freed, null, null, false);
+        if (held.Count == 0)
+        {
+            await RetireObsoleteAsync(request.Repo, request.Issue, markers, null, cancellationToken);
+            return new(Result(request, "free", status: report), ForgeClaimExit.Ok);
+        }
+
+        var winner = held[0];
+        var holder = Field(winner, "holder");
+        if (holder != request.Holder && await QualifiesAsync(request.Repo, winner, cancellationToken))
+        {
+            await RetireObsoleteAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
+            return new(Result(request, "takeover-eligible", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
+        }
+
+        var activity = await ActivityAtAsync(request.Repo, winner, cancellationToken);
+        report = report with { ActivityAt = activity.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) };
+        if (!IsStale(activity, await forge.ServerNowAsync(cancellationToken)))
+        {
+            await RetireObsoleteAsync(request.Repo, request.Issue, markers, null, cancellationToken);
+            return new(Result(request, "held_by", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
+        }
+
+        await RetireObsoleteAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
+        List<KeyValuePair<string, string>> match =
+        [
+            KeyValuePair.Create("issue", request.Issue.ToString()),
+            KeyValuePair.Create("reason", "stale-claim"),
+            KeyValuePair.Create("claim", winner.CommentId.ToString()),
+        ];
+        var existing = ForgeMarkers.Contest(markers, OwnerActionKind, match);
+        if (existing.Count > 0)
+        {
+            report = report with { OwnerActionCommentId = existing[0].CommentId };
+        }
+        else
+        {
+            var written = await ForgeMarkers.WriteAsync(
+                forge,
+                request.Repo,
+                request.Issue,
+                OwnerActionKind,
+                match,
+                $"The claim of {holder} has had no renewal, push or pull request activity for 24 hours.",
+                match,
+                $"- [ ] {ReleaseBox}",
+                cancellationToken: cancellationToken);
+            report = report with { OwnerActionPosted = written.Won, OwnerActionCommentId = written.Won ? written.OwnId : written.Winner?.CommentId };
+        }
+
+        await forge.EnsureLabelAsync(request.Repo, OwnerActionLabel, OwnerActionColor, cancellationToken);
+        await forge.AddLabelAsync(request.Repo, request.Issue, OwnerActionLabel, cancellationToken);
+        return new(Result(request, "stale", winner.CommentId, holder, status: report), ForgeClaimExit.Ok);
     }
 }
