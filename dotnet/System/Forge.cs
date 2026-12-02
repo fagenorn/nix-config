@@ -82,6 +82,14 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
     public async Task<JsonElement> GetAsync(string path, CancellationToken cancellationToken) =>
         await JsonAsync(["api", path], cancellationToken);
 
+    /// <summary>One <c>gh api</c> read; null when HTTP 404 says it is absent.</summary>
+    public async Task<JsonElement?> GetIfPresentAsync(string path, CancellationToken cancellationToken)
+    {
+        string[] argv = ["api", path];
+        var result = await RunAllowingAsync(argv, [404], cancellationToken);
+        return result.ExitCode != 0 ? null : Parse(result.Stdout, argv);
+    }
+
     public async Task<IReadOnlyList<JsonElement>> PagesAsync(string path, CancellationToken cancellationToken)
     {
         var argv = new[] { "api", "--paginate", "--slurp", path };
@@ -169,6 +177,11 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
     private async Task<JsonElement> JsonAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
     {
         var stdout = await RunAsync(argv, cancellationToken);
+        return Parse(stdout, argv);
+    }
+
+    private JsonElement Parse(string stdout, IReadOnlyList<string> argv)
+    {
         try
         {
             using var document = JsonDocument.Parse(stdout);
