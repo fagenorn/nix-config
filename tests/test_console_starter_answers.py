@@ -9,7 +9,7 @@ import time
 import unittest
 
 from agent_tools.console import answer as tracker_answer
-from agent_tools.console import guest, prompt_card, sprints
+from agent_tools.console import prompt_card, sprints
 from agent_tools.console import view as consoleview
 from agent_tools.console.event_log import QUESTIONS_ASKED
 from agent_tools.system.forge_api import ForgeError
@@ -19,6 +19,8 @@ from . import test_console_prompt_card_service as prompts_service
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .console_test_support import PIXEL, WIDE
 from .test_console_guest_service import COLLEAGUE, GOAL
+
+TIER = "integration"  # it runs a console service with its HTTP server and event log
 
 ACTOR, SECOND = actions.ACTOR, actions.SECOND
 REFUSALS = (sprints.ANSWERED_ALREADY, sprints.NOT_OPEN, tracker_answer.NOT_OPEN,
@@ -36,9 +38,9 @@ def card(view, key):
 
 class WhoAnsweredTest(actions.GuestWriteCase):
     # The tracker and the held prompt are the ones StarterTrackerTest and GuestPermissionTest build.
-    SLUG, REPORT, HELD, RELEASE, PAID, HOLD = (
+    SLUG, REPORT, HELD, RELEASE, PAID, HOLD, APPROVALS = (
         getattr(actions.StarterTrackerTest, name)
-        for name in ("SLUG", "REPORT", "HELD", "RELEASE", "PAID", "HOLD"))
+        for name in ("SLUG", "REPORT", "HELD", "RELEASE", "PAID", "HOLD", "APPROVALS"))
     item, report, reporting, write = (
         getattr(actions.StarterTrackerTest, name)
         for name in ("item", "report", "reporting", "write"))
@@ -63,11 +65,15 @@ class WhoAnsweredTest(actions.GuestWriteCase):
                 self.items if project_id == "owner/p01" else []),
             slug_of=lambda root: self.SLUG, activity=lambda root: time.time(),
             branch_pattern_of=lambda root: "issue-<num>-<slug>",
-            tick=lambda *a, **k: self.sent.append(a[:3]),
+            tick=lambda *a, **k: self.ticked(*a),
             owner_path=lambda *a, **k: self.sent.append(a[:3]),
             criterion_path=lambda *a, **k: self.sent.append(a[:3]),
             look_reader=lambda slug, pr: ("open", HEAD), look_recorder=self.recorder,
             write_sleep=lambda seconds: False)
+
+    def ticked(self, *args):
+        """The tracker write the service is given; a test replaces it to play a race."""
+        self.sent.append(args[:3])
 
     def views(self, svc):
         return json.loads(svc.view_bytes), json.loads(svc.guest_view_bytes(COLLEAGUE))
@@ -168,20 +174,58 @@ class WhoAnsweredTest(actions.GuestWriteCase):
                                   if r["prompt"] == prompt], [by])
                 folded = svc._prompts[prompt]
                 self.assertEqual((folded.state, folded.by), (prompt_card.ALLOWED, by))
-                shown = prompt_card.inbox_entries(
-                    [folded], svc._sprints, {p: s.root for p, s in svc._states.items()})
-                inputs = {"states": svc._states.values(), "sprints": svc._sprints,
-                          "records": svc._inbox, "sessions": [], "owner_notices": {},
-                          "now_ms": 1_000, "prompt_items": shown}
-                owner = consoleview.derive_view(**inputs)
-                theirs = guest.mark_steer(
-                    guest.scrub(consoleview.derive_view(**guest.scoped(
-                        inputs, frozenset({"owner/p01"}), frozenset({sid})))), COLLEAGUE,
-                    frozenset({sid}))
-                for view in (owner, theirs):
+                for view in self.views(svc):
                     self.assertEqual([i["key"] for i in view["inbox"]["open"]
                                       if i["reason"] == "permission"], [])
                     self.assertEqual(card(view, f"permission/{prompt}")["answered_by"], by)
+
+    def test_the_view_partitions_a_generator_of_permission_cards_in_one_pass(self):
+        svc = self.service()
+        _, answered = self.held(svc, ACTOR, "s-1")
+        _, waiting = self.held(svc, ACTOR, "s-2")
+        svc.answer_prompt(answered, "allow", by=None)
+        shown = prompt_card.inbox_entries(
+            [svc._prompts[answered], svc._prompts[waiting]], svc._sprints,
+            {p: s.root for p, s in svc._states.items()})
+        view = consoleview.derive_view(
+            states=svc._states.values(), sprints=svc._sprints, records=svc._inbox, sessions=[],
+            owner_notices={}, now_ms=1_000, prompt_items=(entry for entry in shown))
+        self.assertEqual([i["key"] for i in view["inbox"]["open"] if i["reason"] == "permission"],
+                         [f"permission/{waiting}"])
+        self.assertEqual([i["key"] for i in view["inbox"]["answered"] if i["reason"] == "permission"],
+                         [f"permission/{answered}"])
+
+    def decision(self, svc):
+        """A decision item of the starter's sprint, polled in; its slot, route and body."""
+        item = self.item(self.HOLD)
+        self.items = [item]
+        self.reporting(svc, ACTOR, [self.HOLD])
+        svc.poll_tracker()
+        return item, *self.write(item)
+
+    def test_a_poll_that_reads_the_forge_answer_before_the_writer_returns_keeps_the_starter(self):
+        svc = self.service()
+        item, route, body = self.decision(svc)
+        read = {**item, "answered": True, "questions": [
+            {**q, "chosen": q["options"][c]} for q, c in zip(item["questions"], body["choices"])]}
+
+        def ticked(*args):
+            self.items = [read]
+            svc.poll_tracker()
+            self.assertIsNone(svc._inbox[("owner/p01", item["key"])].item.get("answered_by"))
+
+        self.ticked = ticked
+        self.assertEqual(self.guest_post(svc, route, body), (204, b""))
+        for view in self.views(svc):
+            self.assertEqual(card(view, item["key"])["answered_by"], COLLEAGUE)
+
+    def test_the_owner_who_already_ticked_the_same_choices_is_not_credited_to_the_starter(self):
+        svc = self.service()
+        item, route, body = self.decision(svc)
+        self.ticked = lambda *args: False  # the tracker's helper: the comment already read these choices
+        self.assertEqual(self.guest_post(svc, route, body), (204, b""))
+        for view in self.views(svc):
+            self.assertIsNone(card(view, item["key"])["answered_by"])
 
 
 if __name__ == "__main__":

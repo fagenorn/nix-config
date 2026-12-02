@@ -2397,8 +2397,10 @@ def derive_view(
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
     releases = [dict(item) for item in release_items]
-    prompts = [dict(item) for item in prompt_items if not item.get("answered")]
-    answered_prompts = [dict(item) for item in prompt_items if item.get("answered")]
+    prompts: list[dict] = []
+    answered_prompts: list[dict] = []
+    for item in prompt_items:
+        (answered_prompts if item.get("answered") else prompts).append(dict(item))
     prompted = {item["sprint_id"] for item in prompts}
     retries = [dict(item) for item in retry_items]
     applies = [dict(item) for item in apply_items]

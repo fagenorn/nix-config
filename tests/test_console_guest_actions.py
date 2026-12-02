@@ -417,11 +417,14 @@ class StarterTrackerTest(GuestWriteCase):
     # The issues the colleague's sprint names; the tracker item of each is one of the four kinds.
     HELD, RELEASE, PAID, HOLD = 21, 22, 23, 7
     OTHERS = {"unnamed": 30, "the owner's newer sprint": 31, "another colleague's newer sprint": 32}
+    # Approvals, which `/api/check-answer` takes, of an issue no sprint names and of one the owner's sprint names.
+    APPROVALS = {"unnamed": 33, "the owner's newer sprint": 34}
 
     def item(self, number):
         """The tracker item of issue `number`, read as the tracker reader reads it."""
         node = {self.HELD: held_issue(number, ac_body("- [x] [code] A", HUMAN)),
                 self.RELEASE: issue_node(number, [comment_node(7000 + number, approve())]),
+                **{n: issue_node(n, [comment_node(7000 + n, approve())]) for n in self.APPROVALS.values()},
                 self.PAID: issue_node(number, [comment_node(7000 + number, approve("paid"))])
                 }.get(number) or issue_node(number, [comment_node(7000 + number, box_body())])
         (found,) = inbox.items_from_node("owner/p01", self.SLUG, node)
@@ -495,6 +498,25 @@ class StarterTrackerTest(GuestWriteCase):
         self.assertEqual([r for r in self.rows("inbox.changed")
                           if r["key"] in {i["key"] for i in others.values()}
                           and r.get("answered") is True], [])
+
+    def test_the_starter_is_refused_an_approval_no_sprint_of_theirs_names_with_nothing_sent(self):
+        approvals = {name: self.item(n) for name, n in self.APPROVALS.items()}
+        svc = self.world(list(approvals.values()))
+        self.reporting(svc, ACTOR, [self.RELEASE])
+        self.reporting(svc, None, [self.APPROVALS["the owner's newer sprint"]])
+        svc.poll_tracker()
+        view = json.loads(svc.guest_view_bytes(COLLEAGUE))
+        for name, item in approvals.items():
+            with self.subTest(whose=name):
+                self.assertEqual(item["reason"], "verify-approve")
+                self.assertIs(inbox_item(view, item["key"])["steer"], False)
+                route, body = self.write(item)
+                self.assertEqual(route, "/api/check-answer")
+                self.assertEqual(
+                    self.still(svc, lambda: self.guest_post(svc, route, body)),
+                    (409, guest.NOT_YOUR_SPRINT_TEXT.encode() + b"\n"))
+                self.assertEqual(self.sent, [])
+        self.assertEqual([r for r in self.rows("inbox.changed") if r.get("answered") is True], [])
 
     def test_a_later_tracker_read_carries_who_answered_while_the_prompt_stays_answered(self):
         item = self.item(self.HOLD)

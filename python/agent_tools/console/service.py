@@ -4551,7 +4551,7 @@ class ConsoleService(ActionPermit):
                  log_clock: Callable[[], str] = utc_now,
                  token_path: Path | None = None,
                  sprint_secrets: Path | None = None,
-                 tick: Callable[[str, int, int, list[dict], list[int]], None] = answer.tick_on_tracker,
+                 tick: Callable[[str, int, int, list[dict], list[int]], bool | None] = answer.tick_on_tracker,
                  owner_path: Callable[..., None] = verify_answer.answer_prompt,
                  criterion_path: Callable[..., None] = answer.answer_criterion,
                  write_sleep: Callable[[float], object] | None = None,
@@ -5162,7 +5162,10 @@ class ConsoleService(ActionPermit):
                 shown_root=None if self._registration is None else self._registration["root"]),
             release_items=release_card.inbox_entries(
                 release_card.live(self._release_cards, self._now())),
-            prompt_items=prompt_card.inbox_entries(self._open_prompts(), self._sprints, {p: s.root for p, s in self._states.items()}),
+            prompt_items=prompt_card.inbox_entries(
+                [*self._open_prompts(), *prompt_card.answered_prompts(
+                    self._prompts, int(self._clock() * 1000), self._sprints)],
+                self._sprints, {p: s.root for p, s in self._states.items()}),
             retry_items=approve.retry_entries(self._adoptions, self._enrolling), prompted_sprints=sorted({p.sprint_id for p in self._open_prompts()}),
             apply_items=apply_items,
             trust_items=folder_trust.items(self._trust_failures),
@@ -5501,17 +5504,22 @@ class ConsoleService(ActionPermit):
                 raise answer.Refused(answer.SENDING)
             self._sending.add(slot)
         sent = False
+        wrote = True
         try:
-            answer.with_retries(
-                lambda: self._tick(item["repo"], item["issue"], item["comment_id"], questions, choices),
-                clock=self._monotonic, sleep=self._write_sleep, on_retry=_retry_line(project_id, key))
+            def tick():
+                nonlocal wrote
+                # None, a double's return, is a write; only False says the comment already read these choices.
+                wrote = self._tick(item["repo"], item["issue"], item["comment_id"], questions, choices) is not False
+
+            answer.with_retries(tick, clock=self._monotonic, sleep=self._write_sleep,
+                                on_retry=_retry_line(project_id, key))
             sent = True
         finally:
             with self._ingest:
                 self._sending.discard(slot)
                 if sent and not self._stop.is_set():
                     self._answer_generation += 1
-                    self._mark_answered(slot, questions, choices, by)
+                    self._mark_answered(slot, questions, choices, by if wrote else None)
 
     def answer_check(self, project_id: str, key: str, answer_word: str, version: str,
                      note: str | None = None, confirm: str | None = None, *,
@@ -5558,7 +5566,9 @@ class ConsoleService(ActionPermit):
     def _mark_check_answered(self, slot: tuple[str, str], comment_id: int,
                              by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
-        if record is None or record.item["answered"] or record.item["comment_id"] != comment_id:
+        if record is None or record.item["comment_id"] != comment_id:
+            return
+        if record.item["answered"] and (by is None or "answered_by" in record.item):
             return
         appended = self.log.append([(INBOX_CHANGED, slot[0], {
             **record.item, "answered": True, **({"answered_by": by.login} if by is not None else {})})])
@@ -10029,10 +10039,13 @@ class ConsoleService(ActionPermit):
     def _mark_answered(self, slot: tuple[str, str], questions: list[dict], choices: list[int],
                        by: "guest.GuestActor | None" = None) -> None:
         record = self._inbox.get(slot)
-        if record is None or record.item["answered"] or _reduced(record.item["questions"]) != _reduced(questions):
+        if record is None or _reduced(record.item["questions"]) != _reduced(questions):
             return
-        item = {**record.item, "answered": True,
-                "questions": [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)],
+        chosen = [{**q, "chosen": q["options"][c]} for q, c in zip(record.item["questions"], choices)]
+        if record.item["answered"] and (
+                by is None or "answered_by" in record.item or record.item["questions"] != chosen):
+            return  # a poll that read the forge's answer first keeps it, and names the starter only for the same choices
+        item = {**record.item, "answered": True, "questions": chosen,
                 **({"answered_by": by.login} if by is not None else {})}
         appended = self.log.append([(INBOX_CHANGED, slot[0], item)])
         self._fold(appended)

@@ -43,7 +43,9 @@ carries `summary`, what `command_summary` reads from its text against the projec
 
 An `ALLOWED` or `REFUSED` prompt given to `inbox_entries` is an answered card: `answered` true and `answered_by`, the
 folded `Prompt.by` (the login of the colleague who answered, None for the owner's answer; #2157). `CLOSED` prompts
-are none. The view lists an answered card in `inbox.answered`, never in `inbox.open`.
+are none. The view lists an answered card in `inbox.answered`, never in `inbox.open`. The console publishes the
+answered cards `answered_prompts` names (an `ALLOWED` or `REFUSED` prompt of an active sprint within its hold) beside the
+open ones, so both people see who answered.
 
 Wire. `parse_ask` reads the hook's body: strict JSON (a repeated key and NaN are refused),
 `phase` `ask` with exactly `{sprint_id, phase, session_id, command, nonce, auth}` and an optional
@@ -303,6 +305,24 @@ def open_prompts(prompts: Mapping[int, Prompt], now_ms: int,
         if held is None or held.state == ENDED:
             continue
         found.append(prompt)
+    return found
+
+
+def answered_prompts(prompts: Mapping[int, Prompt], now_ms: int,
+                     sprints: Mapping[str, SprintState]) -> list[Prompt]:
+    """The `ALLOWED` and `REFUSED` prompts still shown as an answered card at `now_ms`, ascending by id.
+
+    One is shown while its hold has not run out (`HOLD_SECONDS` after its `at`) and its sprint is
+    known and `active`, so the card names who answered it (#2157) and then goes.
+    """
+    found = []
+    for prompt in sorted(prompts.values(), key=lambda prompt: prompt.prompt_id):
+        asked_ms = at_ms(prompt.at)
+        sprint = sprints.get(prompt.sprint_id)
+        if (prompt.state in (ALLOWED, REFUSED) and asked_ms is not None
+                and asked_ms > now_ms - HOLD_SECONDS * 1000
+                and sprint is not None and active(sprint)):
+            found.append(prompt)
     return found
 
 
