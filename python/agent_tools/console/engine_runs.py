@@ -45,7 +45,7 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
   names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
   a run already hidden a day after it ended is never logged.
 
-- P11. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
+- P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
   the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
 
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.

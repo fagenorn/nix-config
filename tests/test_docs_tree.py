@@ -740,20 +740,20 @@ class DocsTreeTest(unittest.TestCase):
         self.assertTrue(records)
         self.assertEqual(found, [])
 
-    def test_delivery_record_034_keeps_the_record_form_and_amends_026(self):
+    def test_delivery_record_035_keeps_the_record_form_and_amends_026(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"
-        found = sorted(directory.glob("034-*.md"))
+        found = sorted(directory.glob("035-*.md"))
         self.assertEqual(len(found), 1)
         text = found[0].read_text(encoding="utf-8")
         self.assertEqual(
             [violation.text() for violation in record_violations(found[0].relative_to(REPO_ROOT).as_posix(), found[0].read_bytes())], [])
-        self.assertTrue(text.startswith("# ADR-delivery-034 — "))
+        self.assertTrue(text.startswith("# ADR-delivery-035 — "))
         self.assertRegex(text, r"(?i)issue 2168")
         (older,) = directory.glob("026-*.md")
-        self.assertIn("ADR-delivery-034", older.read_text(encoding="utf-8"))
+        self.assertIn("ADR-delivery-035", older.read_text(encoding="utf-8"))
         context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
         self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
-        self.assertIn("ADR-delivery-034", context)
+        self.assertIn("ADR-delivery-035", context)
 
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [
