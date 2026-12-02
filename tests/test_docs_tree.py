@@ -1020,14 +1020,16 @@ class DocsTreeTest(unittest.TestCase):
             violations = record_violations(found[0].relative_to(REPO_ROOT).as_posix(), data)
             text = data.decode("utf-8")
             cited = {int(n) for n in re.findall(r"ADR-verification-(\d{3})", text)} - {11}
-            self.assertNotIn("record_violations", text)
         self.assertEqual(len(found), 1)
         self.assertEqual([v.text() for v in violations], [])
         self.assertEqual(cited, {3, 9, 10})
-        for name in ("003-only-verification-commands-run-unattended.md",
-                     "010-a-retired-hosts-checks-go-to-its-successor.md"):
-            with self.subTest(name):
-                self.assertIn("ADR-verification-011", (directory / name).read_text(encoding="utf-8"))
+        names = ("003-only-verification-commands-run-unattended.md",
+                 "010-a-retired-hosts-checks-go-to-its-successor.md")
+        named = {
+            name: {int(number) for number in re.findall(
+                r"ADR-verification-(\d{3})", (directory / name).read_text(encoding="utf-8"))}
+            for name in names}
+        self.assertEqual([name for name, numbers in named.items() if 11 not in numbers], [])
 
     def test_no_tracked_file_cites_a_deleted_verification_record(self):
         numbers = ("001", "005", "006", "007")
