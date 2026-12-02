@@ -583,5 +583,82 @@ class MovedRuleTest(unittest.TestCase):
         self.assertFalse(engine_runs.moved(run, engine_housekeeping.IssueReading("closed", "1" * 16)))
 
 
+class StopLookTest(unittest.TestCase):
+    HEAD = "a" * 40
+    PICTURES = {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"},
+                                           {"kind": "after", "path": "/run/look/a.png"}]}
+    REASON = {"head": HEAD, "reason": "the before run exited 3: boom"}
+
+    def stopped(self, project: EngineProject, procedures: Path) -> tuple[dict, dict]:
+        """The stop line `engine deliver` printed and the one `stop_reached` event of the root run."""
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        (root,) = [run for run in project.runs() if "parent" not in engine_ledger.read_run(run)]
+        (event,) = of_kind(project.events(root), "stop_reached")
+        return json.loads(done.stdout), event
+
+    def command_stop(self, project: EngineProject, review: dict) -> tuple[dict, dict]:
+        (project.tmp / "review-seq.json").write_text(json.dumps([review]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
+        return self.stopped(project, project.procedures(answer_steps(reads=False), stops=answer_stops()))
+
+    def test_a_stop_carries_the_look_its_step_stored_or_its_child_run_reached(self):
+        for look in (self.PICTURES, self.REASON):
+            with self.subTest(look=look):
+                project = EngineProject(self)
+                line, event = self.command_stop(
+                    project, {"stdout": json.dumps({"verdict": "failed", "look": look}), "exit": 0})
+                self.assertEqual(event["look"], look)
+                self.assertEqual(line["look"], look)
+                self.assertEqual(set(line), {"detail", "end", "need", "run", "look"})
+                (run,) = project.runs()
+                state = engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False)
+                self.assertEqual(state.stop, {"name": "direct-review", "need": "owner-decision", "look": look})
+
+        project = EngineProject(self)
+        line, event = self.command_stop(project, FAILED)
+        self.assertNotIn("look", event)
+        self.assertEqual(set(line), {"detail", "end", "need", "run"})
+        (run,) = project.runs()
+        state = engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False)
+        self.assertEqual(state.stop, {"name": "direct-review", "need": "owner-decision"})
+
+        # A call step's stop is the child's, and the child's own stop is the child's look; the step
+        # that reads `run.root_dir` in the child is given the root run's directory.
+        project = EngineProject(self)
+        (project.tmp / "fix-seq.json").write_text(json.dumps([
+            {"stdout": json.dumps({"verdict": "failed", "look": self.PICTURES}), "exit": 0}]), encoding="utf-8")
+        shoot = {"id": "shoot", "stage": "setup", "kind": "command", "command": "standin-fix-seq", "holds": "run",
+                 "in": ["run.root_dir"], "on": {"ok": "done", "failed": "held", "refused": "held"}}
+        call = {"id": "looking", "stage": "setup", "kind": "call", "procedure": "kid", "holds": "run",
+                "on": {"done": "done", "held": "needs-owner"}}
+        kid = {"steps": [shoot], "inputs": ["issue", "root_dir"],
+               "stops": {"held": {"need": "owner-decision", "reenter": "shoot"}}}
+        line, event = self.stopped(project, project.procedures([call], children={"kid": kid}))
+        self.assertEqual((event["stop"], event["look"], line["look"]), ("needs-owner", self.PICTURES, self.PICTURES))
+        (root,) = [run for run in project.runs() if "parent" not in engine_ledger.read_run(run)]
+        (given,) = project.argvs("fix-seq")
+        self.assertEqual(os.path.realpath(given[-1]), os.path.realpath(root))
+
+        # A malformed look is refused by the ledger, and a look is the stop's alone.
+        stop = {"event": "stop_reached", "at": "2026-01-01T00:00:00Z", "step": "a", "stop": "held", "need": "nothing"}
+        self.assertEqual(engine_ledger.validate_event({**stop, "look": self.PICTURES})["look"], self.PICTURES)
+        for refused in (None, "x", {}, {"head": self.HEAD}, {"head": self.HEAD, "pictures": []},
+                        {"head": self.HEAD, "pictures": [{"kind": "before"}]},
+                        {"head": self.HEAD, "pictures": [{"kind": "before", "path": "/p", "extra": 1}]},
+                        {"head": self.HEAD, "pictures": [{"kind": "", "path": "/p"}]},
+                        {"head": self.HEAD, "reason": ""}, {"head": self.HEAD, "reason": 1},
+                        {"head": "a" * 39, "reason": "r"}, {"head": "A" * 40, "reason": "r"},
+                        {**self.REASON, "pictures": self.PICTURES["pictures"]}, {**self.REASON, "extra": 1}):
+            with self.subTest(refused=refused), self.assertRaises(engine_ledger.LedgerError):
+                engine_ledger.validate_event({**stop, "look": refused})
+        with self.assertRaises(engine_ledger.LedgerError):
+            engine_ledger.validate_event({**EXAMPLES_TAKEN, "look": self.REASON})
+
+
+EXAMPLES_TAKEN = {"event": "transition_taken", "at": "2026-01-01T00:00:00Z", "step": "a", "visit": 1,
+                  "outcome": "ok", "to": "done"}
+
+
 if __name__ == "__main__":
     unittest.main()
