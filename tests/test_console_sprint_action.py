@@ -45,7 +45,7 @@ class ManagerActionContractTest(unittest.TestCase):
         for sentence in (
             "optional, `{\"command\": \"<the exact Bash command>\", \"approve\": \"<exact text of "
             "one option>\"}`, only on an `owner_only` question: it names the one command the "
-            "owner's answer lets you run.",
+            "owner's, or the sprint starter's, answer lets you run.",
             "A console route with its body is named by the exact command that sends it.",
             "When the owner picks the `approve` option with no words beside it, run that command, "
             "spelled exactly as sent, once, within 60 minutes of the answer.",
