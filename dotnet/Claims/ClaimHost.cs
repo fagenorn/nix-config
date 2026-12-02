@@ -1,13 +1,24 @@
 using global::System.Net;
+using global::System.Text.RegularExpressions;
 
 namespace AgentTools.Claims;
 
-/// <summary>The production host: the caller's identity from the environment and this host's short name, no process
-/// fields, every session reading <see cref="SessionReading.Unreadable"/>, no worktree report and no worktree held, so a
-/// claim is never taken over early and only a handover (host and sprint, no liveness) works.</summary>
-public sealed class ClaimHost(Func<string, string?> environment) : IClaimHost
+/// <summary>The production host, as <c>agent_tools.claims.claim_takeover</c> reads this machine: the caller's identity from the
+/// environment, this host's short name, the claim's process fields, whether a holding session provably no longer runs (the
+/// session registry and the process file system, see <see cref="SessionRegistry"/>), the claimed worktree and whether another
+/// session may run in it (three read-only git commands). Every reading that fails is unreadable, never an exception.</summary>
+public sealed partial class ClaimHost : IClaimHost
 {
-    private static readonly IReadOnlyDictionary<string, string> None = new Dictionary<string, string>();
+    private readonly Func<string, string?> environment;
+    private readonly HostSystem system;
+    private readonly SessionRegistry registry;
+
+    public ClaimHost(Func<string, string?> environment, HostSystem? system = null)
+    {
+        this.environment = environment;
+        this.system = system ?? new HostSystem();
+        registry = new SessionRegistry(this.system, environment);
+    }
 
     public ClaimHost()
         : this(Environment.GetEnvironmentVariable)
@@ -32,11 +43,97 @@ public sealed class ClaimHost(Func<string, string?> environment) : IClaimHost
         return identity;
     }
 
-    public IReadOnlyDictionary<string, string> ProcessFields(string? holder) => None;
+    public IReadOnlyDictionary<string, string> ProcessFields(string? holder) => registry.ProcessFields(holder);
 
-    public SessionReading SessionReading(string? session, string caller, long? pid, string? start) => Claims.SessionReading.Unreadable;
+    public SessionReading SessionReading(string? session, string caller, long? pid, string? start) =>
+        registry.Read(session, caller, pid, start);
 
-    public WorktreeReport WorktreeReport(string slug, string? branch) => new(null, null);
+    public bool WorktreeHeld(string? worktree, string caller) => registry.WorktreeHeld(worktree, caller);
 
-    public bool WorktreeHeld(string? worktree, string caller) => false;
+    /// <summary>The path of <paramref name="branch"/>'s worktree in the repository <paramref name="slug"/> and its changed paths;
+    /// null for what cannot be read.</summary>
+    public WorktreeReport WorktreeReport(string slug, string? branch)
+    {
+        if (branch is null)
+        {
+            return new(null, null);
+        }
+
+        var origin = Git(["remote", "get-url", "origin"]);
+        if (origin is null || GithubSlug(origin) is not { } found || !string.Equals(found, slug, StringComparison.OrdinalIgnoreCase))
+        {
+            return new(null, null);
+        }
+
+        var listing = Git(["worktree", "list", "--porcelain", "-z"]);
+        if (listing is null || WorktreeOf(listing, branch) is not { } worktree)
+        {
+            return new(null, null);
+        }
+
+        var status = Git(["-C", worktree, "status", "--porcelain", "-z", "--untracked-files=all"]);
+        return new(worktree, status is null ? null : StatusPaths(status));
+    }
+
+    private string? Git(IReadOnlyList<string> arguments) => system.Run("git", ["--no-optional-locks", .. arguments]);
+
+    // `owner/name` of a remote URL on the host github.com exactly (the three GitHub spellings), else null.
+    private static string? GithubSlug(string url)
+    {
+        var match = GithubRemote().Match(url.Trim());
+        return match.Success && !match.Groups["slug"].Value.Contains("..", StringComparison.Ordinal) ? match.Groups["slug"].Value : null;
+    }
+
+    private static string? WorktreeOf(string listing, string branch)
+    {
+        var wanted = "branch refs/heads/" + branch;
+        var record = new List<string>();
+        foreach (var field in listing.Split('\0').Append(""))
+        {
+            if (field.Length > 0)
+            {
+                record.Add(field);
+                continue;
+            }
+
+            if (record.Contains(wanted) && !record.Any(entry => entry == "prunable" || entry.StartsWith("prunable ", StringComparison.Ordinal)))
+            {
+                return record.FirstOrDefault(entry => entry.StartsWith("worktree ", StringComparison.Ordinal))?["worktree ".Length..];
+            }
+
+            record.Clear();
+        }
+
+        return null;
+    }
+
+    private static List<string>? StatusPaths(string status)
+    {
+        var paths = new List<string>();
+        var fields = status.Split('\0');
+        for (var i = 0; i < fields.Length; i++)
+        {
+            var field = fields[i];
+            if (field.Length == 0)
+            {
+                continue;
+            }
+
+            if (field.Length < 4 || field[2] != ' ')
+            {
+                return null;
+            }
+
+            paths.Add(field[3..]);
+            if (field[0] is 'R' or 'C' || field[1] is 'R' or 'C')
+            {
+                i++;
+            }
+        }
+
+        return paths;
+    }
+
+    [GeneratedRegex(@"\A(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex GithubRemote();
 }

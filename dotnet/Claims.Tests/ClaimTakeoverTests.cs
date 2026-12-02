@@ -25,9 +25,10 @@ public sealed class ClaimTakeoverTests
             DateTimeOffset.UnixEpoch);
 
     [Fact]
-    public void TheProductionHostNeverQualifiesAClaimButAGoneReadingDoes()
+    public void AProductionHostThatCanProveNothingNeverQualifiesAClaimButAGoneReadingDoes()
     {
-        var production = new ClaimHost(name => Environment.GetValueOrDefault(name));
+        // No registry under this home: the caller has no running record, so the session reads unreadable.
+        var production = new ClaimHost(name => Environment.GetValueOrDefault(name), new HostSystem { Home = Path.Combine(Path.GetTempPath(), "no-such-home-" + Guid.NewGuid()) });
         var fake = new FakeHost(production.ThisHost, SessionReading.Gone);
 
         var live = Claim(
