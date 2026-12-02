@@ -43,6 +43,19 @@ public sealed class ClaimTakeoverTests
         Assert.True(ClaimTakeover.HandoverEligible(parked, production));
     }
 
+    [Fact]
+    public void ADefaultReadingProvesNothingSoItNeverAuthorisesATakeover()
+    {
+        Assert.Equal(SessionReading.Unreadable, default(SessionReading));
+        var live = Claim(
+            "anyhost",
+            KeyValuePair.Create("session", "other-1"),
+            KeyValuePair.Create("pid", "4242"),
+            KeyValuePair.Create("pstart", "99"));
+
+        Assert.False(ClaimTakeover.Qualifies(live, new FakeHost("anyhost", default)));
+    }
+
     private sealed class FakeHost(string thisHost, SessionReading reading) : IClaimHost
     {
         public string ThisHost { get; } = thisHost;
