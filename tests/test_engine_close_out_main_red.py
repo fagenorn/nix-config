@@ -1,4 +1,4 @@
-"""The close-out's `main-run` step (issue 1999, ADR-delivery-031): a red push run of the merge commit is reported at once.
+"""The close-out's `main-run` step (issue 1999, ADR-delivery-033): a red push run of the merge commit is reported at once.
 
 The first case is one whole stubbed `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`): `main`'s
 check runs are given per read, green for the landing's own reading of `main` and red for the read of the merge commit's

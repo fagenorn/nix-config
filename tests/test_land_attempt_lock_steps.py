@@ -351,7 +351,7 @@ class LockWaitStepsTest(Walk):
 
 
 class MainRedUnderTheLockStepsTest(Walk):
-    """ADR-delivery-031: a landing reads `main` again once it holds the lock; a red one frees the lock, keeping the place,
+    """ADR-delivery-033: a landing reads `main` again once it holds the lock; a red one frees the lock, keeping the place,
     and waits as at the first reading."""
 
     def test_a_main_gone_red_while_the_landing_waited_for_the_lock_frees_it_and_waits_for_main_again(self):
@@ -381,7 +381,7 @@ class MainRedUnderTheLockStepsTest(Walk):
 
 
 class SyncUnlockStepsTest(Walk):
-    """ADR-claims-013, ADR-delivery-031: every unlock before a sync or a fix keeps the delivery's place in the land
+    """ADR-claims-013, ADR-delivery-033: every unlock before a sync or a fix keeps the delivery's place in the land
     lock's queue, and the lock it takes again is first in line."""
 
     RETURN = "refs/agent-locks/land-return/main/"
@@ -438,7 +438,7 @@ class SyncUnlockStepsTest(Walk):
 
 
 class MainStepsTest(Walk):
-    """ADR-delivery-031 (issue 1999): a red `main` holds a landing at `main` and `main-wait`, with no lock taken, within the
+    """ADR-delivery-033 (issue 1999): a red `main` holds a landing at `main` and `main-wait`, with no lock taken, within the
     attempt's `main-wait` budget; a head that is the fix goes to the lock. The `main` reading itself is the unit cases of
     `tests/test_landing_main.py`: here its answers are stubbed and the budget step is run."""
 

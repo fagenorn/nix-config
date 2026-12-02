@@ -1,4 +1,4 @@
-"""Contract tests for the `main` reading of `landing` (issue 1999, ADR-delivery-031): is the integration branch red?
+"""Contract tests for the `main` reading of `landing` (issue 1999, ADR-delivery-033): is the integration branch red?
 
 Their world (`LandingWorld`) and helpers stay in `tests/test_landing.py`; the expected answers are the ones the
 reading's own docstring states, over check runs the fake forge serves per commit of `origin/main`.

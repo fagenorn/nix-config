@@ -116,7 +116,7 @@ current attempt, with `waits` the contended answers counted. `sync-fixes --holde
 review fix was already entered in any look or attempt run of the delivery, else `fix`. Each of the four is `error` (`no_run`,
 `no_attempt`, `ledger_unreadable`) when the ledger cannot be counted.
 
-`main --repo-root <path> --repo <owner/name> --integration-branch <i> --head <sha>` (issue 1999, ADR-delivery-031) is
+`main --repo-root <path> --repo <owner/name> --integration-branch <i> --head <sha>` (issue 1999, ADR-delivery-033) is
 the reading a landing makes between its green checks and the lock: is `main` red? It fetches `origin`, lists the
 `MAIN_COMMITS` newest first-parent commits of `origin/<i>` and reads each one's check runs (newest first, until every
 check the contract declares as required has a completed run): each declared check is judged by its newest completed run

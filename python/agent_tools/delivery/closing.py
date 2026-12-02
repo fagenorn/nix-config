@@ -11,7 +11,7 @@ error is exit 2 with `error` `usage`. Nothing here forces, resets or stashes, an
 Given `--head`, only a merged pull request whose head is `<sha>` counts, so an earlier merged pull
 request on the same branch at another head is `unmerged`.
 
-`main-run --repo-root <path> --repo <owner/name> --integration-branch <i> --merge-commit <sha>` (issue 1999, ADR-delivery-031)
+`main-run --repo-root <path> --repo <owner/name> --integration-branch <i> --merge-commit <sha>` (issue 1999, ADR-delivery-033)
 reads the push run of the merge commit `<sha>` that merged the pull request into `<i>`, with `landing.push_run`, every
 `MAIN_RUN_POLL_SECONDS` for at most `MAIN_RUN_BOUND_SECONDS` (under this command's wall bound): `green` when each check the
 contract declares as required has a completed passing run on it, `red` (`failing`, the names, `commit`, `branch`, and `named`,
