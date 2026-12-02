@@ -163,6 +163,13 @@ class UnrelatedRerunTest(Replayed):
         self.assertEqual(len(self.reran), 1)
         self.assertIsInstance(result.action, StartSession)
 
+    def test_a_rerun_that_overran_its_wall_bound_goes_to_the_ci_fix(self):
+        steps, _ = self.drive(self.FIXING, stop="ci-rerun")
+
+        result = self.attempt(*steps, ("ci-rerun", "out-of-bounds", {"bound": "wall-time"}), ("fix-unlock", "released"))
+
+        self.assertEqual((result.action.step, type(result.action)), ("ci-fix", StartSession), edges_of(result))
+
     def test_a_second_red_after_the_rerun_goes_to_the_ci_fix(self):
         script = {**self.LANDING, "gate": [("red", {"verdict": "red", "failing": ["Fixture Checks"]})],
                   "red": [("fix", RED_FIX)], **self.FIXING}
