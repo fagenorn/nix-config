@@ -153,6 +153,12 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    names the smallest such trusted live line, and no such line is `untrusted`. A forge error is the
    `status` forge error, `look_marker.Unreadable` being `payload_invalid`. `carry` never posts a
    `look` marker.
+   The command is a wrapper: `carry_result(repo, issue, pr, head, from_head, own_files, paths, digest)` is
+   the in-process form, which returns the object `carry` prints (`carry` emits it and exits 1 for `moved` and
+   `untrusted`, else 0), with `from_head` None meaning the head of `look_marker.carry_candidate`'s approval.
+   `carry_own_files(repo, issue, pr, head)` is that form with `--own-files` and no pictures; its caller is
+   `landing.held`, which carries the approval over a merge of the integration branch. A forge failure is
+   raised as `forge_api.ForgeError`.
    With `--own-files` (a flag with no value; `--before`, `--after` and `--picture` are then not read
    before any `gh` call, see the picture-match paragraph) the rule is `own-files` and `pictures` is null:
    no pictures or set file is read, so an approval with a pictures digest and one without are
@@ -469,18 +475,37 @@ def _seen(args: argparse.Namespace, base: str, read: Callable[[str], Any], conte
 
 
 def carry(args: argparse.Namespace) -> int:
-    """Record the carry line of `--from`'s approval at `--head` once only merges came in (issues 1566, 1597)."""
+    """The `carry` command: emit what `carry_result` returns; `moved` and `untrusted` exit 1, every other verdict 0."""
+    out = carry_result(args.repo, args.issue, args.pr, args.head, args.from_head, args.own_files, args.paths,
+                       args.digest)
+    emit(out)
+    return 1 if out["verdict"] in ("moved", "untrusted") else 0
+
+
+def carry_own_files(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
+    """The own-files carry of the latest approval to `head`, in process: `carry --own-files` with no pictures."""
+    return carry_result(repo, issue, pr, head, None, True, [], None)
+
+
+def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | None, own_files: bool,
+                 paths: list[tuple[str | None, str]], digest: str | None = None) -> dict[str, Any]:
+    """Record the carry line of `from_head`'s approval at `head` once only merges came in (issues 1566, 1597).
+
+    Returns the object `carry` prints. `from_head` None is the head of `look_marker.carry_candidate`'s approval.
+    `digest` is the digest of `paths` when they were read before any `gh` call (`_carry_usage`). A forge failure
+    is a `forge_api.ForgeError`."""
+    args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, from_head=from_head, own_files=own_files,
+                              paths=paths, digest=digest)
     body = _issue_body(args)
     state: dict[str, Any] = {"from": None, "reason": None, "rule": None, "comment_id": None}
 
-    def finish(verdict: str, code: int = 0, **found: Any) -> int:
+    def finish(verdict: str, **found: Any) -> dict[str, Any]:
         state.update(found)
-        emit({"command": COMMAND, "action": "carry", "repo": args.repo, "issue": args.issue, "pr": args.pr,
-              "head": args.head, "verdict": verdict, "from": state["from"], "reason": state["reason"],
-              "rule": state["rule"], "pictures": args.digest, "comment_id": state["comment_id"]})
-        return code
+        return {"command": COMMAND, "action": "carry", "repo": args.repo, "issue": args.issue, "pr": args.pr,
+                "head": args.head, "verdict": verdict, "from": state["from"], "reason": state["reason"],
+                "rule": state["rule"], "pictures": args.digest, "comment_id": state["comment_id"]}
 
-    def needed(reason: str) -> int:
+    def needed(reason: str) -> dict[str, Any]:
         return finish("needed", reason=reason)
 
     if not lm.read_look(body).marked:
@@ -493,6 +518,8 @@ def carry(args: argparse.Namespace) -> int:
     if candidate is None or candidate.answer != "approved":
         return needed("no-approval")
     state["from"] = candidate.head
+    if args.from_head is None:
+        args.from_head = candidate.head
     if candidate.head != args.from_head:
         return needed("source-differs")
     rule = lm.carry_rule(comments, candidate)
@@ -515,7 +542,7 @@ def carry(args: argparse.Namespace) -> int:
     head = pull.get("head") if isinstance(pull, dict) else None
     if not isinstance(pull, dict) or pull.get("state") != "open" or not isinstance(head, dict) \
             or head.get("sha") != args.head:
-        return finish("moved", 1)
+        return finish("moved")
     read = _memo(_reader(args.repo))
     try:
         base = _base_tip(args, pull)
@@ -570,9 +597,9 @@ def carry(args: argparse.Namespace) -> int:
     if result.won:
         trusted = any(m.comment_id == result.own_id
                       for m in forge_markers.list_markers(args.repo, args.issue, lm.TRUSTED))
-        return finish("carried", comment_id=result.own_id) if trusted else finish("untrusted", 1)
+        return finish("carried", comment_id=result.own_id) if trusted else finish("untrusted")
     if result.winner is None:
-        return finish("untrusted", 1)
+        return finish("untrusted")
     return finish("carried", comment_id=result.winner.comment_id)
 
 

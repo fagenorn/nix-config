@@ -481,6 +481,8 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
         forge.answer_in_process(forge_api)
         register_lock(forge, SHA, {SHA: 12})
         self.read = self.enterContext(mock.patch.object(landing.look_approval, "read_status"))
+        self.carry = self.enterContext(mock.patch.object(landing.look_approval, "carry_own_files",
+                                                         return_value={"verdict": "needed"}))
 
     def holder(self, *, marked: bool) -> str:
         root = self.run_of("deliver")
@@ -501,6 +503,26 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", 12, SHA), answer)
         self.assertEqual(answer["lock"]["verdict"], "already_held")
         self.read.assert_called_once_with(SLUG, ISSUE, 12, SHA)
+
+    def test_held_in_a_marked_delivery_reads_again_when_the_carry_finds_the_head_approved_meanwhile(self):
+        self.read.side_effect = [{"verdict": "needed", "pr": 12, "head": SHA},
+                                 {"verdict": "approved", "pr": 12, "head": SHA}]
+        self.carry.return_value = {"verdict": "approved"}
+        status, answer = self.held(self.holder(marked=True))
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "held", 12, SHA), answer)
+        self.assertEqual(self.read.call_count, 2)
+
+    def test_held_in_a_marked_delivery_asks_again_when_an_earlier_head_approval_is_not_carried(self):
+        kept = {"verdict": "approved", "pr": 12, "head": SHA, "answer": "approved", "kept_from": "1" * 40}
+        for name, carried, verdict in (("refused", {"verdict": "needed"}, "look"),
+                                       ("carried", {"verdict": "carried"}, "held")):
+            with self.subTest(name):
+                self.read.reset_mock(side_effect=True)
+                self.read.return_value = kept
+                self.carry.return_value = carried
+                status, answer = self.held(self.holder(marked=True))
+                self.assertEqual((status, answer["verdict"]), (0, verdict), answer)
+                self.carry.assert_called_with(SLUG, ISSUE, 12, SHA)
 
     def test_held_in_a_marked_delivery_merges_an_approved_head(self):
         self.read.return_value = {"verdict": "approved", "pr": 12, "head": SHA}
