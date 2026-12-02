@@ -50,10 +50,12 @@ EVENT_MEMBERS = {
     "claim_handover": ("claim", "holder"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
+    "answer_unread": ("stop",),
     "run_done": (),
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
-                  "transition_taken": ("dropped", "named"), "stop_reached": ("named", "look"),
+                  "transition_taken": ("dropped", "named"), "process_started": ("answered",),
+                  "stop_reached": ("named", "look"),
                   "run_continued": ("step", "visit", "answer")}
 
 
@@ -125,6 +127,7 @@ MEMBER_CHECKS = {
     "dropped": lambda v: isinstance(v, list) and bool(v) and all(_is_dropped(one) for one in v),
     "named": lambda v: isinstance(v, list) and bool(v) and all(_is_named(one) for one in v),
     "findings": lambda v: isinstance(v, list) and all(isinstance(one, dict) for one in v),
+    "answered": lambda v: v is True,
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 _SHA256 = _text(re.compile(r"[0-9a-f]{64}"))

@@ -99,6 +99,7 @@ EXAMPLES = {
     "review_round": {"event": "review_round", "at": AT, "stop": "again",
                      "findings": [{"severity": "major", "summary": "a gap"}]},
     "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
+    "answer_unread": {"event": "answer_unread", "at": AT, "stop": "again"},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -558,7 +559,7 @@ def state(name: str, probe, *, extra: bytes = b"", lines: list[bytes] | None = N
 
 def expected(**members) -> dict:
     return {"run": RUN["run"], "project": RUN["project"], "issue": RUN["issue"],
-            "engine": None, "engine_alive": False, "fanout": None, **members}
+            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, **members}
 
 
 class FoldTableTest(unittest.TestCase):

@@ -23,9 +23,11 @@ returns with the run. `Ran.timed_out` says the timeout fired. A run given `stop`
 the process starts, polls it while the process runs (`engine_stop.communicate`) and raises `Stopped` once it is true,
 also when the process has already ended. `Ran.stdout`/`stderr` are what it printed (stderr is empty untimed).
 
-Five lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
+Six lifecycle ids (`LIFECYCLE_ARGV`) are rows of fixed words with numbered slots: a procedure supplies only slot
 values, each one argv word, so the spelling is always the one the guard accepts; the guard judges them like any command.
-`pr-create-draft` is `pr-create` with `--draft` right after `--repo <slug>`, the form the guard accepts for a draft.
+`pr-create-draft` is `pr-create` with `--draft` right after `--repo <slug>`, the form the guard accepts for a draft. `run-rerun` is `gh run rerun {0} --failed
+--repo {1}` (issue 2166), the permit's rerun spelling, which is the guard's `pull_request_rerun_form`: the guard judges it
+first like every command, so a project rule naming `gh run rerun` exempts it only when the forge proves a pull request run.
 
 A test may supply a lifecycle id's result by name (`INJECTED`, issue 2090): `run` then returns that exit status and stdout
 graded as a run one, with no guard and no process, and `on_start` is not called; a `stop` already true still
@@ -93,6 +95,7 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "pr-merge": ("gh", "pr", "merge", "{0}", "--repo", "{1}", "--merge", "--match-head-commit",
                  "{2}", "--delete-branch"),
     "branch-delete": ("git", "-C", "{0}", "branch", "-d", "{1}"),
+    "run-rerun": ("gh", "run", "rerun", "{0}", "--failed", "--repo", "{1}"),
 })
 LIFECYCLE_WALL_SECONDS = 600
 SLOT_RE = re.compile(r"^\{(\d+)\}$")

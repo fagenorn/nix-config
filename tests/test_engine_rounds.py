@@ -197,18 +197,18 @@ def answer_steps(reads: bool = True, stop: str = "direct-review", fix: str = "fi
          "on": {"ok": "done", "failed": stop, "refused": stop}}]
 
 
-def answer_stops(*names: str) -> dict:
-    return {name: {"need": "owner-decision", "reenter": "review"} for name in names or ("direct-review",)}
+def answer_stops(*names: str, need: str = "owner-decision") -> dict:
+    return {name: {"need": need, "reenter": "review"} for name in names or ("direct-review",)}
 
 
 class AnswerTest(unittest.TestCase):
     def arrange(self, project: EngineProject, reviews: list[dict] | None = None, *, reads: bool = True,
-                stop: str = "direct-review") -> Path:
+                stop: str = "direct-review", need: str = "owner-decision") -> Path:
         (project.tmp / "review-seq.json").write_text(json.dumps(reviews or [FAILED, OK]), encoding="utf-8")
         (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
         procedures = project.procedures(
             answer_steps(reads, stop), inputs=("issue", "answers") if reads else ("issue",),
-            stops=answer_stops(stop))
+            stops=answer_stops(stop, need=need))
         checked = check(project, procedures)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         return procedures
@@ -250,15 +250,15 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self.fix_answers(project),
                          [[{"stop": "direct-review", "text": ANSWER, "named": []}]])
 
-    def test_an_answer_is_refused_unless_the_open_run_stopped_at_a_review_stop(self):
+    def test_an_answer_is_refused_unless_the_open_run_stopped_at_a_stop_that_needs_a_decision(self):
         def everything(project: EngineProject) -> list:
             return [(run.name, project.events(run)) for run in project.runs()]
 
         def no_run(project: EngineProject) -> tuple[Path, Path]:
             return self.arrange(project), self.write(project, ANSWER)
 
-        def other_stop(project: EngineProject) -> tuple[Path, Path]:
-            procedures = self.arrange(project, stop=ELSEWHERE)
+        def retry_stop(project: EngineProject) -> tuple[Path, Path]:
+            procedures = self.arrange(project, stop=ELSEWHERE, need="retry")
             self.stopped_at(project, procedures, ELSEWHERE)
             return procedures, self.write(project, ANSWER)
 
@@ -272,24 +272,8 @@ class AnswerTest(unittest.TestCase):
             self.stopped(project, procedures)
             return procedures, project.tmp / "absent.txt"
 
-        def no_answers_input(project: EngineProject) -> tuple[Path, Path]:
-            procedures = self.arrange(project, reads=False)
-            self.stopped(project, procedures)
-            return procedures, self.write(project, ANSWER)
-
-        def sibling_declares_it(project: EngineProject) -> tuple[Path, Path]:
-            procedures = project.procedures(
-                answer_steps(False), inputs=("issue",), stops=answer_stops(),
-                children={"sibling": {"steps": answer_steps(), "inputs": ("issue", "answers"),
-                                      "stops": answer_stops()}})
-            (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, OK]), encoding="utf-8")
-            (project.tmp / "fix-seq.json").write_text(json.dumps([OK]), encoding="utf-8")
-            self.stopped(project, procedures)
-            return procedures, self.write(project, ANSWER)
-
-        for name, setup in (("no run yet", no_run), ("another stop", other_stop), ("an empty file", blank),
-                            ("a missing file", missing), ("a copy without the input", no_answers_input),
-                            ("an unused sibling that declares the input", sibling_declares_it)):
+        for name, setup in (("no run yet", no_run), ("a retry stop", retry_stop), ("an empty file", blank),
+                            ("a missing file", missing)):
             with self.subTest(name):
                 project = EngineProject(self)
                 procedures, path = setup(project)
@@ -300,6 +284,17 @@ class AnswerTest(unittest.TestCase):
                 self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
                 self.assertEqual(refused.stdout, "")
                 self.assertEqual(everything(project), before)
+
+    def test_an_answer_is_taken_at_a_decision_stop_of_a_procedure_that_declares_no_answers_input(self):
+        project = EngineProject(self)
+        procedures = self.arrange(project, reads=False)
+        run = self.stopped(project, procedures)
+
+        done = self.answered(project, procedures, self.write(project, ANSWER))
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (continued,) = run_continued(project.events(run))
+        self.assertEqual(continued["answer"], ANSWER)
 
     def stopped_at(self, project: EngineProject, procedures: Path, name: str) -> Path:
         first = project.deliver(procedures)
@@ -395,35 +390,27 @@ class AnswerTest(unittest.TestCase):
 
 
 class DecideRouteAnswerTest(unittest.TestCase):
-    """`refuse_answer`'s reading of a stop that re-enters a `decide` step: every branch must receive the answers."""
+    """`refuse_answer` reads the stop's recorded need, not the steps the stop re-enters or the branches they take."""
 
-    def consumes(self, branches: dict, children: dict, own_inputs=("issue", "answers")) -> bool:
+    def refused(self, need: str) -> engine_runs.Refused | None:
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            (run / "procedure").mkdir()
-            steps = [{"id": "pick", "kind": "decide", "on": {name: target for name, target in branches.items()}},
-                     {"id": "one", "kind": "call", "procedure": "one"},
-                     {"id": "two", "kind": "call", "procedure": "two"},
-                     {"id": "cmd", "kind": "command", "in": ["run.issue"]}]
-            own = {"inputs": list(own_inputs), "stops": {"held": {"need": "owner-decision", "reenter": "pick"}},
-                   "steps": steps}
-            documents = {"own": own, **{name: {"inputs": list(inputs), "stops": {}, "steps": []}
-                                        for name, inputs in children.items()}}
-            for name, document in documents.items():
-                (run / "procedure" / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
-            with mock.patch.object(engine_ledger, "read_run", return_value={"procedure": "own"}):
-                return engine_rounds._consumes_answers(run, "held")
+            (run / "events.jsonl").touch()
+            engine_ledger.append_event(run, {"event": "stop_reached", "at": AT, "step": "pick", "stop": "held",
+                                             "need": need})
+            try:
+                engine_rounds.refuse_answer([run], None)
+            except engine_runs.Refused as error:
+                return error
+            return None
 
-    def test_every_branch_a_call_that_declares_the_input_consumes_it(self):
-        self.assertTrue(self.consumes({"a": "one", "b": "two"}, {"one": ["answers"], "two": ["answers"]}))
+    def test_a_stop_that_needs_a_decision_takes_the_answer_whatever_its_branches_receive(self):
+        self.assertIsNone(self.refused("owner-decision"))
 
-    def test_a_branch_that_does_not_receive_the_answers_refuses_it(self):
-        for name, branches, children in (
-                ("a command branch beside a consuming call", {"a": "one", "b": "cmd"}, {"one": ["answers"]}),
-                ("a call without the input", {"a": "one", "b": "two"}, {"one": ["answers"], "two": ["issue"]}),
-                ("a branch to no step", {"a": "one", "b": "done"}, {"one": ["answers"]})):
-            with self.subTest(name):
-                self.assertFalse(self.consumes(branches, children))
+    def test_a_stop_that_needs_something_else_refuses_it(self):
+        for need in ("retry", "nothing", "owner-look"):
+            with self.subTest(need=need):
+                self.assertIn("needs your decision", str(self.refused(need)))
 
 
 AT = "2026-11-28T00:00:00Z"

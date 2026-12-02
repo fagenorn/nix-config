@@ -104,5 +104,17 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
                                          "tells the session to run the tests covering the files it changed")
 
 
+class CiFixRerunBrief(unittest.TestCase):
+    """Issue 2166: the CI fix brief is reached after a refused or spent rerun as well as straight from a red read, so it
+    tells the session to read the runs' attempts and never says the program already reran."""
+
+    def test_the_brief_reads_the_attempts_of_the_runs_instead_of_claiming_a_rerun(self):
+        text = read("land-ci-fix")
+        self.assertNotRegex(text, r"(?i)has already rerun, once", "claims the program already reran the failure")
+        self.assertRegex(text, r"--json databaseId,workflowName,conclusion,attempt",
+                         "does not list the attempt of each run of the head")
+        self.assertRegex(text, r"(?i)attempt is above 1 was rerun already", "does not say what an attempt above 1 means")
+
+
 if __name__ == "__main__":
     unittest.main()

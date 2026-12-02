@@ -424,14 +424,15 @@ class SyncUnlockStepsTest(Walk):
         attempt = steps(UNIT)
         for step, outcome, target in (("fresh", "behind", "sync-unlock"), ("fresh", "forced", "sync-unlock"),
                                       ("fresh", "conflicted", "sync-unlock"), ("red", "sync", "sync-unlock"),
-                                      ("red", "fix", "fix-unlock"), ("merge-state", "behind", "resync-unlock"),
+                                      ("red", "fix", "unrelated"), ("unrelated", "related", "fix-unlock"),
+                                      ("unrelated", "rerun-done", "rerun-unlock"), ("rerun-unlock", "released", "gate"), ("merge-state", "behind", "resync-unlock"),
                                       ("lock-sync", "conflicted", "resolve-unlock"),
                                       ("resync", "conflicted", "resolve-unlock"),
                                       ("sync-unlock", "released", "lock-sync"),
                                       ("resync-unlock", "released", "resync")):
             with self.subTest(step=step, outcome=outcome):
                 self.assertEqual(attempt[step]["on"][outcome], target)
-        for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock"):
+        for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock", "rerun-unlock"):
             self.assertEqual(attempt[step]["subcommand"], "unlock")
             self.assertEqual(attempt[step]["on"]["unreleased"], "unreleased-lock")
         self.assertEqual(attempt["gate"]["on"]["green"], "main")  # the checks after a sync are awaited with the lock free

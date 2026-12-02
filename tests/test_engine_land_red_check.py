@@ -60,8 +60,8 @@ def fixed_read(verdict: str, commit: str, notes: str = "n") -> tuple:
     return "ci-fixed", verdict, {"verdict": verdict, "start_head": H1, "commit": commit, "notes": notes}
 
 
-UNLOCKED = [("fix-unlock", "released")]
-FIRST = [*published(), ("probe", "clean"), RED, red_read("fix"), *UNLOCKED]  # the first red read and its fix's unlock
+UNLOCKED = [("unrelated", "related"), ("fix-unlock", "released")]
+FIRST = [*published(), ("probe", "clean"), RED, red_read("fix"), *UNLOCKED]  # the first red read, its failure read as the change's, and the fix's unlock
 RERAN_NOTES = "runner lost"
 
 

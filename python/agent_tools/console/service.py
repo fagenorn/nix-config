@@ -1053,10 +1053,12 @@ and denies `permit.NOT_ACTIVE` unless the sprint is `STARTING` and `sprints.take
 request, no stop, and not ended by a done report), and `permit.NOT_MANAGER` unless `manager.is_manager_session` admits
 `session_id`. It takes the grant from the sprint (`issues`: the newest report's issues that a delivery of the manager's
 own session carries, as `SprintState.delivered` records them, so a delivery run the console has since cleaned up still
-counts; `others`: the issues the newest report of every other open sprint of the project lists) and, off the lock, the
+counts, or that an engine run the manager's session started carries (`engine_runs.sprint_started`, issue 2166);
+`others`: the issues the newest report of every other open sprint of the project lists) and, off the lock, the
 project's slug (`slug_of`), branch pattern (`branch_pattern_of`) and merge binding (`merge_binding_of`), and from its
-own `permit.judged` rows (`permit.rerun_record`, folded) each head's allowed reruns in the project (`Grant.reruns`,
-ADR-console-106), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
+own `permit.judged` rows (`permit.rerun_record`, folded) and the reruns those engine runs made themselves
+(`RunState.delivery_reruns`, listed first) each head's allowed reruns in the project (`Grant.reruns`, ADR-console-106,
+ADR-console-108), judges with `permit.judge` over `permit.memoized(permit_forge)`, then under the lock again takes the
 sprint, its checks and the grant afresh and judges once more over the memo's frozen replay: any refusal, any difference
 or any read the memo did not hold is `permit.MOVED`. Each decided verdict appends one `permit.judged` row under that
 lock `{"sprint_id", "session_id", "tool_use_id", "repo", "verb", "decision", "reason", "target"}` (an allowed rerun adds
@@ -9686,14 +9688,27 @@ class ConsoleService(ActionPermit):
         return None
 
     def _permit_sets(self, sprint: sprints.SprintState) -> tuple[frozenset[int], frozenset[int], Mapping]:
-        """Under the ingest lock: the issues the sprint may merge, its siblings' issues, the project's reruns."""
+        """Under the ingest lock: the issues the sprint may merge, its siblings' issues, the project's reruns.
+
+        The issues are the reported ones that a delivery of the manager's session carried or an engine run it started
+        opened (`engine_runs.sprint_started`); the reruns also hold the delivery's own, from those runs
+        (ADR-console-108)."""
         reported = {number for number, _ in sprint.report.issues} if sprint.report else set()
+
+        def is_manager(session: str) -> bool:
+            return manager.is_manager_session(sprint, session)
+        started = engine_runs.sprint_started(self._engine_states, sprint.project_id, is_manager)
+        reruns = permit.reruns_of(self._rerun_record, sprint.project_id)
+        for state in self._engine_states:
+            if state.project == sprint.project_id and state.starter is not None and is_manager(state.starter):
+                for rerun in state.delivery_reruns:
+                    reruns[rerun.head] = (permit.Rerun(rerun.run, rerun.members),
+                                          *(reruns.get(rerun.head) or ()))
         others = {number for key, other in self._sprints.items()
                   if key != sprint.sprint_id and other.project_id == sprint.project_id
                   and sprints.takes_questions(other) and other.report is not None
                   for number, _ in other.report.issues}
-        return (frozenset(reported & sprint.delivered), frozenset(others),
-                permit.reruns_of(self._rerun_record, sprint.project_id))
+        return (frozenset(reported & (sprint.delivered | started)), frozenset(others), reruns)
 
     def _permit_reads(self, root: str | None) -> tuple[str | None, str | None, str | None, bool]:
         """Off the lock: the project's slug, branch pattern, merge strategy and whether a merge deletes its branch."""
