@@ -14,7 +14,7 @@ command outside `workflow.verification` until its slice follows this port.
 `gate` refuses in this order, the first refusal winning (1170-1231, 1274-1285):
 
 1. `missing-checks`: an open (evidence or human) criterion with no written check, or a human one whose
-   check does not ask the owner;
+   check does not ask the owner, or a prose-command evidence one whose check is not a kind human `ask`;
 2. `human-checks`: a code or evidence criterion named by a check that asks the owner, written or posted;
    a kind human `ask` check for an evidence criterion whose `command:` part is prose
    (`acceptance_criteria.command_clause`) is admitted, because only a person can perform it and the
@@ -22,16 +22,16 @@ command outside `workflow.verification` until its slice follows this port.
 3. `unattended`: a written check, or a check of this issue's own posted fence, running a command the
    contract does not declare (`declared`, the ids of `bindings.commands`). A declared command outside
    `workflow.verification` is held, because the runner asks the owner for it;
-4. `owner-checks`: a human criterion named by a non-owner check of a posted fence, or left in this
-   issue's own fence without an owner check;
+4. `owner-checks`: a human criterion (a prose-command evidence one too, which needs the human `ask`) named by
+   a non-owner check of a posted fence, or left in this issue's own fence without its owner check;
 5. `script-checks` (1203-1224): an evidence criterion held with a committed script that a posted fence
    checks with another invocation, or that this issue's own fence omits;
 6. `note-checks`: this issue's own fence checks a note criterion;
 7. `missing-checks` again: this issue's own fence omits an open criterion (a human one may sit in a
    fence of another issue for the same merge).
 
-Otherwise `ready`: the human criteria are split into their own checks only when the issue blocks another
-(`blocks`), and the rest are the parent `block`. `stale` (1127, 1163) names the posted fences that still
+Otherwise `ready`: the human criteria and the prose-command evidence ones (`split_kind`, judged by the criterion
+whose check is an owner's) are split into their own checks only when the issue blocks another (`blocks`, R7), and the rest are the parent `block`. `stale` (1127, 1163) names the posted fences that still
 check a criterion the owner's look approval answered and that the hold may not rewrite. Ids compare
 ignoring case, as the program's `upId`.
 
@@ -110,10 +110,20 @@ def prose_evidence(item: dict) -> bool:
     return item["kind"] == "evidence" and found is not None and found.shape == "prose"
 
 
+def split_kind(item: dict) -> bool:
+    """Whether `item` is held as its own person's check when the issue blocks another (R7): a human criterion or a prose evidence one."""
+    return item["kind"] == "human" or prose_evidence(item)
+
+
+def _owner_only(check: object, item: dict) -> bool:
+    """Whether `check` is the kind a person's criterion needs: an owner check, and for a prose evidence one a human `ask`."""
+    return asks_only(check) if prose_evidence(item) else asks_owner(check)
+
+
 def command_undeclared(check: object, declared: Sequence[str]) -> bool:
     """Whether `check` runs a command (or an act's `then` command) the contract does not declare."""
     run = _run(check)
-    if run is None or check.get("kind") != "evidence":
+    if run is None:
         return False
     then = run.get("then")
     command = run["command"] if isinstance(run.get("command"), str) else (
@@ -171,10 +181,10 @@ def _of_kind(every: list[dict], *kinds: str) -> list[dict]:
     return [item for item in every if item["kind"] in kinds]
 
 
-def _ids_for(checks: list, items: list[dict], owner: bool) -> list:
-    """The items named by a check that asks the owner (`owner`) or one that does not."""
+def _not_owner_ids(checks: list, items: list[dict]) -> list:
+    """The items named by a check that is not the owner check they need."""
     return [item["id"] for item in items
-            if any(_names(check, item) and asks_owner(check) == owner for check in checks)]
+            if any(_names(check, item) and not _owner_only(check, item) for check in checks)]
 
 
 def _refused_asks(checks: list, items: list[dict]) -> list:
@@ -190,14 +200,13 @@ def gate(*, criteria: list[dict], posted: list[dict], blocks: list, answered: li
     acceptance = [item for item in criteria if _up(item["id"]) not in gone]
     open_items = _of_kind(acceptance, *OPEN_KINDS)
     machine = _of_kind(acceptance, "code", "evidence")
-    humans = _of_kind(acceptance, "human")
     parsed = parse_written(written)
     authorized = [next((check for check in parsed if _names(check, item)), None) for item in open_items]
     chosen = [check for check in authorized if check is not None]
     own = next((entry for entry in posted if entry["issue"] == issue), None)
 
     lacking = [item["id"] for item, check in zip(open_items, authorized)
-               if check is None or (item["kind"] == "human" and not asks_owner(check))]
+               if check is None or (split_kind(item) and not _owner_only(check, item))]
     if lacking:
         return _refusal("missing-checks", lacking, criteria)
 
@@ -212,10 +221,11 @@ def gate(*, criteria: list[dict], posted: list[dict], blocks: list, answered: li
     if outside:
         return _refusal("unattended", outside, criteria)
 
-    wrong = [name for entry in posted for name in _ids_for(entry["checks"], humans, False)]
-    wrong_holds = [entry["issue"] for entry in posted if _ids_for(entry["checks"], humans, False)]
-    unsplit = [item["id"] for item in open_items if own and item["kind"] == "human" and not blocks
-               and not any(_names(check, item) and asks_owner(check) for check in own["checks"])]
+    persons = [item for item in acceptance if split_kind(item) and item["kind"] in OPEN_KINDS]
+    wrong = [name for entry in posted for name in _not_owner_ids(entry["checks"], persons)]
+    wrong_holds = [entry["issue"] for entry in posted if _not_owner_ids(entry["checks"], persons)]
+    unsplit = [item["id"] for item in open_items if own and split_kind(item) and not blocks
+               and not any(_names(check, item) and _owner_only(check, item) for check in own["checks"])]
     if wrong or unsplit:
         return _refusal("owner-checks", [*wrong, *unsplit], criteria,
                         posted_holds=[*wrong_holds, *([issue] if unsplit and issue not in wrong_holds else [])])
@@ -247,7 +257,7 @@ def gate(*, criteria: list[dict], posted: list[dict], blocks: list, answered: li
         if notes:
             return _refusal("note-checks", notes, criteria)
         absent = [item["id"] for item in open_items if not _named(own["checks"], item)
-                  and not (item["kind"] == "human" and any(
+                  and not (split_kind(item) and any(
                       entry["issue"] != issue and entry.get("merge") == merge and _named(entry["checks"], item)
                       for entry in posted))]
         if absent:
@@ -256,7 +266,7 @@ def gate(*, criteria: list[dict], posted: list[dict], blocks: list, answered: li
     split = []
     remaining = []
     for item, check in zip(open_items, authorized):
-        if blocks and item["kind"] == "human":
+        if blocks and split_kind(item):
             split.append({"ac": item["id"], "block": block_of([check], merge)})
         else:
             remaining.append((item, check))
@@ -293,7 +303,7 @@ def split_line(issue: int, ac: str, merge: str) -> str:
 def split_body(issue: int, pr: int, merge: str, criterion: dict, block: dict) -> tuple[str, str]:
     title = f"Verify {criterion['id']} of #{issue}: {criterion['text']}"
     lines = [split_line(issue, criterion["id"], merge),
-             f"This human criterion of #{issue} is held on its own after PR #{pr}: {criterion['text']}"]
+             f"This criterion of #{issue}, which only a person can settle, is held on its own after PR #{pr}: {criterion['text']}"]
     return title, "\n".join([*lines, "", "```verify", json.dumps(block, indent=2), "```", ""])
 
 

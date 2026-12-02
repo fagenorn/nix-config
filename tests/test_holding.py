@@ -105,16 +105,38 @@ class GateTest(unittest.TestCase):
         verdict = gate([CRITERIA[0], by_id], written=written(ask))
         self.assertEqual((verdict["verdict"], verdict["acs"]), ("human-checks", ["AC2"]))
 
+    def test_a_prose_evidence_criterion_needs_the_human_ask_in_the_drafted_and_the_posted_check(self):
+        prose = criterion(2, "evidence", "proof. measured: a held check; command: sign up with a Google account")
+        ask = {**ASK, "ac": "AC2"}
+        lint = {**EVIDENCE, "run": {"command": "lint"}}
+        verdict = gate([CRITERIA[0], prose], written=written(lint))
+        self.assertEqual((verdict["verdict"], verdict["acs"]), ("missing-checks", ["AC2"]))
+        verdict = gate([CRITERIA[0], prose], written=written(ask), posted=[fence(41, lint)])
+        self.assertEqual((verdict["verdict"], verdict["acs"], verdict["posted_holds"]), ("owner-checks", ["AC2"], [41]))
+        self.assertEqual(gate([CRITERIA[0], prose], written=written(ask), posted=[fence(41, ask)])["verdict"], "ready")
+
+    def test_a_prose_evidence_ask_is_split_when_the_issue_blocks_another_and_stays_when_it_blocks_none(self):
+        prose = criterion(2, "evidence", "proof. measured: a held check; command: sign up with a Google account")
+        ask = {**ASK, "ac": "AC2"}
+        split = gate([CRITERIA[0], prose], written=written(ask), blocks=[50])
+        self.assertEqual(split["split"], [{"ac": "AC2", "block": {"v": 1, "merge": MERGE, "checks": [ask]}}])
+        self.assertEqual((split["block"], split["held"]), (None, []))
+        whole = gate([CRITERIA[0], prose], written=written(ask), blocks=[])
+        self.assertEqual((whole["split"], whole["block"]["checks"]), ([], [ask]))
+
     def test_a_declared_command_outside_the_verification_ids_is_held_and_an_undeclared_one_is_unattended(self):
         held = {**EVIDENCE, "run": {"command": "smoke"}}
         self.assertEqual(gate(written=written(held))["verdict"], "ready")
-        self.assertEqual(gate(written=written({**EVIDENCE, "run": {"then": {"command": "smoke"}}}))["verdict"], "ready")
+        act = {**ASK, "ac": "AC2", "run": {"act": "Plug it in", "then": {"command": "smoke"}}}
+        self.assertEqual(gate(written=written(act), criteria=[CRITERIA[0], criterion(2, "human", "taste")])["verdict"],
+                         "ready")
 
     def test_a_command_the_contract_does_not_declare_is_unattended(self):
-        for run in ({"command": "deploy"}, {"command": "test", "then": {"command": "deploy"}}):
-            check = {**EVIDENCE, "run": run} if "then" not in run else {**EVIDENCE, "run": {"then": run["then"]}}
-            with self.subTest(run=run):
-                verdict = gate(written=written(check))
+        act = {**ASK, "ac": "AC2", "run": {"act": "Plug it in", "then": {"command": "deploy"}}}
+        for check, criteria in ((({**EVIDENCE, "run": {"command": "deploy"}}), CRITERIA),
+                                (act, [CRITERIA[0], criterion(2, "human", "taste")])):
+            with self.subTest(run=check["run"]):
+                verdict = gate(criteria, written=written(check))
                 self.assertEqual((verdict["verdict"], verdict["acs"]), ("unattended", ["AC2"]))
 
     def test_a_posted_own_check_whose_ac_is_no_string_is_left_to_the_lint_not_a_crash(self):
