@@ -294,6 +294,76 @@ class ShellIndirectionTest(ReportAssertions, unittest.TestCase):
                 self.assertEqual(self.CHECK_ID in ids, expected)
 
 
+class ScreenshotOutputCheckTest(ReportAssertions, unittest.TestCase):
+    """Issue 2169: the resolver starts no git, so this check refuses a
+    `workflow.screenshot.output` that holds tracked files."""
+
+    CHECK_ID = "verification.screenshot.output_untracked"
+    REPAIR_ID = "contract.workflow.screenshot_output"
+
+    def with_screenshot(self, root: Path, screenshot: dict | None) -> Path:
+        contract = root / ".agents/project.json"
+        authored = json.loads(contract.read_text(encoding="utf-8"))
+        authored["bindings"]["workflow"]["screenshot"] = screenshot
+        contract.write_text(json.dumps(authored, indent=2), encoding="utf-8")
+        return root
+
+    def check(self, root: Path) -> dict:
+        report, by_id = doctor(self, root)
+        self.assert_validates(report)
+        return by_id[self.CHECK_ID]
+
+    def test_a_screenshot_output_holding_tracked_files_is_refused(self):
+        binding = {"command": "nix-build", "output": "shots"}
+        with fixture() as tmp:
+            root = self.with_screenshot(make_root(tmp), binding)
+            (root / "shots").mkdir()
+            (root / "shots/old.png").write_bytes(b"png")
+            (root / "shots/other.png").write_bytes(b"png")
+            (root / "elsewhere.png").write_bytes(b"png")
+            # Untracked files only: the output is the command's scratch folder.
+            check = self.check(root)
+            self.assertEqual([check["status"], check["reason_code"]], ["passed", None])
+            git(root, "add", "-f", "shots/old.png", "shots/other.png", "elsewhere.png")
+            git(root, "commit", "-q", "-m", "tracked pictures")
+            check = self.check(root)
+            self.assertEqual(
+                [check["status"], check["reason_code"], check["repair_id"], check["facts"]],
+                ["failed", "screenshot_output_tracked", self.REPAIR_ID,
+                 {"output": "shots", "count": 2,
+                  "paths": ["shots/old.png", "shots/other.png"]}])
+            report, _ = doctor(self, root)
+            repair = {r["repair_id"]: r for r in report["repairs"]}[self.REPAIR_ID]
+            self.assertEqual(
+                [repair["module"], repair["safety_class"], repair["operation"]],
+                ["resolve-project", "user_action", None])
+
+    def test_a_git_that_cannot_list_the_index_is_a_failure_not_a_pass(self):
+        binding = {"command": "nix-build", "output": "shots"}
+        with fixture() as tmp:
+            root = self.with_screenshot(make_root(tmp), binding)
+            (root / ".git/index").write_bytes(b"not an index")
+            check = self.check(root)
+            self.assertEqual(
+                [check["status"], check["reason_code"], check["repair_id"]],
+                ["failed", "screenshot_output_unreadable", self.REPAIR_ID])
+
+    def test_no_screenshot_binding_skips_the_check(self):
+        for label, binding in (("absent", "absent"), ("null", None)):
+            with self.subTest(binding=label), fixture() as tmp:
+                root = make_root(tmp)
+                if binding != "absent":
+                    self.with_screenshot(root, binding)
+                (root / "shots").mkdir()
+                (root / "shots/old.png").write_bytes(b"png")
+                git(root, "add", "-f", "shots/old.png")
+                git(root, "commit", "-q", "-m", "tracked picture")
+                check = self.check(root)
+                self.assertEqual(
+                    [check["status"], check["reason_code"], check["facts"]],
+                    ["passed", None, {"declared": False}])
+
+
 class ConformanceWorkflowCheckTest(ReportAssertions, unittest.TestCase):
     """The interim freshness check: the committed conformance workflow is
     judged against the renderer's bytes until a contract declares it."""

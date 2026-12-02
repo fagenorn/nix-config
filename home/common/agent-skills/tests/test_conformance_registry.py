@@ -103,6 +103,7 @@ REGISTERED_CHECK_IDS = (
     "verification.conformance_workflow.fresh",
     "verification.context_map.lint",
     "verification.procedures.engine_check",
+    "verification.screenshot.output_untracked",
     "verification.standards.lint",
     "verification.violations.never_rise",
 )

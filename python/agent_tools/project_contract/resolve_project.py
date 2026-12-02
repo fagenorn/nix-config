@@ -46,6 +46,15 @@ changing and a read-only route. The snapshot always carries a derived
 (plus `console_activation` exactly when authored), with ids and globs returned as authored (they are not bindings, so no glob is
 made absolute). An absent section is not the same as declaring no production.
 
+`bindings.workflow.screenshot` (issue 2169) is optional in schema 2 and schema 3: `null` and
+absent both mean no screenshot, and the resolver never inserts it. It is `{command, output}`
+and nothing else: `command` names one `bindings.commands` entry
+(`contract.workflow.unknown_command_id`), the command a look runs to write its pictures, and
+`output` is the repository-relative folder it writes them into, returned exactly as authored.
+An `output` that is empty, `.`, absolute, holds a `..` segment or lies at or under `.git` is
+refused (`contract.workflow.screenshot_output`). Whether `output` holds tracked files needs git,
+which the resolver never starts, so the conformance check refuses that.
+
 `bindings.vcs.commit` may carry `environment`, the id of one `bindings.commands`
 entry through which `adopt-project apply` runs its commit (ADR-project-contract-008);
 it must be a non-empty string naming a commands entry (`contract.vcs.not_string`,
@@ -335,15 +344,17 @@ PATHS_MEMBERS = ("artifacts",) + PATHS_LIST_MEMBERS
 COMMAND_MEMBERS = ("argv", "cwd", "env")
 WORKFLOW_MEMBERS = ("verification", "orchestration", "review")
 # The workflow members an author may leave out: `light_lane` (#279),
-# `verification_conditions` (issue 437) and `verification_before_pull_request`.
+# `verification_conditions` (issue 437), `verification_before_pull_request` and `screenshot`.
 # For each, `null` and absent both mean none, and the resolver never inserts any
 # of them itself. `light_lane` is accepted on a schema-2 contract, and no tool
 # reads it; schema 3 does not have it (`schema_three.RETIRED`).
 WORKFLOW_OPTIONAL_MEMBERS = (
-    "light_lane", "verification_conditions", "verification_before_pull_request")
+    "light_lane", "verification_conditions", "verification_before_pull_request",
+    "screenshot")
 # What a schema-3 contract may leave out: `light_lane` is retired.
 SCHEMA_THREE_WORKFLOW_OPTIONAL_MEMBERS = (
-    "verification_conditions", "verification_before_pull_request")
+    "verification_conditions", "verification_before_pull_request", "screenshot")
+SCREENSHOT_MEMBERS = ("command", "output")
 # #310: the one orchestration member an author may leave out; never defaulted.
 ORCHESTRATION_OPTIONAL_MEMBERS = ("stall_minutes",)
 # A workflow binding the platform retired before schema 3 existed (`release` moved to the
@@ -1112,6 +1123,31 @@ def validate_workflow(workflow: dict, commands: dict | None,
                 check_contract_glob(entry, f"{pointer}/risk_paths/{index}", violations)
     validate_verification_conditions(workflow, violations)
     validate_verification_before_pull_request(workflow, commands, violations)
+    validate_screenshot(workflow, commands, violations)
+
+
+def validate_screenshot(workflow: dict, commands: dict | None,
+                        violations: list[dict]) -> None:
+    """Issue 2169: the optional `bindings.workflow.screenshot` member `{command, output}`."""
+    pointer = "/bindings/workflow/screenshot"
+    value = workflow.get("screenshot")
+    if value is None or not check_object(value, pointer, "workflow", violations):
+        return
+    check_exact_members(value, pointer, SCREENSHOT_MEMBERS, "workflow", violations)
+    if "command" in value:
+        check_command_id(value["command"], f"{pointer}/command", commands, violations)
+    if "output" in value:
+        output = value["output"]
+        if not isinstance(output, str):
+            violations.append(violation(
+                f"{pointer}/output", "must be a string", "contract.workflow.not_string"))
+        elif (not is_safe_relative_path(output) or not Path(output).parts
+                or Path(output).parts[0] == ".git"):
+            violations.append(violation(
+                f"{pointer}/output",
+                "must be a repository-relative folder, not '.', not under '.git', "
+                "with no '..' segment",
+                "contract.workflow.screenshot_output"))
 
 
 def validate_verification_before_pull_request(
