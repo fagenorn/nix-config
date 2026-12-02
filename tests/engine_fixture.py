@@ -49,9 +49,16 @@ IDENTITY = {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.i
             "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
 
 
-PNG = "b'\\x89PNG\\r\\n\\x1a\\n'"
-_WRITE = ("from pathlib import Path\nout = Path('shots')\nout.mkdir(exist_ok=True)\n"
-          "for name in {names}:\n    (out / name).write_bytes(" + PNG + " + name.encode())\n")
+# Source of `png(note)`: a readable 1x1 PNG (IHDR, a tEXt chunk holding `note`, IDAT, IEND) for a stub command to write.
+PNG_SOURCE = (
+    "import struct, zlib\n"
+    "def chunk(kind, data):\n"
+    "    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))\n"
+    "def png(note):\n"
+    "    return (b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 0, 0, 0, 0))\n"
+    "            + chunk(b'tEXt', b'note\\0' + note) + chunk(b'IDAT', zlib.compress(b'\\0\\0')) + chunk(b'IEND', b''))\n")
+_WRITE = (PNG_SOURCE + "from pathlib import Path\nout = Path('shots')\nout.mkdir(exist_ok=True)\n"
+          "for name in {names}:\n    (out / name).write_bytes(png(name.encode()))\n")
 # The stub screenshot commands a fixture may declare (`screenshot=`): each runs as `python -c <source>` in a checkout
 # of the commit it shoots and writes into `shots`, the declared `output`.
 SCREENSHOTS = {

@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,16 +20,17 @@ from unittest import mock
 
 from agent_tools.console import pictures, sprints
 from agent_tools.delivery import look_shoot
+from tests.engine_fixture import PNG_SOURCE
 
 TIER = "integration"
 
-STUB = (
+STUB = PNG_SOURCE + (
     "from pathlib import Path\n"
     "mark = Path('marker.txt').read_text()\n"
     "out = Path('shots')\n"
     "out.mkdir(exist_ok=True)\n"
     "for name in ('a.png', 'b.png'):\n"
-    "    (out / name).write_bytes(b'\\x89PNG\\r\\n\\x1a\\n' + (mark + name).encode())\n"
+    "    (out / name).write_bytes(png((mark + name).encode()))\n"
 )
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
            "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
@@ -95,9 +97,10 @@ class LookShootTest(unittest.TestCase):
                 {"kind": "after", "path": str(shot / "after" / "a.png")},
                 {"kind": "picture", "path": str(shot / "before" / "b.png")},
                 {"kind": "picture", "path": str(shot / "after" / "b.png")}]})
-            png = b"\x89PNG\r\n\x1a\n"
-            self.assertEqual((shot / "before" / "a.png").read_bytes(), png + b"beforea.png")
-            self.assertEqual((shot / "after" / "b.png").read_bytes(), png + b"afterb.png")
+            for name, note in ((shot / "before" / "a.png", b"beforea.png"), (shot / "after" / "b.png", b"afterb.png")):
+                data = name.read_bytes()
+                pictures.checked_png(data)
+                self.assertIn(b"note\0" + note, data)
             self.assertEqual(sorted(p.name for p in (shot / "before").iterdir()), ["a.png", "b.png"])
             self.assertEqual(sorted(p.name for p in (shot / "after").iterdir()), ["a.png", "b.png"])
             self.assertEqual([p.name for p in look.iterdir()], [head])
@@ -133,9 +136,9 @@ class LookShootTest(unittest.TestCase):
     def test_a_failing_command_or_a_card_limit_is_a_failure_with_its_reason_and_no_pictures(self):
         self.assertEqual((look_shoot.MAX_PICTURES, look_shoot.MAX_BYTES),
                          (sprints.MAX_PICTURES, pictures.MAX_BYTES))
-        write = ("from pathlib import Path\n"
-                 "out = Path('shots')\nout.mkdir(exist_ok=True)\n")
-        png = "b'\\x89PNG\\r\\n\\x1a\\n'"
+        write = PNG_SOURCE + ("from pathlib import Path\n"
+                              "out = Path('shots')\nout.mkdir(exist_ok=True)\n")
+        png = "png(b'x')"
         cases = {
             "exit": ("import sys\nsys.stderr.write('warming\\nboom\\n')\nsys.exit(3)\n",
                      "the before run exited 3: boom"),
@@ -143,20 +146,77 @@ class LookShootTest(unittest.TestCase):
             "eleven": (write + f"for n in range(11):\n    (out / f'p{{n:02}}.png').write_bytes({png})\n",
                        "wrote 11 pictures, a look card holds at most 8"),
             "big": (write + f"(out / 'a.png').write_bytes({png})\n"
-                    f"(out / 'b.png').write_bytes({png} + bytes({2 * 1024 * 1024 + 1 - 8}))\n",
+                    f"(out / 'b.png').write_bytes({png} + bytes({2 * 1024 * 1024}))\n",
                     "the before run's b.png is over 2 MiB"),
             "not png": (write + "(out / 'a.png').write_bytes(b'GIF89a')\n",
-                        "the before run's a.png is not PNG data"),
+                        "the before run's a.png is not a picture the console takes: "
+                        + pictures.SIGNATURE_WRONG),
+            "signature only": (write + "(out / 'a.png').write_bytes(b'\\x89PNG\\r\\n\\x1a\\n' + bytes(40))\n",
+                               "the before run's a.png is not a picture the console takes: "
+                               + pictures.HEADER_UNREADABLE),
+            "output removed": (write + "import shutil\nshutil.rmtree(out)\n",
+                               "the before run's output shots could not be read: No such file or directory"),
+            "output replaced by a link": (
+                write + "import os, shutil, tempfile\nshutil.rmtree(out)\n"
+                "os.symlink(tempfile.mkdtemp(), out)\n",
+                "the before run's output shots goes through a symbolic link"),
         }
         for label, (stub, reason) in cases.items():
             with self.subTest(label):
                 head, result = self.failure(stub)
                 self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": reason}})
+        with self.subTest("non-UTF-8 diagnostics"):
+            head, result = self.failure("import sys\nsys.stderr.buffer.write(b'bad \\xff\\xfe\\n')\nsys.exit(4)\n")
+            self.assertEqual(result, {"verdict": "failed", "look": {
+                "head": head, "reason": "the before run exited 4: bad \ufffd\ufffd"}})
         with self.subTest("tracked output"):
             head, result = self.failure(STUB, tracked="old.png")
             self.assertEqual(result["verdict"], "failed")
             self.assertNotIn("pictures", result["look"])
             self.assertIn("holds tracked files", result["look"]["reason"])
+
+    def repository(self, tmp, files, links=()):
+        """A repository at `tmp/project` with `files` and the symbolic `links` (name, target) committed; its head."""
+        root = Path(tmp).resolve() / "project"
+        root.mkdir()
+        git(root, "init", "-q", "-b", "main")
+        for name, text in files.items():
+            (root / name).write_text(text, encoding="utf-8")
+            git(root, "add", name)
+        for name, target in links:
+            (root / name).symlink_to(target)
+            git(root, "add", name)
+        git(root, "commit", "-q", "-m", "tip")
+        return root, git(root, "rev-parse", "HEAD")
+
+    def test_an_output_behind_a_symbolic_link_fails_the_shoot_and_deletes_nothing_outside_the_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp).resolve() / "outside"
+            (outside / "shots").mkdir(parents=True)
+            (outside / "shots" / "keep.png").write_bytes(b"keep")
+            root, head = self.repository(tmp, {"stub.py": STUB, "marker.txt": "m"}, [("link", str(outside))])
+            result = self.shoot(root, Path(tmp).resolve() / "run", "main", head,
+                                snapshot(root, {"command": "shoot", "output": "link/shots"}))
+            self.assertEqual(result, {"verdict": "failed", "look": {
+                "head": head, "reason": "the before run's output link/shots goes through a symbolic link"}})
+            self.assertEqual((outside / "shots" / "keep.png").read_bytes(), b"keep")
+
+    def test_a_shoot_prunes_no_worktree_registration_but_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, head = self.repository(tmp, {"stub.py": STUB, "marker.txt": "m"})
+            run_dir = Path(tmp).resolve() / "run"
+            other = Path(tmp).resolve() / "other-volume" / "checkout"
+            git(root, "worktree", "add", "-q", "--detach", str(other), head)
+            shutil.rmtree(other)  # a worktree on a volume that is not mounted
+            leftover = run_dir / "look" / f"checkout-{head}"
+            git(root, "worktree", "add", "-q", "--detach", str(leftover), head)
+            shutil.rmtree(leftover)  # a killed run's checkout, registered and gone
+            result = self.shoot(root, run_dir, "main", head,
+                                snapshot(root, {"command": "shoot", "output": "shots"}))
+            self.assertEqual(result["verdict"], "shot")
+            registered = git(root, "worktree", "list", "--porcelain")
+            self.assertIn(str(other), registered)
+            self.assertNotIn(str(leftover), registered)
 
 
 if __name__ == "__main__":

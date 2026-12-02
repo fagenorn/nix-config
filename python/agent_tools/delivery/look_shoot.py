@@ -11,11 +11,13 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 2. Otherwise it runs the command twice, for `before` (the integration branch tip: `origin/<name>`
    when the remote-tracking ref exists, else the local branch) and then `after` (`--head`). Each run
    is in its own throwaway checkout, `<run-dir>/look/checkout-<sha>`, made with
-   `git worktree add --detach`, so the project's own worktree is never touched. A checkout a killed
-   run left there is removed first, and the checkout is always removed on exit (`worktree remove
-   --force`, then `worktree prune`).
-3. In a checkout `output` is refused when the commit tracks files under it, removed and created
-   again, so only files this run writes are read. The command runs with its argv, its `cwd` moved
+   `git worktree add --detach --force`, so the project's own worktree is never touched. A checkout a
+   killed run left there is removed first, and the checkout is always removed on exit
+   (`worktree remove --force`); no other worktree registration is pruned.
+3. In a checkout `output` is refused when the commit tracks files under it or when it, or a
+   folder above it inside the checkout, is a symbolic link (before it is removed and after the
+   command ran); it is removed and created again, so only files this run writes are read. A
+   command that removed `output` fails the shoot. The command runs with its argv, its `cwd` moved
    from the project root onto the checkout, stdin closed, only the environment variable names its
    entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through, and `RUN_SECONDS` as its
    bound.
@@ -27,8 +29,8 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
    absolute. A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
-   command exits non-zero or times out, wrote no `.png`, wrote a `.png` that is not PNG data or
-   over `MAX_BYTES`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
+   command exits non-zero or times out, wrote no `.png`, wrote a `.png` the console would refuse
+   (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
    tracked files at the commit. Every check runs before any copy, and no picture is dropped. A refusal of the contract or a git failure is
    `{"verdict": "error"}`.
 """
@@ -42,6 +44,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from agent_tools.console import pictures
 from agent_tools.delivery import never_rise
 from agent_tools.project_contract import resolve_project
 
@@ -50,7 +53,6 @@ RUN_SECONDS = 900
 # `console.pictures.MAX_BYTES` by tests/test_look_shoot.py.
 MAX_PICTURES = 8
 MAX_BYTES = 2 * 1024 * 1024
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 HEAD = re.compile(r"[0-9a-f]{40}")
@@ -88,7 +90,6 @@ def tip_of(root: Path, branch: str) -> str:
 def remove_checkout(root: Path, checkout: Path) -> None:
     git(root, "worktree", "remove", "--force", str(checkout), check=False)
     shutil.rmtree(checkout, ignore_errors=True)
-    git(root, "worktree", "prune", check=False)
 
 
 def command_env(entry: dict) -> dict[str, str]:
@@ -117,38 +118,55 @@ def read_pictures(run: str, found: list[Path]) -> list[tuple[str, bytes]]:
         if path.stat().st_size > MAX_BYTES:
             raise ShootFailed(f"the {run} run's {path.name} is over {MAX_BYTES // 1024 // 1024} MiB")
         data = path.read_bytes()
-        if not data.startswith(PNG_SIGNATURE):
-            raise ShootFailed(f"the {run} run's {path.name} is not PNG data")
+        try:
+            pictures.checked_png(data)
+        except pictures.NotPng as error:
+            raise ShootFailed(f"the {run} run's {path.name} is not a picture the console takes: {error}") from None
         read.append((path.name, data))
     return read
+
+
+def confined(checkout: Path, output: str, run: str) -> Path:
+    """`checkout/output`, refused when it or a folder between it and the checkout is a symbolic link."""
+    here = checkout
+    for part in Path(output).parts:
+        here = here / part
+        if here.is_symlink():
+            raise ShootFailed(f"the {run} run's output {output} goes through a symbolic link")
+    return here
 
 
 def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: str,
                     run: str) -> list[tuple[str, bytes]]:
     """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked."""
     remove_checkout(root, checkout)
-    git(root, "worktree", "add", "--detach", str(checkout), sha)
+    git(root, "worktree", "add", "--detach", "--force", str(checkout), sha)
     try:
         tracked = git(checkout, "--literal-pathspecs", "ls-files", "-z", "--", output)
         if tracked.stdout.strip("\0"):
             raise ShootFailed(f"the {run} run's output {output} holds tracked files at {sha}")
-        target = checkout / output
+        target = confined(checkout, output, run)
         shutil.rmtree(target, ignore_errors=True)
         target.mkdir(parents=True)
         cwd = checkout / Path(entry["cwd"]).relative_to(root)
         try:
             done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry),
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=RUN_SECONDS, check=False)
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, timeout=RUN_SECONDS, check=False)
         except subprocess.TimeoutExpired:
             raise ShootFailed(f"the {run} run timed out after {RUN_SECONDS} s") from None
         except OSError as error:
             raise ShootFailed(f"the {run} run could not start: {error}") from None
         if done.returncode != 0:
-            lines = done.stderr.strip().splitlines()
+            lines = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
             raise ShootFailed(f"the {run} run exited {done.returncode}"
                               + (f": {lines[-1].strip()}" if lines else ""))
-        return read_pictures(run, pictures_of(target))
+        target = confined(checkout, output, run)
+        try:
+            return read_pictures(run, pictures_of(target))
+        except OSError as error:
+            raise ShootFailed(f"the {run} run's output {output} could not be read: "
+                              f"{error.strerror or type(error).__name__}") from None
     finally:
         remove_checkout(root, checkout)
 
