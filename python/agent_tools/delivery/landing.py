@@ -504,9 +504,11 @@ def _land_lock(action: str, args: argparse.Namespace, *, wait: bool) -> tuple[in
     return _lock_call(action, args.repo, args.integration_branch, args.head, wait=wait)
 
 
-def _lock_call(action: str, repo: str, branch: str, sha: str | None, *, wait: bool = False) -> tuple[int, dict]:
+def _lock_call(action: str, repo: str, branch: str, sha: str | None, *, wait: bool = False,
+               since: int | None = None) -> tuple[int, dict]:
+    """`forge_land_lock.run` of `action`; a `since` makes a release keep the caller's place at it (ADR-claims-013)."""
     request = argparse.Namespace(action=action, repo=repo, branch=branch, sha=sha, wait=wait,
-                                 release=False, follow_head=False)
+                                 release=False, follow_head=False, keep_place=since is not None, since=since)
     try:
         status, answer = forge_land_lock.run(request)
     except forge_api.ForgeError as error:
@@ -634,15 +636,17 @@ def _held_shas(holder: str) -> set[str]:
         raise
 
 
-def _free(repo: str, integration_branch: str, holder: str) -> dict:
-    """Free the land lock when it is at a sha a lock step of any attempt of the delivery held."""
+def _free(repo: str, integration_branch: str, holder: str, *, keep_place: bool = False) -> dict:
+    """Free the land lock when it is at a sha a lock step of any attempt of the delivery held. With `keep_place` the
+    release keeps the delivery's first place in the lock's queue (`land_tally.first_since`), when it has one."""
     try:
         shas = _held_shas(holder)
         status, reading = _lock_call("status", repo, integration_branch, None)
         sha = reading.get("lock_sha")
         if status != 0 or reading["verdict"] == "free" or sha not in shas:
             return {"verdict": "released"}
-        status, answer = _lock_call("release", repo, integration_branch, sha)
+        since = _tally(land_tally.first_since, holder) if keep_place else None
+        status, answer = _lock_call("release", repo, integration_branch, sha, since=since)
     except (Failure, land_tally.TallyError) as failure:
         return {"verdict": "unreleased", "detail": f"{failure.code}: {failure.detail}"}
     if (status, answer["verdict"]) in ((0, "released"), (3, "not_held")):
@@ -651,7 +655,23 @@ def _free(repo: str, integration_branch: str, holder: str) -> dict:
 
 
 def free(args: argparse.Namespace) -> dict:
-    return _free(args.repo, args.integration_branch, args.holder)
+    return _free(args.repo, args.integration_branch, args.holder, keep_place=args.keep_place)
+
+
+def _forget_place(repo: str, integration_branch: str, holder: str) -> None:
+    """Delete the return registration (and its free time) of the delivery's pull request: the attempt is over."""
+    try:
+        opened = land_tally.recorded(holder, land_tally.OPENED)
+        pr = opened.get("pr") if isinstance(opened, dict) else None
+        if not isinstance(pr, int) or isinstance(pr, bool):
+            return
+        registered, freed = forge_land_lock.read_returns(repo, integration_branch)
+        mine = [w for w in registered + freed if w.pr == pr]
+        if mine:
+            node = forge_land_lock.fm.repo_node_id(repo)
+            forge_land_lock.drop_leases(repo, lambda: node, mine)
+    except (forge_api.ForgeError, land_tally.TallyError):
+        pass  # it lapses by itself after LEASE_LAPSE
 
 
 def release(args: argparse.Namespace) -> dict:
@@ -664,6 +684,7 @@ def release(args: argparse.Namespace) -> dict:
     except ValueError as error:
         return {"verdict": "unreleased", "detail": f"the items are not JSON: {error}"}
     freed = _free(args.repo, branch, args.holder)
+    _forget_place(args.repo, branch, args.holder)
     if freed["verdict"] != "released":
         return freed
     end = first.get("end")
@@ -851,11 +872,12 @@ def fresh(args: argparse.Namespace) -> dict:
 
 def forced_wait(args: argparse.Namespace) -> dict:
     waits = _tally(land_tally.forced_waits, args.holder)
+    minutes = _tally(land_tally.minutes_waited, args.holder)
     if not waits:
-        return {"verdict": "none", "waits": []}
+        return {"verdict": "none", "waits": [], **minutes}
     total = round(sum(wait["minutes"] for wait in waits), 1)
     rules = ", ".join(sorted({wait["rule"] for wait in waits}))
-    return {"verdict": "forced", "waits": waits,
+    return {"verdict": "forced", "waits": waits, **minutes,
             "report": f"Branch protection's up-to-date rule ({rules}) made this landing wait {total} minutes for "
                       f"a second green check after main moved; a merge queue "
                       f"would replace that wait, a decision for the project lead and owner."}
@@ -1036,10 +1058,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--integration-branch", required=True)
-    sub = commands.add_parser("free")
-    sub.add_argument("--repo", required=True)
-    sub.add_argument("--integration-branch", required=True)
-    sub.add_argument("--holder", required=True)
+    for name in ("free", "unlock"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--repo", required=True)
+        sub.add_argument("--integration-branch", required=True)
+        sub.add_argument("--holder", required=True)
+        if name == "free":
+            sub.add_argument("--keep-place", action="store_true")
+        else:
+            sub.set_defaults(keep_place=True)
     sub = commands.add_parser("release")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--issue", required=True, type=number)
@@ -1093,7 +1120,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "required": required, "held": held, "pending": pending, "red": red,
-            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "release": release,
+            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "unlock": free, "release": release,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head, "body": body, "ready": ready}

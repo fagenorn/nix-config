@@ -73,6 +73,8 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.enterContext(mock.patch.object(landing, "_resolve",
                                             return_value={"bindings": {"vcs": {"merge": {}}}}))
         self.enterContext(mock.patch.object(landing, "placement", return_value={"integration_branch": "main"}))
+        # a release that keeps the delivery's place starts a beater process: none is started here
+        self.keeper = self.enterContext(mock.patch.object(forge_land_lock, "spawn_keeper", return_value=4343))
         self.visits: Counter = Counter()
         self.taken: list[tuple[str, str]] = []
 
@@ -188,13 +190,15 @@ class Walk(LedgerMaker, unittest.TestCase):
 
 class MergeRefusalStepsTest(Walk):
     def test_three_merge_refusals_for_being_behind_stop_merge_and_free_the_lock(self):
+        self.stub("opened", "open", result={"verdict": "open", "pr": 7})
         self.lock_held_at_head()
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BEHIND"})
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
 
         for resynced in (("done", "merge-of"), ("done", "merge-of"), ("exhausted", "merge")):
             self.merging()  # `resync` allows two entries: the third behind is past them
-            self.assertEqual(self.go("merge-state"), ("behind", "resync"))
+            self.assertEqual(self.go("merge-state"), ("behind", "resync-unlock"))
+            self.assertEqual(self.go("resync-unlock"), ("released", "resync"))  # the sync is made with the lock free
             self.assertEqual(self.stub("resync", "done"), resynced)
 
         self.assertEqual(self.count(("merge-state", "behind")), 3)
@@ -207,7 +211,8 @@ class MergeRefusalStepsTest(Walk):
         self.assertEqual(self.go("recheck"), ("held", "merge-pr"))
         self.merging()
         self.forge.respond_json("gh", STATE_VIEW, {"mergeStateStatus": "BEHIND"})
-        self.assertEqual(self.go("merge-state"), ("behind", "resync"))
+        self.assertEqual(self.go("merge-state"), ("behind", "resync-unlock"))
+        self.assertEqual(self.go("resync-unlock"), ("released", "resync"))
         self.assertEqual(self.stub("resync", "done"), ("done", "merge-of"))
 
         self.resynced_to(OTHER)
@@ -219,6 +224,8 @@ class MergeRefusalStepsTest(Walk):
         self.merge_lands()
         self.assertEqual(self.go("merged"), ("merged", "done"))
         self.assertEqual(self.go("waited", "land"), ("forced", "release"))
+        minutes = self.run_command(steps("land")["waited"])
+        self.assertEqual((minutes["gate_minutes"], minutes["lock_minutes"]), (0.0, 0.0))
         self.assertEqual(engine_ledger.reports(self.root, lambda path: json.loads(path.read_text("utf-8"))), [
             f"Branch protection's up-to-date rule ({land_tally.FORCED_RULE}) made this landing wait 0.0 minutes for "
             "a second green check after main moved; a merge queue would replace that wait, a decision for the "
@@ -319,6 +326,62 @@ class LockWaitStepsTest(Walk):
         self.assertEqual(self.count(("retake", "green")), 1)
         self.assertEqual(self.release("land-contended"), ("land-contended", "land-contended"))
         self.assertEqual(self.forge.refs(), {})
+
+
+class SyncUnlockStepsTest(Walk):
+    """ADR-claims-013, ADR-delivery-031: every unlock before a sync or a fix keeps the delivery's place in the land
+    lock's queue, and the lock it takes again is first in line."""
+
+    RETURN = "refs/agent-locks/land-return/main/"
+
+    def returned(self) -> list[str]:
+        return sorted(ref[len(self.RETURN):] for ref in self.forge.refs() if ref.startswith(self.RETURN))
+
+    def test_a_landing_behind_at_the_lock_frees_it_with_its_place_kept_and_takes_it_again_first(self):
+        self.assertEqual(self.go("lock"), ("held", "fresh"))
+        since = land_tally.first_since(self.holder)
+        self.assertIsInstance(since, int)
+        self.assertEqual(self.stub("fresh", "behind"), ("behind", "sync-unlock"))
+
+        self.assertEqual(self.go("sync-unlock"), ("released", "lock-sync"))
+
+        self.assertNotIn(LOCK_REF, self.forge.refs())
+        self.assertEqual(sorted(name.split("-")[0] for name in self.returned()), sorted(["freed", str(since)]))
+        self.assertEqual(self.keeper.call_count, 1)
+        self.assertEqual(self.keeper.call_args.args[1:3], (7, since))
+        self.assertEqual(self.go("lock"), ("held", "fresh"))  # after the sync and the unlocked gate
+        self.assertEqual(land_tally.first_since(self.holder), since)  # the ledger's first place is the one kept
+        self.assertEqual(land_tally.stored(self.attempt, "lock", 2)["lock"]["since"], since)
+        self.assertEqual(self.returned(), [])  # the lock taken again deletes the registration
+
+    def test_each_unlock_before_a_sync_or_a_fix_keeps_the_place_and_the_final_release_deletes_what_is_left(self):
+        self.stub("opened", "open", result={"verdict": "open", "pr": 7})
+        for step, after in (("sync-unlock", "lock-sync"), ("resync-unlock", "resync"), ("resolve-unlock", "resolve"),
+                            ("fix-unlock", "ci-fix")):
+            with self.subTest(step):
+                self.assertEqual(self.go("lock")[0], "held")
+                self.assertEqual(self.go(step), ("released", after))
+                self.assertEqual(len(self.returned()), 2, self.returned())
+        self.assertEqual(self.keeper.call_count, 4)  # each unlock after the lock was taken again keeps the place anew
+        self.assertEqual(self.release("sync"), ("sync", "sync"))
+        self.assertEqual(self.returned(), [])
+        self.assertEqual(self.forge.refs(), {})
+
+    def test_the_unlock_steps_are_reached_from_every_sync_and_fix_route(self):
+        attempt = steps(UNIT)
+        for step, outcome, target in (("fresh", "behind", "sync-unlock"), ("fresh", "forced", "sync-unlock"),
+                                      ("fresh", "conflicted", "sync-unlock"), ("red", "sync", "sync-unlock"),
+                                      ("red", "fix", "fix-unlock"), ("merge-state", "behind", "resync-unlock"),
+                                      ("lock-sync", "conflicted", "resolve-unlock"),
+                                      ("resync", "conflicted", "resolve-unlock"),
+                                      ("sync-unlock", "released", "lock-sync"),
+                                      ("resync-unlock", "released", "resync")):
+            with self.subTest(step=step, outcome=outcome):
+                self.assertEqual(attempt[step]["on"][outcome], target)
+        for step in ("sync-unlock", "resync-unlock", "resolve-unlock", "fix-unlock"):
+            self.assertEqual(attempt[step]["subcommand"], "unlock")
+            self.assertEqual(attempt[step]["on"]["unreleased"], "unreleased-lock")
+        self.assertEqual(attempt["gate"]["on"]["green"], "lock")  # the checks after a sync are awaited with the lock free
 
 
 if __name__ == "__main__":

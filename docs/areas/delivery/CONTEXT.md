@@ -14,7 +14,7 @@ One try at delivering an issue, from the claim that starts it to the end of that
 _Avoid_: run (a run is the engine's)
 
 **Awaiting look**:
-The stage a delivery of a marked issue stops at after verify, with its branch up to date with the integration branch, pushed, its pull request open and every required check at that head green (a red one fixed first, within the delivery's one red-check fix; issue 1373), holding no land lock and merging nothing; the owner's approve or changes answer resumes it (issue 1139).
+The stage a delivery of a marked issue stops at after verify, with its branch up to date with the integration branch, pushed, its pull request open and every required check at that head green (a red one fixed first, within the delivery's one red-check fix; issue 1373), holding no land lock and merging nothing; the owner's approve or changes answer resumes it (issue 1139). The head's up-to-date rule is the look's own, not branch protection's: `look.json`'s `behind` probe goes to `presync`, so the look requires an up-to-date head although `main`'s protection no longer does (issue 1999, ADR-delivery-031).
 _Avoid_: hold (a hold is the post-merge verification hold)
 
 **Cleanup issue**:

@@ -215,7 +215,7 @@
       "pr-head": ["pushed", "head-moved", "error"],
       "body": ["refreshed", "unchanged", "error"],
       "ready": ["ready", "already", "error"],
-      "free": ["released", "unreleased"],
+      "free": ["released", "unreleased"], "unlock": ["released", "unreleased"],
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
         "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",

@@ -75,7 +75,8 @@ class Replayed(LandReplay):
 class SyncTest(Replayed):
     def cycle(self, held: str = H1) -> list[tuple]:
         """The lock taken at `held` on a branch that is behind, the sync under it and the pull request published again."""
-        return [lock_held(held), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
+        return [lock_held(held), ("fresh", "forced"), ("sync-unlock", "released"), ("lock-sync", "done"), SYNCED,
+                *republished(H2), *read(H2)]
 
     def released(self, steps: list[tuple], end: str) -> dict:
         """`landing release` of the attempt that ran `steps`, over a forge whose lock is the head the attempt last
@@ -94,7 +95,8 @@ class SyncTest(Replayed):
 
         self.assertEqual(result.action, Done())
         self.assert_in_order(edges_of(result), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
-                             ("lock-sync", "done"), ("merge-of", "clean"), ("gate", "green"), ("merge-pr", "ok"))
+                             ("sync-unlock", "released"), ("lock-sync", "done"), ("merge-of", "clean"), ("gate", "green"),
+                             ("merge-pr", "ok"))
         self.assertEqual(self.sessions(*steps), [("lock-sync", 1)])
         landed = self.landed(("attempt", "done", ended("done")), ("waited", "forced"), ("release", "done"))
         self.assertEqual(landed.action, Done())
@@ -102,12 +104,13 @@ class SyncTest(Replayed):
         self.assertEqual(self.released(steps, "done")["verdict"], "done")
 
     def test_a_third_sync_at_the_lock_stops_sync_contention_with_the_lock_released(self):
-        steps = [*published(), *read(), *self.cycle(H1), *self.cycle(H2), lock_held(H2), ("fresh", "forced")]
+        steps = [*published(), *read(), *self.cycle(H1), *self.cycle(H2), lock_held(H2), ("fresh", "forced"),
+                 ("sync-unlock", "released")]
 
         result = self.attempt(*steps)
 
         self.assertEqual(result.action, Stop("sync-contention", "retry", "renew"))
-        self.assertEqual(edges_of(result)[-2:], [("fresh", "forced"), ("lock-sync", "exhausted")])
+        self.assertEqual(edges_of(result)[-3:], [("fresh", "forced"), ("sync-unlock", "released"), ("lock-sync", "exhausted")])
         self.assertEqual(self.sessions(*steps), [("lock-sync", 1), ("lock-sync", 2)])
         landed = self.landed(("attempt", "sync-contention", ended("sync-contention")),
                              ("release", "sync-contention"))
@@ -151,6 +154,7 @@ BOUNDS = {
     "ci-fixed": (1, "checks-fix"), "ci-review": (1, "checks-fix-review"),
     "lock-wait": (12, "land-contended"), "relock": (3, "land-contended"), "retake": (1, "land-contended"),
     "merge-state": (6, "merge"), "policy": (1, "merge"), "resync": (2, "merge"),
+    "sync-unlock": (12, "sync"), "resync-unlock": (6, "sync"),
 }
 
 STOP_TARGETS = {
@@ -170,6 +174,7 @@ STOP_TARGETS = {
     "lock-wait": ("land-contended", "land"), "relock": ("land-contended", "land"),
     "retake": ("head-moved", "land-contended", "land"), "merge-state": ("merge",),
     "policy": ("head-moved", "merge", "land"), "resync": ("sync", "merge"),
+    "sync-unlock": ("unreleased-lock", "sync"), "resync-unlock": ("unreleased-lock", "sync"),
 }
 
 

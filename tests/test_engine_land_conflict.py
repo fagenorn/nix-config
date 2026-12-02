@@ -71,8 +71,8 @@ class ConflictTest(Replayed):
         self.assertEqual(edges[-1], ("merged", "merged"))
 
     def test_a_conflict_at_the_lock_is_aborted_released_resolved_outside_it_and_relocked(self):
-        held = [*published(), *read(), ("lock", "held"), ("fresh", "conflicted"), ("lock-sync", "conflicted"),
-                ("resolve-unlock", "released")]
+        held = [*published(), *read(), ("lock", "held"), ("fresh", "conflicted"), ("sync-unlock", "released"),
+                ("lock-sync", "conflicted"), ("resolve-unlock", "released")]
         steps = [*held, *RESOLVED, ("merge-review", "pass", PASS), *republished(H2), *read(H2), *merged()]
         forge = self.forge(H1)
         ran = [*published(), *read(), lock_held(H1)]
@@ -83,8 +83,8 @@ class ConflictTest(Replayed):
         self.assertEqual(forge.refs(), {})
         result = self.attempt(*steps)
 
-        self.assert_in_order(edges_of(result), ("lock", "held"), ("lock-sync", "conflicted"),
-                             ("resolve-unlock", "released"), ("resolve", "done"), ("lock", "held"))
+        self.assert_in_order(edges_of(result), ("lock", "held"), ("sync-unlock", "released"),
+                             ("lock-sync", "conflicted"), ("resolve-unlock", "released"), ("resolve", "done"), ("lock", "held"))
         self.assertEqual(self.sessions(*steps), [("lock-sync", 1), ("resolve", 1), ("merge-review", 1)])
         self.assertEqual(edges_of(result)[-1], ("merged", "merged"))
 

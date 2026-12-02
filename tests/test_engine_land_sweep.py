@@ -31,7 +31,7 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 
 JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "opened", "undraft", "probe",
           "gate", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
-          "policy", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
+          "policy", "sync-unlock", "resync-unlock", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
           "merge-fix", "merge-fixed")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
@@ -61,7 +61,7 @@ def refused(state: str) -> list[tuple]:
 
 def behind_again() -> list[tuple]:
     """A merge refused for being behind, the resync, and the attempt back at the merge at the resynced head h2."""
-    return [*refused("behind"), ("resync", "done"), SYNCED, *republished(H2), *read(H2), lock_held(H2),
+    return [*refused("behind"), ("resync-unlock", "released"), ("resync", "done"), SYNCED, *republished(H2), *read(H2), lock_held(H2),
             ("fresh", "clean"), ("head", "pushed"), ("recheck", "held")]
 
 
@@ -69,14 +69,18 @@ def scenarios() -> tuple:
     """Each stop and its need: the steps that reach it, and where the lock was. The lock steps carry the head the
     attempt held the lock at: the head it had published when it took the lock."""
     def cycle(head: str) -> list[tuple]:
-        return [lock_held(head), ("fresh", "forced"), ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
+        return [lock_held(head), ("fresh", "forced"), ("sync-unlock", "released"),
+                ("lock-sync", "done"), SYNCED, *republished(H2), *read(H2)]
 
     quiet = [("fresh", "clean"), ("head", "pushed"), ("recheck", "held")]
     retaken = [("recheck", "retaken"), ("retake", "green", GREEN), ("fresh", "clean"), ("head", "pushed")]
-    conflicted = [lock_held(H1), ("fresh", "conflicted"), ("lock-sync", "conflicted"), ("resolve-unlock", "released"),
+    conflicted = [lock_held(H1), ("fresh", "conflicted"), ("sync-unlock", "released"),
+                  ("lock-sync", "conflicted"), ("resolve-unlock", "released"),
                   ("resolve", "done"), REVIEW, *FIXING_UNTESTED]
-    third_sync = [*published(), *read(), *cycle(H1), *cycle(H2), lock_held(H2), ("fresh", "forced")]
-    third_behind = [*HELD, *quiet, *behind_again(), *behind_again(), *refused("behind")]
+    third_sync = [*published(), *read(), *cycle(H1), *cycle(H2), lock_held(H2), ("fresh", "forced"),
+                  ("sync-unlock", "released")]
+    third_behind = [*HELD, *quiet, *behind_again(), *behind_again(), *refused("behind"),
+                    ("resync-unlock", "released")]
     second_policy = [*HELD, *quiet, *refused("blocked"), ("policy", "green", GREEN), ("head", "pushed"),
                      ("recheck", "held"), *refused("blocked")]
     second_retake = [*HELD, *quiet[:2], *retaken, ("recheck", "retaken")]

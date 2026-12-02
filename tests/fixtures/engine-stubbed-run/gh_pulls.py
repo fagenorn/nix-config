@@ -30,6 +30,7 @@ a landing makes from the state file, against the bare `origin` the state names, 
   api --paginate --slurp repos/S/commits/<sha>/statuses?per_page=100   one page: that rollup's
                            `StatusContext` entries as `{context, state (lower-cased), updated_at}`
   api graphql (the closingIssuesReferences query of a pull request: its body's `Closes #<n>` lines)
+  api --include rate_limit   with the state's `clock` true: the forge's clock, a `date` header of the host's time
 
 The state is `{"slug", "bare", "git", "next", "pulls", "rollup", "events", "rollups",
 "rollup_heads", "advance", "advanced", "main_change", "main_moves", "merge_behind", "merge_policy",
@@ -60,6 +61,13 @@ and each of the next `merge_policy` merges fails with the policy refusal and mak
 `mergeStateStatus` answer `BLOCKED`, once; a refused merge changes no pull request. Every commit
 runs with `commit.gpgsign=false` and a fixed identity.
 
+Two runs of one fake forge (`tests/engine_two_runs.py`) share this state, one bare and one ref store: a run whose
+environment names
+`FORGE_REFS_WORLD` has its ref calls (the land lock's) answered from that tracker fake's state directory, and one whose
+environment names `FORGE_ISSUE_WORLDS` (a JSON object of issue number to tracker fake state directory) has each call about
+one of those issues (its comments, the claim's) answered from that issue's directory, so a landing that reads the claim of
+the run holding the lock finds it.
+
 The tracker fake answers a read of the issue from one fixed response; once the tracker fake's store
 holds the issue closed, this front lays that state over the read's `state` and `state_reason`.
 """
@@ -71,6 +79,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from pathlib import Path
 
 PLAN_GATED = ('{"message":"Upgrade to GitHub Pro or make this repository public to enable this '
@@ -303,7 +313,7 @@ def fire(state: dict, read: dict) -> None:
 
 def set_lock(sha: str | None) -> None:
     """Move the land lock of `main` in the tracker fake's ref store to `sha`; None deletes it."""
-    forge = Path(os.environ["FORGE_WORLD"])
+    forge = Path(os.environ.get("FORGE_REFS_WORLD") or os.environ["FORGE_WORLD"])
     with open(forge / "refs.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         store = json.loads((forge / "refs.json").read_text("utf-8"))
@@ -475,6 +485,9 @@ def handle(state: dict, argv: list[str]) -> bool:
         print(json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
             "nodes": [{"number": int(n)} for n in closes]}}}}}))
         return True
+    if state.get("clock") and argv == ["api", "--include", "rate_limit"]:
+        print(f"HTTP/2.0 200 OK\ndate: {format_datetime(datetime.now(timezone.utc), usegmt=True)}\n\n{{}}")
+        return True
     paged = argv[:3] == ["api", "--paginate", "--slurp"] and len(argv) == 4
     if (paged and re.search(r"/(pulls/\d+/commits|rules/branches/[^/?]+|commits/[^/?]+/(check-runs|statuses))\?", argv[3])
             or len(argv) == 2 and argv[0] == "api"):
@@ -506,6 +519,25 @@ def issue_read(state: dict, forge: str, argv: list[str]) -> bool:
     return True
 
 
+def ref_call(slug: str, argv: list[str]) -> bool:
+    """Whether `argv` is a call the tracker fake answers from its ref store (the land lock's refs)."""
+    if argv[:1] != ["api"] or len(argv) < 2:
+        return False
+    return (any(word.startswith(f"repos/{slug}/git/") for word in argv[1:])
+            or argv[1:] == [f"repos/{slug}", "--jq", ".node_id"]
+            or (argv[1] == "graphql" and any("updateRefs(" in word for word in argv)))
+
+
+def issue_world(slug: str, argv: list[str]) -> str | None:
+    """The tracker fake's state directory of the issue `argv` is about, when `FORGE_ISSUE_WORLDS` names it."""
+    worlds = json.loads(os.environ.get("FORGE_ISSUE_WORLDS") or "{}")
+    for word in argv[1:]:
+        match = re.fullmatch(rf"repos/{re.escape(slug)}/issues/(\d+)(?:/.*)?", word.partition("?")[0])
+        if match and match.group(1) in worlds:
+            return worlds[match.group(1)]
+    return None
+
+
 def main() -> None:
     state_path, forge, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
@@ -522,6 +554,10 @@ def main() -> None:
                 scratch_file.write_text(json.dumps(state), encoding="utf-8")
                 os.replace(scratch_file, state_path)
     if not handled and not issue_read(state, forge, argv):
+        if os.environ.get("FORGE_REFS_WORLD") and ref_call(state["slug"], argv):
+            os.environ["FORGE_WORLD"] = os.environ["FORGE_REFS_WORLD"]
+        elif issue_world(state["slug"], argv):
+            os.environ["FORGE_WORLD"] = issue_world(state["slug"], argv)
         os.execv(forge, [forge, *argv])
 
 
