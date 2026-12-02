@@ -117,7 +117,7 @@ import subprocess
 import sys
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import acceptance_criteria, holding, landing, look_marker
+from agent_tools.delivery import acceptance_criteria, holding, landing, look_marker, stdin_args
 from agent_tools.delivery.landing import Failure, emit
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
@@ -616,7 +616,8 @@ COMMANDS = {"read": read, "main-run": main_run, "measures": measures, "measured"
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
         emit(COMMANDS[args.command](args))
     except Failure as failure:

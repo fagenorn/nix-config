@@ -169,7 +169,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.delivery import (acceptance_criteria, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
-                                  outline_record, planner_reads, router)
+                                  outline_record, planner_reads, router, stdin_args)
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
 
@@ -1081,7 +1081,8 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree"
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
         emit(COMMANDS[args.command](args))
     except Failure as failure:
