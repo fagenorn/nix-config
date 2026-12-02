@@ -41,7 +41,8 @@ grader named restated findings (a re-review finding that restates an earlier one
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
 non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `step_entered` of an
 agent step carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached that step's
-brief. `procedure_migrated`
+brief. `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
+appended just before the root run's next `stop_reached` or `run_done`. `procedure_migrated`
 (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no
 longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run
 re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at
@@ -133,6 +134,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "claim_handover": frozenset(("claim", "holder")),
     "review_round": frozenset(("stop", "findings")),
     "issue_read": frozenset(("state", "digest")),
+    "answer_unread": frozenset(("stop",)),
     "run_done": frozenset(),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.

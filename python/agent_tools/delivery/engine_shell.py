@@ -172,7 +172,9 @@ input does not refuse it. A continue given an answer that appends no `run_contin
 A standing answer (`engine_rounds.standing_answer`, derived from the root run's ledger on each launch) reaches the
 brief of every agent step the root run or a child run launches until the root's next stop or done: the launch appends
 `engine_rounds.answer_section` to the rendered prompt (stored whole as `sessions/<step>.<visit>.prompt.md`), unless the
-step lists `run.answers` among its `in`, and records `answered: true` on the step's `step_entered` either way.
+step lists `run.answers` among its `in`, and records `answered: true` on the step's `step_entered` either way. A root run
+that ends (stop or done) with an answer standing that no such step read appends `answer_unread` just before the stop or
+`run_done` (`engine_rounds.record_unread`) and ends the result line's detail with a sentence naming the stop.
 
 A continued run whose procedure copy declares a `format` the engine does not read is superseded: it gets one
 `stop_reached` named `superseded` (need `nothing`) at its last entered step (`deliver` when it entered none) and one
@@ -841,10 +843,12 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             with engine_stop.publication(run_dir):  # a request is honored or published after
                 if stop():
                     return _record_stop(run_dir, walk.transitions[-1].step, "", "", "", True)
+                unread = engine_rounds.record_unread(run_dir)
                 engine_ledger.append_event(run_dir, {"event": "run_done", "at": _now()})
             return EXIT_DONE, {
                 "detail": " ".join([f"The {name} procedure reached done after {ran} step "
-                                    f"{'visit' if ran == 1 else 'visits'}.", *engine_ledger.reports(run_dir, _load)]),
+                                    f"{'visit' if ran == 1 else 'visits'}.", *engine_ledger.reports(run_dir, _load)])
+                + (engine_rounds.unread_sentence(unread) if unread else ""),
                 "end": "done", "need": None, "run": run_dir.name}
         if isinstance(action, engine_core.Stop):
             if "round" in procedure["stops"][action.name]:
@@ -966,11 +970,14 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
         name, need = engine_stop.STOPPED_BY_REQUEST, engine_stop.STOP_NEED
         detail = (f"The {ENTRY} procedure stopped at step {step} on request, "
                   "which needs a retry.")
+    unread = None if name == procedure_terms.ENGINE_UPDATED else engine_rounds.record_unread(run_dir)
     engine_ledger.append_event(run_dir, {"event": "stop_reached", "at": _now(), "step": step,
                                          "stop": name, "need": need,
                                          **({"named": named} if named and not requested else {})})
     if requested:
         engine_stop.clear(run_dir)
+    if unread:
+        detail += engine_rounds.unread_sentence(unread)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name}
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,6 +24,8 @@ from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import FINDING, Scenario
 from tests.engine_stubbed_world import CLEAN_LITE, IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_deliver import EngineProject
+from tests.test_engine_rounds import FAILED, answer_steps, answer_stops
 
 TIER = "integration"  # the answer's reach runs the engine as a child process over a stubbed repository
 
@@ -142,6 +145,36 @@ class AnswerStopsTest(Scenario):
         self.assertIn(ANSWER.strip(), review[0])
         self.assertNotIn(ANSWER.strip(), review[-1])
         self.assertEqual(self.issue_body(run), body)
+        self.assertEqual([e for e in run.events(run.runs()[0]) if e["event"] == "answer_unread"], [])
+
+
+    def test_an_answer_no_agent_step_reads_is_recorded_unread_and_named_in_the_result_line(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
+        procedures = project.procedures(answer_steps(False, "checks"), inputs=("issue",), stops=answer_stops("checks"))
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        (run,) = project.runs()
+        self.assertEqual([e for e in project.events(run) if e["event"] == "answer_unread"], [])
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+
+        again = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
+        events = project.events(run)
+        unread = [i for i, e in enumerate(events) if e["event"] == "answer_unread"]
+        self.assertEqual(len(unread), 1)
+        self.assertEqual(events[unread[0]]["stop"], "checks")
+        self.assertEqual(events[unread[0] + 1]["event"], "stop_reached")
+        self.assertEqual(unread[0] + 2, len(events))
+        line = json.loads(again.stdout)
+        self.assertEqual(line["end"], "checks")
+        self.assertTrue(line["detail"].endswith("Your instruction at the stop checks was not read by any step."),
+                        line["detail"])
 
 
 if __name__ == "__main__":

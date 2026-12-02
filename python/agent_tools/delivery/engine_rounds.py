@@ -38,6 +38,9 @@ Standing answer. The answer of the root run's last answered `run_continued` stan
 `stop_reached` (an `engine-updated` stop, which a run continues by reload, excepted) or its `run_done`:
 `standing_answer` derives it from the root ledger on each launch and never caches it, and `answer_section` is the
 paragraph `engine_shell` appends to the brief of every agent step the run, or a child run of it, launches while it stands.
+When the root run reaches its next `stop_reached` or `run_done` and no step of it, or of a child run its `call` events named,
+entered with `answered`, `record_unread` appends `answer_unread {stop, at}` just before it (so the stop stays the last
+event) and `engine_shell` ends the result line's detail with `unread_sentence`.
 
 A procedure that declares no ledger input replays on its `run.json` inputs alone.
 
@@ -140,6 +143,41 @@ def answer_section(standing: Mapping) -> str:
     return (f"\n\nThe owner answered this run's stop `{standing['stop']}`. The answer is binding: it settles what it "
             f"covers, so follow it and do not re-open it. It is the text between the lines BEGIN OWNER ANSWER and "
             f"END OWNER ANSWER below.\n\nBEGIN OWNER ANSWER\n{standing['text'].rstrip()}\nEND OWNER ANSWER\n")
+
+
+def _answered_since(ledger: Sequence[Mapping], seen: set[str]) -> bool:
+    """Whether a `step_entered` of `ledger` carries `answered`, or one of the runs its `call` events name does."""
+    for event in ledger:
+        if event["event"] == "step_entered" and event.get("answered"):
+            return True
+        if event["event"] == "call" and event["child"] not in seen:
+            seen.add(event["child"])
+            child = engine_ledger.runs_root() / event["child"]
+            if _answered_since(engine_ledger.replay(child / "events.jsonl"), seen):
+                return True
+    return False
+
+
+def record_unread(run_dir: Path) -> str | None:
+    """Append `answer_unread {stop, at}` to the root run `run_dir` when an answer stands that no agent step read, and
+    return the stop it answered; None when none stands, a step read it or `run_dir` is a child run. The caller is the
+    run's own next `stop_reached` or `run_done`, which it appends right after."""
+    if engine_ledger.read_run(run_dir).get(engine_ledger.PARENT_MEMBER) is not None:
+        return None
+    standing = standing_answer(run_dir)
+    if standing is None:
+        return None
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    since = max(i for i, event in enumerate(ledger) if event["event"] == "run_continued" and "answer" in event)
+    if _answered_since(ledger[since + 1:], {run_dir.name}):
+        return None
+    engine_ledger.append_event(run_dir, {"event": "answer_unread", "at": _now(), "stop": standing["stop"]})
+    return standing["stop"]
+
+
+def unread_sentence(stop: str) -> str:
+    """The sentence the result line's detail ends with when the answer to `stop` was read by no step."""
+    return f" Your instruction at the stop {stop} was not read by any step."
 
 
 def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
