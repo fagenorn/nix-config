@@ -443,7 +443,9 @@ class Queue:
                 self._drop(f.ref, f.oid)
         # The forge's clock counts whole seconds: on the same `<since>` a pull request with a live return registration is
         # ahead of one without (it asked first, before the other registered), and the smaller number goes first otherwise.
-        order = lambda n: (place[n], 0 if n in wake else 1, n)  # noqa: E731
+        def order(n: int) -> tuple[int, int, int]:
+            return place[n], 0 if n in wake else 1, n
+
         mine = (self.key[0], 0 if self.returning else 1, pr)
         ahead = sorted((n for n in place if order(n) < mine), key=order)
         while ahead and not fm.pull_open(self.slug, ahead[0]):
