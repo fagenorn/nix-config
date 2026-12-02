@@ -941,6 +941,67 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
 
+    def push_main_file(self, name, text):
+        """One new commit on origin's main that writes `name`, pushed from another clone."""
+        git = self.world.git
+        other = self.world.tmp / f"main-pusher-{name.replace('/', '-')}"
+        git(self.world.tmp, "clone", "--quiet", git(self.root, "remote", "get-url", "origin").strip(), str(other))
+        (other / name).parent.mkdir(parents=True, exist_ok=True)
+        (other / name).write_text(text, encoding="utf-8")
+        git(other, "add", name)
+        git(other, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", f"main writes {name}")
+        git(other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+
+    def test_outline_lanes_merges_main_into_an_issue_branch_with_its_own_commits_and_a_conflict_answers_conflict_with_no_lane_made(self):
+        git = self.world.git
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        before = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.push_main_file("fixture/one.txt", "main's one\n")  # the issue commit adds the same path with "one"
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report),
+                         (0, {"verdict": "conflict", "against": "origin/main", "files": ["fixture/one.txt"]}))
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), before)
+        self.assertEqual(git(self.worktree, "status", "--porcelain").strip(), "")
+        merge_head = git(self.worktree, "rev-parse", "--git-path", "MERGE_HEAD").strip()
+        self.assertFalse(os.path.exists(os.path.join(self.worktree, merge_head)), "a merge is left half-done")
+        self.assertNotIn("-lane-", git(self.root, "worktree", "list"))
+        self.assertEqual(git(self.root, "branch", "--list", f"{OUTLINE_BRANCH}-lane-*").strip(), "")
+
+        with self.assertRaises(subprocess.CalledProcessError):  # the owner's merge, by hand
+            git(self.worktree, "merge", "--quiet", "origin/main")
+        (self.worktree / "fixture" / "one.txt").write_text("resolved\n", encoding="utf-8")
+        git(self.worktree, "add", "fixture/one.txt")
+        git(self.worktree, "commit", "--quiet", "-m", "resolve")
+        resolved = git(self.worktree, "rev-parse", "HEAD").strip()
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD").strip(), resolved)
+        for k in (1, 2):
+            self.assertEqual(git(self.worktree, "rev-parse", f"{OUTLINE_BRANCH}-lane-d-{k}").strip(), resolved, k)
+
+        # main moves on without a clash: the branch takes it in with a merge commit, and every new lane starts there
+        for k in (1, 2):
+            git(self.root, "worktree", "remove", "--force", str(self.worktree.parent / f"{self.worktree.name}-lane-d-{k}"))
+            git(self.root, "branch", "-D", f"{OUTLINE_BRANCH}-lane-d-{k}")
+        self.push_main_file("main-only.txt", "main\n")
+
+        code, report = self.command("outline-lanes", *self.holder_issue())
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(git(self.worktree, "rev-list", "--parents", "-1", "HEAD").split()[1:],
+                         [resolved, git(self.worktree, "rev-parse", "origin/main").strip()])
+        for k in (1, 2):
+            tip = git(self.worktree, "rev-parse", f"{OUTLINE_BRANCH}-lane-d-{k}").strip()
+            git(self.worktree, "merge-base", "--is-ancestor", "origin/main", tip)
+            self.assertEqual(tip, head, k)
+
     def test_outline_read_renders_the_latest_outline_with_no_length_refusal(self):
         reply = {**REPLY, "approach": "x" * (issue_setup.PLAN_LIMIT + 1)}
         self.tree.result(self.run_dir, "outline", 1, reply)

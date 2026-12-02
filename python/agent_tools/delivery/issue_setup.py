@@ -92,9 +92,17 @@ branch head. A lane whose slices are all built under the approved digest gets no
 and only when at least one lane is still to make, it fetches `origin/<integration>` and, when the issue worktree's HEAD
 is a strict ancestor of it (the branch holds no commit of its own and is behind), fast-forwards HEAD with
 `git merge --ff-only`, so every lane starts from a head that holds current main. A branch that already contains
-origin/<integration>, or that has commits of its own and is behind it, is left as it is. A failed fetch is
-`error` `git_failed` (transient), which ends at the `setup` route. An existing lane worktree is
-reused only when it is on its lane branch, else `error` `lane_mismatch`.
+origin/<integration> is left as it is. A branch that is behind it and has commits of its own takes it in with
+`git merge --no-ff` (the message `Merge origin/<integration> into <branch>`). When that merge leaves unmerged paths it is
+aborted (`git merge --abort`), so the issue worktree is clean at its pre-merge head, no lane worktree or branch is made,
+and the step prints `{verdict: "conflict", against: "origin/<integration>", files}`; a merge that fails without an
+unmerged path is `error` `merge_failed`, with any MERGE_HEAD aborted. The build ends at the `slice-conflict` stop, which
+re-enters `lanes`, and what the owner does before continuing depends on the stop's output. A conflict with main (it carries
+`against`): in the issue worktree run `git merge origin/<integration>`, resolve the named files and commit, then
+`engine deliver <issue>`; the re-entered step finds main contained (a no-op) and makes the lanes from that head. A conflict
+between slices (it carries `slice` and `lane`, from `outline-merge`): merge the named slice's lane branch into the issue
+branch by hand and resolve it, then continue. A failed fetch is `error` `git_failed` (transient), which ends at the
+`setup` route. An existing lane worktree is reused only when it is on its lane branch, else `error` `lane_mismatch`.
 
 `outline-lane --holder <h> --issue <n> --item <k>` prints `{verdict: "read", slices}`, the numbers of the slices of the
 lane whose first slice is `k`, in order; a `k` that starts no lane is `error` `lane_unknown`.
@@ -723,20 +731,24 @@ def _issue_head(record: Mapping) -> str:
     return _git(record["worktree_path"], "rev-parse", "HEAD").stdout.strip()
 
 
-def _sync_issue_branch(record: Mapping) -> None:
-    """Fetch origin and fast-forward the issue branch to origin/<integration> when it holds no commit of its own.
+def _sync_issue_branch(record: Mapping) -> dict | None:
+    """Bring the issue branch up to origin/<integration>: a conflict verdict when the merge of main clashes, else None.
 
-    A branch that already contains origin/<integration>, or that has commits of its own and is behind it, is left alone.
+    A branch that already contains origin/<integration> is left alone; one that holds no commit of its own is
+    fast-forwarded to it, and one with commits of its own takes it in with `git merge --no-ff`.
     """
     path, remote = record["worktree_path"], f"origin/{record['integration_branch']}"
     _git(path, "fetch", "--quiet", "origin", record["integration_branch"])
     if _rev(path, remote) is None or _contains(path, remote):
-        return
+        return None
     ahead = _git(path, "merge-base", "--is-ancestor", "HEAD", remote, check=False)
     if ahead.returncode > 1:
         raise Failure("git_failed", ahead.stderr.strip())
     if ahead.returncode == 0:
         _git(path, "merge", "--ff-only", "--quiet", remote)
+        return None
+    conflicting = _merge(path, "-m", f"Merge {remote} into {record['branch']}", remote)
+    return {"verdict": "conflict", "against": remote, "files": conflicting} if conflicting else None
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
@@ -748,8 +760,8 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
         return {"verdict": "one"}
     built = outline_record.built(run, record["digest"])
     unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
-    if unbuilt:
-        _sync_issue_branch(record)
+    if unbuilt and (conflict := _sync_issue_branch(record)):
+        return conflict
     for k in unbuilt:
         _lane_worktree(record, k)
     return {"verdict": "several", "lanes": [lane[0]["n"] for lane in lanes]}
@@ -808,6 +820,23 @@ def _remove_lanes(record: Mapping, lanes: Sequence[Sequence[Mapping]]) -> None:
             _git(issue_path, "branch", "-d", branch)
 
 
+def _merge(path: str, *args: str) -> list[str]:
+    """`git merge --no-ff <args>` in `path`: the conflicting files after a textual conflict, else `[]`.
+
+    A conflict is aborted, so the worktree is back at its pre-merge head. A failure with no unmerged path (the signing
+    of its commit failed, for one) is aborted too when it left a MERGE_HEAD, and is `error` `merge_failed`.
+    """
+    done = _git(path, "merge", "--no-ff", *args, check=False)
+    if done.returncode == 0:
+        return []
+    conflicting = _git(path, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        _git(path, "merge", "--abort")
+    if conflicting:
+        return conflicting
+    raise Failure("merge_failed", (done.stderr or done.stdout).strip())
+
+
 def outline_merge(args: argparse.Namespace) -> dict:
     """Merge the built slices into the issue branch in slice order, then remove the lanes."""
     run = outline_record.root_run(args.holder, args.issue)
@@ -821,16 +850,10 @@ def outline_merge(args: argparse.Namespace) -> dict:
         commit = built[item]["commit"]
         if _contains(path, commit):
             continue
-        done = _git(path, "merge", "--no-ff", "-m", f"Merge slice {item} of issue {args.issue}", commit, check=False)
-        if done.returncode != 0:
-            conflicting = _git(path, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
-            if conflicting:  # a textual conflict: the issue worktree goes back to its pre-merge head, every lane stays
-                _git(path, "merge", "--abort")
-                lane = next(found for found in lanes if any(s["n"] == item for s in found))
-                return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
-            if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
-                _git(path, "merge", "--abort")  # a failure that is no conflict (a signing error) leaves no half-done merge
-            raise Failure("merge_failed", (done.stderr or done.stdout).strip())
+        conflicting = _merge(path, "-m", f"Merge slice {item} of issue {args.issue}", commit)
+        if conflicting:
+            lane = next(found for found in lanes if any(s["n"] == item for s in found))
+            return {"verdict": "conflict", "slice": item, "lane": [s["n"] for s in lane], "files": conflicting}
         merged.append(item)
     _remove_lanes(record, lanes)
     return {"verdict": "merged", "merged": merged}
