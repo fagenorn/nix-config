@@ -90,7 +90,12 @@ rollup every `CHECK_POLL_SECONDS` for at most `CHECK_BOUND_SECONDS`: `green`, `r
 names), `pending`, `moved` (the rollup was read at another head, `remote`), `conflicted` or `error`. The forge's
 `mergeable` is read in the same call: once the head is the asked one, `CONFLICTING` answers `conflicted` at once, before
 the rollup is judged and with no wait (a pull request that conflicts runs no workflow, so its rollup never settles);
-`UNKNOWN` and `MERGEABLE` are judged by the rollup as before, and every poll reads the field again. A `CheckRun`
+`UNKNOWN` and `MERGEABLE` are judged by the rollup as before, and every poll reads the field again. A pull request
+that cannot be merged runs no workflow either, so a head with no check run at all (an empty rollup) answers `conflicted`
+too once `NO_RUN_GRACE_SECONDS` (300, ten polls) have passed since the read began, but only while `mergeable` is still
+`UNKNOWN`, the forge not having computed a merge. `MERGEABLE` with no run is left to `pending`: the forge has computed a
+clean merge, so a missing run is a workflow that did not trigger, and a sync would merge nothing and push no head; a view
+with no `mergeable` field is likewise never judged so. A bound below the grace answers `pending` first. A `CheckRun`
 is green when it is `COMPLETED` with conclusion `SUCCESS`, `SKIPPED` or `NEUTRAL`, a `StatusContext`
 when its state is `SUCCESS`. With required checks declared in the contract each must be named by an
 entry and every entry naming it green; with none declared every entry counts and one is needed. A check is judged
@@ -207,6 +212,7 @@ GIT_TIMEOUT = 120
 CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
+NO_RUN_GRACE_SECONDS = 300
 CHECK_FIELDS = "headRefOid,mergeable,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
 UNSETTLED_STATES = ("PENDING", "EXPECTED")
@@ -754,6 +760,17 @@ def _conflicting(view: dict) -> bool:
     return view.get("mergeable") == "CONFLICTING"
 
 
+def _unrun(view: dict, waited: float) -> bool:
+    """Whether the head has no check run (an empty rollup) after the grace while the forge still reports `UNKNOWN`."""
+    return (view.get("statusCheckRollup") == [] and view.get("mergeable") == "UNKNOWN"
+            and waited >= NO_RUN_GRACE_SECONDS)
+
+
+def _conflict(view: dict, waited: float) -> bool:
+    """Whether `view`, read `waited` seconds into a poll, is a pull request that conflicts with its base."""
+    return _conflicting(view) or _unrun(view, waited)
+
+
 def checks(args: argparse.Namespace) -> dict:
     declared = _resolve(args.repo_root)["bindings"]["vcs"]["merge"].get("required_checks") or []
     started = monotonic()
@@ -763,7 +780,7 @@ def checks(args: argparse.Namespace) -> dict:
             raise Failure("payload_invalid", "the pull request has no head")
         if view["headRefOid"] != args.head:
             return {"verdict": "moved", "remote": view["headRefOid"]}
-        if _conflicting(view):
+        if _conflict(view, monotonic() - started):
             return {"verdict": "conflicted"}
         verdict, failing = _rollup_reading(view.get("statusCheckRollup"), declared)
         if verdict == "red":

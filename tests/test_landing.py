@@ -630,6 +630,46 @@ class ChecksTest(unittest.TestCase):
         reads = [argv for argv in land.forge.argvs("gh") if argv == CHECKS_VIEW]
         self.assertEqual(len(reads), 2)
 
+    def polled(self, mergeable: str | None, rollup: list) -> tuple[dict, int, float]:
+        """`checks` over a view with `mergeable` (none when absent), `monotonic` moving `CHECK_POLL_SECONDS` per
+        `sleep`: the answer, the reads made and the patched seconds waited."""
+        land = LandingWorld(self, fixtures=FIXTURES)
+        view = {"headRefOid": SHA, "statusCheckRollup": rollup}
+        land.forge.respond_json("gh", CHECKS_VIEW, view if mergeable is None else {**view, "mergeable": mergeable})
+        now = [0.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        args = ("checks", "--repo-root", str(land.fixture.root), "--repo", SLUG, "--pr", "7", "--head", SHA)
+        with mock.patch.dict(os.environ, land.env), mock.patch.object(landing, "sleep", sleep), \
+                mock.patch.object(landing, "monotonic", lambda: now[0]):
+            status, answer = lock_main(self, *args)
+        self.assertEqual(status, 0, answer)
+        return answer, sum(argv == CHECKS_VIEW for argv in land.forge.argvs("gh")), now[0]
+
+    def test_checks_answers_conflicted_for_no_check_run_while_mergeability_is_unknown_once_the_grace_has_passed(self):
+        answer, reads, waited = self.polled("UNKNOWN", [])
+        self.assertEqual(answer, {"verdict": "conflicted"})
+        self.assertEqual(reads, 11)
+        self.assertEqual(waited, landing.NO_RUN_GRACE_SECONDS)
+        self.assertLess(waited, landing.CHECK_BOUND_SECONDS)
+
+    def test_checks_leaves_no_check_run_to_pending_when_the_forge_computed_a_clean_merge(self):
+        answer, _, waited = self.polled("MERGEABLE", [])
+        self.assertEqual(answer, {"verdict": "pending"})
+        self.assertGreaterEqual(waited, landing.CHECK_BOUND_SECONDS)
+
+    def test_checks_leaves_no_check_run_to_pending_when_the_view_has_no_mergeable_field(self):
+        answer, _, waited = self.polled(None, [])
+        self.assertEqual(answer, {"verdict": "pending"})
+        self.assertGreaterEqual(waited, landing.CHECK_BOUND_SECONDS)
+
+    def test_checks_leaves_a_pending_check_run_to_pending_while_mergeability_is_unknown(self):
+        answer, _, waited = self.polled("UNKNOWN", [check_run("Fixture Checks", status="IN_PROGRESS", conclusion=None)])
+        self.assertEqual(answer, {"verdict": "pending"})
+        self.assertGreaterEqual(waited, landing.CHECK_BOUND_SECONDS)
+
 
 class RequiredTest(unittest.TestCase):
     """`required`: the green read by the forge-required checks and their apps (`pr_green_state`)."""
@@ -1950,6 +1990,16 @@ class BoundSeamTest(unittest.TestCase):
     def test_a_zero_bound_answers_a_pending_rollup_after_one_read(self):
         land = LandingWorld(self, fixtures=FIXTURES)
         land.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "statusCheckRollup": []})
+        with mock.patch.dict(os.environ, {**land.env, "LANDING_BOUND_SECONDS": "0"}), \
+                mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")):
+            status, answer = lock_main(self, "checks", "--repo-root", str(land.fixture.root), "--repo", SLUG,
+                                       "--pr", "7", "--head", SHA)
+        self.assertEqual((status, answer["verdict"]), (0, "pending"), answer)
+        self.assertEqual(sum(argv == CHECKS_VIEW for argv in land.forge.argvs("gh")), 1)
+
+    def test_a_zero_bound_answers_no_check_run_while_mergeability_is_unknown_as_pending_after_one_read(self):
+        land = LandingWorld(self, fixtures=FIXTURES)
+        land.forge.respond_json("gh", CHECKS_VIEW, {"headRefOid": SHA, "mergeable": "UNKNOWN", "statusCheckRollup": []})
         with mock.patch.dict(os.environ, {**land.env, "LANDING_BOUND_SECONDS": "0"}), \
                 mock.patch.object(landing, "sleep", side_effect=AssertionError("slept")):
             status, answer = lock_main(self, "checks", "--repo-root", str(land.fixture.root), "--repo", SLUG,
