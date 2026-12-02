@@ -77,7 +77,7 @@ class Replayed(unittest.TestCase):
                   ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
                   ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
                                                "integration_branch": "main", "routed": [], "route_detail": ""}),
-                  ("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+                  ("plan", "planned", {"task_numbers": [1], "tasks": []}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                   ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted")]
         return [event for step in walked for event in reported(*step)]
 

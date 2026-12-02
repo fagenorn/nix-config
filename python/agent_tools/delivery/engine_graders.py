@@ -54,7 +54,10 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   that is not of the `AC<n>` shape is a criterion of the plan's own and is allowed, while an `AC<n>` id the issue
   does not have is not; else unmapped.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
-  every slice carries a non-blank test and a non-blank assertion; else unproven."""
+  every slice carries a non-blank test and a non-blank assertion; else unproven.
+- `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank
+  `decided_in`, a non-blank `extends` or a string `expensive_reason`; else tested.
+- `plan-tested`: a blueprint's tasks (read by the suffix `.tasks`), graded the same way over each task."""
 
 from __future__ import annotations
 
@@ -464,6 +467,23 @@ def _outline_proven(results: Mapping[str, object]) -> str:
                            for s in slices) else "unproven"
 
 
+def _parts_tested(parts: object) -> str:
+    """tested when `parts` is a list each member of which holds a non-blank `decided_in` and `extends` and a string
+    `expensive_reason` (an empty one counts); else untested."""
+    if not isinstance(parts, list):
+        return "untested"
+    return "tested" if all(isinstance(p, Mapping) and not _blank(p.get("decided_in")) and not _blank(p.get("extends"))
+                           and isinstance(p.get("expensive_reason"), str) for p in parts) else "untested"
+
+
+def _outline_tested(results: Mapping[str, object]) -> str:
+    return _parts_tested(_suffixed(results, ".slices"))
+
+
+def _plan_tested(results: Mapping[str, object]) -> str:
+    return _parts_tested(_suffixed(results, ".tasks"))
+
+
 GRADERS: Mapping[str, Grader] = {
     "toy-tally": Grader(("accept", "revise"), _toy_tally),
     "review-capability": Grader(("clear", "blocked"), _review_capability),
@@ -490,4 +510,6 @@ GRADERS: Mapping[str, Grader] = {
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),
+    "outline-tested": Grader(("tested", "untested"), _outline_tested),
+    "plan-tested": Grader(("tested", "untested"), _plan_tested),
 }
