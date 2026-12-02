@@ -7,7 +7,11 @@ only a push saves the Nix store, that Nix Eval restores the same key and prefix 
 never saves, and that the job is the fourth required context.
 """
 
+import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from tests.test_branch_protection import (
     REQUIRED_CONTEXTS,
@@ -91,9 +95,13 @@ DOTNET_RUNS = {
         "        run: |",
         "          exe=\"$(nix build --no-link --print-out-paths "
         "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+        "          code=0",
         "          python3 tests/claims_parity.py "
         "--only acquire,renew,release,park,status,usage,help "
-        "--forge-claim \"$exe forge-claim\"",
+        "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity.txt\" || code=$?",
+        '          cat "$RUNNER_TEMP/parity.txt"',
+        '          test "$code" = 0',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"',
     ],
     "Root the build outputs and inputs": [
         "      - name: Root the build outputs and inputs",
@@ -222,6 +230,28 @@ class DotnetSolutionJobTest(unittest.TestCase):
                 self.assertIn(f"nix build --out-link \"$RUNNER_TEMP/gcroots/", roots)
                 self.assertIn(f"'{attribute}'", roots)
                 self.assertIn(f"'{attribute}.inputDerivation'", roots)
+
+    def test_the_replay_step_passes_only_on_exactly_the_recorded_case_count(self):
+        script = "\n".join(line[10:] for line in owned(
+            step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
+        for last, code, passes in (
+            ("parity: 73 cases, 0 differ", 0, True),
+            ("parity: 72 cases, 0 differ", 0, False),
+            ("parity: 73 cases, 1 differ", 1, False),
+            ("parity: 73 cases, 0 differ", 1, False),
+        ):
+            with self.subTest(last=last, code=code), tempfile.TemporaryDirectory() as scratch:
+                bin_dir = Path(scratch, "bin")
+                bin_dir.mkdir()
+                (bin_dir / "nix").write_text("#!/bin/sh\necho /nowhere\n")
+                (bin_dir / "python3").write_text(f"#!/bin/sh\necho 'a/case: same'\necho '{last}'\nexit {code}\n")
+                for tool in bin_dir.iterdir():
+                    tool.chmod(0o755)
+                done = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", script], cwd=scratch, capture_output=True, text=True,
+                    env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": scratch}, timeout=60,
+                )
+                self.assertEqual(passes, done.returncode == 0, done.stdout + done.stderr)
 
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
