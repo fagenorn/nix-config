@@ -91,10 +91,13 @@
       "sources": [
         "python/agent_tools/delivery/procedures/direct.json",
         "python/agent_tools/delivery/procedures/outline-build.json",
+        "python/agent_tools/delivery/procedures/prove-answer.md",
+        "python/agent_tools/delivery/procedures/prove-answer.reply.json",
         "python/agent_tools/delivery/fail_proof.py"
       ],
       "members": [
-        "tests/test_engine_fail_proof.py"
+        "tests/test_engine_fail_proof.py",
+        "tests/test_engine_fail_proof_stop.py"
       ]
     },
     "caps": {

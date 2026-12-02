@@ -101,7 +101,7 @@ LIFECYCLE_ARGV: Mapping[str, tuple[str, ...]] = MappingProxyType({
 LIFECYCLE_WALL_SECONDS = 600
 SLOT_RE = re.compile(r"^\{(\d+)\}$")
 POSITIONAL: frozenset[str] = frozenset({"diff-scope"})
-STDIN_ARGS: frozenset[str] = frozenset({"closing", "independent-review", "issue-setup", "landing"})
+STDIN_ARGS: frozenset[str] = frozenset({"closing", "fail-proof", "independent-review", "issue-setup", "landing"})
 PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "closing": 1200,
     "diff-scope": 300,

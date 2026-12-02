@@ -72,15 +72,15 @@ def rereview(findings: list[dict]) -> list[dict]:
 class DirectProcedureTest(unittest.TestCase):
     def test_the_direct_steps_that_commit_are_the_only_mutating_ones(self):
         self.assertEqual([s["id"] for s in load(PROCEDURES, "direct")["steps"] if s.get("mutates")],
-                         ["implement", "lite-fix", "escalated-fix", "full-fix"])
+                         ["implement", "prove-answer", "lite-fix", "escalated-fix", "full-fix"])
         self.assertEqual([s["id"] for s in load(PROCEDURES, "verify")["steps"] if s.get("mutates")], ["fix"])
 
     def test_only_the_direct_implementer_steps_name_a_worktree(self):
         named = {"path": "preflight.worktree_path", "branch": "preflight.branch"}
         direct = {s["id"]: s["worktree"] for s in load(PROCEDURES, "direct")["steps"] if "worktree" in s}
-        self.assertEqual(direct, {"implement": named, "lite-fix": named, "escalated-fix": named,
+        self.assertEqual(direct, {"implement": named, "prove-answer": named, "lite-fix": named, "escalated-fix": named,
                                   "full-fix": named})
-        outline = {"outline-build.json": {name: named for name in ("lite-fix", "escalated-fix", "full-fix")},
+        outline = {"outline-build.json": {name: named for name in ("prove-answer", "lite-fix", "escalated-fix", "full-fix")},
                    "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
@@ -167,8 +167,8 @@ class DirectProcedureTest(unittest.TestCase):
         direct = load(PROCEDURES, "direct")
         roles = {s["id"]: s["role"] for s in direct["steps"] if s["kind"] == "agent"}
         self.assertEqual(roles, {
-            "implement": "implementer", "lite-fix": "implementer", "escalated-fix": "implementer",
-            "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
+            "implement": "implementer", "prove-answer": "implementer", "lite-fix": "implementer",
+            "escalated-fix": "implementer", "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
             "escalated-rereview": "reviewer-lite", "full-rereview": "reviewer-lite",
             "full-review": "reviewer", "escalated": "reviewer"})
 
@@ -178,6 +178,8 @@ class DirectProcedureTest(unittest.TestCase):
             "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
             "ineligible": {"need": "owner-decision", "reenter": "preflight"},
             "task": {"need": "owner-decision", "reenter": "implement"},
+            "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
+            "prove-unresolved": {"need": "owner-decision", "reenter": "implemented"},
             "direct-review": {"need": "owner-decision", "reenter": "implemented"},
             "direct-fix": {"need": "owner-decision", "reenter": "implemented"},
             "codex-unavailable": {"need": "retry", "reenter": "implemented"},

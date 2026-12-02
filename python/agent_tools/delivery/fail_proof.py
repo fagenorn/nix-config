@@ -10,7 +10,7 @@ Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 fo
 `passing` and `unmeasured`, 1 for `error`, 2 for usage.
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
-                     --run-dir <path>
+                     --run-dir <path> [--documents <json>]
 
 `--branch` names the local branch whose tip is the head: the engine's build steps pass it, since a head an agent
 step reported is model text, which never rides this command's line.
@@ -34,8 +34,13 @@ step reported is model text, which never rides this command's line.
    cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
    whatever its exit status, and a test that does not pass with the change, are an `error`: a
    command that fails to start can never read as a proof.
-6. The verdict is `proved` when every test fails without the change, else `passing` with the names
-   of the tests that still pass in `passing`. `measured` is true for both.
+6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
+   `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
+   It reaches the command on standard input (`stdin_args`), since it is model text. A malformed list is an `error`.
+7. The verdict is `proved` when every test fails without the change or is documented, else `passing` with the names
+   of the tests that still pass, undocumented, in `passing` and, as `named`, the restated findings the engine's stop
+   `test-passes` names. A documented test that passes without the change keeps `fails_without_change` false and
+   carries the behaviour as `documents` on its row. `measured` is true for both.
 """
 
 import argparse
@@ -48,7 +53,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import never_rise
+from agent_tools.delivery import never_rise, stdin_args
 from agent_tools.project_contract import resolve_project
 
 RUN_SECONDS = 1500
@@ -186,12 +191,21 @@ def remove_change(checkout: Path, base: str, paths: list[tuple[str, str]]) -> No
         git(checkout, "--literal-pathspecs", "rm", "-q", "-f", "--", *drop[start:start + CHUNK])
 
 
+def read_documents(raw: object) -> dict[str, str]:
+    """The behaviour each documented test covers, by test name; a list that is not `{test, behaviour}` strings is a `ProofError`."""
+    if not (isinstance(raw, list) and all(
+            isinstance(one, dict) and set(one) == {"test", "behaviour"}
+            and all(isinstance(one[key], str) and one[key] for key in one) for one in raw)):
+        raise ProofError("--documents is not a list of {test, behaviour} texts")
+    return {one["test"]: one["behaviour"] for one in raw}
+
+
 def unmeasured(reason: str) -> dict:
     return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": []}
 
 
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
-          branch: str | None = None) -> dict:
+          branch: str | None = None, documents: object = None) -> dict:
     snapshot = resolve_project.resolve(repo_root)
     declared = snapshot["bindings"]["workflow"].get("tests")
     if declared is None:
@@ -207,6 +221,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
     non_test = [(status, path) for status, path in changed if not is_test[path]]
+    documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     checkout = fail_proof_dir / f"checkout-{head}"
@@ -234,9 +249,22 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     tests = [{"name": name, "passes_with_change": True,
               "fails_without_change": not (name in without and without[name]["passed"]),
               "seconds": row["seconds"]} for name, row in sorted(with_change.items())]
-    passing = [row["name"] for row in tests if not row["fails_without_change"]]
-    return {"verdict": "passing" if passing else "proved", "measured": True, "reason": "",
-            "tests": tests, "passing": passing}
+    for row in tests:
+        if not row["fails_without_change"] and row["name"] in documented:
+            row["documents"] = documented[row["name"]]
+    passing = [row["name"] for row in tests if not row["fails_without_change"] and "documents" not in row]
+    result = {"verdict": "passing" if passing else "proved", "measured": True, "reason": "",
+              "tests": tests, "passing": passing}
+    if passing:
+        result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
+    return result
+
+
+def json_list(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not JSON") from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -250,14 +278,17 @@ def build_parser() -> argparse.ArgumentParser:
     which.add_argument("--head", type=lambda text: text if HEAD.fullmatch(text)
                        else parser.error("--head must be 40 lowercase hex"))
     which.add_argument("--branch")
+    sub.add_argument("--documents", type=json_list)
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
-        result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir, args.branch)
+        result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir, args.branch,
+                       args.documents)
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})

@@ -30,7 +30,7 @@ PROCEDURES = Path(engine_commands.__file__).parent / "procedures"
 MARK = "marked `git push` with $HOME and a \"quote\""
 RELAYED = "ran `git push origin main` after the fix"   # text a command step relays: a backticked command
 QUOTED = "a command substitution inside a quoted word cannot be validated"
-NO_STDIN_ARGS = frozenset({"diff-scope", "fail-proof", "forge-claim", "look-approval", "look-shoot", "resolve-project",
+NO_STDIN_ARGS = frozenset({"diff-scope", "forge-claim", "look-approval", "look-shoot", "resolve-project",
                            "verified-tree", "verify-rounds"})
 
 

@@ -28,6 +28,13 @@ to `run.json` or given to a child run:
   from the run's root run (a child run follows its `run.json` `parent` up): the stop it answered (the last
   `stop_reached` before it), the owner's text and the findings that stop named.
 - `root_dir`: the absolute path of the root run's directory (a child run follows its `run.json` `parent` up).
+- `documents` (issue 2139): the `documents` member of the latest stored result of a `prove-answer` step in the root run's
+  family (the root run, then the child runs its `call` events name, in that order; within a run the highest visit),
+  keeping only its objects, or `[]` when no run of the family stored one or that member is not a list. A continued
+  run starts its child runs again, so the family is where an answer outlives the child that stored it. Only the latest
+  answer counts: a later one that documents nothing clears an earlier one.
+- `stopped`: the `stop` of the root run's last `stop_reached` other than `engine-updated`, or `None` when it has none.
+  A run is continued only from a stop, so inside a continued run it names the stop the owner continued from.
 
 Answer. `engine deliver --answer` continues a run whose last event is a `stop_reached` whose recorded `need` is
 `owner-decision`, and `refuse_answer` refuses every other case under the creation lock (`Refused`, nothing written):
@@ -65,7 +72,8 @@ from typing import Mapping, Sequence
 from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE
 
-LEDGER_INPUTS = ("answers", "root_dir", "rounds")
+LEDGER_INPUTS = ("answers", "documents", "root_dir", "rounds", "stopped")
+ANSWER_STEP = "prove-answer"
 ENGINE_UPDATED = "engine-updated"
 
 
@@ -101,6 +109,29 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
                               "from": ordinal, "until": None, "arrival": target})
             waiting = []
     return [{key: value for key, value in one.items() if key != "arrival"} for one in found]
+
+
+def _documents(run_dir: Path) -> list[dict]:
+    """The objects of the `documents` member of the latest result of a `prove-answer` step in the family of `run_dir`'s root."""
+    root = _root_run(run_dir)
+    ledger = engine_ledger.replay(root / "events.jsonl")
+    family = [root] + [engine_ledger.runs_root() / event["child"] for event in ledger if event["event"] == "call"]
+    latest: tuple[Path, str] | None = None
+    for directory in family:
+        stored = [event for event in engine_ledger.replay(directory / "events.jsonl")
+                  if event["event"] == "result_stored" and event["step"] == ANSWER_STEP]
+        if stored:
+            latest = (directory, max(stored, key=lambda event: event["visit"])["result"])
+    if latest is None:
+        return []
+    held = engine_runs.load(latest[0] / latest[1]).get("documents")
+    return [one for one in held if isinstance(one, dict)] if isinstance(held, list) else []
+
+
+def _stopped(ledger: Sequence[Mapping]) -> str | None:
+    """The stop of the last `stop_reached` of `ledger` other than `engine-updated`, `None` when there is none."""
+    stops = [event["stop"] for event in ledger if event["event"] == "stop_reached" and event["stop"] != ENGINE_UPDATED]
+    return stops[-1] if stops else None
 
 
 def _root_run(run_dir: Path) -> Path:
@@ -232,6 +263,8 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
         ledger = engine_ledger.replay(Path(run_dir) / "events.jsonl")
         values = {"rounds": lambda: _visible_rounds(ledger),
                   "answers": lambda: _answers(_root_ledger(Path(run_dir))),
+                  "documents": lambda: _documents(Path(run_dir)),
+                  "stopped": lambda: _stopped(_root_ledger(Path(run_dir))),
                   "root_dir": lambda: str(_root_run(Path(run_dir)).resolve())}
         inputs.update({name: values[name]() for name in declared})
     return inputs

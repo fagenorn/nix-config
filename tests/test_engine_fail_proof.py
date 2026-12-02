@@ -114,7 +114,7 @@ class ProveRouteTests(DirectWalk):
             step = next(s for s in load(PROCEDURES, name)["steps"] if s["id"] == "prove")
             self.assertEqual((step["kind"], step["command"], step["subcommand"]), ("command", "fail-proof", "prove"))
             self.assertEqual(step["in"], ["run.repo_root", "preflight.integration_branch", "preflight.branch",
-                                          "run.root_dir"])
+                                          "run.root_dir", "run.documents"])
             self.assertIn("root_dir", load(PROCEDURES, name)["inputs"])
 
 
