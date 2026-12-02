@@ -210,6 +210,21 @@ public sealed class ForgeTests
         Assert.Equal("no readable Date header", error.Detail);
     }
 
+    [Theory]
+    [InlineData("10:30:15")]
+    [InlineData("Wed, 02 Dec 2026")]
+    [InlineData("Dec 2026 10:30:15 GMT")]
+    public async Task ADateHeaderWithoutACompleteDateAndTimeIsPayloadInvalid(string date)
+    {
+        // A time alone would take the day from the host's clock, which must never decide a claim's staleness.
+        gh.Respond(["api", "--include", "rate_limit"], stdout: $"HTTP/2.0 200 OK\r\nDate: {date}\r\n\r\n{{}}");
+
+        var error = await Failure(() => forge.ServerNowAsync(Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.Equal("no readable Date header", error.Detail);
+    }
+
     [Fact]
     public async Task ATimedOutCallAndAConnectionFailureAreTransient()
     {

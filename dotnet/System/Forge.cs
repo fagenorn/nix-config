@@ -40,8 +40,9 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
                 continue;
             }
 
-            if (DateTimeOffset.TryParse(
-                line[(colon + 1)..].Trim(),
+            var value = line[(colon + 1)..].Trim();
+            if (CompleteDate().IsMatch(value) && DateTimeOffset.TryParse(
+                value,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal,
                 out var parsed))
@@ -241,6 +242,10 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
 
     [GeneratedRegex(@"\r?\n\r?\n")]
     private static partial Regex HeaderEnd();
+
+    // A day, month, year and time of day: a partial date would take its missing parts from the host's clock.
+    [GeneratedRegex(@"\b\d{1,2}\s+[A-Za-z]{3,}\s+\d{4}\s+\d{1,2}:\d{2}", RegexOptions.CultureInvariant)]
+    private static partial Regex CompleteDate();
 
     private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv, bool transient = false)
     {
