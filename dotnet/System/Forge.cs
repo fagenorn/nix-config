@@ -156,7 +156,7 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
             var status = HttpStatus().Match(result.Stderr);
             if (!status.Success || !allowed.Contains(int.Parse(status.Groups[1].Value, CultureInfo.InvariantCulture)))
             {
-                throw Fail("gh_failed", result.Stderr.Trim(), argv);
+                throw Fail("gh_failed", result.Stderr.Trim(), argv, Transport().IsMatch(result.Stderr));
             }
         }
 
@@ -166,9 +166,15 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
     [GeneratedRegex(@"\(HTTP ([0-9]{3})\)")]
     private static partial Regex HttpStatus();
 
-    private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv)
+    // forge_api.TRANSPORT, verbatim: an HTTP 5xx or a connection failure.
+    [GeneratedRegex(
+        @"\bHTTP 5[0-9][0-9]\b|error connecting to|dial tcp|network is unreachable|connection refused|connection reset|no such host|i/o timeout|TLS handshake timeout|unexpected EOF",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex Transport();
+
+    private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv, bool? transient = null)
     {
         logger.LogWarning("gh {Argv} failed: {Code}", string.Join(" ", argv), code);
-        return new ForgeError(code, detail);
+        return new ForgeError(code, detail, transient);
     }
 }

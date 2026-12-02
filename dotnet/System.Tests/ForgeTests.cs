@@ -202,6 +202,34 @@ public sealed class ForgeTests
     }
 
     [Fact]
+    public async Task ATransportFailureIsTransientAndARefusalIsNot()
+    {
+        const string lie = "Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug.";
+
+        gh.Respond(IssueRead, exit: 1, stderr: "gh: Bad Gateway (HTTP 502)");
+        var bad = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+        gh.Respond(IssueRead, exit: 1, stderr: "gh: Unprocessable Entity (HTTP 422)");
+        var refused = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+        gh.Respond(IssueRead, exit: 1, stderr: lie);
+        var lied = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+        gh.TimeOut(IssueRead);
+        var timedOut = await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token));
+
+        Assert.Equal("gh_failed", bad.Code);
+        Assert.True(bad.Transient);
+        Assert.False(refused.Transient);
+        Assert.False(lied.Transient);
+        Assert.Equal("gh_timeout", timedOut.Code);
+        Assert.True(timedOut.Transient);
+        Assert.True(new ForgeError("gh_timeout").Transient);
+        Assert.False(new ForgeError("gh_failed").Transient);
+        Assert.False(new ForgeError("gh_missing").Transient);
+        Assert.False(new ForgeError("payload_invalid").Transient);
+        Assert.True(new ForgeError("gh_failed", "", transient: true).Transient);
+        Assert.False(new ForgeError("gh_timeout", "", transient: false).Transient);
+    }
+
+    [Fact]
     public async Task AnUnregisteredCallFailsLoudly()
     {
         var error = await Failure(() => forge.GetAsync("x", Token));
