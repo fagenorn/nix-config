@@ -1,0 +1,258 @@
+"""fail-proof (issue 2139): prove that the tests a change adds or changes fail without the change.
+
+A project that declares `bindings.workflow.tests` (`{paths, run, results}`) names the globs of its
+test files, a command of `bindings.commands` that runs named tests, and where that run's result
+is read: a repository-relative file or another command, whose stdout is the one common form
+
+    {"tests": [{"name": str, "passed": bool, "seconds": number}]}
+
+Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
+`passing` and `unmeasured`, 1 for `error`, 2 for usage.
+
+    fail-proof prove --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path>
+
+1. With no `tests` member, `prove` prints `{"verdict": "unmeasured", "measured": false, "reason":
+   "no tests declaration", "tests": [], "passing": []}`; with no changed test it says so the same way.
+2. The paths changed between the merge base of the integration branch (`origin/<name>` when the
+   remote-tracking ref exists, else the local branch) and `--head` are listed without rename
+   detection and split by the `paths` globs, matched as the resolver matches every contract glob.
+   A deleted path is never a test to run.
+3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
+   made with `git worktree add`, so the project's own worktree is never touched. The checkout and its
+   results file are removed on every exit of the call.
+4. Run one is the declared command with its argv, then the base sha, then the changed test paths,
+   its `cwd` moved from the project root onto the checkout, stdin closed, only the environment
+   variable names its entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through. It gives
+   each test's `seconds` and whether it passes with the change. The non-test part is then removed with git alone:
+   `git checkout <base> -- <path>` for a path the base had, `git rm` for a path the change added.
+   Run two is the same command on that tree.
+5. A test the second run does not report counts as failing without the change. A run whose results
+   cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
+   whatever its exit status, and a test that does not pass with the change, are an `error`: a
+   command that fails to start can never read as a proof.
+6. The verdict is `proved` when every test fails without the change, else `passing` with the names
+   of the tests that still pass in `passing`. `measured` is true for both.
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from agent_tools.delivery import never_rise
+from agent_tools.project_contract import resolve_project
+
+RUN_SECONDS = 1500
+GIT_SECONDS = 120
+KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
+MAX_FORM_BYTES = 4 * 1024 * 1024
+CHUNK = 200
+HEAD = re.compile(r"[0-9a-f]{40}")
+NO_DECLARATION = "no tests declaration"
+NO_CHANGED_TEST = "no changed test"
+
+
+class ProofError(Exception):
+    """A step that could not give a proof; its message is the reason."""
+
+
+def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    env = {key: value for key, value in os.environ.items()
+           if key not in never_rise.SELECTION_VARIABLES}
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                              timeout=GIT_SECONDS, env=env, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ProofError(f"git {args[0]}: {error}") from None
+    if check and done.returncode != 0:
+        raise ProofError(f"git {args[0]}: {done.stderr.strip() or done.returncode}")
+    return done
+
+
+def tip_of(root: Path, branch: str) -> str:
+    for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+        done = git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+        if done.returncode == 0 and HEAD.fullmatch(done.stdout.strip()):
+            return done.stdout.strip()
+    raise ProofError(f"the integration branch {branch!r} names no commit")
+
+
+def changed_paths(root: Path, base: str, head: str) -> list[tuple[str, str]]:
+    """The (status letter, path) of each path changed from `base` to `head`, with no rename detection."""
+    done = git(root, "--literal-pathspecs", "diff", "--name-status", "--no-renames", "-z", base, head)
+    fields = done.stdout.split("\0")
+    return [(fields[index][0], fields[index + 1]) for index in range(0, len(fields) - 1, 2)]
+
+
+def remove_checkout(root: Path, checkout: Path) -> None:
+    git(root, "worktree", "remove", "--force", str(checkout), check=False)
+    shutil.rmtree(checkout, ignore_errors=True)
+
+
+def command_env(entry: dict) -> dict[str, str]:
+    names = (*KEPT_ENV, *entry.get("env", ()))
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
+                what: str) -> tuple[bytes, int]:
+    """Run a contract command in the checkout; its stdout and exit status. The status is not judged here."""
+    cwd = checkout / Path(entry["cwd"]).relative_to(root)
+    try:
+        done = subprocess.run([*entry["argv"], *extra], cwd=cwd, env=command_env(entry),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=RUN_SECONDS,
+                              check=False)
+    except subprocess.TimeoutExpired:
+        raise ProofError(f"{what} timed out after {RUN_SECONDS} s") from None
+    except OSError as error:
+        raise ProofError(f"{what} could not start: {error}") from None
+    return done.stdout, done.returncode
+
+
+def read_form(raw: bytes, what: str, exit_code: int) -> dict[str, dict]:
+    """The tests of the common form by name; anything else is a `ProofError`."""
+    try:
+        form = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ProofError(f"{what} wrote no readable results (exit {exit_code})") from None
+    tests = form.get("tests") if isinstance(form, dict) else None
+    if not isinstance(tests, list) or not tests:
+        raise ProofError(f"{what} reported no tests (exit {exit_code})")
+    found: dict[str, dict] = {}
+    for entry in tests:
+        seconds = entry.get("seconds") if isinstance(entry, dict) else None
+        if not (isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]
+                and isinstance(entry.get("passed"), bool)
+                and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+                and math.isfinite(seconds) and seconds >= 0):
+            raise ProofError(f"{what} reported a test that is not name, passed and seconds")
+        if entry["name"] in found:
+            raise ProofError(f"{what} reported {entry['name']} twice")
+        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds}
+    return found
+
+
+def results_of(checkout: Path, root: Path, snapshot: dict, declared: dict, what: str,
+               exit_code: int) -> dict[str, dict]:
+    commands = snapshot["bindings"]["commands"]
+    results = declared["results"]
+    if "command" in results:
+        raw, code = run_command(checkout, root, commands[results["command"]], [],
+                                f"{what}'s results command")
+        return read_form(raw, f"{what}'s results command", code)
+    here = checkout
+    for part in Path(results["file"]).parts:
+        here = here / part
+        if here.is_symlink():
+            raise ProofError(f"{what}'s results file {results['file']} goes through a symbolic link")
+    try:
+        if here.stat().st_size > MAX_FORM_BYTES:
+            raise ProofError(f"{what}'s results file is over {MAX_FORM_BYTES // 1024 // 1024} MiB")
+        raw = here.read_bytes()
+    except OSError:
+        raise ProofError(f"{what} wrote no results file {results['file']} (exit {exit_code})") from None
+    return read_form(raw, f"{what}'s results file", exit_code)
+
+
+def clear_results_file(checkout: Path, declared: dict) -> None:
+    """A results file an earlier run left must not be read as this run's."""
+    if "file" in declared["results"]:
+        (checkout / declared["results"]["file"]).unlink(missing_ok=True)
+
+
+def remove_change(checkout: Path, base: str, paths: list[tuple[str, str]]) -> None:
+    """The non-test part of the change, taken out of the checkout with git alone."""
+    restore = [path for status, path in paths if status != "A"]
+    drop = [path for status, path in paths if status == "A"]
+    for start in range(0, len(restore), CHUNK):
+        git(checkout, "--literal-pathspecs", "checkout", base, "--", *restore[start:start + CHUNK])
+    for start in range(0, len(drop), CHUNK):
+        git(checkout, "--literal-pathspecs", "rm", "-q", "-f", "--", *drop[start:start + CHUNK])
+
+
+def unmeasured(reason: str) -> dict:
+    return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": []}
+
+
+def prove(repo_root: str, integration_branch: str, head: str, run_dir: str) -> dict:
+    snapshot = resolve_project.resolve(repo_root)
+    declared = snapshot["bindings"]["workflow"].get("tests")
+    if declared is None:
+        return unmeasured(NO_DECLARATION)
+    root = Path(snapshot["project"]["root"])
+    base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
+    changed = changed_paths(root, base, head)
+    is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
+               for _status, path in changed}
+    test_paths = sorted(path for status, path in changed if is_test[path] and status != "D")
+    if not test_paths:
+        return unmeasured(NO_CHANGED_TEST)
+    non_test = [(status, path) for status, path in changed if not is_test[path]]
+    entry = snapshot["bindings"]["commands"][declared["run"]]
+    fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
+    checkout = fail_proof_dir / f"checkout-{head}"
+    fail_proof_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        git(root, "worktree", "add", "--detach", "--force", str(checkout), head)
+        clear_results_file(checkout, declared)
+        _out, code = run_command(checkout, root, entry, [base, *test_paths],
+                                 "the run with the change")
+        with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code)
+        failing = sorted(name for name, row in with_change.items() if not row["passed"])
+        if failing:
+            raise ProofError(f"{', '.join(failing)} does not pass with the change")
+        remove_change(checkout, base, non_test)
+        clear_results_file(checkout, declared)
+        _out, code = run_command(checkout, root, entry, [base, *test_paths],
+                                 "the run without the change")
+        without = results_of(checkout, root, snapshot, declared, "the run without the change", code)
+    finally:
+        remove_checkout(root, checkout)
+        try:
+            fail_proof_dir.rmdir()
+        except OSError:
+            pass
+    tests = [{"name": name, "passes_with_change": True,
+              "fails_without_change": not (name in without and without[name]["passed"]),
+              "seconds": row["seconds"]} for name, row in sorted(with_change.items())]
+    passing = [row["name"] for row in tests if not row["fails_without_change"]]
+    return {"verdict": "passing" if passing else "proved", "measured": True, "reason": "",
+            "tests": tests, "passing": passing}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="fail-proof", description="Prove that a change's tests fail without the change.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    sub = commands.add_parser("prove", help="prove the tests a head adds or changes")
+    sub.add_argument("--repo-root", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--head", required=True, type=lambda text: text if HEAD.fullmatch(text)
+                     else parser.error("--head must be 40 lowercase hex"))
+    sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir)
+    except resolve_project.ContractError as error:
+        resolve_project.emit_json({"verdict": "error", "measured": False, "error": {
+            "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})
+        return 1
+    except ProofError as error:
+        resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
+                                   "tests": [], "passing": []})
+        return 1
+    resolve_project.emit_json(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

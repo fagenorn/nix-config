@@ -43,6 +43,11 @@
     "verdicts": []
   },
   "engine": null,
+  "fail-proof": {
+    "subcommands": {
+      "prove": ["proved", "passing", "unmeasured", "error"]
+    }
+  },
   "fallback-audit": null,
   "fleet-preflight": null,
   "folder-trust": null,

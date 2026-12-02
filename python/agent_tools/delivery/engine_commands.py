@@ -76,6 +76,7 @@ from agent_tools.system.siblings import sibling_argv
 PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "closing": "delivery.closing",
     "diff-scope": "delivery.diff_scope",
+    "fail-proof": "delivery.fail_proof",
     "forge-claim": "claims.forge_claim",
     "independent-review": "delivery.independent_review",
     "issue-setup": "delivery.issue_setup",
@@ -104,6 +105,7 @@ STDIN_ARGS: frozenset[str] = frozenset({"closing", "independent-review", "issue-
 PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "closing": 1200,
     "diff-scope": 300,
+    "fail-proof": 3600,  # two test runs of fail_proof.RUN_SECONDS each, plus the checkout and its results command
     "forge-claim": 1200,
     "independent-review": 3600,
     "issue-setup": 1200,

@@ -31,6 +31,9 @@ The work of carrying one issue from claim to merge on its own branch and worktre
 A test or lint that fails when a standard is broken (issue 1412).
 _Avoid_: check (a check is the Verification area's)
 
+**Fail proof**:
+The run of a project's declared tests with the change's non-test part removed, by the `fail-proof prove` command in a throwaway checkout, never the issue worktree (issue 2139, ADR-delivery-037). A project declares it as `workflow.tests` (`{paths, run, results}`); the run gives each changed test's seconds and whether it fails without the change, and a project without the declaration is recorded as not measured.
+
 **Fix change**:
 A pull request the `cleanup-issue` command opens on the integration branch for the picked rule when its enforcer's autofix changes files: only what the autofix wrote to the listed files, the marker `<!-- agent:cleanup-fix v1 rule=<id> -->`, the count before and after; it takes the one cleanup slot (ADR-delivery-021).
 _Avoid_: autofix PR
