@@ -152,4 +152,130 @@ public sealed class ForgeMarkersPullTests
 
         Assert.Equal([new Pull(new BigInteger(1), "closed", false, "m", "d", "s", false)], await ForgeMarkers.CommitPullsAsync(forge, Slug, OidA, Token));
     }
+
+    private void ClosedPage(int page, string payload) =>
+        gh.Respond(["api", $"repos/{Slug}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}"], stdout: payload);
+
+    private static JsonObject ClosedItem(int number, string sha) => Entry(number, "closed", null, "main", $"issue-{number}-x", sha);
+
+    private static string FullPage(Func<int, JsonObject> item) => Page([.. Enumerable.Range(100, 100).Select(item)]);
+
+    private void OpenPage(int page, string payload) =>
+        gh.Respond(["api", $"repos/{Slug}/pulls?state=open&base=dev&sort=updated&direction=desc&per_page=100&page={page}"], stdout: payload);
+
+    private static JsonObject OpenItem(int number, string sha, string repo = Slug, string state = "open", string baseRef = "dev") =>
+        Entry(number, state, null, baseRef, $"sync-{number}", sha, Slug, repo);
+
+    private int Reads(string fragment) => gh.Calls.Count(call => call[1].Contains(fragment, StringComparison.Ordinal));
+
+    [Fact]
+    public async Task ClosedPullsHeadedFiltersByHeadSha()
+    {
+        ClosedPage(1, Page(ClosedItem(12, OidB), ClosedItem(13, OidA)));
+
+        Assert.Equal(
+            [new Pull(12, "closed", false, "main", "issue-12-x", OidB, false)],
+            await ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidB, Token));
+    }
+
+    [Fact]
+    public async Task ClosedPullsHeadedPagesUntilAShortPageOrTheBound()
+    {
+        var full = FullPage(number => ClosedItem(number, OidB));
+        ClosedPage(1, full);
+        ClosedPage(2, Page(ClosedItem(5, OidA)));
+
+        Assert.Single(await ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidA, Token));
+        Assert.Equal(2, Reads("state=closed"));
+
+        for (var page = 1; page <= ForgeMarkers.ClosedPagesLimit + 1; page++)
+        {
+            ClosedPage(page, full);
+        }
+
+        Assert.Equal(100 * ForgeMarkers.ClosedPagesLimit, (await ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidB, Token)).Count);
+        Assert.Equal(2 + ForgeMarkers.ClosedPagesLimit, Reads("state=closed"));
+    }
+
+    [Fact]
+    public async Task ClosedPullsHeadedRejectsABadPayload()
+    {
+        ClosedPage(1, "{\"number\":1}");
+
+        var error = await Assert.ThrowsAsync<ForgeError>(() => ForgeMarkers.ClosedPullsHeadedAsync(forge, Slug, "main", OidA, Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+    }
+
+    [Fact]
+    public async Task OpenPullsHeadedKeepsThisRepositorysOpenPullRequestsAtTheSha()
+    {
+        OpenPage(
+            1,
+            Page(
+                OpenItem(30, OidA),
+                OpenItem(31, OidB),
+                OpenItem(32, OidA, repo: "mallory/widgets"),
+                OpenItem(33, OidA, state: "closed"),
+                OpenItem(34, OidA, baseRef: "main")));
+
+        Assert.Equal(
+            [new Pull(30, "open", false, "dev", "sync-30", OidA, true)],
+            await ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token));
+    }
+
+    [Fact]
+    public async Task OpenPullsHeadedPagesUntilAShortPageOrTheBound()
+    {
+        var full = FullPage(number => OpenItem(number, OidB));
+        OpenPage(1, full);
+        OpenPage(2, Page(OpenItem(5, OidA)));
+
+        Assert.Equal([5], (await ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token)).Select(pull => (int)pull.Number));
+        Assert.Equal(2, Reads("state=open&base=dev"));
+
+        for (var page = 1; page <= ForgeMarkers.OpenPagesLimit + 1; page++)
+        {
+            OpenPage(page, page > ForgeMarkers.OpenPagesLimit ? Page(OpenItem(5, OidA)) : full);
+        }
+
+        Assert.Empty(await ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token)); // beyond the bound: not found
+        Assert.Equal(2 + ForgeMarkers.OpenPagesLimit, Reads("state=open&base=dev"));
+    }
+
+    [Fact]
+    public async Task OpenPullsHeadedRejectsABadPayload()
+    {
+        OpenPage(1, "{\"number\":1}");
+
+        var error = await Assert.ThrowsAsync<ForgeError>(() => ForgeMarkers.OpenPullsHeadedAsync(forge, Slug, "dev", OidA, Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+    }
+
+    private static string[] ClosingIssuesArgv(int number) =>
+        ["api", "graphql", "-f", $"query={ForgeMarkers.ClosingIssues}", "-f", "owner=octo", "-f", "name=widgets", "-F", $"number={number}"];
+
+    [Fact]
+    public async Task ClosingIssues()
+    {
+        gh.Respond(
+            ClosingIssuesArgv(12),
+            stdout: "{\"data\":{\"repository\":{\"pullRequest\":{\"closingIssuesReferences\":{\"nodes\":[{\"number\":7},{\"number\":9}]}}}}}");
+
+        Assert.Equal([new BigInteger(7), new BigInteger(9)], await ForgeMarkers.ClosingIssuesAsync(forge, Slug, 12, Token));
+    }
+
+    [Theory]
+    [InlineData("{\"data\":{\"repository\":null}}")]
+    [InlineData("{\"data\":{\"repository\":{\"pullRequest\":{\"closingIssuesReferences\":{\"nodes\":[{\"number\":true}]}}}}}")]
+    [InlineData("{\"data\":{\"repository\":{\"pullRequest\":{\"closingIssuesReferences\":{\"nodes\":[{\"number\":1.5}]}}}}}")]
+    public async Task ClosingIssuesRejectsABadPayload(string payload)
+    {
+        gh.Respond(ClosingIssuesArgv(12), stdout: payload);
+
+        var error = await Assert.ThrowsAsync<ForgeError>(() => ForgeMarkers.ClosingIssuesAsync(forge, Slug, 12, Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+    }
 }
