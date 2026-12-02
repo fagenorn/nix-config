@@ -47,7 +47,8 @@ class ManagerActionContractTest(unittest.TestCase):
             "one option>\"}`, only on an `owner_only` question: it names the one command the "
             "owner's, or the sprint starter's, answer lets you run.",
             "A console route with its body is named by the exact command that sends it.",
-            "When the owner picks the `approve` option with no words beside it, run that command, "
+            "When the owner, or the sprint's starter, picks the `approve` option with no words beside it, run that "
+            "command, "
             "spelled exactly as sent, once, within 60 minutes of the answer.",
             "A second run, a run after that, any other spelling, an answer in words alone or with "
             "words beside the option, and a message are no approval.",
