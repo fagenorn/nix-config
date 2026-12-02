@@ -1,13 +1,31 @@
 using global::System.Globalization;
 using global::System.Numerics;
 using global::System.Text.Json;
+using global::System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 
 namespace AgentTools.System;
 
 /// <summary>The forge transport: every <c>gh</c> call, in the argv shapes of the Python <c>forge_api</c>.</summary>
-public sealed class Forge(IGh gh, ILogger<Forge> logger)
+public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
 {
+    public async Task<JsonElement> PostCommentAsync(string slug, BigInteger issue, string body, CancellationToken cancellationToken) =>
+        await JsonAsync(
+            ["api", "-X", "POST", string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/comments"), "-f", $"body={body}"],
+            cancellationToken);
+
+    public async Task EditCommentAsync(string slug, BigInteger commentId, string body, CancellationToken cancellationToken) =>
+        await RunAsync(
+            ["api", "-X", "PATCH", string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/comments/{commentId}"), "-f", $"body={body}"],
+            cancellationToken);
+
+    /// <summary>Deletes a comment; HTTP 404 means it is already gone.</summary>
+    public async Task DeleteCommentAsync(string slug, BigInteger commentId, CancellationToken cancellationToken) =>
+        await RunAllowingAsync(
+            ["api", "-X", "DELETE", string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/comments/{commentId}")],
+            [404],
+            cancellationToken);
+
     public async Task<JsonElement> GetAsync(string path, CancellationToken cancellationToken) =>
         await JsonAsync(["api", path], cancellationToken);
 
@@ -109,7 +127,14 @@ public sealed class Forge(IGh gh, ILogger<Forge> logger)
         }
     }
 
-    private async Task<string> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+    private async Task<string> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
+        (await RunAllowingAsync(argv, [], cancellationToken)).Stdout;
+
+    // As forge_api.run_gh(allow=...): a failure whose stderr shows "(HTTP nnn)" for an allowed status returns normally.
+    private async Task<ProcessResult> RunAllowingAsync(
+        IReadOnlyList<string> argv,
+        IReadOnlyCollection<int> allowed,
+        CancellationToken cancellationToken)
     {
         ProcessResult result;
         try
@@ -128,11 +153,18 @@ public sealed class Forge(IGh gh, ILogger<Forge> logger)
 
         if (result.ExitCode != 0)
         {
-            throw Fail("gh_failed", result.Stderr.Trim(), argv);
+            var status = HttpStatus().Match(result.Stderr);
+            if (!status.Success || !allowed.Contains(int.Parse(status.Groups[1].Value, CultureInfo.InvariantCulture)))
+            {
+                throw Fail("gh_failed", result.Stderr.Trim(), argv);
+            }
         }
 
-        return result.Stdout;
+        return result;
     }
+
+    [GeneratedRegex(@"\(HTTP ([0-9]{3})\)")]
+    private static partial Regex HttpStatus();
 
     private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv)
     {
