@@ -7,7 +7,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The handover (D12), the early takeover and the in-place own takeover (D6) of <c>acquire</c>, driven by a fake
-/// <see cref="IClaimHost"/>: the production host never reads a session gone, so only a fake reaches the takeover paths.</summary>
+/// <see cref="IClaimHost"/> that reads what each test needs; ClaimHostTests drives the production host through a takeover.</summary>
 public sealed class ForgeClaimTakeoverTests
 {
     private const string Sprint = "0123456789abcdef";
