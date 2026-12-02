@@ -346,6 +346,11 @@ def forge_cases() -> list[tuple[str, dict]]:
         case("release/not-held-on-a-free-issue", verb("release")),
         case("release/not-held-by-this-holder", verb("release", ME, "--reason", "done"), [claim(5, OTHER)]),
         case("release/forge-error", verb("release"), gh=down, store=False),
+        case("park/held", verb("park", ME, "--stop", "verify-ask"), [held]),
+        case("park/batch-holder", verb("park", BATCH, "--stop", "verify-ask"), [claim(5, BATCH)]),
+        case("park/not-held-on-a-free-issue", verb("park", ME, "--stop", "verify-ask")),
+        case("park/not-held-by-this-holder", verb("park", ME, "--stop", "verify-ask"), [claim(5, OTHER)]),
+        case("park/forge-error", verb("park", ME, "--stop", "verify-ask"), gh=down, store=False),
         case("status/free", verb("status")),
         case("status/free-after-a-release", verb("status"), [claim(5, ME, released="done"), ended(6, 5)]),
         case("status/held-by-another", verb("status"), [claim(5, OTHER)], gh=clock),
@@ -382,10 +387,13 @@ def forge_cases() -> list[tuple[str, dict]]:
         ("release-takes-no-branch", verb("release", ME, "--branch", "topic")),
         ("status-takes-no-reason", verb("status", ME, "--reason", "done")),
         ("renew-takes-no-reason", verb("renew", ME, "--reason", "done")),
+        ("park-needs-a-stop", verb("park", ME)),
+        ("stop-outside-its-pattern", verb("park", ME, "--stop", "Not Ok")),
+        ("status-takes-no-stop", verb("status", ME, "--stop", "verify-ask")),
     ]
     cases += [case(f"usage/{name}", argv) for name, argv in usage]
     helps = [("top-level", ["-h"]), ("top-level-long", ["--help"]), ("acquire", ["acquire", "-h"]),
-             ("renew", ["renew", "-h"]), ("release", ["release", "-h"]), ("status", ["status", "-h"])]
+             ("renew", ["renew", "-h"]), ("release", ["release", "-h"]), ("park", ["park", "-h"]), ("status", ["status", "-h"])]
     return cases + [case(f"help/{name}", argv) for name, argv in helps]
 
 

@@ -2506,6 +2506,294 @@
    }
   },
   {
+   "name": "park/held",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--stop",
+    "verify-ask"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/session-a -->\nClaimed by host-a/session-a.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park --holder --issue --repo --stop",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"park\", \"comment_id\": 5, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"parked\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/session-a stopped=verify-ask -->\nClaimed by host-a/session-a."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "park/batch-holder",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/b-1e2d",
+    "--stop",
+    "verify-ask"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d -->\nClaimed by host-a/b-1e2d.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park --holder --issue --repo --stop",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"by\": null, \"command\": \"park\", \"comment_id\": 5, \"holder\": \"host-a/b-1e2d\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"parked\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "PATCH",
+       "repos/octo/widgets/issues/comments/5",
+       "-f",
+       "body=<!-- agent:claim v1 issue=7 holder=host-a/b-1e2d stopped=verify-ask -->\nClaimed by host-a/b-1e2d."
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "park/not-held-on-a-free-issue",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--stop",
+    "verify-ask"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park --holder --issue --repo --stop",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": null, \"command\": \"park\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "park/not-held-by-this-holder",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--stop",
+    "verify-ask"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park --holder --issue --repo --stop",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"by\": \"host-b/session-b\", \"command\": \"park\", \"comment_id\": null, \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"verdict\": \"not_held\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "park/forge-error",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--stop",
+    "verify-ask"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ]
+   },
+   "form": "park --holder --issue --repo --stop",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"by\": null, \"command\": \"park\", \"comment_id\": null, \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"holder\": \"host-a/session-a\", \"issue\": 7, \"repo\": \"octo/widgets\", \"transient\": false, \"verdict\": \"error\"}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
    "name": "status/free",
    "argv": [
     "status",
@@ -3501,7 +3789,7 @@
    "form": "steal --holder --issue --repo",
    "result": {
     "exit": 2,
-    "stdout": "{\"by\": null, \"command\": null, \"comment_id\": null, \"detail\": \"argument command: invalid choice: 'steal' (choose from acquire, renew, release, status, owner-action, land)\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "stdout": "{\"by\": null, \"command\": null, \"comment_id\": null, \"detail\": \"argument command: invalid choice: 'steal' (choose from acquire, renew, release, park, status, owner-action, land)\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
     "gh": []
    }
   },
@@ -3901,6 +4189,100 @@
    }
   },
   {
+   "name": "usage/park-needs-a-stop",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park --holder --issue --repo",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"park\", \"comment_id\": null, \"detail\": \"the following arguments are required: --stop\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/stop-outside-its-pattern",
+   "argv": [
+    "park",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--stop",
+    "Not Ok"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park --holder --issue --repo --stop",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"park\", \"comment_id\": null, \"detail\": \"argument --stop: stop 'Not Ok' is outside [a-z][a-z0-9-]*\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "usage/status-takes-no-stop",
+   "argv": [
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--issue",
+    "7",
+    "--holder",
+    "host-a/session-a",
+    "--stop",
+    "verify-ask"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "status --holder --issue --repo --stop",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"by\": null, \"command\": \"status\", \"comment_id\": null, \"detail\": \"unrecognized arguments: --stop verify-ask\", \"error\": \"usage\", \"holder\": null, \"issue\": null, \"repo\": null, \"verdict\": \"error\"}\n",
+    "gh": []
+   }
+  },
+  {
    "name": "help/top-level",
    "argv": [
     "-h"
@@ -3920,7 +4302,7 @@
    "form": "-h",
    "result": {
     "exit": 0,
-    "stdout": "usage: forge-claim [-h] {acquire,renew,release,status,owner-action,land} ...\n\nClaim a forge issue so one session delivers it.\n\npositional arguments:\n  {acquire,renew,release,status,owner-action,land}\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "stdout": "usage: forge-claim [-h]\n                   {acquire,renew,release,park,status,owner-action,land} ...\n\nClaim a forge issue so one session delivers it.\n\npositional arguments:\n  {acquire,renew,release,park,status,owner-action,land}\n\noptions:\n  -h, --help            show this help message and exit\n",
     "gh": []
    }
   },
@@ -3944,7 +4326,7 @@
    "form": "--help",
    "result": {
     "exit": 0,
-    "stdout": "usage: forge-claim [-h] {acquire,renew,release,status,owner-action,land} ...\n\nClaim a forge issue so one session delivers it.\n\npositional arguments:\n  {acquire,renew,release,status,owner-action,land}\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "stdout": "usage: forge-claim [-h]\n                   {acquire,renew,release,park,status,owner-action,land} ...\n\nClaim a forge issue so one session delivers it.\n\npositional arguments:\n  {acquire,renew,release,park,status,owner-action,land}\n\noptions:\n  -h, --help            show this help message and exit\n",
     "gh": []
    }
   },
@@ -4020,6 +4402,31 @@
    "result": {
     "exit": 0,
     "stdout": "usage: forge-claim release [-h] --repo REPO --issue ISSUE --holder HOLDER\n                           [--reason REASON]\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n  --reason REASON\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "help/park",
+   "argv": [
+    "park",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": true,
+    "gh": []
+   },
+   "form": "park -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim park [-h] --repo REPO --issue ISSUE --holder HOLDER\n                        --stop STOP\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --issue ISSUE\n  --holder HOLDER\n  --stop STOP\n",
     "gh": []
    }
   },
