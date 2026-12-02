@@ -824,13 +824,15 @@ class RunState:
     engine_alive: bool = False
     fanout: dict | None = None
     sessions: tuple[str, ...] = field(default=(), hash=False)
+    answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
                 "stage": self.stage, "step": self.step, "wait": self.wait,
                 "stop": self.stop, "done": self.done, "last_event": self.last_event,
                 "process": self.process, "alive": self.alive, "engine": self.engine,
-                "engine_alive": self.engine_alive, "fanout": self.fanout}
+                "engine_alive": self.engine_alive, "fanout": self.fanout,
+                "answer_unread": self.answer_unread}
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
@@ -839,7 +841,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     """Derive a run's state from its events in one pass; no file, clock or process.
 
     `process` is the last one with no stored result, `alive` its probe's answer, whatever the stop or done state;
-    `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order.
+    `steps` is one per visit; `engine` is the `lock`'s deliver process (`holder`); `sessions` are in first-seen order;
+    `answer_unread` is the stop of an `answer_unread` that no later answered `run_continued` follows, else None.
     """
     stage = step = last_event = fanout = None
     wait = stop = None
@@ -850,6 +853,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     current: tuple[str, int] | None = None
     open_waits: list[tuple[dict, str]] = []
     sessions: list[str] = []
+    answer_unread = None
 
     def close_waits(at: str, kind: str | None) -> None:
         """Close the first open wait of `kind`, or every open wait when `kind` is None."""
@@ -900,8 +904,12 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                 wait = None
         elif kind == "stop_reached":
             stop = {"name": event["stop"], "need": event["need"]}
+        elif kind == "answer_unread":
+            answer_unread = event["stop"]
         elif kind == "run_continued":
             wait = stop = None
+            if "answer" in event:
+                answer_unread = None
             close_waits(event["at"], None)
         elif kind == "run_reloaded":
             stop = None
@@ -929,7 +937,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     last_event=last_event, process=process, alive=running,
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
-                    sessions=tuple(sessions))
+                    sessions=tuple(sessions), answer_unread=answer_unread)
 
 
 def process_alive(pid: int, started: str) -> bool:

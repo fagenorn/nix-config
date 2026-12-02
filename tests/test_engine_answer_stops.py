@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.console import engine_runs as console_runs
 from agent_tools.delivery import engine_core, engine_ledger, engine_rounds, engine_runs, engine_shell
 from agent_tools.delivery.engine_commands import CommandTable
 from tests.engine_fixture import AdoptedFixtures
@@ -175,6 +176,34 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(line["end"], "checks")
         self.assertTrue(line["detail"].endswith("Your instruction at the stop checks was not read by any step."),
                         line["detail"])
+
+    def test_an_unread_answer_shows_in_the_event_the_result_line_and_the_consoles_run_line(self):
+        project = EngineProject(self)
+        (project.tmp / "review-seq.json").write_text(json.dumps([FAILED, FAILED]), encoding="utf-8")
+        (project.tmp / "fix-seq.json").write_text(json.dumps([]), encoding="utf-8")
+        procedures = project.procedures(answer_steps(False, "checks"), inputs=("issue",), stops=answer_stops("checks"))
+        first = project.deliver(procedures)
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        (run,) = project.runs()
+        shown = console_runs.line_text(engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False))
+        self.assertNotIn("your instruction was not read by any step", shown)
+        path = project.tmp / "answer.txt"
+        path.write_text(ANSWER, encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(path))
+
+        again = subprocess.run(argv, capture_output=True, timeout=120, **options)
+
+        self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
+        events = project.events(run)
+        self.assertEqual([e["stop"] for e in events if e["event"] == "answer_unread"], ["checks"])
+        self.assertIn("was not read by any step", json.loads(again.stdout)["detail"])
+        state = engine_ledger.fold(engine_ledger.read_run(run), events, lambda pid, started: False)
+        self.assertEqual(state.answer_unread, "checks")
+        self.assertEqual(state.as_json()["answer_unread"], "checks")
+        entry = console_runs.engine_entry(state, None)
+        self.assertIn("your instruction was not read by any step", entry["text"])
+        self.assertTrue(entry["text"].startswith("stopped at "), entry["text"])
 
 
 if __name__ == "__main__":
