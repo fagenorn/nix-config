@@ -1281,7 +1281,6 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(len(err.getvalue().splitlines()), 1)
 
 
-PLAN_TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "d", "extends": "none", "expensive_reason": ""}
 SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", **ROUND_INPUTS}
 
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
@@ -1291,12 +1290,9 @@ SHIPPED_MEMBERS = {
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": ""},)
        for pre in ("preflight", "plan-preflight")},
-    "plan": ({"evidence": "p", "task_numbers": [1], "tasks": [PLAN_TASK]},
-             {"evidence": "p", "task_numbers": [1], "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
+    "plan": ({"evidence": "p", "task_numbers": [1]},),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
-    "plan-revise": ({"evidence": "p", "declines": [], "task_numbers": [1], "tasks": [PLAN_TASK]},
-                    {"evidence": "p", "declines": [], "task_numbers": [1],
-                     "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
+    "plan-revise": ({"evidence": "p", "declines": [], "task_numbers": [1]},),
     "open-findings": ({"findings": []},),
     **{review: ({}, {"findings": []}, UNNAMED) for review in ("plan-review", "plan-rereview")},
     "issue": ({"text": "t", "body": "x\n\n## Acceptance criteria\n\n- [ ] a\n", "marked": False,

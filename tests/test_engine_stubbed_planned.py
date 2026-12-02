@@ -44,8 +44,8 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
 
 
-JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-tested", "plan-read", "plan-review",
-          "plan-graded", "plan-revise", "replan-tested", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
+JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-read", "plan-review", "plan-graded",
+          "plan-revise", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
           "direct-lane", "verification", "look-gate", "looking", "landing", "closing")
 STEPS = StepCoverage(PROCEDURES, ("deliver",), only=JUDGED)
 
@@ -58,8 +58,7 @@ class PlannedRouteTest(Planned):
 
         self.assertEqual(run.transitions(run.runs()[0]),
                          [("start", "done"), ("issue", "read"), ("lane", "standard"), ("plan-preflight", "clear"),
-                          ("plan", "planned"), ("plan-tested", "tested"), ("plan-read", "read"),
-                          ("plan-review", "pass"),
+                          ("plan", "planned"), ("plan-read", "read"), ("plan-review", "pass"),
                           ("plan-graded", "clean"), ("plan-note", "posted"), ("direct-lane", "done"),
                           ("verification", "done"), ("look-gate", "unmarked"), ("landing", "done"),
                           ("closing", "done")])
@@ -81,15 +80,15 @@ class PlannedBranchTest(PlannedWalk):
     def test_a_plan_review_with_findings_gets_exactly_one_revise_and_the_revised_plan_briefs_the_implementer(self):
         review = asked(PLAN_FINDINGS)
         opened = reported("open-findings", "read", {"findings": [PLAN_FINDINGS["findings"][0]]})
-        revise = reported("plan-revise", "planned", {"task_numbers": [1], "tasks": [], "declines": []})
+        revise = reported("plan-revise", "planned", {"task_numbers": [1], "declines": []})
         reread = reported("plan-reread", "read", {"text": REVISED_PLAN_TEXT, "digest": "d2"})
 
         replay = self.deliver(review, revised(PLAN_PASS), reported("plan-revised-note", "posted"))
 
-        self.assertEqual(self.edges(replay)[3:16],
-                         [("plan-preflight", "clear"), ("plan", "planned"), ("plan-tested", "tested"),
-                          ("plan-read", "read"), ("plan-review", "findings"), ("plan-graded", "findings"),
-                          ("open-findings", "read"), ("plan-revise", "planned"), ("replan-tested", "tested"),
+        self.assertEqual(self.edges(replay)[3:14],
+                         [("plan-preflight", "clear"), ("plan", "planned"), ("plan-read", "read"),
+                          ("plan-review", "findings"), ("plan-graded", "findings"), ("open-findings", "read"),
+                          ("plan-revise", "planned"),
                           ("plan-reread", "read"), ("plan-rereview", "pass"), ("plan-regraded", "clean"),
                           ("plan-revised-note", "posted")])
         self.assertIn("task 1 names no proving test", self.prompt_of(self.deliver(review, opened), "plan-revise"))

@@ -34,7 +34,7 @@ BODY = "title\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the gree
 START = ("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w"))
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main", "routed": None,
              "route_detail": None, "adopted": None}
-PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": []}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                        ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
                        ("direct-lane", "done", ended("done"))]}
 OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d"}),
