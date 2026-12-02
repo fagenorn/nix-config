@@ -1002,6 +1002,35 @@ class OutlineCommandsTest(unittest.TestCase):
             git(self.worktree, "merge-base", "--is-ancestor", "origin/main", tip)
             self.assertEqual(tip, head, k)
 
+    def test_outline_slice_of_a_lane_that_took_main_in_gives_only_the_lanes_earlier_slices(self):
+        git = self.world.git
+        slices = [OUTLINE_SLICES[0], OUTLINE_SLICES[1],
+                  {"n": 3, "change": "third", "files": ["c.py"], "test": "t3", "assertion": "a3", "carries": ""}]
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+        self.store_note()
+        self.assertEqual(self.command("outline-lanes", *self.holder_issue())[1], {"verdict": "several", "lanes": [1, 3]})
+        lane_one, lane_two = (self.worktree.parent / f"{self.worktree.name}-lane-d-{k}" for k in (1, 2))
+        (lane_two / "c.py").write_text("other lane\n", encoding="utf-8")
+        git(lane_two, "add", "c.py")
+        git(lane_two, "commit", "--quiet", "-m", "slice three")
+        (lane_one / "a.py").write_text("earlier slice\n", encoding="utf-8")
+        git(lane_one, "add", "a.py")
+        git(lane_one, "commit", "--quiet", "-m", "slice one")
+        earlier = git(lane_one, "rev-parse", "HEAD").strip()
+        self.push_main_file("main-only.txt", "main\n")
+        git(lane_one, "fetch", "--quiet", "origin", "main")
+        git(lane_one, "merge", "--quiet", "--no-ff", "-m", "take main in", "origin/main")
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--item", "2")
+
+        self.assertEqual((code, report["verdict"]), (0, "read"), report)
+        self.assertEqual(report["worktree_path"], str(lane_one))
+        self.assertIn("a.py", report["diff"])
+        self.assertIn("earlier slice", report["diff"])
+        for foreign in ("main-only.txt", "c.py", "fixture/one.txt"):
+            self.assertNotIn(foreign, report["diff"])
+        self.assertEqual(report["commits"], [{"sha": earlier, "subject": "slice one"}])
+
     def test_outline_read_renders_the_latest_outline_with_no_length_refusal(self):
         reply = {**REPLY, "approach": "x" * (issue_setup.PLAN_LIMIT + 1)}
         self.tree.result(self.run_dir, "outline", 1, reply)
