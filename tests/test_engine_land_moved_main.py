@@ -4,11 +4,11 @@ The branch changes `fixture/greet.py` before the pull request, so the verificati
 touched-tests selection with its rules. `main` then moves once, after the first check read. With
 branch protection's up-to-date rule off (`strict=False`) and only an unrelated file moved, the lock-time
 `fresh` reading finds nothing shared and the landing merges on the first green checks; when `main` moves
-`checks/check_greet.py`, the test the branch's change selects, it syncs and reads checks at a second
-head. The runs are counted by the fake forge's `rollup_heads` (kept when `rollups` is given). The cases with the rule
-on are in tests/test_engine_land_forced_wait.py and tests/test_engine_land_forced_wait_report.py, split off so that
-each module records at most 180 s (issue 2124). The module runs no coverage scope of its own and takes its fixtures
-from its own `FIXTURES`.
+`checks/check_greet.py`, the test the branch's change selects, it frees the lock to sync, and reads checks at a
+second head with the lock free (issue 1999). The runs are counted by the fake forge's `rollup_heads` (kept when
+`rollups` is given). The cases with the rule on are in tests/test_engine_land_forced_wait.py and
+tests/test_engine_land_forced_wait_report.py, split off so that each module records at most 180 s (issue 2124).
+The module runs no coverage scope of its own and takes its fixtures from its own `FIXTURES`.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import sys
 import unittest
 
+from agent_tools.delivery import land_tally
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_land_moved_support import SELECTED_TEST, UNRELATED, MovedMain
 from tests.engine_procedure_copies import PROCEDURES
@@ -62,6 +63,10 @@ class MovedMainTest(MovedMain):
         self.assertIn(("lock-sync", "done"), walk)
         self.assertIn(("gate", "green"), walk[walk.index(("lock-sync", "done")):])
         self.assertLess(walk.index(("lock-sync", "done")), walk.index(("merge-pr", "ok")))
+        freed = walk.index(("sync-unlock", "released"))
+        second_gate = walk.index(("gate", "green"), walk.index(("lock-sync", "done")))
+        self.assertLess(freed, walk.index(("lock-sync", "done")))
+        self.assertFalse(land_tally.held(walk[freed:second_gate + 1]))  # the lock was free through the second gate
         self.assertEqual(len(self.rollup_heads(run)), 2)
 
 

@@ -131,7 +131,7 @@ class LookLandTest(LedgerMaker, Replayed):
         again = [*published(H2), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("lock", "held")]
         attempt = [("renew", "renewed"), ("prepare", "ready", {**WORKTREE, "head": H1}), ("settled", "unmerged"),
                    *published(H1), UNDRAFTED, ("probe", "clean"), ("gate", "green"), ("lock", "held"), ("fresh", "forced"),
-                   ("lock-sync", "done"), ("merge-of", "clean"), *again, ("fresh", "clean"), ("head", "pushed"),
+                   ("sync-unlock", "released"), ("lock-sync", "done"), ("merge-of", "clean"), *again, ("fresh", "clean"), ("head", "pushed"),
                    ("recheck", "look")]
 
         result = self.walk("land-attempt", *attempt)

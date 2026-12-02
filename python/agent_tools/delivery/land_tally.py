@@ -38,6 +38,13 @@ Rules, each with the program line it ports:
   `CHECK_STEPS` result graded `green` stored after it, as `{rule, minutes, since, until}` (`since` and `until` the
   two `result_stored` times, `minutes` their gap to one decimal); a forced result with no green after it is not paired,
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
+- `first_since(holder)` (issue 1999, ADR-claims-013): the `since` of the first stored result of a `LOCK_WAIT_STEPS`
+  step, across the delivery's attempt runs in order, whose `lock` answer carries an integer one: the place the delivery
+  first took in the land lock's queue, which a later attempt or a continue keeps. A landing that frees the lock to sync
+  (`landing free --keep-place`) asks for its place back at it. None when no answer carries one.
+- `minutes_waited(holder)`: `gate_minutes` and `lock_minutes`, the time of every visit of a `CHECK_STEPS` step and of a
+  `LOCK_WAIT_STEPS` step across the delivery's attempt runs, each from the visit's `step_entered` to its `transition_taken`,
+  in minutes to one decimal (`landing forced-wait` reports them for each landing).
 - `synced_head(holder)`: the head the delivery's landing itself made and, where it holds a commit, a review passed,
   across its counting runs (the latest first): the `head` of a `merge-of` result graded `clean` (a merge commit with no
   commit of its own on it), or of an `expect` result graded `clean` that the graded step before it in its run led
@@ -338,6 +345,45 @@ def synced_head(holder: str, root: Path | None = None) -> str | None:
                 if isinstance(head, str) and head:
                     return head
     return None
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def first_since(holder: str, root: Path | None = None) -> int | None:
+    """The first `since` a lock step of the delivery's attempts answered (see the module docstring)."""
+    for run in attempts(holder, root):
+        for step, visit, _ in _graded(run):
+            if step in LOCK_WAIT_STEPS:
+                lock = stored(run, step, visit).get("lock")
+                since = lock.get("since") if isinstance(lock, dict) else None
+                if _is_count(since):
+                    return since
+    return None
+
+
+def _seconds_between(start: str, end: str) -> float:
+    try:
+        return max((parse_rfc3339_utc(end) - parse_rfc3339_utc(start)).total_seconds(), 0.0)
+    except ValueError as error:
+        raise TallyError("ledger_unreadable", f"a result time is not a timestamp: {error}") from None
+
+
+def minutes_waited(holder: str, root: Path | None = None) -> dict:
+    """`gate_minutes` and `lock_minutes` of the delivery's attempt runs (see the module docstring)."""
+    seconds = {"gate_minutes": 0.0, "lock_minutes": 0.0}
+    for run in attempts(holder, root):
+        entered: dict[tuple[str, int], str] = {}
+        for event in _events(run):
+            key = (event.get("step"), event.get("visit"))
+            if event["event"] == "step_entered":
+                entered[key] = event["at"]
+            elif event["event"] == "transition_taken" and key in entered:
+                for name, steps in (("gate_minutes", CHECK_STEPS), ("lock_minutes", LOCK_WAIT_STEPS)):
+                    if key[0] in steps:
+                        seconds[name] += _seconds_between(entered[key], event["at"])
+    return {name: round(value / 60, 1) for name, value in seconds.items()}
 
 
 def latest_result(run_dir: Path, steps: Sequence[str],
