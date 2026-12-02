@@ -78,6 +78,71 @@ class BodyMarkerTest(unittest.TestCase):
         self.assertEqual(fm.body_markers("<!-- agent:cleanup v2 rule=A -->", "cleanup"), [])
 
 
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "forge-markers-grammar.json"
+
+
+def instant(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+class SharedGrammarFixtureTest(unittest.TestCase):
+    """tests/fixtures/forge-markers-grammar.json is the grammar both languages hold; the .NET
+    ForgeMarkers reads the same file, so an edit to it is re-judged by both."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = json.loads(FIXTURE.read_text("utf-8"))
+
+    def test_every_fixture_case_holds_in_python(self):
+        ids = []
+        for section, check in (("render", self.check_render), ("parse", self.check_parse),
+                               ("body_markers", self.check_body_markers), ("liveness", self.check_liveness)):
+            self.assertTrue(self.cases[section], section)
+            for case in self.cases[section]:
+                ids.append(case["id"])
+                with self.subTest(case["id"]):
+                    check(case)
+        self.assertEqual(len(ids), len(set(ids)), "case ids are unique")
+
+    def check_render(self, case):
+        fields = dict(map(tuple, case["fields"]))
+        self.assertEqual(len(fields), len(case["fields"]), "a render case repeats no key")
+        if case.get("refused"):
+            with self.assertRaises(ValueError):
+                fm.render(case["kind"], fields, case["sentence"], case["extra"])
+        else:
+            self.assertEqual(fm.render(case["kind"], fields, case["sentence"], case["extra"]), case["body"])
+
+    def check_parse(self, case):
+        comment = {"id": json.loads(case["comment_id"]), "body": case["body"], "updated_at": case["updated_at"]}
+        expect = case["expect"]
+        if expect is not None and "refused" in expect:
+            with self.assertRaises(fm.ForgeError) as raised:
+                fm.parse(comment)
+            self.assertEqual(raised.exception.code, expect["refused"])
+            return
+        marker = fm.parse(comment)
+        if expect is None:
+            self.assertIsNone(marker)
+            return
+        self.assertEqual((marker.comment_id, marker.kind, list(marker.fields.items()), marker.body, marker.updated_at),
+                         (json.loads(case["comment_id"]), expect["kind"], list(map(tuple, expect["fields"])), case["body"],
+                          instant(expect["updated_at"])))
+
+    def check_body_markers(self, case):
+        self.assertEqual([list(found.items()) for found in fm.body_markers(case["body"], case["kind"])],
+                         [list(map(tuple, found)) for found in case["expect"]])
+
+    def check_liveness(self, case):
+        markers = [fm.parse({"id": c["id"], "body": c["body"], "updated_at": T0}) for c in case["listing"]]
+        self.assertNotIn(None, markers)
+        self.assertEqual(sorted(fm.ended(markers)), case["ended"])
+        self.assertEqual([fm.is_live(m, markers) for m in markers], case["live"])
+        match = dict(map(tuple, case["contest"]["match"]))
+        self.assertEqual([m.comment_id for m in fm.contest(markers, case["contest"]["kind"], match)],
+                         case["contest"]["winners"])
+
+
 class TrustedAuthorTest(unittest.TestCase):
     def test_a_login_or_an_association_is_trusted(self):
         logins = ("github-actions[bot]",)
