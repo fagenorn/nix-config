@@ -46,7 +46,8 @@ def red_read(verdict: str) -> tuple:
 
 
 FIXED = ("ci-fixed", "committed", {"verdict": "committed", "start_head": H1, "commit": H3, "notes": "n"})
-FIX = [("probe", "clean"), RED, red_read("fix"), ("fix-unlock", "released"), ("ci-fix", "done", fix_reply(H1, H3)),
+FIX = [("probe", "clean"), RED, red_read("fix"), ("unrelated", "related"), ("fix-unlock", "released"),
+       ("ci-fix", "done", fix_reply(H1, H3)),
        FIXED]
 PRESYNC = [("probe", "behind"), RED, red_read("presync"), ("presync", "done"), SYNCED]
 

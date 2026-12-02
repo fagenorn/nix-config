@@ -135,6 +135,15 @@ current attempt, with `waits` the contended answers counted. `sync-fixes --holde
 review fix was already entered in any look or attempt run of the delivery, else `fix`. Each of the four is `error` (`no_run`,
 `no_attempt`, `ledger_unreadable`) when the ledger cannot be counted.
 
+`unrelated --holder <h> --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --head <sha>` (issue 2166)
+is the reading a red head gets before a CI fix, none of it a forge write: `rerun` (`run`, `runs`, `members`, `touched`, `head`)
+when each failed newest run of a workflow of the pull request at the head has a failed job that names a `suite-runner:
+failed <member>` (a failed job that names none is a gate over the others and is ignored), no member is a path the change
+(`origin/<i>...HEAD`) touches and every run of the head is at its first attempt, `run` the next run to start again;
+`rerun-done` once every run of the stored set has a `ci-rerun` visit; `related` (a member is touched), `unread` (no failed job of a failed run names a member), `rerun-seen` (a run of the head is past its first
+attempt and the delivery did not rerun it) or `spent` (the delivery already ran its one rerun). `land_tally` holds the set
+and the visits; `unrelated_red`'s docstring has the rules.
+
 `main --repo-root <path> --repo <owner/name> --integration-branch <i> --head <sha>` (issue 1999, ADR-delivery-033) is
 the reading a landing makes between its green checks and the lock: is `main` red? It fetches `origin`, lists the
 `MAIN_COMMITS` newest first-parent commits of `origin/<i>` and reads each one's check runs (newest first, until every
@@ -231,7 +240,7 @@ from pathlib import Path
 
 from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
-                                  touched_tests)
+                                  touched_tests, unrelated_red)
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import verified_tree, verify_checks
@@ -674,6 +683,15 @@ def red(args: argparse.Namespace) -> dict:
     else:
         verdict = "fix"
     return {"verdict": verdict, "failing": failing, "behind": behind}
+
+
+def unrelated(args: argparse.Namespace) -> dict:
+    try:
+        with _own_repository():
+            return unrelated_red.unrelated(args.holder, args.repo, args.pr, args.head, args.worktree_path,
+                                           args.integration_branch)
+    except unrelated_red.Unreadable as error:
+        raise Failure(error.code, error.detail, error.transient) from None
 
 
 def lock_budget(args: argparse.Namespace) -> dict:
@@ -1280,6 +1298,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--holder", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--integration-branch", required=True)
+    sub = commands.add_parser("unrelated")
+    sub.add_argument("--holder", required=True)
+    sub.add_argument("--worktree-path", required=True)
+    sub.add_argument("--integration-branch", required=True)
+    sub.add_argument("--repo", required=True)
+    sub.add_argument("--pr", required=True, type=number)
+    sub.add_argument("--head", required=True)
     sub = commands.add_parser("main")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
@@ -1356,7 +1381,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
-            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "free": free, "unlock": free, "release": release,
+            "lock-budget": lock_budget, "sync-fixes": sync_fixes, "unrelated": unrelated, "free": free, "unlock": free, "release": release,
             "main": main_red, "main-wait": main_wait,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,

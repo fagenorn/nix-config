@@ -208,6 +208,7 @@
       "lock-budget": ["again", "spent", "error"],
       "main": ["green", "red", "fixing", "error"],
       "main-wait": ["again", "spent", "error"],
+      "unrelated": ["rerun", "rerun-done", "related", "unread", "rerun-seen", "spent", "error"],
       "sync-fixes": ["fix", "spent", "error"],
       "head": ["clean", "dirty", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
@@ -270,6 +271,9 @@
     }
   },
   "router": null,
+  "run-rerun": {
+    "verdicts": []
+  },
   "ruff-lint": null,
   "size-lint": null,
   "skill-lint": null,

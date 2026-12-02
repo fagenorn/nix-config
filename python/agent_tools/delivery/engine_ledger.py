@@ -825,6 +825,8 @@ class RunState:
     fanout: dict | None = None
     sessions: tuple[str, ...] = field(default=(), hash=False)
     answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
+    starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
+    delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
 
     def as_json(self) -> dict:
         return {"run": self.run, "project": self.project, "issue": self.issue,
@@ -937,7 +939,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     last_event=last_event, process=process, alive=running,
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
-                    sessions=tuple(sessions), answer_unread=answer_unread)
+                    sessions=tuple(sessions), answer_unread=answer_unread,
+                    starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
 
 
 def process_alive(pid: int, started: str) -> bool:
