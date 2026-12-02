@@ -102,7 +102,7 @@ class TickOnTrackerTest(unittest.TestCase):
     def test_a_prompt_already_ticked_with_the_same_choices_is_left_alone(self):
         ticked = box_body(ticks={(0, 1), (1, 0)})
         self.world.comment_store(SLUG, ISSUE, [comment(C, ticked)])
-        self.assertIsNone(answer.tick_on_tracker(SLUG, ISSUE, C, QS, [1, 0]))
+        self.assertIs(answer.tick_on_tracker(SLUG, ISSUE, C, QS, [1, 0]), False)
         self.assertEqual(patches(self.world), [])
         self.assertEqual(self.world.stored()[0]["body"], ticked)
 
