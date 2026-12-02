@@ -60,7 +60,7 @@ public sealed class ForgeClaimWorld : IGh
             $"The claim of {holder} has had no renewal, push or pull request activity for 24 hours.",
             $"- [{(ticked ? 'x' : ' ')}] Release this claim");
 
-    public static string EndBody(int of, string reason) => ForgeMarkers.EndBody(of, reason);
+    public static string EndBody(int of, string reason, params KeyValuePair<string, string>[] extra) => ForgeMarkers.EndBody(of, reason, extra);
 
     public static IReadOnlyList<string> Post(string body) =>
         ["api", "-X", "POST", $"repos/{Slug}/issues/{Issue}/comments", "-f", $"body={body}"];

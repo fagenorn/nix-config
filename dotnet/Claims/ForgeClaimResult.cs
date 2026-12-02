@@ -13,7 +13,8 @@ public sealed record ForgeClaimResult(
     BigInteger? CommentId,
     string? By,
     bool? LabelRemoved = null,
-    StatusReport? Status = null);
+    StatusReport? Status = null,
+    AcquireReport? Acquire = null);
 
 /// <summary><c>status</c>'s own keys: the claims the owner released by ticking the box, the claim's latest activity as
 /// <c>%Y-%m-%dT%H:%M:%SZ</c> (null when none was judged), and the stale-claim owner-action the report names.</summary>

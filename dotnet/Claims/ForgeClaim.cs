@@ -19,12 +19,17 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
     /// <summary>A claim is stale once this long has passed since its latest activity, by the server's clock.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
 
+    public const string TakeoverReason = "holder-gone";
+    public const string HandoverReason = "handover";
+
     private const string InProgress = "in-progress";
     private const string InProgressColor = "FBCA04";
     private const string OwnerActionLabel = "owner-action";
     private const string OwnerActionColor = "D93F0B";
 
     private static readonly string[] CallerKeys = [.. ClaimTakeover.IdentityKeys, .. ClaimTakeover.ProcessKeys];
+    private const string NoBranch = "-";
+
     private static readonly string[] TookKeys = ["took", "tookbranch"];
 
     public async Task<ForgeClaimOutcome> RunAsync(ForgeClaimRequest request, CancellationToken cancellationToken) => request switch
@@ -33,23 +38,28 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         ReleaseRequest release => await ReleaseAsync(release, cancellationToken),
         ParkRequest park => await ParkAsync(park, cancellationToken),
         StatusRequest status => await StatusAsync(status, cancellationToken),
+        AcquireRequest acquire => await AcquireAsync(acquire, cancellationToken),
         _ => throw new ArgumentException($"unknown forge-claim request {request.GetType().Name}", nameof(request)),
     };
 
     /// <summary>Ends the live <c>owner-action</c> markers naming <paramref name="claimId"/> (every one naming a claim when
-    /// null) with <paramref name="reason"/> (D10). A marker with no <c>claim</c> field is never ended here. When none is
-    /// live but those ended, the <c>owner-action</c> label goes. Returns the ids ended, ascending.</summary>
+    /// null, only those in <paramref name="only"/> when given) with <paramref name="reason"/> (D10). A marker with no
+    /// <c>claim</c> field is never ended here. When none is live but those ended, the <c>owner-action</c> label goes, and with
+    /// <paramref name="only"/> a new listing puts it back when a prompt posted meanwhile is live. Returns the ids ended, ascending.</summary>
     public async Task<IReadOnlyList<BigInteger>> RetireOwnerActionsAsync(
         string slug,
         BigInteger issue,
         IReadOnlyList<Marker> markers,
         BigInteger? claimId,
         string reason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<BigInteger>? only = null)
     {
         var live = LiveOwnerActions(markers);
         var named = live
-            .Where(marker => Field(marker, "claim") is { } claim && (claimId is null || claim == claimId.ToString()))
+            .Where(marker => Field(marker, "claim") is { } claim
+                && (claimId is null || claim == claimId.ToString())
+                && (only is null || only.Contains(marker.CommentId)))
             .Select(marker => marker.CommentId)
             .Order()
             .ToList();
@@ -61,6 +71,15 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         if (named.Count > 0 && live.All(marker => named.Contains(marker.CommentId)))
         {
             await forge.RemoveLabelAsync(slug, issue, "owner-action", cancellationToken);
+            if (only is not null)
+            {
+                var again = await ForgeMarkers.ListMarkersAsync(forge, slug, issue, null, cancellationToken);
+                if (LiveOwnerActions(again).Count > 0)
+                {
+                    await forge.EnsureLabelAsync(slug, OwnerActionLabel, OwnerActionColor, cancellationToken);
+                    await forge.AddLabelAsync(slug, issue, OwnerActionLabel, cancellationToken);
+                }
+            }
         }
 
         return named;
@@ -154,8 +173,9 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         BigInteger? commentId = null,
         string? by = null,
         bool? labelRemoved = null,
-        StatusReport? status = null) =>
-        new(request.Command, request.Repo, request.Issue, request.Holder, verdict, commentId, by, labelRemoved, status);
+        StatusReport? status = null,
+        AcquireReport? acquire = null) =>
+        new(request.Command, request.Repo, request.Issue, request.Holder, verdict, commentId, by, labelRemoved, status, acquire);
 
     // The release box, ticked, on a line after the marker's own (the box's text is all the line holds).
     [GeneratedRegex(@"\A[\s\x1c-\x1f]*[-*] \[[xX]\] Release this claim[\s\x1c-\x1f]*\z", RegexOptions.CultureInvariant)]
@@ -451,10 +471,23 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         return [.. obsolete.Select(marker => marker.CommentId).Order()];
     }
 
-    // claim_takeover.qualifies, with the proof a claim that records no process also needs: 24 hours unrenewed (read from the
-    // forge now) and no live session in its worktree (read locally). The host's own readings come first and the forge reads
-    // last, so a claim the host does not read gone costs none; a claim that records a process needs neither.
-    private async Task<bool> QualifiesAsync(string slug, Marker claim, CancellationToken cancellationToken)
+    // What a claim that records no process needs read from the forge before the caller's final listing: whether it is stale
+    // (branch activity and server time, read now) and its worktree; null for any other.
+    private async Task<(bool Stale, string? Worktree)?> ReadIdleAsync(string slug, Marker claim, WorktreeReport report, CancellationToken cancellationToken)
+    {
+        if (Field(claim, "pid") is not null)
+        {
+            return null;
+        }
+
+        return (IsStale(await ActivityAtAsync(slug, claim, cancellationToken), await forge.ServerNowAsync(cancellationToken)), report.Worktree);
+    }
+
+    // claim_takeover.qualifies, with the proof a claim that records no process also needs: 24 hours unrenewed (`read`, taken
+    // before the final listing, else read now) and no live session in its worktree (read locally, last). The host's own
+    // readings come first and the forge reads last, so a claim the host does not read gone costs none; a claim that records
+    // a process needs neither.
+    private async Task<bool> QualifiesAsync(string slug, Marker claim, CancellationToken cancellationToken, (bool Stale, string? Worktree)? read = null)
     {
         if (!ClaimTakeover.Qualifies(claim, host, () => true))
         {
@@ -466,10 +499,364 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             return true;
         }
 
-        var report = host.WorktreeReport(slug, Field(claim, "branch"));
-        var stale = IsStale(await ActivityAtAsync(slug, claim, cancellationToken), await forge.ServerNowAsync(cancellationToken));
+        var (stale, worktree) = read ?? await ReadIdleAsync(slug, claim, host.WorktreeReport(slug, Field(claim, "branch")), cancellationToken) ?? (false, null);
         var caller = host.Identity().GetValueOrDefault("session", "");
-        return stale && !host.WorktreeHeld(report.Worktree, caller);
+        return stale && !host.WorktreeHeld(worktree, caller);
+    }
+
+    private async Task MarkInProgressAsync(string slug, BigInteger issue, CancellationToken cancellationToken)
+    {
+        await forge.EnsureLabelAsync(slug, InProgress, InProgressColor, cancellationToken);
+        await forge.AddLabelAsync(slug, issue, InProgress, cancellationToken);
+    }
+
+    private async Task<ForgeClaimOutcome> AcquireAsync(AcquireRequest request, CancellationToken cancellationToken)
+    {
+        var listed = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        var (markers, freed) = await HonourTicksAsync(request.Repo, request.Issue, listed, cancellationToken);
+        var match = IssueMatch(request.Issue);
+        var winner = ForgeMarkers.Contest(markers, ClaimKind, match).FirstOrDefault();
+        TakeoverReport? takeover = null;
+        if (winner is { } found)
+        {
+            var another = Field(found, "holder") != request.Holder;
+            if (another && ClaimTakeover.HandoverEligible(found, host))
+            {
+                (winner, takeover, markers) = await HandOverAsync(request, found, match, cancellationToken);
+            }
+            else if (another && await QualifiesAsync(request.Repo, found, cancellationToken))
+            {
+                (winner, takeover, markers) = await TakeOverAsync(request, found, match, cancellationToken);
+            }
+            else if (!another)
+            {
+                (winner, takeover, markers) = await OwnTakeoverAsync(request, markers, found, match, cancellationToken);
+            }
+        }
+
+        if (winner is null)
+        {
+            takeover ??= await ResumeTakeoverAsync(request, markers, cancellationToken);
+            var written = await ForgeMarkers.WriteAsync(
+                forge,
+                request.Repo,
+                request.Issue,
+                ClaimKind,
+                ClaimFields(request, takeover),
+                $"Claimed by {request.Holder}.",
+                match,
+                cancellationToken: cancellationToken);
+            if (written.Won)
+            {
+                await MarkInProgressAsync(request.Repo, request.Issue, cancellationToken);
+                return new(Result(request, "acquired", written.OwnId, acquire: new(freed, takeover)), ForgeClaimExit.Ok);
+            }
+
+            winner = written.Winner;
+            if (winner is not null && Field(winner, "holder") == request.Holder)
+            {
+                if (takeover is not null && !RecordsTakeover(winner, takeover))
+                {
+                    takeover = null;
+                }
+
+                return new(Result(request, "already_held", winner.CommentId, acquire: new(freed, takeover)), ForgeClaimExit.Ok);
+            }
+
+            return new(Result(request, "lost_to", winner?.CommentId, winner is null ? null : Field(winner, "holder"), acquire: new(freed, null)), ForgeClaimExit.Contended);
+        }
+
+        if (Field(winner, "holder") == request.Holder)
+        {
+            await MarkInProgressAsync(request.Repo, request.Issue, cancellationToken);
+            return new(Result(request, "already_held", winner.CommentId, acquire: new(freed, takeover)), ForgeClaimExit.Ok);
+        }
+
+        return new(Result(request, "held_by", winner.CommentId, Field(winner, "holder"), acquire: new(freed, null)), ForgeClaimExit.Contended);
+    }
+
+    // Whether `claim` records this caller's session and sprint and the taken claim, as this caller's own would.
+    private bool RecordsTakeover(Marker claim, TakeoverReport takeover)
+    {
+        var identity = host.Identity();
+        return ClaimTakeover.IdentityKeys.All(key => Field(claim, key) == identity.GetValueOrDefault(key))
+            && Field(claim, "took") == takeover.Claim.ToString();
+    }
+
+    private static bool Unchanged(Marker a, Marker b) => a.CommentId == b.CommentId && a.Body == b.Body && a.UpdatedAt == b.UpdatedAt;
+
+    // The `end` marker of lowest comment id naming the claim.
+    private static Marker? FirstEnd(IReadOnlyList<Marker> markers, BigInteger claimId) =>
+        markers
+            .Where(marker => marker.Kind == ForgeMarkers.EndKind && Field(marker, "of") == claimId.ToString())
+            .OrderBy(marker => marker.CommentId)
+            .FirstOrDefault();
+
+    private static TakeoverReport ReportOf(Marker claim, WorktreeReport report, string? branch, string reason) =>
+        new(claim.CommentId, Field(claim, "holder"), branch, report.Worktree, report.Uncommitted, reason == HandoverReason ? reason : null);
+
+    // The branch the takeover found on `former`; an in-place one (`former` is `claim`) kept it in `tookbranch`.
+    private static string? TakenBranch(Marker former, Marker claim)
+    {
+        var recorded = ReferenceEquals(former, claim) ? Field(claim, "tookbranch") : null;
+        return recorded is not null ? (recorded == NoBranch ? null : recorded) : Field(former, "branch");
+    }
+
+    // The steps after the takeover's (or handover's) `end`; each is idempotent.
+    private async Task<TakeoverReport> FinishTakeoverAsync(
+        AcquireRequest request,
+        IReadOnlyList<Marker> markers,
+        Marker claim,
+        WorktreeReport report,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        if (Field(claim, "released") is null)
+        {
+            await ForgeMarkers.EditAsync(forge, request.Repo, claim.CommentId, ForgeMarkers.WithFields(claim, [KeyValuePair.Create("released", reason)]), cancellationToken);
+        }
+
+        var retired = await RetireOwnerActionsAsync(request.Repo, request.Issue, markers, claim.CommentId, "released", cancellationToken);
+        if (retired.Count == 0)
+        {
+            await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, markers, claim.CommentId, cancellationToken);
+        }
+
+        return ReportOf(claim, report, Field(claim, "branch"), reason);
+    }
+
+    private async Task<(Marker? Winner, TakeoverReport? Takeover, IReadOnlyList<Marker> Markers)> TakeOverAsync(
+        AcquireRequest request,
+        Marker winner,
+        IReadOnlyList<KeyValuePair<string, string>> match,
+        CancellationToken cancellationToken)
+    {
+        // Nothing reads the forge between the fresh listing and the end.
+        var report = host.WorktreeReport(request.Repo, Field(winner, "branch"));
+        var read = await ReadIdleAsync(request.Repo, winner, report, cancellationToken);
+        var markers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        var fresh = ForgeMarkers.Contest(markers, ClaimKind, match).FirstOrDefault();
+        if (fresh is null || !Unchanged(fresh, winner) || !await QualifiesAsync(request.Repo, fresh, cancellationToken, read))
+        {
+            return (fresh, null, markers);
+        }
+
+        var identity = host.Identity();
+        request.Invocation.TakeoverReports[fresh.CommentId] = report;
+        var endId = await ForgeMarkers.EndAsync(
+            forge,
+            request.Repo,
+            request.Issue,
+            fresh.CommentId,
+            TakeoverReason,
+            [KeyValuePair.Create("successor", identity["session"]), KeyValuePair.Create("sprint", identity["sprint"])],
+            cancellationToken);
+        var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        if (FirstEnd(again, fresh.CommentId) is not { } first || first.CommentId != endId)
+        {
+            return (ForgeMarkers.Contest(again, ClaimKind, match).FirstOrDefault(), null, again);
+        }
+
+        return (null, await FinishTakeoverAsync(request, again, fresh, report, TakeoverReason, cancellationToken), again);
+    }
+
+    private async Task<(Marker? Winner, TakeoverReport? Takeover, IReadOnlyList<Marker> Markers)> HandOverAsync(
+        AcquireRequest request,
+        Marker winner,
+        IReadOnlyList<KeyValuePair<string, string>> match,
+        CancellationToken cancellationToken)
+    {
+        // Nothing reads the forge between the fresh listing and the end.
+        var report = host.WorktreeReport(request.Repo, Field(winner, "branch"));
+        var markers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        var fresh = ForgeMarkers.Contest(markers, ClaimKind, match).FirstOrDefault();
+        if (fresh is null || !Unchanged(fresh, winner) || !ClaimTakeover.HandoverEligible(fresh, host))
+        {
+            return (fresh, null, markers);
+        }
+
+        var identity = host.Identity();
+        request.Invocation.TakeoverReports[fresh.CommentId] = report;
+        var endId = await ForgeMarkers.EndAsync(
+            forge,
+            request.Repo,
+            request.Issue,
+            fresh.CommentId,
+            HandoverReason,
+            [KeyValuePair.Create("successor", request.Holder), KeyValuePair.Create("sprint", identity["sprint"])],
+            cancellationToken);
+        var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        if (FirstEnd(again, fresh.CommentId) is not { } first || first.CommentId != endId)
+        {
+            return (ForgeMarkers.Contest(again, ClaimKind, match).FirstOrDefault(), null, again);
+        }
+
+        return (null, await FinishTakeoverAsync(request, again, fresh, report, HandoverReason, cancellationToken), again);
+    }
+
+    private static Marker? NewestClaim(IReadOnlyList<Marker> markers, BigInteger issue) =>
+        markers
+            .Where(marker => marker.Kind == ClaimKind && Field(marker, "issue") == issue.ToString())
+            .OrderByDescending(marker => marker.CommentId)
+            .FirstOrDefault();
+
+    // The issue's newest claim when its first `end` is a takeover by this session and sprint.
+    private static Marker? InterruptedTakeover(IReadOnlyList<Marker> markers, BigInteger issue, IReadOnlyDictionary<string, string> identity)
+    {
+        if (!identity.TryGetValue("session", out var session) || !identity.TryGetValue("sprint", out var sprint) || NewestClaim(markers, issue) is not { } newest)
+        {
+            return null;
+        }
+
+        return FirstEnd(markers, newest.CommentId) is { } first
+            && Field(first, "reason") == TakeoverReason
+            && Field(first, "successor") == session
+            && Field(first, "sprint") == sprint
+            ? newest
+            : null;
+    }
+
+    // The issue's newest claim when its first `end` is a handover to this holder in this sprint.
+    private static Marker? InterruptedHandover(IReadOnlyList<Marker> markers, BigInteger issue, string holder, IReadOnlyDictionary<string, string> identity)
+    {
+        if (NewestClaim(markers, issue) is not { } newest || !identity.TryGetValue("sprint", out var sprint))
+        {
+            return null;
+        }
+
+        return FirstEnd(markers, newest.CommentId) is { } first
+            && Field(first, "reason") == HandoverReason
+            && Field(first, "successor") == holder
+            && Field(first, "sprint") == sprint
+            ? newest
+            : null;
+    }
+
+    private async Task<TakeoverReport?> ResumeTakeoverAsync(AcquireRequest request, IReadOnlyList<Marker> markers, CancellationToken cancellationToken)
+    {
+        var identity = host.Identity();
+        var reason = TakeoverReason;
+        var claim = InterruptedTakeover(markers, request.Issue, identity);
+        if (claim is null)
+        {
+            claim = InterruptedHandover(markers, request.Issue, request.Holder, identity);
+            reason = HandoverReason;
+        }
+
+        if (claim is null)
+        {
+            return null;
+        }
+
+        var report = request.Invocation.TakeoverReports.GetValueOrDefault(claim.CommentId) ?? host.WorktreeReport(request.Repo, Field(claim, "branch"));
+        return await FinishTakeoverAsync(request, markers, claim, report, reason, cancellationToken);
+    }
+
+    // The winner to go on with, the report (null unless the caller's claim records a takeover) and the newest listing, for a
+    // claim of the caller's own holder.
+    private async Task<(Marker? Winner, TakeoverReport? Takeover, IReadOnlyList<Marker> Markers)> OwnTakeoverAsync(
+        AcquireRequest request,
+        IReadOnlyList<Marker> markers,
+        Marker winner,
+        IReadOnlyList<KeyValuePair<string, string>> match,
+        CancellationToken cancellationToken)
+    {
+        var identity = host.Identity();
+        if (!identity.TryGetValue("session", out var session))
+        {
+            return (winner, null, markers);
+        }
+
+        if (Field(winner, "session") == session && identity.TryGetValue("sprint", out var sprint) && Field(winner, "sprint") == sprint)
+        {
+            if (Field(winner, "took") is not { } took)
+            {
+                return (winner, null, markers);
+            }
+
+            var former = took == winner.CommentId.ToString()
+                ? winner
+                : markers.FirstOrDefault(marker => marker.Kind == ClaimKind && marker.CommentId.ToString() == took);
+            if (former is null)
+            {
+                return (winner, null, markers);
+            }
+
+            var branch = TakenBranch(former, winner);
+            var known = request.Invocation.TakeoverReports.GetValueOrDefault(former.CommentId) ?? host.WorktreeReport(request.Repo, branch);
+            if (ReferenceEquals(former, winner)
+                && request.Invocation.HandoffPrompts.GetValueOrDefault(winner.CommentId) is { Count: > 0 } ids
+                && (await RetireOwnerActionsAsync(request.Repo, request.Issue, markers, winner.CommentId, "renewed", cancellationToken, ids)).Count == 0)
+            {
+                await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
+            }
+
+            return (winner, ReportOf(former, known, branch, TakeoverReason), markers);
+        }
+
+        if (!await QualifiesAsync(request.Repo, winner, cancellationToken))
+        {
+            return (winner, null, markers);
+        }
+
+        var report = host.WorktreeReport(request.Repo, Field(winner, "branch"));
+        var read = await ReadIdleAsync(request.Repo, winner, report, cancellationToken);
+        var freshMarkers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        var fresh = ForgeMarkers.Contest(freshMarkers, ClaimKind, match).FirstOrDefault();
+        if (fresh is null || !Unchanged(fresh, winner) || !await QualifiesAsync(request.Repo, fresh, cancellationToken, read))
+        {
+            return (fresh, null, freshMarkers);
+        }
+
+        IReadOnlyList<BigInteger> prompts =
+        [
+            .. freshMarkers
+                .Where(marker => marker.Kind == OwnerActionKind
+                    && Field(marker, "claim") == fresh.CommentId.ToString()
+                    && ForgeMarkers.IsLive(marker, freshMarkers))
+                .Select(marker => marker.CommentId),
+        ];
+        request.Invocation.TakeoverReports[fresh.CommentId] = report;
+        request.Invocation.HandoffPrompts[fresh.CommentId] = prompts;
+        var fields = fresh.Fields.Where(pair => !CallerKeys.Contains(pair.Key)).ToList();
+        Update(fields, CallerFields(identity, request.Holder));
+        Update(fields, [KeyValuePair.Create("took", fresh.CommentId.ToString()), KeyValuePair.Create("tookbranch", Field(fresh, "branch") is { Length: > 0 } had ? had : NoBranch)]);
+        await ForgeMarkers.EditAsync(forge, request.Repo, fresh.CommentId, ForgeMarkers.Rewritten(fresh, fields), cancellationToken);
+        var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
+        var now = ForgeMarkers.Contest(again, ClaimKind, match).FirstOrDefault();
+        if (now is null
+            || now.CommentId != fresh.CommentId
+            || Field(now, "session") != identity["session"]
+            || Field(now, "sprint") != identity.GetValueOrDefault("sprint")
+            || Field(now, "took") != fresh.CommentId.ToString())
+        {
+            return (now, null, again);
+        }
+
+        if (prompts.Count > 0 && (await RetireOwnerActionsAsync(request.Repo, request.Issue, again, fresh.CommentId, "renewed", cancellationToken, prompts)).Count == 0)
+        {
+            await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, again, fresh.CommentId, cancellationToken);
+        }
+
+        return (now, ReportOf(fresh, report, Field(fresh, "branch"), TakeoverReason), again);
+    }
+
+    private List<KeyValuePair<string, string>> ClaimFields(AcquireRequest request, TakeoverReport? takeover)
+    {
+        List<KeyValuePair<string, string>> fields = [KeyValuePair.Create("issue", request.Issue.ToString()), KeyValuePair.Create("holder", request.Holder)];
+        var branch = !string.IsNullOrEmpty(request.Branch) ? request.Branch : takeover?.Branch;
+        if (!string.IsNullOrEmpty(branch))
+        {
+            fields.Add(KeyValuePair.Create("branch", branch));
+        }
+
+        Update(fields, CallerFields(host.Identity(), request.Holder));
+        if (takeover is not null)
+        {
+            fields.Add(KeyValuePair.Create("took", takeover.Claim.ToString()));
+        }
+
+        return fields;
     }
 
     private async Task<ForgeClaimOutcome> StatusAsync(StatusRequest request, CancellationToken cancellationToken)
