@@ -1324,7 +1324,14 @@ SHIPPED_MEMBERS = {
 # The checker makes a step on a loop map `exhausted`, but a decide step entered once per visit of the group or the
 # re-review it follows never outlasts that step's equal bound, so its `exhausted` edge is no walk's. A `publish` or
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
+#
+# A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
+# names as its `reenter`) is on no walk, and `verification` and `look-gate`, entered once per walk, never outlast their bound
+# of 2; `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
+CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reverified")
+                         for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted"))
 UNREACHABLE_EXHAUSTED = {
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted")),
     "direct": tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("settled", ("lite", "escalated", "full"))) for route in routes),
