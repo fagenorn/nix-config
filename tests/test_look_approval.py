@@ -1083,6 +1083,20 @@ class CarryVerbTest(unittest.TestCase):
         for argv in self.world.argvs("gh"):
             self.assertFalse(any("contents/" in part for part in argv), argv)
 
+    def test_the_in_process_own_files_carry_records_the_line_the_carry_command_records(self):
+        self.seed([self.pics(5)])
+        out = look_approval.carry_own_files(SLUG, ISSUE, PR, HEAD)
+        self.assertEqual((out["verdict"], out["from"], out["reason"], out["rule"], out["pictures"],
+                          out["comment_id"]), ("carried", A, None, "own-files", None, 100))
+        self.assertEqual(self.world.stored()[-1]["body"].splitlines()[0],
+                         f"<!-- agent:look-carry v1 issue=7 pr=12 from={A} to={HEAD} rule=own-files -->")
+        self.assertEqual(len(self.posted()), 1)
+        self.seed([self.pics(5)], self.touched())
+        out = look_approval.carry_own_files(SLUG, ISSUE, PR, HEAD)
+        self.assertEqual((out["verdict"], out["reason"], out["rule"], out["comment_id"]),
+                         ("needed", "own-files-touched", "own-files", None))
+        self.assertEqual(len(self.posted()), 1)
+
     def test_carry_own_files_refuses_when_a_merge_touches_an_own_file(self):
         compares = self.merges()
         compares[f"compare/{A}...{HEAD}"] = cmp([PAGE])
