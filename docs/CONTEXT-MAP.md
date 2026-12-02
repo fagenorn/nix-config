@@ -82,6 +82,7 @@
 | Look approval | Delivery |
 | Look file set | Delivery |
 | Look marker | Delivery |
+| Look shoot | Delivery |
 | Manager | Console |
 | Marker | Claims |
 | Message | Console |

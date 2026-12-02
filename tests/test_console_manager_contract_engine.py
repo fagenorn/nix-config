@@ -79,6 +79,19 @@ class EngineDeliveryContractTest(unittest.TestCase):
                 self.assertIn(needle, live)
         self.assertNotIn("deliver-batch", live)
 
+    def test_a_look_stop_puts_its_pictures_or_its_reason_on_the_card(self) -> None:
+        look = self.text.partition("## A look before merge")[2].partition("\n## ")[0]
+        step = _flat(look.partition("\n2. ")[2].partition("\n3. ")[0])
+        for needle in (
+            "`look.pictures`",
+            "the before, the after and each unpaired one",
+            "`look.reason`",
+            "in place of pictures",
+            "take none yourself",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, step)
+
 
 if __name__ == "__main__":
     unittest.main()

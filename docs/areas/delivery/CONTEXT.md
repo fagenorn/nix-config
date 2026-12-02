@@ -64,6 +64,9 @@ The owner's answer to a look, an `agent:look` marker by an OWNER or MEMBER namin
 **Look file set**:
 The path globs, declared per area in `.github/look-files.json` on the integration branch, whose change a look approval covers (issue 1211); a pull request is judged by the set at its base commit, never its own. An area with none keeps one approval per head, except where a look carry carries it across merges of the integration branch (issue 1566); the look-files carry restricts the pull request's diff to every set's globs (issue 1597).
 
+**Look shoot**:
+The step of the look procedure, `look-shoot shoot`, that takes a look's pictures with the project's `workflow.screenshot` command (`{command, output}`, issue 2169) before the delivery stops at `awaiting-look`. It runs the command at the integration branch tip (before) and at the head (after), each in a throwaway checkout under the root run's `look/` directory, and copies the PNG files of `output` into `look/<head>/{before,after}/`. The first file by name of each run is the before or the after and the rest are unpaired pictures. A run that cannot give a picture is a failed shoot with its reason and no pictures. The stop carries the result as its `look` member, `{head, pictures}` or `{head, reason}` (ADR-delivery-034). A project with no screenshot binding is shot as `none` and its stop carries no `look`.
+
 **Look marker**:
 An acceptance criterion of kind human written exactly `- [ ] [human] before merge: <what the owner looks at> — measured: <who judges, where>`; it makes the issue need the owner's look at its pull request head before merge (issue 1138). Read only by `agent_tools.delivery.look_marker`. `look-lint` refuses a body with a criterion line that is a near miss of it (issue 1141). An ordinary `[human]` criterion or a hold in prose is not one.
 
