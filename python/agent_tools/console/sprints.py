@@ -430,8 +430,9 @@ The fold keeps each open sprint's `Question`s on `SprintState.questions`, ordere
 `checked_round(..., limits=False)` accepts the row's `questions` and `blocker` (absent: false), so a logged round
 over a limit folds whole and renders cut; each checked question is then added with `round_id` the row's `seq`, its
 `index` and `at`, and its `look` kept as a `QuestionLook`, its `needs_words` (`Question.needs_words`, `()` when the
-round gave none) and `owner_only` (`Question.owner_only`, false unless the round marked it: a question only the
-console's owner answers, #1263) and `consequential` (`Question.consequential`, false unless the round marked it: the
+round gave none) and `owner_only` (`Question.owner_only`, false unless the round marked it: a go-ahead only the
+console's owner or the colleague who started the sprint answers, #1263) and `consequential`
+(`Question.consequential`, false unless the round marked it: the
 page opens its card with nothing picked, #1265) and `action` (`Question.action`, None when the round gave none) and
 `action_used_at` (`action_card.folded_use`). Each checked question's pictures become `Question.pictures`,
 `QuestionPicture`s in order. A `picture.stored` row adds its `picture` to `SprintState.pictures` when its

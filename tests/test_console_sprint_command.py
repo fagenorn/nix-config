@@ -1175,7 +1175,7 @@ class ManagerContractTest(unittest.TestCase):
                 "before and after pictures of the pull request's head", "`sprint ask`",
                 '"pair": "before"', '"pair": "after"', "the same delivery's resume",
                 "the full 40-hex sha of the head the pictures show",
-                "the id of the owner's `answer` message as `sprint inbox` printed it",
+                "the id of the `answer` message as `sprint inbox` printed it",
                 "the console records the approval", "approve for that head",
                 "changes with the owner's own words", "Never merge it any other way"):
             with self.subTest(needle):
@@ -1220,9 +1220,11 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertIn(action, line)
         self.assertIn("required `true` on a question whose answer is itself the go-ahead for an "
                       "action", line)
-        self.assertIn("A question that only chooses what to build is the starter's to answer, "
+        self.assertIn("A question that only chooses what to build is not a go-ahead, "
                       "even when the thing built is for production", line)
-        self.assertIn("a colleague who started the sprint cannot answer it", line)
+        self.assertIn("`owner_only` marks a go-ahead, which the starter of the sprint may give",
+                      line)
+        self.assertNotIn("a colleague who started the sprint cannot answer it", line)
         self.assertNotIn("asks for a release, paid or production decision", line)
         self.assertNotIn("another sprint's claim", line)
 
@@ -1248,16 +1250,16 @@ class ManagerContractTest(unittest.TestCase):
 
     def test_the_contract_splits_the_starters_design_choices_from_the_owners_go_aheads(self):
         text = " ".join(CONTRACT.read_text(encoding="utf-8").split())
-        self.assertIn("2. Bring every real choice in one round, a design choice for the sprint's "
-                      "starter to answer and a go-ahead (see `owner_only`) for the owner:", text)
+        self.assertIn("2. Bring every real choice in one round, each on one card, a go-ahead "
+                      "(see `owner_only`) included:", text)
+        self.assertNotIn("a design choice for the sprint's starter to answer and a go-ahead", text)
         self.assertNotIn("Bring every real choice, one only the owner can make", text)
 
     def test_the_contract_tells_a_manager_to_attach_unpaired_pictures_to_a_design_choice(self):
         text = " ".join(CONTRACT.read_text(encoding="utf-8").split())
-        self.assertIn("On a design choice for the starter (which layout to build), attach unpaired "
-                      "pictures, with no `pair`: a question carrying both a `before` and an `after` "
-                      "picture is an owner's look and a colleague who started the sprint cannot "
-                      "answer it. Reserve `pair` for the owner's review before a merge.", text)
+        self.assertIn("Mark the two pictures of a look before merge `pair` `before` and `after`; "
+                      "the pictures of any other question carry no `pair`.", text)
+        self.assertNotIn("a colleague who started the sprint cannot answer it", text)
 
     def test_the_contract_does_not_say_the_owner_stated_every_goal(self):
         text = " ".join(CONTRACT.read_text(encoding="utf-8").split())

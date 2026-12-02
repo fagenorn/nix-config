@@ -278,6 +278,72 @@ class SlotReleaseTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, 30)
 
 
+class BatchSlotsTest(unittest.TestCase):
+    def two_delivers(self, project: EngineProject, procedures: Path, *flags: str) -> list[list[str]]:
+        """Run `engine deliver` of issues 1512 and 1513 beside each other, each launching a stub session that
+        lives 2 seconds; return the stub's `start`/`end` marks in order, one list for each issue's pid."""
+        marks = project.tmp / "marks.log"
+        stub = project.bin / "claude-account"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f"echo start >> {marks}\nsleep 2\n"
+            f"{sys.executable} {LAUNCHER} {project.tmp / 'launcher.log'} reply \"$@\"\n"
+            f"code=$?\necho end >> {marks}\nexit $code\n", encoding="utf-8")
+        stub.chmod(0o755)
+        processes = []
+        for issue in (1512, 1513):
+            argv, options = project.command("deliver", str(issue), "--procedures", str(procedures),
+                                            "--plan", "blueprint", *flags,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            processes.append(subprocess.Popen(argv, **options))
+            self.addCleanup(processes[-1].communicate)
+            self.addCleanup(processes[-1].kill)
+            if issue == 1512:  # the second starts once the first session is live
+                wait_for(self, marks.exists, "the first stub session never started")
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, stderr)
+        return [line for line in marks.read_text(encoding="utf-8").split()]
+
+    @staticmethod
+    def most_live(marks: list) -> int:
+        live = most = 0
+        for mark in marks:
+            live += 1 if mark == "start" else -1
+            most = max(most, live)
+        return most
+
+    def project(self) -> tuple[EngineProject, Path]:
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(project, "implementer")
+        project.declare(ONE_SLOT)
+        return project, one_step(project)
+
+    def test_two_delivers_of_one_batch_share_its_declared_slots(self) -> None:
+        project, procedures = self.project()
+        batch = project.tmp / "batch"
+        marks = self.two_delivers(project, procedures, "--batch", str(batch))
+        self.assertEqual(marks, ["start", "end", "start", "end"])
+        self.assertEqual(self.most_live(marks), 1)
+        runs = project.runs()
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(sorted(p.name for p in (batch / "slots").iterdir()), ["slot-0.lock"])
+        self.assertEqual([run for run in runs if (run / "slots").exists()], [])
+        waits = [[e for e in project.events(run) if e["event"] in ("wait_started", "wait_ended")]
+                 for run in runs]
+        self.assertEqual(sorted(len(w) for w in waits), [0, 2])
+        (waited,) = [w for w in waits if w]
+        self.assertEqual([(e["event"], e["wait"]) for e in waited],
+                         [("wait_started", "host-slot"), ("wait_ended", "host-slot")])
+
+    def test_without_the_batch_flag_each_run_holds_its_own_slot_and_the_sessions_overlap(self) -> None:
+        project, procedures = self.project()
+        marks = self.two_delivers(project, procedures)
+        self.assertEqual(self.most_live(marks), 2)
+        self.assertEqual(len([run for run in project.runs() if (run / "slots").exists()]), 2)
+
+
 class HoldTest(unittest.TestCase):
     def test_hold_takes_only_the_declared_slots_and_reports_one_wait(self) -> None:
         root = Path(tempfile.mkdtemp())

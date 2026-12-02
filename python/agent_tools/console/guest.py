@@ -82,7 +82,7 @@ Serve must never reach the owner's port, and a forged header gains a local proce
 whether Serve strips it): the `Host` and the forwarded host it saw (each only when exactly one
 arrived), how many of each arrived, and counts and flags only for the logins, never their values.
 
-A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects)`
+A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects, own_sprints)`
 takes the keyword inputs of `view.derive_view` and a guest's project ids and returns inputs that
 hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `sprints` and
 `pending` keep the members of a listed project; `sessions` keep only those whose repository is a
@@ -91,7 +91,8 @@ kept session; `prompted_sprints` (the ids of sprints with an open permission car
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
 card for; `engine_runs` keeps the runs of a listed project, and `engine_lines` is reset so a guest
 sees no engine run line while its sprint reads their movement. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
-empty value whether or not it was given. The input set is closed: a key of none of the three sets
+empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
+`sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
 cannot: the `sharing` and `host` members (a guest's view carries no `host` key; the page names the owner's
@@ -197,11 +198,18 @@ refused with `REVOKED_TEXT` even when sharing, the name, the login and the proje
 write admitted before a revocation never lands after the access came back. `Snapshot.epoch` carries the
 count the admitting snapshot was published with. `steer_refusal(login, started_by)` is None
 exactly when the sprint was started by that login (`NOT_YOUR_SPRINT_TEXT`; a sprint with no starter
-is the owner's). A question that carries a before-and-after pair or a `look` is a look before merge
-and stays the owner's (`is_look` for the pair, `OWNER_LOOK_TEXT`; ADR-console-074), as does a question the manager marked `owner_only`
-(`OWNER_ONLY_TEXT`); tracker items (release confirmations, paid approvals,
-production holds) are never steerable. The service answers a write refused on these merits as
-`409`. No text names a project or a login.
+is the owner's). The starter of a sprint answers every question of it: a `brief` or `question` item of a sprint the
+login started is steerable whatever it carries, a look before merge (a before-and-after pair or a `look`) and a question
+the manager marked `owner_only` included, and the answer's row carries `by`. `mark_steer(view, login, own_sprints,
+own_tracker)` marks the items whose `sprint_id` is in `own_sprints` (the ids of the sprints the login started, which the
+service computes for each colleague). The stall, failed-start, no-progress and held-sprint cards (`manager`,
+`failed_start`, `progress`, `held_sprint`) of a sprint the login started are steerable too: Try again, Retry and Continue
+are theirs (`POST /api/retry-manager`, `/api/continue`, whose rows carry `by`), while `/api/stop` and `/api/withdraw`
+stay the owner's. A tracker item (a held check, a release confirmation, a paid approval, a
+production hold) belongs to the newest sprint of its project whose latest report names its issue
+(`tracker_sprint`, an item no sprint names stays the owner's); `own_tracker` is the `(project id, item key)` pairs
+whose sprint the login started, which the service computes with it, and `mark_steer` marks those items steerable too.
+The service answers a write refused on these merits as `409`. No text names a project or a login.
 
 Three more guest writes (#1343, ADR-console-087), `POST /api/guest-account`, `/api/guest-signin-code` and
 `/api/guest-signin-cancel`, let a listed colleague add his own account and sign it in. The first four checks of
@@ -219,10 +227,10 @@ host; `account_reason` names them `not_yours` and `unavailable`) (`account_text`
 other text, such as one that names a profile, to `ACCOUNT_BUSY_TEXT`). No answer names a profile, a login, a
 code or the client's output.
 
-`mark_steer(view, login)` returns a copy of a scrubbed guest view in which every sprint mapping
+`mark_steer(view, login, own_sprints)` returns a copy of a scrubbed guest view in which every sprint mapping
 gains `steer` (started by that login) and every `inbox.open` and `inbox.answered` item gains `steer`
-(a brief or a question started by that login that is neither a look (a before-and-after pair or a
-`look`, ADR-console-074) nor `owner_only`). The marks are the server's and
+(a brief or a question of a sprint in `own_sprints`, the ones that login started: a look and an `owner_only`
+question included; a tracker item in `own_tracker`, the ones of a sprint that login started). The marks are the server's and
 are applied to a scrubbed guest view only; it adds the login nowhere and never mutates its argument.
 A message's `action_text` that is `NUDGE_ACTION_TEXT` reads `NUDGE_ACTION_TEXT_GUEST` ("Tell the
 manager again.") in the copy: a colleague cannot drop a sprint, so the line offers no drop.
@@ -253,8 +261,8 @@ from agent_tools.console.capacity import EMPTY
 from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
-    NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)
-from agent_tools.console.view import project_for
+    NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
+from agent_tools.console.view import project_for, sprint_issue_numbers
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "capacity": None, "digest": None, "spend": None, "activation": None,
@@ -288,7 +296,6 @@ OWNER_ONLY_TEXT = "Only the console's owner can do that."
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."
 NOT_YOUR_SPRINT_TEXT = "You can steer only the sprints you started."
-OWNER_LOOK_TEXT = "Only the console's owner approves how a change looks before it merges."
 REVOKED_TEXT = "Your access changed while you were sending that. Reload the page and try again."
 CONSENT_TEXT = "Tick that you agree before you sign in."
 NO_OWN_SIGNIN_TEXT = "No sign-in of yours is running."
@@ -637,12 +644,17 @@ def whoami(hosts: Sequence[str], forwarded_hosts: Sequence[str], logins: Sequenc
             "probe_login_arrived": len(probes) == 1 and probes[0] in logins}
 
 
-def scoped(inputs: Mapping[str, object], projects: frozenset[str]) -> dict:
+def scoped(inputs: Mapping[str, object], projects: frozenset[str],
+           own_sprints: frozenset[str] = frozenset()) -> dict:
     for name in inputs:
         if name not in FILTERED_INPUTS | PASSED_INPUTS | OWNER_ONLY_INPUTS.keys():
             raise ValueError(f"unscoped view input {name}")
     result: dict = {name: inputs[name] for name in PASSED_INPUTS if name in inputs}
     result.update(OWNER_ONLY_INPUTS)
+    if "prompt_items" in inputs:
+        result["prompt_items"] = tuple(
+            item for item in inputs["prompt_items"] or ()
+            if item.get("sprint_id") in own_sprints and item.get("project_id") in projects)
     states = [state for state in inputs.get("states") or () if state.project_id in projects]
     kept = {state.project_id: state for state in states}
     sessions = [session for session in inputs.get("sessions") or ()
@@ -902,13 +914,24 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     return scrubbed
 
 
-def mark_steer(view: Mapping, login: str) -> dict:
+def tracker_sprint(sprints: Iterable[SprintState], project_id: str, issue: object) -> SprintState | None:
+    """The sprint a tracker item of `issue` belongs to: the newest (largest `stated_seq`) sprint of `project_id` whose latest report names `issue`, ended sprints included, else None."""
+    naming = [sprint for sprint in sprints
+              if sprint.project_id == project_id and issue in sprint_issue_numbers(sprint)]
+    return max(naming, key=lambda sprint: sprint.stated_seq, default=None)
+
+
+SPRINT_REASONS = ("brief", "question", "permission", "manager", "failed_start", "progress",
+                  "held_sprint")
+
+
+def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
+               own_tracker: frozenset[tuple[str, str]] = frozenset()) -> dict:
+    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question`, `permission`, stall (`manager`), `failed_start`, `progress` and `held_sprint` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`."""
     def steers(item: Mapping) -> bool:
-        reason = item.get("reason")
-        return (reason in ("brief", "question") and item.get("started_by") == login
-                and not (reason == "question"
-                         and (item.get("owner_only") is True or item.get("look") is not None
-                              or is_look(picture.get("pair") for picture in item.get("pictures", [])))))
+        if item.get("reason") in SPRINT_REASONS:
+            return item.get("sprint_id") in own_sprints
+        return (item.get("project_id"), item.get("key")) in own_tracker
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):

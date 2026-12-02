@@ -289,7 +289,8 @@ def parse_check_request(body: bytes) -> tuple[str, str, str, str, str | None, st
 
 
 def tick_on_tracker(slug: str, issue: int, comment_id: int, questions: list[dict],
-                    choices: list[int]) -> None:
+                    choices: list[int]) -> bool:
+    """Tick the boxes; True when this call edited the comment, False when it already read those choices (#2157)."""
     parent = forge_api.api_get(f"repos/{slug}/issues/{issue}")
     if not isinstance(parent, dict) or not isinstance(parent.get("state"), str):
         raise forge_api.ForgeError("payload_invalid", f"issue {issue} has no readable state")
@@ -307,9 +308,10 @@ def tick_on_tracker(slug: str, issue: int, comment_id: int, questions: list[dict
         if len(verified) == len(choices) and all(
                 0 <= choice < len(q["options"]) and q["chosen"] == q["options"][choice]
                 for q, choice in zip(verified, choices)):
-            return
+            return False
         raise Refused(ALREADY)
     fm.edit(slug, comment_id, foa.tick_body(marker.body, choices))
+    return True
 
 
 def look_head(slug: str, pr: int) -> tuple[str, str | None]:

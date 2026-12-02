@@ -1,6 +1,6 @@
 # ADR-console-100 — A manager's Bash permission prompt waits for the owner's answer on a card
 
-- **Status:** accepted; amended by ADR-console-103 and ADR-console-104
+- **Status:** accepted; amended by ADR-console-103, ADR-console-104 and ADR-console-107 (D3)
 - **Decided in:** #1424
 
 ## Context
@@ -13,7 +13,7 @@ ADR-console-021 refuses every permission prompt of a manager's session with one 
 
 **D2. Allow once is a hook decision, never a rule.** The allow carries no permission update, and the manager's deny rules and every `PreToolUse` hook (the lifecycle guard, `sprint permit`) still run before a prompt exists, so allowing a prompt never bypasses them.
 
-**D3. The answer route is an owner-only page write.** The card is answered on the page; the route is in the owner's page writes and in no guest or manager list.
+**D3. The answer route is a page write of the owner and the sprint's starter.** It is in the page and guest writes, not the manager's.
 
 **D4. A card is open only while its hook is held.** The hook's contact is the evidence that this prompt is still waiting, so a card whose hook stopped asking leaves, and a late answer is refused.
 

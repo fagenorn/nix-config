@@ -37,7 +37,8 @@ from tests.engine_planned_support import PlannedWalk, asked, planning_setup, rev
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage, test_ids
-from tests.engine_stubbed_scenario import Scenario, direct_stubbed_runs, model_of
+from tests.engine_guards import payloads
+from tests.engine_stubbed_scenario import Landing, Scenario, direct_stubbed_runs, model_of
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 from tests.test_engine_check import load
@@ -65,7 +66,7 @@ SETUP_WALK = [("contract", "ok"), ("review", "clear"), ("preflight", "clear"), (
               ("applies", "applies"), ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
 
 
-class StubbedRunTest(Scenario):
+class StubbedRunTest(Landing):
     def test_a_stubbed_delivery_lands_a_merged_pull_request_and_closes_the_issue(self):
         run = self.stubbed()
 
@@ -116,6 +117,20 @@ class StubbedRunTest(Scenario):
         self.assertEqual(self.branches(run), "")
         self.assertIsNone(run.origin_tip(run.branch))
         self.assertEqual(run.world.git(run.fixture.root, "rev-parse", "main").strip(), run.origin_tip("main"))
+        # The real guard judged the three lifecycle commands, and the merge is pinned to the prepared head.
+        head = self.prepared_head(run)
+        commands = [line["payload"]["tool_input"]["command"] for line in payloads(run.guard_log)]
+        push = f"git -C {run.fixture.root} push origin {run.branch}"
+        self.assertEqual(commands.count(push), 2, commands)  # the publish call before the review, then the landing
+        create = (f"gh pr create --repo example/fixture --draft --base main --head {run.branch} "
+                  f'--title "{run.title}" --body "Closes #41. ')
+        self.assertEqual(len([c for c in commands if c.startswith(create) and c.endswith('"')]), 1, commands)
+        merge = f"gh pr merge 1 --repo example/fixture --merge --match-head-commit {head} --delete-branch"
+        self.assertEqual(commands.count(merge), 1, commands)
+        outcomes = dict(self.land_transitions(run))
+        for step, outcome in (("push", "ok"), ("undraft", "ready"), ("merge-pr", "ok")):
+            self.assertEqual(outcomes[step], outcome, step)
+        self.assertNotIn("create", outcomes)  # the draft pull request was opened before the review
 
 
 class ProcessRefusalTest(Scenario):
@@ -282,6 +297,7 @@ SCENARIO_SUPPORT: tuple[str, ...] = ("tests/engine_stubbed_scenario.py", "tests/
 NOT_SCENARIO_MODULES: frozenset[str] = frozenset({
     "test_engine_stubbed_world",  # the world's own tests build runs directly
     "test_engine_stubbed_landing_stops",  # replays the landing stops in process: no stubbed run, no Scenario
+    "test_engine_stubbed_landing",  # its in-process classes build no stubbed run; the slices to come drop the rest
 })
 
 

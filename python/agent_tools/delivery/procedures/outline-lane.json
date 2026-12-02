@@ -5,6 +5,7 @@
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "outline-lane"},
     "task": {"need": "owner-decision", "reenter": "build-slices"},
+    "split-slice": {"need": "owner-decision", "reenter": "build-slices"},
     "claim-lost": {"need": "owner-decision", "reenter": "build-slices"}
   },
   "steps": [
@@ -13,6 +14,7 @@
      "on": {"read": "build-slices", "error": "setup", "refused": "setup"}},
     {"id": "build-slices", "stage": "building", "kind": "call", "procedure": "outline-slice", "holds": "run",
      "in": ["outline-lane.slices"], "each": "outline-lane.slices", "sequential": true,
-     "on": {"done": "done", "setup": "setup", "task": "task", "claim-lost": "claim-lost"}}
+     "on": {"done": "done", "setup": "setup", "task": "task", "split-slice": "split-slice",
+            "claim-lost": "claim-lost"}}
   ]
 }

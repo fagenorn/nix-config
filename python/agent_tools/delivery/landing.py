@@ -27,11 +27,12 @@ reporting rules' findings, then the cap breaches of the worktree's own engine th
 joined by `; `, each encoded by `guard_safe` (a character the guard refuses in a quoted word, or `%`, becomes
 `%` and its two hex digits, so a path reads back exactly). The section holds at most `FINDINGS_BYTES` bytes:
 the findings that fit, then `and <n> more; the conformance ci job log lists every one`. When none is found
-nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. Findings inform
+nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings inform
 and never gate: the verdict is that of the worktree and the tree alone.
 
-`body --repo <o/n> --pr <n> --body <text>` refreshes the findings of a pull request already open for a pushed
-head: when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
+`body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
+open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
+line replaced); when the pull request's body begins with the engine's own lead (the part of `<text>` up to and including
 `Delivered by the engine.`) and is not `<text>`, it is replaced by `<text>` and the verdict is `refreshed`; a
 body someone else wrote, or one already equal, is `unchanged`.
 
@@ -288,6 +289,13 @@ def criteria_close(body: str) -> bool:
 GUARD_REFUSED = re.compile("[%\"'$`\\\\!\r\n\t]")
 FINDINGS_BYTES = 6000
 ENGINE_LEAD = "Delivered by the engine."
+ACCEPTED_HEAD = "Accepted head: "
+ACCEPTED_LINE = re.compile(r" Accepted head: [0-9a-f]{40}$")
+
+
+def with_head(text: str, head: str) -> str:
+    """`text` ending in `Accepted head: <head>`, any earlier such closing line replaced."""
+    return f"{ACCEPTED_LINE.sub('', text)} {ACCEPTED_HEAD}{head}"
 
 
 def guard_safe(text: str) -> str:
@@ -419,10 +427,10 @@ def prepare(args: argparse.Namespace) -> dict:
     return {"verdict": "ready" if ready else "synced" if synced else "unverified", "branch": place["branch"],
             "worktree_path": path, "integration_branch": place["integration_branch"],
             "head": head, "title": safe_title(issue["title"]), "closes": closes,
-            "body": " ".join(filter(None, (
+            "body": with_head(" ".join(filter(None, (
                 f"{keyword} #{args.issue}. Delivered by the engine.",
                 fallback_text(getattr(args, "holder", None)),
-                findings_text(args.repo_root, path)))),
+                findings_text(args.repo_root, path)))), head),
             "detail": detail}
 
 
@@ -1111,14 +1119,15 @@ def merge_state(args: argparse.Namespace) -> dict:
 
 
 def body(args: argparse.Namespace) -> dict:
-    lead = args.body.split(ENGINE_LEAD, 1)[0] + ENGINE_LEAD if ENGINE_LEAD in args.body else None
+    text = with_head(args.body, args.head) if args.head else args.body
+    lead = text.split(ENGINE_LEAD, 1)[0] + ENGINE_LEAD if ENGINE_LEAD in text else None
     view = _forge(["api", f"repos/{args.repo}/pulls/{args.pr}"])
     current = view.get("body") if isinstance(view, dict) else None
     if not isinstance(current, str):
         raise Failure("payload_invalid", "the pull request has no body")
-    if lead is None or not current.startswith(lead) or current == args.body:
+    if lead is None or not current.startswith(lead) or current == text:
         return {"verdict": "unchanged"}
-    _forge(["api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-f", f"body={args.body}"])
+    _forge(["api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-f", f"body={text}"])
     return {"verdict": "refreshed"}
 
 
@@ -1251,6 +1260,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--pr", required=True, type=number)
     sub.add_argument("--body", required=True)
+    sub.add_argument("--head")
     sub = commands.add_parser("checks")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)

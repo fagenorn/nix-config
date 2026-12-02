@@ -474,7 +474,7 @@ class EngineChangedDuringStepTest(unittest.TestCase):
         self.assertEqual(self.events()[1:], ["result_stored", "outcome_graded", "transition_taken"])
 
     def test_the_walk_stops_engine_updated_after_a_step_that_ran_while_an_installed_file_changed(self):
-        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.NEW)
+        scope = engine_shell._Scope(self.run_dir, {"pid": 1, "started": "x"}, 1, self.NEW, self.run_dir)
         with mock.patch.object(engine_shell, "_visit", side_effect=engine_shell._Updated(self.NEWER)):
             code, line = engine_shell._walk(self.run_dir, mock.Mock(), scope)
 

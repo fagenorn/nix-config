@@ -165,6 +165,12 @@ RUNNER_IDENTITY = {**NO_GUESSED_AUTHOR, "GIT_AUTHOR_NAME": "engine", "GIT_AUTHOR
                    "GIT_COMMITTER_NAME": "engine", "GIT_COMMITTER_EMAIL": "engine@example.invalid"}
 
 
+def issue_json(slug: str, issue: int, title: str, state: str, labels, body: str) -> dict:
+    """An issue as the forge's issue read of `slug` answers it."""
+    return {"number": issue, "title": title, "state": state, "labels": [{"name": name} for name in labels],
+            "body": body, "repository_url": f"https://api.github.com/repos/{slug}"}
+
+
 class StubbedRun:
     def __init__(self, test_case: unittest.TestCase, *, issue: int = 41, title: str = "Add a greeting",
                  body: str = DEFAULT_BODY, state: str = "open", labels=(), comments=(), pulls=(),
@@ -332,11 +338,13 @@ class StubbedRun:
         self.world.env["PATH"] = os.pathsep.join([str(shims), self.world.env["PATH"]])
 
     def _respond(self, slug: str, issue: int, title: str, state: str, labels, body: str,
-                 pulls: list, blocks: list) -> None:
-        self.state = state
-        self.labels = list(labels)
-        respond = self.forge.respond_json
-        respond("gh", ["api", f"repos/{slug}/issues/{issue}"], self._issue_json())
+                 pulls: list, blocks: list, forge: ForgeWorld | None = None) -> None:
+        """Register the tracker reads of `issue` in `forge` (this run's own tracker fake when none is given)."""
+        if forge is None:
+            self.state = state
+            self.labels = list(labels)
+        respond = (forge or self.forge).respond_json
+        respond("gh", ["api", f"repos/{slug}/issues/{issue}"], issue_json(slug, issue, title, state, labels, body))
         respond("gh", ["api", "--paginate", "--slurp", f"repos/{slug}/pulls?state=open&per_page=100"],
                 [[{"number": p["number"], "updated_at": "2026-11-06T10:00:00Z",
                    "head": {"ref": p["headRefName"], "repo": {"full_name": slug}},
@@ -415,10 +423,7 @@ class StubbedRun:
 
     def _issue_json(self) -> dict:
         """The issue as the forge's issue read answers it, from the repository the fixture names."""
-        slug = self.fixture.slug
-        return {"number": self.issue, "title": self.title, "state": self.state,
-                "labels": [{"name": name} for name in self.labels], "body": self.body,
-                "repository_url": f"https://api.github.com/repos/{slug}"}
+        return issue_json(self.fixture.slug, self.issue, self.title, self.state, self.labels, self.body)
 
     def _answer_issue(self) -> None:
         self.forge.respond_json("gh", ["api", f"repos/{self.fixture.slug}/issues/{self.issue}"],
