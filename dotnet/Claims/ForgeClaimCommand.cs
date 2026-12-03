@@ -8,7 +8,7 @@ namespace AgentTools.Claims;
 /// <summary>forge-claim as the command line runs it (D8, D11): parses argv, runs the verb, retries it whole while a
 /// <see cref="ForgeError"/> is transient (three tries, the injected sleep of 20 s then 40 s between them) and prints
 /// exactly one JSON line. Help prints as argparse prints it (exit 0); a usage error is that line with exit 2.</summary>
-public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimCommand> logger, Func<TimeSpan, CancellationToken, Task>? sleep = null)
+public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimCommand> logger, Func<TimeSpan, CancellationToken, Task>? sleep = null, ForgeLand? land = null)
 {
     public const int Tries = 3;
 
@@ -17,6 +17,8 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     private static readonly string[] Verbs = ["acquire", "renew", "release", "park", "status"];
 
     private readonly Func<TimeSpan, CancellationToken, Task> pause = sleep ?? Task.Delay;
+
+    private readonly ForgeLand landLock = land ?? new ForgeLand();
 
     public async Task<int> RunAsync(IReadOnlyList<string> argv, TextWriter output, CancellationToken cancellationToken)
     {
@@ -28,8 +30,12 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 return ForgeClaimExit.Ok;
             case UsageRefused refused:
                 logger.LogInformation("forge-claim usage refused: {Message}", refused.Message);
-                await output.WriteAsync(UsageLine(argv, refused.Message));
+                await output.WriteAsync(argv.Count > 0 && argv[0] == "land" ? LandResult.Usage(argv, refused.Message).Line() : UsageLine(argv, refused.Message));
                 return ForgeClaimExit.Usage;
+            case LandParsed parsed:
+                var landed = await landLock.RunAsync(parsed.Request, cancellationToken);
+                await output.WriteAsync(landed.Result.Line());
+                return landed.Exit;
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
             default:
