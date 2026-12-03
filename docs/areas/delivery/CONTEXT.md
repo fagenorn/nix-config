@@ -10,7 +10,7 @@ Delivery turns one tracker issue into a merged change through the agent skills, 
 ## Language
 
 **Alone catch**:
-A recorded fault whose failing names all map to one timings row, which then has an alone catch: a name maps to a row when it equals the row or starts with the row and the case separator, so a fault that two rows fail together credits neither (issue 2140, ADR-delivery-038).
+A recorded fault whose failing names all map to one timings row, which then has an alone catch: a name maps to a row when it equals the row or starts with the row and the case separator, and belongs to the longest row it maps to, so a fault that two rows fail together credits neither (issue 2140, ADR-delivery-038).
 
 **Attempt**:
 One try at delivering an issue, from the claim that starts it to the end of that claim. A delivered attempt ended with its change merged into the integration branch, and its duration runs from the claim's creation to that merge, both read on the tracker; an attempt that stopped or still runs is not delivered. A schema-3 project's attempt budget is 1.5 times the 90th percentile of its last 20 delivered attempts' durations, or 240 minutes until it has 20 (ADR-project-contract-016).
