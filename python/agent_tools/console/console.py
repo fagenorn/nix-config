@@ -86,7 +86,8 @@ refuses.
 
 It is also given `pull_reader=movement.read_pulls` (#1110), so a running sprint's pull requests are read
 from the forge to name what it waits on (`agent_tools.console.movement`), and `title_reader=movement.read_titles`,
-so a running sprint's issues are named by their titles from the tracker.
+so a running sprint's issues are named by their titles from the tracker. `suite_time_reader=suite_time.read` reads each
+project's committed timings record on its integration branch from the local checkout, so a project shows its suite time over the weeks.
 
 Every minute it compares the console's own files, and the files the host's configuration is built from
 (from the host's configuration revision), with the integration branch on origin as the console's
@@ -119,7 +120,7 @@ from pathlib import Path
 import agent_tools
 from agent_tools.console import (
     account_add, activation, activation_run, account_remove, approve, inbox, manager, movement, nudge,
-    probe, guest, project_question, register, service, signin, signin_run)
+    probe, guest, project_question, register, service, signin, signin_run, suite_time)
 from agent_tools.delivery import engine_ledger
 from agent_tools.hosts import host_alerts, host_alerts_panel
 from agent_tools.project_contract import lock_bump
@@ -201,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         console = service.ConsoleService(
             service.default_store(), service.default_registry(), port=args.port, guest_socket=args.guest_socket,
             tracker=inbox.read_items, pull_reader=movement.read_pulls,
-            title_reader=movement.read_titles, launcher=manager.launcher_for(sys.platform),
+            title_reader=movement.read_titles, suite_time_reader=suite_time.read, launcher=manager.launcher_for(sys.platform),
             nudger=nudge.nudger_for(sys.platform), stopper=manager.stopper_for(sys.platform),
             full_listing=nudge.full_lister_for(sys.platform),
             prober=probe.prober_for(sys.platform), signin_reader=signin.reader_for(sys.platform),

@@ -21,6 +21,7 @@
 | Activation unit | Release |
 | Adapter | Release |
 | Adoption | Project contract |
+| Alone catch | Delivery |
 | Approved release path | Guard |
 | Answered item | Console |
 | Approved adoption | Console |
@@ -143,6 +144,8 @@
 | Stop | Delivery |
 | Suite member | Delivery |
 | Suppression | Delivery |
+| Test upkeep | Delivery |
+| Timings record | Delivery |
 | Transaction | Release |
 | Unknown binding | Project contract |
 | Verification pass | Verification |
