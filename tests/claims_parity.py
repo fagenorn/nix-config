@@ -6,9 +6,9 @@ per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `g
 `parity: <n> cases, <d> differ`. It exits 0 only when `d` is 0 and `n` is above 0.
 
 `--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
-`forge-claim` and `owner-actions` (the defaults are the Python source entries,
-`python -m agent_tools.claims.forge_claim` and `python -m agent_tools.claims.owner_actions`). The
-case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
+`forge-claim` and `owner-actions` (the defaults are the Python source entries: for `forge-claim` the
+launcher `tests/claims_parity_clock.py`, which runs `agent_tools.claims.forge_claim` on the fake clock,
+and `python -m agent_tools.claims.owner_actions`). The case's argv is appended to the prefix. `--record` runs each case of `CASES` against that implementation twice, refuses a case whose
 two runs differ, and writes the corpus: it is the one way the corpus changes, and the Python
 changing on purpose is its one reason. The module imports nothing of `agent_tools.claims`, so
 it keeps replaying once the Python is deleted.
@@ -20,12 +20,29 @@ alone, `COLUMNS=80`, `LC_ALL=C.UTF-8`, `TZ=UTC`, a harness `GITHUB_TOKEN` that m
 and `CLAUDE_CODE_SESSION_ID` and `CONSOLE_SPRINT_ID` only as the case sets them. The sandbox root
 reads `<ROOT>` in every recorded argv, stdout and `gh` call.
 
+The clock: every case's environment carries `CLAIMS_PARITY_CLOCK`, the fake clock's start in seconds
+(`CLOCK_START`). It is the contract an implementation honours: it reads its time from a clock that starts
+there and that `sleep` advances without waiting. `time` is never patched globally, so a `gh` timeout and
+the fake `gh` itself keep real time. A case run that outlasts `REAL_LIMIT` real seconds (far below the land
+lock's `POLL`) is killed and printed `<case>: refused (waited on real time)`: replay counts it as
+differing and `--record` refuses to record it.
+
+A case's `refs` arrange key serves the repository's git refs (`ForgeWorld.ref_store`): `{"refs": {<ref>:
+<sha>}, "changes": [{"ref": <ref>, "after": <n>, "value": <sha or null>}]}`. After the n-th read of a ref
+it takes the value, and null deletes it, so a `--wait` sees the lock freed on a chosen poll.
+
 An `owner-actions` case arranges the state root under `HOME`: a fleet registry naming sandbox
 checkouts (`<ROOT>/checkouts/<name>`), each with a `.git/config` carrying its `origin`, and cache
 entries whose `oldest` and file mtime are given as seconds before now and resolved against the clock
 when the case runs, so no absolute time is stored and a fresh entry never spawns a detached refresh.
 A case that sets `record_cache` also records the bytes of every cache entry the run left.
 The search query `gh` is asked is the harness's own `QUERY`, shown as `<QUERY>` in the corpus.
+
+A background process an implementation would start (a `hold --detach`'s beater, a kept place's keeper) is not
+started under replay: the environment carries `CLAIMS_PARITY_SPAWNED`, a file the implementation appends one JSON
+line to for each, its argv from the verb `land` on, and it answers the pid 4242; the harness records the lines as
+`spawned` in a result that has any, and a difference there is a difference of the run. `CLAIMS_PARITY_OWNER` (a
+case's `env`) is the owner process, `<pid> <start time>`, the implementation names to it; unset, it has none.
 
 A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s), so the corpus holds
 non-transient errors only; the retry path stays with the unit tests.
@@ -36,11 +53,13 @@ import json
 import shlex
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,10 +68,11 @@ from forge_world import ForgeWorld  # noqa: E402 -- after the path line
 
 CORPUS = HERE / "fixtures" / "claims-parity"
 SOURCE_ROOT = HERE.parent / "python"
-SOURCE_ENTRY = {"forge-claim": [sys.executable, "-m", "agent_tools.claims.forge_claim"],
+SOURCE_ENTRY = {"forge-claim": [sys.executable, str(HERE / "claims_parity_clock.py")],
                 "owner-actions": [sys.executable, "-m", "agent_tools.claims.owner_actions"]}
 TOKEN = "harness-token"
-TIMEOUT = 120
+REAL_LIMIT = 30  # real seconds a case run may take: far below the land lock's POLL, far above the slowest case
+CLOCK_START = "1000"  # CLAIMS_PARITY_CLOCK: the fake clock's start, in seconds
 ROOT = "<ROOT>"
 QUERY_MARK = "<QUERY>"
 SLUG, ISSUE = "octo/widgets", 7
@@ -96,6 +116,10 @@ LABEL_ROUTES = [
     ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "labels[]=owner-answered"],
     ["api", "-X", "DELETE", f"repos/{SLUG}/issues/{ISSUE}/labels/owner-answered"],
 ]
+
+
+class WaitedOnRealTime(Exception):
+    """A case run outlasted `REAL_LIMIT`: the implementation waits on real time, not on the fake clock."""
 
 
 class _Sandbox(unittest.TestCase):
@@ -173,13 +197,29 @@ def _arrange(world: ForgeWorld, arrange: dict) -> None:
     if arrange.get("store", True):
         world.comment_store(slug, issue, comments, next_id=arrange.get("next_id", 40),
                             clock=arrange.get("clock", CLOCK))
+    if "refs" in arrange:
+        world.ref_store(slug, arrange["refs"].get("refs"), changes=arrange["refs"].get("changes", ()))
     for response in arrange.get("gh", []):
         world.respond("gh", _replaced(response["argv"], QUERY_MARK, QUERY), exit=response.get("exit", 0),
                       stdout=response.get("stdout", ""), stderr=response.get("stderr", ""))
 
 
+def _run(command: list[str], stdin: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
+    """`command` run to completion, or (past `REAL_LIMIT`) killed with its children: `WaitedOnRealTime`."""
+    child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=env, cwd=cwd, start_new_session=True)
+    try:
+        stdout, stderr = child.communicate(stdin, timeout=REAL_LIMIT)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.communicate()
+        raise WaitedOnRealTime from None
+    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
 def run_case(case: dict, prefix: list[str]) -> dict:
-    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls."""
+    """The result of one case against the implementation `prefix`: exit, stdout and the `gh` calls;
+    `WaitedOnRealTime` when the run outlasts `REAL_LIMIT`."""
     sandbox = _Sandbox()
     try:
         world = ForgeWorld(sandbox)
@@ -193,13 +233,16 @@ def run_case(case: dict, prefix: list[str]) -> dict:
             (world.state.parent / "files" / name).write_text(text, encoding="utf-8")
         env = {"PATH": str(world.bin), "FORGE_WORLD": str(world.state), "HOME": f"{root}/home",
                "COLUMNS": "80", "LC_ALL": "C.UTF-8", "TZ": "UTC", "GITHUB_TOKEN": TOKEN,
-               "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1", "CLAIMS_PARITY_CLOCK": CLOCK_START,
+               "CLAIMS_PARITY_SPAWNED": f"{root}/spawned.jsonl",
                **{key: value.replace(ROOT, root) for key, value in case.get("env", {}).items()}}
         argv = [arg.replace(ROOT, root) for arg in case["argv"]]
-        done = subprocess.run([*prefix, *argv], input=(case.get("stdin") or "").replace(ROOT, root),
-                              capture_output=True, text=True, env=env, cwd=world.checkout, timeout=TIMEOUT)
+        done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
         result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
+        spawned = world.state.parent / "spawned.jsonl"
+        if spawned.exists():
+            result["spawned"] = [json.loads(line) for line in spawned.read_text(encoding="utf-8").splitlines()]
         if case["arrange"].get("record_cache"):
             result["cache"] = _cache_bytes(world.state.parent)
         return _normalized(result, root)
@@ -218,7 +261,7 @@ def _argparse_neutral(stdout):
 
 
 def differences(recorded: dict, got: dict) -> list[str]:
-    parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"))
+    parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"), ("spawned", "spawned"))
     return [name for name, key in parts
             if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
                 else recorded.get(key) != got.get(key))]
@@ -237,7 +280,12 @@ def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> i
     cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(only)]
     differing = 0
     for command, case in cases:
-        got = run_case(case, prefixes[command])
+        try:
+            got = run_case(case, prefixes[command])
+        except WaitedOnRealTime:
+            differing += 1
+            print(f"{case['name']}: refused (waited on real time)", flush=True)
+            continue
         diff = differences(case["result"], got)
         differing += bool(diff)
         print(f"{case['name']}: " + (f"differs ({', '.join(diff)})" if diff else "same"), flush=True)
@@ -255,8 +303,13 @@ def form_of(argv: list[str]) -> str:
 def record(directory: Path, prefixes: dict[str, list[str]]) -> int:
     documents: dict[str, list[dict]] = {}
     for command, case in CASES:
-        first = run_case(case, prefixes[command])
-        if first != run_case(case, prefixes[command]):
+        try:
+            first = run_case(case, prefixes[command])
+            second = run_case(case, prefixes[command])
+        except WaitedOnRealTime:
+            print(f"{case['name']}: refused (waited on real time), not recorded")
+            return 1
+        if first != second:
             print(f"{case['name']}: two runs differ, not recorded")
             return 1
         documents.setdefault(command, []).append({**case, "form": form_of(case["argv"]), "result": first})
@@ -729,7 +782,137 @@ def owner_actions_cases() -> list[tuple[str, dict]]:
     return cases + [oa_case(f"help/{name}", argv) for name, argv in helps]
 
 
-CASES = forge_cases() + owner_action_cases() + owner_actions_cases()
+BRANCH, DEFAULT = "main", "stable"  # the locked integration branch and the repository's default branch
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+LOCK, LEASES, RETURNS = (f"refs/agent-locks/{kind}/{BRANCH}" for kind in ("land", "land-lease", "land-return"))
+FORGE_NOW = int(parsedate_to_datetime(SERVER_DATE).timestamp())  # SERVER_DATE in seconds: the forge's clock, which a lease and a registration are named by
+# The closing-issues query forge-claim asks, byte for byte: a changed query is a changed call.
+CLOSING = ("query($owner: String!, $name: String!, $number: Int!) { "
+           "repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
+           "closingIssuesReferences(first: 5) { nodes { number } } } } }")
+
+
+def pull(number: int, sha: str, state: str = "open", merged: bool = False, release: bool = False) -> dict:
+    """A pull request as the forge lists it: a release pull request is headed by the locked branch itself."""
+    repo = {"full_name": SLUG}
+    return {"number": number, "state": state, "merged_at": RECENT if merged else None,
+            "base": {"ref": DEFAULT if release else BRANCH, "repo": repo},
+            "head": {"ref": BRANCH if release else f"issue-{number}-x", "sha": sha, "repo": repo}}
+
+
+def listed(argv: list[str], payload) -> dict:
+    return {"argv": argv, "stdout": json.dumps(payload)}
+
+
+def commit_lookup(sha: str, *pulls: dict) -> dict:
+    return listed(["api", f"repos/{SLUG}/commits/{sha}/pulls?per_page=100"], list(pulls))
+
+
+def listings(open_based=(), closed_based=(), from_branch=()) -> list[dict]:
+    """The three listings `forge-claim land` reads behind the commit lookup, each in its own call."""
+    base = f"repos/{SLUG}/pulls?state=%s&base={BRANCH}&sort=updated&direction=desc&per_page=100&page=1"
+    return [listed(["api", base % "open"], list(open_based)), listed(["api", base % "closed"], list(closed_based)),
+            listed(["api", f"repos/{SLUG}/pulls?state=all&head=octo:{BRANCH}&sort=updated&direction=desc&per_page=100"],
+                   list(from_branch))]
+
+
+def closing(number: int, *issues: int) -> dict:
+    return listed(["api", "graphql", "-f", f"query={CLOSING}", "-f", "owner=octo", "-f", "name=widgets",
+                   "-F", f"number={number}"],
+                  {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                      "nodes": [{"number": i} for i in issues]}}}}})
+
+
+def land_case(name: str, argv: list[str], refs=None, gh=(), comments=(), changes=(), env=None) -> tuple[str, dict]:
+    """One land case: the forge's git refs, the registered `gh` replies and, for a holder's `by`, the
+    comments of the closing issue; `env` is the case's environment (`CLAIMS_PARITY_OWNER`)."""
+    arrange = {"repo": SLUG, "issue": ISSUE, "store": bool(comments), "comments": list(comments), "next_id": 40,
+               "clock": CLOCK, "labels": False, "gh": list(gh), "refs": {"refs": refs or {}, "changes": list(changes)}}
+    return "forge-claim", {"name": f"land/{name}", "argv": ["land", *argv], "stdin": None, "env": env or {},
+                           "arrange": arrange}
+
+
+def land_cases() -> list[tuple[str, dict]]:
+    """The one-shot cases of `forge-claim land`: the verbs of the programs, each verdict, usage and help."""
+    def at(action: str, sha: str = A, *flags: str) -> list[str]:
+        return [action, "--repo", SLUG, "--branch", BRANCH, "--sha", sha, *flags]
+
+    mine, theirs = pull(11, A), pull(9, B)
+    ahead = [commit_lookup(A, mine)]
+    holding = [commit_lookup(B, theirs), closing(9, ISSUE)]  # B is held by pull request 9, whose issue 7 is claimed
+    gone = lambda *closed: [commit_lookup(B), *listings(closed_based=closed), closing(9, ISSUE)]  # noqa: E731
+    noted = [claim(5, OTHER)]
+    release = pull(21, A, release=True)
+    default = {"argv": ["api", f"repos/{SLUG}", "--jq", ".default_branch"], "stdout": f"{DEFAULT}\n"}
+    ago = lambda seconds: FORGE_NOW - seconds  # noqa: E731
+    owner = {"CLAIMS_PARITY_OWNER": "4321 Mon Nov  2 10:00:00 2026"}  # the process a started beater or keeper follows
+    leased = {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A}
+    cases = [
+        land_case("acquire/free-lock", at("acquire"), gh=ahead),
+        land_case("acquire/at-its-own-sha", at("acquire"), {LOCK: A}, ahead),
+        land_case("acquire/moved-to-a-later-head", at("acquire"), {LOCK: B},
+                  [commit_lookup(A, mine), commit_lookup(B, pull(11, A)), *listings()]),
+        land_case("acquire/takes-over-a-merged-holder", at("acquire"), {LOCK: B},
+                  [*ahead, *gone(pull(9, B, "closed", merged=True))]),
+        land_case("acquire/takes-over-a-closed-holder", at("acquire"), {LOCK: B},
+                  [*ahead, *gone(pull(9, B, "closed"))]),
+        land_case("acquire/held-by-another", at("acquire"), {LOCK: B}, [*ahead, *holding], noted),
+        land_case("acquire/no-open-pull-request", at("acquire"), gh=[commit_lookup(A), *listings()]),
+        land_case("acquire/forge-error", at("acquire"), gh=[{"argv": ahead[0]["argv"], **FORBIDDEN}]),
+        land_case("acquire/lease-on-a-free-lock", at("acquire", A, "--lease"), gh=[*ahead, now_reply()]),
+        land_case("acquire/lease-over-an-existing-lease", at("acquire", A, "--lease"),
+                  {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A}, [*ahead, now_reply()]),
+        land_case("acquire/release-takes-the-lock", at("acquire", A, "--release"), gh=[commit_lookup(A, release), default]),
+        land_case("release/released", at("release"), {LOCK: A}),
+        land_case("release/not-held", at("release"), {LOCK: B}, holding, noted),
+        land_case("release/keep-place-repeated-over-a-return-registration", at("release", A, "--keep-place", "--since", str(ago(300))),
+                  {f"{RETURNS}/{ago(300)}-11-{ago(60)}": A, f"{RETURNS}/freed-11-{ago(200)}": A}, [*ahead, now_reply()]),
+        land_case("release/keep-place-starts-a-keeper-owned-by-its-session",
+                  at("release", A, "--keep-place", "--since", str(ago(300))), {LOCK: A}, [*ahead, now_reply()], env=owner),
+        land_case("release/keep-place-starts-a-keeper-without-an-owner",
+                  at("release", A, "--keep-place", "--since", str(ago(300))), {LOCK: A}, [*ahead, now_reply()]),
+        land_case("status/free", at("status")),
+        land_case("status/held-by", at("status"), {LOCK: B, f"{LEASES}/{ago(500)}-9-{ago(100)}": B}, holding, noted),
+        land_case("status/stale", at("status"), {LOCK: B}, gone(pull(9, B, "closed", merged=True)), noted),
+        land_case("refresh/refreshed", at("refresh"), {LOCK: A}),
+        land_case("refresh/not-held", at("refresh"), {LOCK: B}, holding, noted),
+        land_case("hold/unleased", at("hold"), {LOCK: A}, [now_reply()]),
+        land_case("hold/held", at("hold", A, "--seconds", "120"), {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A},
+                  [now_reply()]),
+        land_case("hold/not-held", at("hold"), {LOCK: B}, holding, noted),
+        land_case("hold/detach-starts-a-beater-owned-by-its-session", at("hold", A, "--detach"), leased, [now_reply()],
+                  env=owner),
+        land_case("hold/detach-for-a-bound-without-an-owner", at("hold", A, "--detach", "--seconds", "120"), leased,
+                  [now_reply()]),
+        land_case("usage/lease-with-release", at("acquire", A, "--lease", "--release")),
+        land_case("usage/follow-head-without-wait", at("acquire", A, "--follow-head")),
+    ]
+    release_moved = pull(21, C, release=True)
+    waiting = [commit_lookup(A, mine), commit_lookup(B, theirs), closing(9, ISSUE)]  # B holds, then the lock is freed
+    cases += [
+        land_case("acquire-wait/freed-on-a-later-poll", at("acquire", A, "--wait"), {LOCK: B}, [*waiting, now_reply()], noted,
+                  [{"ref": LOCK, "after": 3, "value": None}]),
+        # No clock reply: the queue read fails (the fake exits 64), so the poll goes unordered (D12) and the wait
+        # records that fall-back to the bound on purpose; with the queue readable the first in line reads the lock
+        # every FAST_POLL, which is 150 reads and over 400 fake `gh` calls for a case that adds no behaviour.
+        land_case("acquire-wait/contended-until-the-bound-with-the-queue-unreadable", at("acquire", A, "--wait"),
+                  {LOCK: B, f"{LEASES}/{ago(500)}-9-{ago(100)}": B}, waiting, noted),
+        land_case("acquire-wait/lease-freed-on-a-later-poll", at("acquire", A, "--lease", "--wait"), {LOCK: B},
+                  [*waiting, now_reply()], noted, [{"ref": LOCK, "after": 3, "value": None}]),
+        land_case("acquire-wait/release-follows-a-moved-head", at("acquire", A, "--release", "--wait", "--follow-head"),
+                  {LOCK: B}, [listed(["api", f"repos/{SLUG}/pulls?state=open&head=octo:{BRANCH}&per_page=100"],
+                                     [release_moved]), default, commit_lookup(B, theirs), closing(9, ISSUE), now_reply()],
+                  noted,
+                  [{"ref": LOCK, "after": 3, "value": None}]),
+        land_case("acquire-wait/release-resumes-at-its-head", at("acquire", A, "--release", "--wait"), {LOCK: B},
+                  [commit_lookup(A, release), default, commit_lookup(B, theirs), closing(9, ISSUE), now_reply()], noted,
+                  [{"ref": LOCK, "after": 3, "value": None}]),
+    ]
+    helps = [("land", ["-h"]), *((action, [action, "-h"]) for action in ("acquire", "release", "status", "refresh", "hold"))]
+    return cases + [land_case(f"help/{name}", argv) for name, argv in helps]
+
+
+CASES = forge_cases() + land_cases() + owner_action_cases() + owner_actions_cases()
 
 
 def prefix_of(option: str | None, command: str) -> list[str]:
