@@ -97,12 +97,17 @@ class Cut(Exception):
 class FakeChild:
     """What `_ended` reads of a child: a finished process with its exit code, and out/err files holding the result line."""
 
-    def __init__(self, code: int, line: dict) -> None:
+    def __init__(self, code: int, line: dict, polls: int = 0) -> None:
         self.returncode = code
+        self.polls = polls
         self.out, self.err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
         self.out.write((json.dumps(line) + "\n").encode("utf-8"))
 
-    def poll(self) -> int:
+    def poll(self) -> int | None:
+        """None for the first `polls` calls (the child still runs), then its exit code."""
+        if self.polls > 0:
+            self.polls -= 1
+            return None
         return self.returncode
 
 
@@ -110,11 +115,18 @@ class FakeSpawner:
     """Stands in for `engine_batch._spawn`: records the issues it starts, each ending done with a line of its own,
     except those of `conflicts`, which end at the `sync` stop asking the owner, those of `held`, whose run another
     process holds (exit 4), those of `killed`, which die of SIGKILL, and those of `stopped`, which end at
-    `stopped-by-request`; `cut_at` is the issue whose start raises `Cut`."""
+    `stopped-by-request`; `cut_at` is the issue whose start raises `Cut`. Those of `unlanded` end, the first time they
+    start, at the `blocker-unlanded` stop with the run id `<issue>-first-run` and end done with that run id after; those of
+    `failed` exit 2; `slow` maps an issue to the polls its child stays running."""
 
     def __init__(self, cut_at: int | None = None, conflicts: tuple[int, ...] = (),
-                 held: tuple[int, ...] = (), killed: tuple[int, ...] = (), stopped: tuple[int, ...] = ()) -> None:
+                 held: tuple[int, ...] = (), killed: tuple[int, ...] = (), stopped: tuple[int, ...] = (),
+                 unlanded: tuple[int, ...] = (), failed: tuple[int, ...] = (),
+                 slow: dict[int, int] | None = None) -> None:
         self.started: list[int] = []
+        self.unlanded = unlanded
+        self.failed = failed
+        self.slow = slow or {}
         self.cut_at = cut_at
         self.conflicts = conflicts
         self.held = held
@@ -125,7 +137,15 @@ class FakeSpawner:
         self.started.append(issue)
         if issue == self.cut_at:
             raise Cut(issue)
-        if issue in self.held:
+        if issue in self.unlanded and self.started.count(issue) == 1:
+            child = FakeChild(engine_batch.EXIT_STOP, {"end": "blocker-unlanded", "need": "retry", "run": f"{issue}-first-run",
+                                                       "detail": "#41 has not landed."})
+        elif issue in self.unlanded:
+            child = FakeChild(0, {"end": "done", "need": None, "detail": f"Issue #{issue} landed.",
+                                  "run": f"{issue}-first-run"})
+        elif issue in self.failed:
+            child = FakeChild(2, {})
+        elif issue in self.held:
             child = FakeChild(engine_batch.EXIT_RUNNING, {"detail": f"Issue #{issue} is held by another process."})
         elif issue in self.killed:
             child = FakeChild(-signal.SIGKILL, {})
@@ -137,6 +157,7 @@ class FakeSpawner:
                                                        "detail": f"Issue #{issue} met a conflict in a.txt."})
         else:
             child = FakeChild(0, {"end": "done", "need": None, "detail": f"Issue #{issue} landed.", "run": None})
+        child.polls = self.slow.get(issue, 0)
         return engine_batch.Child(child, child.out, child.err)  # type: ignore[arg-type]
 
 
@@ -334,6 +355,41 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertIn(43, continued.started)
         self.assertEqual((rows[41]["end"], rows[43]["end"]), ("done", "done"))
         self.assertIsNone(engine_batch._open_batch("example/fixture", self.ISSUES))
+
+    def test_a_child_stopped_at_blocker_unlanded_is_spawned_again_only_after_its_blocker_is_done(self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-unlanded", waits={43: 41})
+        spawner = FakeSpawner(unlanded=(43,), slow={41: 3})
+        rows: dict[int, dict] = {}
+        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, "example/fixture", False,
+                            FakePost(), spawner)
+
+        self.assertEqual(spawner.started, [41, 43, 43])
+        events = [(e["event"], e["issue"], e.get("end")) for e in engine_batch._events(directory) if e["event"] != "intake"]
+        self.assertEqual(events, [("admitted", 41, None), ("admitted", 43, None), ("ended", 43, "blocker-unlanded"),
+                                  ("ended", 41, "done"), ("admitted", 43, None), ("ended", 43, "done")])
+        self.assertEqual((rows[41]["end"], rows[43]["end"], rows[43]["run"]), ("done", "done", "43-first-run"))
+
+        # a batch cut while 43 waited reads it as waiting, not final and not to be run again at once
+        cut, cut_ledger, cut_intake = self.batch("20260101T000001Z-parked", waits={43: 41})
+        cut_ledger.append("admitted", issue=41)
+        cut_ledger.append("admitted", issue=43)
+        cut_ledger.append("ended", exit=3, issue=43, end="blocker-unlanded", need="retry", detail="#41 has not landed.",
+                          run="43-first-run", pr=None)
+        rows, pending, blockers, resume, died = engine_batch._replay(cut)
+        self.assertEqual((sorted(rows), pending, resume, died), ([], [42, 43], [41], None))
+        self.assertEqual(blockers[43], [41])
+        self.assertEqual(engine_batch._open_batch("example/fixture", self.ISSUES), cut)
+
+        # the blocker ends failed: the waiting dependent reads blocked by it and is never spawned again
+        directory, ledger, intake = self.batch("20260101T000002Z-failed", waits={43: 41})
+        spawner = FakeSpawner(unlanded=(43,), failed=(41,), slow={41: 3})
+        rows = {}
+        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, "example/fixture", False,
+                            FakePost(), spawner)
+
+        self.assertEqual(spawner.started, [41, 43])
+        self.assertEqual((rows[41]["end"], rows[43]["end"]), ("failed", "blocked"))
+        self.assertEqual(rows[43]["detail"], "blocked by #41, which ended failed")
 
     def test_a_label_run_after_a_cut_continues_the_batch_though_its_finished_issues_left_the_open_label_list(
             self) -> None:

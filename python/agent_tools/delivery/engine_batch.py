@@ -27,8 +27,15 @@ default entry, so the lane picks the route), at most `min(declared engine slots,
 being the contract's `workflow.orchestration.max_parallel` from `resolve-project`. An issue waits until each blocker it
 has inside the batch has ended `done`; when one ends any other way, the issue reads `blocked` by it, is never admitted
 and has an `ended` event with no run. A blocker that ends open (exit 4) is no failure: the issue is not admitted and
-ends open too (`end` null, no `ended` event), so a continued batch admits it once the blocker is done. A child that
-ends with exit 0 or 3 has its end, need, detail and run from its
+ends open too (`end` null, no `ended` event), so a continued batch admits it once the blocker is done.
+
+A child that ends at the stop `blocker-unlanded` (#2176: a stacked dependent parked at the landing gate while its
+blocker has not landed) is not final: its `ended` event is kept, but the issue goes back to waiting with its run kept,
+reads open in the table while it waits, is run again (a new `admitted` event, which continues its open run) once every
+blocker's row is `done`, and reads `blocked by #<b>, which ended <end>` when a blocker ends any other way. A continued
+batch reads such an `ended` event the same way, until a later `admitted` and `ended` event of the issue supersede it.
+
+A child that ends with exit 0 or 3 has its end, need, detail and run from its
 result line; one that exits 4 (its run is held by another process) ends open (`end` null); any other exit ends
 `failed`, its stderr line as the detail. `pr` is the pull request number the last `landing pull` of the run's family
 recorded (`find-pull` or `opened`), null when none. The step-visit count of a `done` detail ("after 3 step visits") is
@@ -121,6 +128,7 @@ FAILED = "failed"
 NOT_ADMITTED = "not-admitted"
 PULL_STEPS = ("find-pull", "opened")
 SYNC = "sync"
+UNLANDED = "blocker-unlanded"
 CONFLICT = "conflict"
 NO_SPRINT = "no sprint in the environment: CONSOLE_SPRINT_ID is not set"
 OVERFLOW = "past the ten questions one round takes"
@@ -365,6 +373,18 @@ def _events(directory: Path) -> list[dict]:
     return [json.loads(line) for line in (directory / "events.jsonl").read_text(encoding="utf-8").splitlines() if line]
 
 
+def _parked(events: list[dict]) -> dict[int, str | None]:
+    """The issues whose latest event is an `ended` at `blocker-unlanded` (a later `admitted` supersedes it), each with the
+    run that event kept."""
+    parked: dict[int, str | None] = {}
+    for event in events:
+        if event["event"] == "admitted":
+            parked.pop(event["issue"], None)
+        elif event["event"] == "ended" and event["end"] == UNLANDED:
+            parked[event["issue"]] = event["run"]
+    return parked
+
+
 def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list[int]], list[int], int | None]:
     """What the ledger of `directory` holds: the final rows (the intake's and each `ended` event with an `end`), the
     eligible issues never admitted, their blockers, the issues admitted but never ended, and the first child that died."""
@@ -372,19 +392,20 @@ def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list
     intake = next(e for e in events if e["event"] == "intake")
     rows = {row["issue"]: row for row in intake["rows"]}
     admitted: list[int] = []
+    parked = _parked(events)
     died = None
     for event in events:
         if event["event"] == "admitted":
             admitted.append(event["issue"])
         elif event["event"] == "ended":
-            if event["end"] is not None:
+            if event["end"] is not None and event["end"] != UNLANDED:
                 rows[event["issue"]] = _row(event["issue"], event["end"], event["need"], event["detail"],
                                             event["run"], event["pr"], event.get("owner_ask"))
             code = event.get("exit")
             if died is None and code is not None and (code < 0 or code == EXIT_FAULT):
                 died = event["issue"]
-    resume = [n for n in dict.fromkeys(admitted) if n not in rows]
-    pending = [n for n in intake["eligible"] if n not in rows and n not in admitted]
+    resume = [n for n in dict.fromkeys(admitted) if n not in rows and n not in parked]
+    pending = [n for n in intake["eligible"] if n not in rows and (n not in admitted or n in parked)]
     return rows, pending, {int(n): blockers for n, blockers in intake["blockers"].items()}, resume, died
 
 
@@ -522,6 +543,7 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
     """Run again the children of `resume`, then admit the `pending` issues in order and wait for every child; `rows`
     gains each issue's final row. `died` is the child whose death already ended admission, when one did."""
     running: dict[int, Child] = {}
+    parked = _parked(_events(directory))
     for issue in resume:
         ledger.append("admitted", issue=issue)
         running[issue] = spawn(issue, directory)
@@ -531,9 +553,13 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
                 row, code = _ended(issue, child)
                 if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION:
                     row = _conflict(issue, row, directory, slug, unattended, post)
-                rows[issue] = row
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
+                if row["end"] == UNLANDED:  # not final: back to waiting with its run kept
+                    parked[issue] = row["run"]
+                    pending.append(issue)
+                else:
+                    rows[issue] = row
                 if died is None and (code < 0 or code == EXIT_FAULT):
                     died = issue
         for issue in list(pending):
@@ -542,18 +568,18 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
             open_ = [b for b in blockers if b in rows and rows[b]["end"] is None]
             if died is not None:
                 rows[issue] = _row(issue, NOT_ADMITTED, None,
-                                   f"not admitted: the child of #{died} died, which ended admission")
+                                   f"not admitted: the child of #{died} died, which ended admission", parked.get(issue))
                 ledger.append("ended", exit=None, **rows[issue])
                 pending.remove(issue)
             elif failed:
                 rows[issue] = _row(issue, engine_batch_intake.BLOCKED, None,
-                                   f"blocked by #{failed[0]}, which ended {rows[failed[0]]['end']}")
+                                   f"blocked by #{failed[0]}, which ended {rows[failed[0]]['end']}", parked.get(issue))
                 ledger.append("ended", exit=None, **rows[issue])
                 pending.remove(issue)
             elif open_:
                 # A blocker that ended open (its run is held by another process) is not a failure: the issue ends open
                 # too, with no `ended` event, so a continued batch admits it once the blocker is done.
-                rows[issue] = _row(issue, None, None, f"waiting on #{open_[0]}, whose run another process holds")
+                rows[issue] = _row(issue, None, None, f"waiting on #{open_[0]}, whose run another process holds", parked.get(issue))
                 pending.remove(issue)
             elif all(b in rows for b in blockers) and len(running) < limit:
                 ledger.append("admitted", issue=issue)
