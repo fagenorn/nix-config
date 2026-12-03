@@ -292,6 +292,41 @@ public static partial class ForgeMarkers
         return new WriteResult(false, ownId, contested.FirstOrDefault(marker => marker.CommentId != ownId));
     }
 
+    /// <summary>The time of the branch's last push; null when it has none or no longer exists (D4).</summary>
+    public static async Task<DateTimeOffset?> LatestPushAsync(Forge forge, string slug, string branch, CancellationToken cancellationToken)
+    {
+        var activity = await forge.GetIfPresentAsync(
+            $"repos/{slug}/activity?ref=refs/heads/{Quoted(branch)}&activity_type=push&per_page=1",
+            cancellationToken);
+        if (activity is null || activity is { ValueKind: JsonValueKind.Array } empty && empty.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        if (activity is not { ValueKind: JsonValueKind.Array } list || list[0].ValueKind != JsonValueKind.Object)
+        {
+            throw new ForgeError("payload_invalid", "activity is not an array of objects");
+        }
+
+        return Instant(Member(list[0], "timestamp"));
+    }
+
+    /// <summary>The newest <c>updated_at</c> among pull requests whose head is the branch; null when none (D4).</summary>
+    public static async Task<DateTimeOffset?> LatestPrEventAsync(Forge forge, string slug, string branch, CancellationToken cancellationToken)
+    {
+        var owner = slug.Split('/', 2)[0];
+        var pulls = await forge.GetAsync(
+            $"repos/{slug}/pulls?state=all&head={owner}:{Quoted(branch)}&per_page=100",
+            cancellationToken);
+        if (pulls.ValueKind != JsonValueKind.Array || pulls.EnumerateArray().Any(pull => pull.ValueKind != JsonValueKind.Object))
+        {
+            throw new ForgeError("payload_invalid", "pull requests are not an array of objects");
+        }
+
+        var newest = pulls.EnumerateArray().Select(pull => Instant(Member(pull, "updated_at"))).ToList();
+        return newest.Count == 0 ? null : newest.Max();
+    }
+
     private static string CommentsPath(string slug, BigInteger issue) =>
         string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/comments");
 
@@ -407,7 +442,7 @@ public static partial class ForgeMarkers
     }
 
     // str.splitlines: \n, \r, \r\n, \v, \f, \x1c-\x1e, \x85, U+2028 and U+2029 end a line.
-    private static List<string> Lines(string text)
+    internal static List<string> Lines(string text)
     {
         var lines = new List<string>();
         var start = 0;

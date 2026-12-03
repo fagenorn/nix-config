@@ -23,7 +23,7 @@ public sealed class CommandTableTests
         var code = CommandTable.Build(output).Parse(["commands", "--json"]).Invoke();
 
         Assert.Equal(0, code);
-        Assert.Equal("[\"commands\",\"forge-issue\"]\n", output.ToString());
+        Assert.Equal("[\"commands\",\"forge-claim\",\"forge-issue\"]\n", output.ToString());
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class CommandTableTests
         var code = CommandTable.Build(output).Parse(["commands"]).Invoke();
 
         Assert.Equal(0, code);
-        Assert.Equal("commands\nforge-issue\n", output.ToString());
+        Assert.Equal("commands\nforge-claim\nforge-issue\n", output.ToString());
     }
 
     [Fact]
@@ -46,9 +46,25 @@ public sealed class CommandTableTests
     }
 
     [Fact]
-    public void TheTableHoldsTheListingAndForgeIssue()
+    public void TheTableHoldsTheListingAndTheForgeCommands()
     {
-        Assert.Equal(new[] { "commands", "forge-issue" }, CommandTable.Ids);
+        Assert.Equal(new[] { "commands", "forge-claim", "forge-issue" }, CommandTable.Ids);
+    }
+
+    [Fact]
+    public async Task AForgeClaimRunReachesItVerbatim()
+    {
+        var gh = new InMemoryGh();
+        var help = new StringWriter();
+        var usage = new StringWriter();
+
+        var helpCode = await CommandTable.RunAsync(["forge-claim", "--help"], help, gh, NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+        var usageCode = await CommandTable.RunAsync(["forge-claim", "steal"], usage, gh, NullLoggerFactory.Instance, TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, 2), (helpCode, usageCode));
+        Assert.StartsWith("usage: forge-claim [-h]\n", help.ToString());
+        Assert.Contains("\"error\": \"usage\"", usage.ToString());
+        Assert.Empty(gh.Calls);
     }
 
     [Fact]

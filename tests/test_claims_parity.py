@@ -131,6 +131,30 @@ class ClaimsParityTest(unittest.TestCase):
                          [line for line in lines[:-1] if line not in forge])
         self.assertEqual(len(lines) - 1, count)
 
+    def test_only_accepts_several_prefixes(self):
+        module = harness()
+        module.run_case = lambda case, prefix: case["result"]  # every case replays same, with no subprocess
+        result = {"exit": 0, "stdout": "", "gh": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            names = ["acquire/one", "acquire/two", "usage/one", "status/one"]
+            document = {"command": "forge-claim", "cases": [{"name": name, "result": result} for name in names]}
+            (Path(tmp) / "forge-claim.json").write_text(json.dumps(document), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = module.replay(Path(tmp), {"forge-claim": []}, "acquire,usage")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().splitlines(),
+                         ["acquire/one: same", "acquire/two: same", "usage/one: same", "parity: 3 cases, 0 differ"])
+
+    def test_only_refuses_an_empty_prefix_instead_of_selecting_every_case(self):
+        code, out = replay("--only", "acquire,")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out, "")
+        self.assertEqual(harness().only_prefixes(""), ("",))
+        self.assertEqual(harness().only_prefixes("acquire,usage"), ("acquire", "usage"))
+        with self.assertRaises(ValueError):
+            harness().only_prefixes(",")
+
     def test_a_case_that_waits_on_real_time_is_refused(self):
         planted = {"name": "land/acquire/waits-on-real-time", "argv": ["land", "status"], "stdin": None, "env": {},
                    "arrange": {"labels": False, "store": False, "comments": []},
