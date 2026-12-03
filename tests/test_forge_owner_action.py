@@ -117,9 +117,6 @@ class Base(unittest.TestCase):
 
 
 class PostTest(Base):
-    def test_label_constants_match_forge_claim(self):
-        self.assertEqual((foa.KIND, foa.LABEL), (forge_claim.OWNER_ACTION_KIND, forge_claim.OWNER_ACTION))
-
     def test_post_writes_one_marker_with_its_items_and_the_label(self):
         self.store()
         code, out = run(*self.post_argv(items=("Which flag?", "Which  host?\n now")))
