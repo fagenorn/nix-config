@@ -118,7 +118,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.release.codesigned_artifact_adapter",  # host_readiness
     }),
     "release": frozenset({
-        "agent_tools.claims.forge_land_lock",  # release_lock
+        "agent_tools.claims.land_lock_adapter",  # release_lock
         "agent_tools.console.release_card",  # release
         "agent_tools.project_contract.resolve_project",  # release
     }),

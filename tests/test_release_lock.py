@@ -1,15 +1,20 @@
 """The integration land lock of a two-branch release (issue 875), through the real driver, the
-real forge adapter and the real `forge_land_lock` against the fake gh and its ref store.
+real forge adapter and the real `forge-claim land` (run in process behind the adapter) against the fake gh and its ref store.
 
 The caller acquires the lock before the first preview; `preview` takes it one-shot when it is
 free (issue 1376), `run` re-checks it right before it may merge, proceeds only on
 `already_held`, and releases it on every ending but a `confirm` or `wait` that can still merge.
 """
+import contextlib
+import io
 import json
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
+from agent_tools.claims import forge_claim, land_lock_adapter
 from agent_tools.claims import forge_markers as fm
+from agent_tools.system import siblings
 from agent_tools.release import release_driver, release_lock
 from . import release_driver_support as rs
 from . import release_test_support as support
@@ -23,6 +28,39 @@ HELD = {"verdict": "already_held", "lock_sha": COMMIT, "detail": None}
 RELEASED = {"verdict": "released", "lock_sha": None, "detail": None}
 
 
+class RecordedChild:
+    """Stands in for the adapter's `subprocess`: records each argv and answers a canned stdout line."""
+
+    def __init__(self, line: dict | str):
+        self.stdout = line if isinstance(line, str) else json.dumps(line) + "\n"
+        self.argvs: list[list[str]] = []
+
+    def run(self, argv, **kwargs):
+        self.argvs.append(list(argv))
+        return SimpleNamespace(stdout=self.stdout, returncode=0)
+
+
+class InProcessChild:
+    """Stands in for the adapter's `subprocess`: runs `forge_claim.main` on the argv from `land` on.
+
+    The argv is parsed for real; the fake gh answers the forge calls, and `forge_claim.sleep` is
+    recorded, not slept, so a retry's 20 s backoff costs nothing."""
+
+    def __init__(self, test: unittest.TestCase):
+        self.argvs: list[list[str]] = []
+        self.slept: list[float] = []
+        patch = mock.patch.object(forge_claim, "sleep", self.slept.append)
+        patch.start()
+        test.addCleanup(patch.stop)
+
+    def run(self, argv, **kwargs):
+        self.argvs.append(list(argv))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = forge_claim.main(argv[argv.index("land"):])
+        return SimpleNamespace(stdout=out.getvalue(), returncode=code)
+
+
 class MergeInProgress(rs.StatefulForge):
     """A forge whose merge is seen under way: the release waits before it has merged."""
 
@@ -31,6 +69,49 @@ class MergeInProgress(rs.StatefulForge):
         if request.get("kind") == "effect" and request.get("operation") == "pr_merge":
             observed = {**observed, "outcome": "in_progress"}
         return observed
+
+
+class ReleaseLockCallTest(unittest.TestCase):
+    """`call` is one `forge-claim land` child through the adapter, not the land lock in this process."""
+
+    def run_call(self, action, line):
+        child = RecordedChild(line)
+        with mock.patch.object(land_lock_adapter, "subprocess", child):
+            return release_lock.call(action, SLUG, "dev", COMMIT), child.argvs
+
+    def test_acquire_and_release_each_run_one_forge_claim_land_child(self):
+        base = siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW)
+        tail = ["--repo", SLUG, "--branch", "dev", "--sha", COMMIT]
+        acquired, argvs = self.run_call("acquire", {"verdict": "acquired", "lock_sha": COMMIT, "pr": 21,
+                                                    "by": None})
+        self.assertEqual(argvs, [[*base, "land", "acquire", *tail, "--release", "--tries", "2"]])
+        self.assertEqual(acquired, {"verdict": "acquired", "lock_sha": COMMIT, "detail": None})
+        released, argvs = self.run_call("release", {"verdict": "released", "lock_sha": None, "pr": None,
+                                                    "by": None})
+        self.assertEqual(argvs, [[*base, "land", "release", *tail, "--tries", "1"]])
+        self.assertEqual(released, RELEASED)
+
+    def test_a_held_by_answer_names_its_pull_request_and_holder_in_the_detail(self):
+        lock, _ = self.run_call("acquire", {"verdict": "held_by", "lock_sha": OTHER, "pr": 77,
+                                            "by": "host/session"})
+        self.assertEqual(lock, {"verdict": "held_by", "lock_sha": OTHER,
+                                "detail": "pull request 77, host/session"})
+
+    def test_an_error_answer_names_its_code_and_detail(self):
+        lock, _ = self.run_call("acquire", {"verdict": "error", "error": "no_open_pr", "detail": "no_open_pr: x",
+                                            "lock_sha": None, "pr": None, "by": None})
+        self.assertEqual(lock["verdict"], "error")
+        self.assertEqual(lock["detail"], "no_open_pr: no_open_pr: x")
+
+    def test_a_malformed_line_or_a_failed_child_is_an_error_verdict_not_a_raise(self):
+        for stdout in ("", "not json\n", '{"verdict": "released"}\n'):
+            with self.subTest(stdout=stdout):
+                lock, _ = self.run_call("release", stdout)
+                self.assertEqual((lock["verdict"], lock["lock_sha"]), ("error", None))
+        with mock.patch.object(land_lock_adapter, "subprocess") as broken:
+            broken.run.side_effect = OSError("no such program")
+            self.assertEqual(release_lock.call("release", SLUG, "dev", COMMIT)["detail"],
+                             "OSError: no such program")
 
 
 class LockCase(unittest.TestCase):
@@ -43,6 +124,10 @@ class LockCase(unittest.TestCase):
         self.world.merge_ready()
         self.world.sync_ready()
         self.world.land_lock_ready()
+        self.child = InProcessChild(self)
+        patch = mock.patch.object(land_lock_adapter, "subprocess", self.child)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def driver(self, forge=None):
         project = rs.project(self, profiles={"two-branch": support.merge_profile()},
@@ -287,38 +372,39 @@ class RefusedLockTest(LockCase):
                          ("abandoned", tid))
         self.assertTrue(driver.preview(rs.candidate())["mode"] == "new")
 
-    def test_a_transient_failure_of_the_check_is_retried_once(self):
-        run, calls, slept = release_lock.forge_land_lock.run, [], []
+    def lock_actions(self):
+        return [argv[argv.index("land") + 1] for argv in self.child.argvs]
 
-        def flaky(args, attempts=None):
-            calls.append(args.action)
-            if len(calls) == 1:
-                raise release_lock.forge_land_lock.forge_api.ForgeError("gh_timeout", "slow")
-            return run(args, attempts)
+    def test_a_transient_failure_of_the_check_is_retried_once_by_the_child(self):
+        run, failed = self.child.run, []
 
-        with mock.patch.object(release_lock.forge_land_lock, "run", flaky), \
-                mock.patch.object(release_lock, "sleep", slept.append):
+        def flaky(argv, **kwargs):
+            if not failed:  # the first lock child's first gh call fails, and no other gh call does
+                failed.append(argv)
+                self.world.outage(1)
+            return run(argv, **kwargs)
+
+        with mock.patch.object(self.child, "run", flaky):
             _, result = rs.release(self.driver(), rs.candidate())
         self.assertEqual((result["next"], result["lock"]), ("done", RELEASED))
-        self.assertEqual((calls, slept), (["acquire", "acquire", "acquire", "release"],
-                                          [release_lock.RETRY_DELAY]))
+        self.assertEqual((self.lock_actions(), self.child.slept),
+                         (["acquire", "acquire", "release"], [forge_claim.BACKOFF[0]]))
 
     def test_a_failure_that_is_not_transient_or_repeats_is_not_retried_again(self):
-        error = release_lock.forge_land_lock.forge_api.ForgeError
-        for raised, tries in ((error("gh_failed", "denied"), 1), (error("gh_timeout", "slow"), 2)):
-            with self.subTest(code=raised.code):
-                calls = []
+        def deny():
+            self.world.forbidden("gh", ["api", f"repos/{SLUG}/commits/{COMMIT}/pulls?per_page=100"])
 
-                def failing(args, attempts=None):
-                    calls.append(args.action)
-                    raise raised
-
-                with mock.patch.object(release_lock.forge_land_lock, "run", failing), \
-                        mock.patch.object(release_lock, "sleep", lambda _: None):
-                    lock = release_lock.call("acquire", SLUG, "dev", COMMIT)
-                    self.assertEqual(release_lock.call("release", SLUG, "dev", COMMIT)["verdict"],
-                                     "error")
-                self.assertEqual((lock["verdict"], calls), ("error", ["acquire"] * tries + ["release"]))
+        for name, arrange, slept, freed in (("denied", deny, [], "released"),
+                                            ("outage", lambda: self.world.outage(), [forge_claim.BACKOFF[0]],
+                                             "error")):
+            with self.subTest(name):
+                self.child.argvs.clear()
+                self.child.slept.clear()
+                arrange()
+                lock = release_lock.call("acquire", SLUG, "dev", COMMIT)
+                self.assertEqual(release_lock.call("release", SLUG, "dev", COMMIT)["verdict"], freed)
+                self.assertEqual((lock["verdict"], self.lock_actions(), self.child.slept),
+                                 ("error", ["acquire", "release"], slept))
                 self.assertFalse(release_lock.gone(lock))
 
     def test_a_lock_that_cannot_be_checked_refuses_and_creates_nothing(self):
@@ -332,15 +418,15 @@ class RefusedLockTest(LockCase):
 
 class LockFailureTest(LockCase):
     def test_a_lock_that_cannot_be_released_never_fails_the_published_release(self):
-        run = release_lock.forge_land_lock.run
+        run = self.child.run
 
-        def failing(args, attempts=None):
-            if args.action == "release":
+        def failing(argv, **kwargs):
+            if argv[argv.index("land") + 1] == "release":
                 raise OSError("the network is gone")
-            return run(args, attempts)
+            return run(argv, **kwargs)
 
         driver = self.driver()
-        with mock.patch.object(release_lock.forge_land_lock, "run", failing):
+        with mock.patch.object(self.child, "run", failing):
             _, result = rs.release(driver, rs.candidate())
         self.assertEqual((result["state"], result["next"]), ("succeeded", "done"))
         self.assertEqual(result["lock"], {"verdict": "error", "lock_sha": None,

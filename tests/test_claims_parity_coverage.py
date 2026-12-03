@@ -12,7 +12,8 @@ normalization the recorder stores); values never count. The sources it reads:
 - `deliver-standard.js` and `deliver-batch.js`: the command strings of their prompts;
 - `landing.py`: the `_land_lock` and `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
   is `--wait`, a `since=` is `--keep-place --since`), each the CLI form with `--repo --branch --sha`;
-- `release_lock.py`: its `ACTIONS`, each the CLI form with `--repo --branch --sha`, `acquire` also with `--release`;
+- `release_lock.py`: its `OPTIONS`, each action the CLI form with `--repo --branch --sha` and the `--` flags of its
+  tail (`acquire` `--release --tries`, `release` `--tries`);
 - `forge_land_lock.py`: the background processes it starts, `spawn_beater`'s `land hold` and `spawn_keeper`'s
   `land keep`, each read both with and without the `--owner --owner-start` pair `_spawn` appends; a case records the
   argv of a process it would start (`spawned` in its result), so these forms need a recorded case as the others do;
@@ -198,13 +199,13 @@ def landing_sites(path: Path) -> list[Site]:
 
 
 def release_lock_sites(path: Path) -> list[Site]:
-    """The one-shot calls of `release_lock.py`: each of its `ACTIONS`, an `acquire` also with `--release`."""
+    """The one-shot calls of `release_lock.py`: each action of its `OPTIONS`, with the `--` flags of its tail."""
     sites = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ACTIONS" for t in node.targets)
-                and isinstance(node.value, ast.Tuple)):
-            for action in node.value.elts:
-                flags = LAND_ARGS + (["--release"] if action.value == "acquire" else [])
+        if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "OPTIONS" for t in node.targets)
+                and isinstance(node.value, ast.Dict)):
+            for action, tail in zip(node.value.keys, node.value.values):
+                flags = LAND_ARGS + [word.value for word in tail.elts if word.value.startswith("--")]
                 sites.append(site("forge-claim", ["land", action.value], flags, path.name, path.name))
     return sites
 
@@ -301,8 +302,8 @@ class CallFormCoverageTest(unittest.TestCase):
         shown = lambda extra: " ".join(sorted(["--branch", "--repo", "--sha", *extra.split()]))  # noqa: E731
         expected = {f"land {verb} {shown(extra)}".replace("  ", " ") for verb, extra in (
             ("acquire", ""), ("acquire", "--wait"), ("acquire", "--lease"), ("acquire", "--lease --wait"),
-            ("acquire", "--release"), ("acquire", "--follow-head --release --wait"),
-            ("release", ""), ("release", "--keep-place --since"), ("status", ""), ("refresh", ""),
+            ("acquire", "--release --tries"), ("acquire", "--follow-head --release --wait"),
+            ("release", ""), ("release", "--tries"), ("release", "--keep-place --since"), ("status", ""), ("refresh", ""),
             ("hold", ""), ("hold", "--seconds"), ("hold", "--detach"), ("hold", "--owner --owner-start --seconds"),
             ("keep", "--pr --seconds --since"), ("keep", "--owner --owner-start --pr --seconds --since"))}
         self.assertEqual(set(found), expected)
@@ -310,8 +311,8 @@ class CallFormCoverageTest(unittest.TestCase):
             self.assertTrue({"deliver-standard.js", "deliver-batch.js"} <= found[form], form)
         self.assertIn("landing.py", found["land release --branch --keep-place --repo --sha --since"])
         self.assertIn("landing.py", found["land status --branch --repo --sha"])
-        self.assertIn("release_lock.py", found["land acquire --branch --release --repo --sha"])
-        self.assertIn("release_lock.py", found["land release --branch --repo --sha"])
+        self.assertIn("release_lock.py", found["land acquire --branch --release --repo --sha --tries"])
+        self.assertIn("release_lock.py", found["land release --branch --repo --sha --tries"])
         self.assertEqual(found["land hold --branch --detach --repo --sha"], {"deliver-standard.js", "deliver-batch.js"})
         self.assertEqual(found["land keep --branch --owner --owner-start --pr --repo --seconds --sha --since"],
                          {"forge_land_lock.py"})
