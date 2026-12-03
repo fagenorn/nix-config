@@ -6,7 +6,7 @@ module decides and words that, from facts the caller has already read: `gate` an
 arguments and call no forge and no subprocess.
 
 The program is `home/common/claude-code/skills/deliver-standard/deliver-standard.js`; the line ranges
-below are its. `criteria` reads the acceptance section of an issue body (`console.inbox`); `asks_owner`
+below are its. `criteria` reads the acceptance section of an issue body (`issue_body`); `asks_owner`
 (1049) and `script_run` (1054-1058) are its helpers of those names. `command_undeclared` is the program's
 `commandOutside` (1038-1042) with its test changed (issue 2183, ADR-verification-011): the program still refuses a
 command outside `workflow.verification` until its slice follows this port.
@@ -17,7 +17,7 @@ command outside `workflow.verification` until its slice follows this port.
    check does not ask the owner, or a prose-command evidence one whose check is not a kind human `ask`;
 2. `human-checks`: a code or evidence criterion named by a check that asks the owner, written or posted;
    a kind human `ask` check for an evidence criterion whose `command:` part is prose
-   (`acceptance_criteria.command_clause`) is admitted, because only a person can perform it and the
+   (`issue_body.command_clause`) is admitted, because only a person can perform it and the
    runner asks for it once its trigger fires;
 3. `unattended`: a written check, or a check of this issue's own posted fence, running a command the
    contract does not declare (`declared`, the ids of `bindings.commands`). A declared command outside
@@ -51,10 +51,9 @@ import re
 import subprocess
 from collections.abc import Sequence
 
-from agent_tools.claims import forge_markers
+from agent_tools.claims import forge_markers, issue_body
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import inbox
-from agent_tools.delivery import acceptance_criteria, landing, look_marker
+from agent_tools.delivery import landing, look_marker
 from agent_tools.delivery.landing import Failure
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
@@ -70,8 +69,8 @@ RUN_TIMEOUT = 900
 
 
 def criteria(body: str) -> list[dict]:
-    return [{"id": inbox.ac_id(item), "kind": item.kind, "text": item.text}
-            for item in inbox.acceptance_criteria(body)]
+    return [{"id": issue_body.ac_id(item), "kind": item.kind, "text": item.text}
+            for item in issue_body.acceptance_criteria(body)]
 
 
 def _up(value: object) -> object:
@@ -107,7 +106,7 @@ def asks_only(check: object) -> bool:
 
 def prose_evidence(item: dict) -> bool:
     """Whether `item` is an evidence criterion whose `command:` part is prose, a check only a person can perform."""
-    found = acceptance_criteria.command_clause(item["text"]) if isinstance(item.get("text"), str) else None
+    found = issue_body.command_clause(item["text"]) if isinstance(item.get("text"), str) else None
     return item["kind"] == "evidence" and found is not None and found.shape == "prose"
 
 
@@ -443,7 +442,7 @@ def verification(repo_root: str) -> list[str]:
 def look_acs(body: str) -> list[str]:
     """The ids of the look-marked criteria of a body, in body order."""
     lines = look_marker.marker_lines(body)
-    return [inbox.ac_id(item) for item in inbox.acceptance_criteria(body) if item.line + 1 in lines]
+    return [issue_body.ac_id(item) for item in issue_body.acceptance_criteria(body) if item.line + 1 in lines]
 
 
 def look_status(*, repo: str, issue: int, pr: int, head: str, merge: str) -> dict:

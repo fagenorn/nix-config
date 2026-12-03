@@ -7,7 +7,8 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import acceptance_criteria, lane_rule
+from agent_tools.claims import issue_body as parser
+from agent_tools.delivery import lane_rule
 from agent_tools.delivery.engine_graders import GRADERS, NON_CODE_KINDS, dropped
 
 TIER = "fast"
@@ -331,8 +332,8 @@ class GraderTest(unittest.TestCase):
         for heading in ("## Acceptance criteria:", "### acceptance criteria :", "## Acceptance criteria: ##"):
             with self.subTest(heading=heading):
                 body = f"## Problem\n\nx\n\n{heading}\n\n- [ ] [human] One\n"
-                self.assertEqual([c.text for c in acceptance_criteria.acceptance_criteria(body)], ["One"])
-        self.assertEqual(acceptance_criteria.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
+                self.assertEqual([c.text for c in parser.acceptance_criteria(body)], ["One"])
+        self.assertEqual(parser.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
 
     def test_a_measure_that_asks_for_a_post_deploy_figure_is_not_a_posted_measure_but_a_posted_result_is(self):
         cases = {"[code] latency, measured: post-deploy latency is below 50 ms": False,
@@ -343,7 +344,7 @@ class GraderTest(unittest.TestCase):
         for text, asked in cases.items():
             with self.subTest(text=text):
                 body = f"## Acceptance criteria\n\n- [ ] {text}\n"
-                found = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(body))
+                found = parser.posted_measures(parser.acceptance_criteria(body))
                 self.assertEqual(len(found), 1 if asked else 0)
 
     def test_the_lite_tally_counts_an_ungraded_code_criterion_as_a_finding(self):

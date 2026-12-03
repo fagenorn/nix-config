@@ -39,7 +39,7 @@ issue's criteria do not let the pull request close it, and nothing changed).
 
 `measures --repo <owner/name> --issue <n>` reads the issue body and prints `none` or `some` with `asked`, one `{id,
 measure}` for each criterion whose `measured`/`measure` clause asks to post a result
-(`acceptance_criteria.posted_measures`; `id` is `AC<i>`, `measure` the clause).
+(`issue_body.posted_measures`; `id` is `AC<i>`, `measure` the clause).
 `measured --repo <owner/name> --issue <n> --pr <n> --asked <json> --citations <json>` prints `posted` when each asked
 criterion has a citation of its id (any case) whose url is a comment of the issue or the pull request
 (`https://github.com/<owner/name>/issues|pull/<n>#issuecomment-<id>` with `<n>` that issue or pull request and the
@@ -120,7 +120,8 @@ import subprocess
 import sys
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import acceptance_criteria, holding, landing, look_marker, stdin_args
+from agent_tools.claims import issue_body
+from agent_tools.delivery import holding, landing, look_marker, stdin_args
 from agent_tools.delivery.landing import Failure, emit
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_block
@@ -300,8 +301,8 @@ def _body(slug: str, number: int) -> str:
 
 
 def measures(args: argparse.Namespace) -> dict:
-    wanted = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(_body(args.repo, args.issue)))
-    asked = [{"id": acceptance_criteria.ac_id(c), "measure": acceptance_criteria.measure_clause(c.text)}
+    wanted = issue_body.posted_measures(issue_body.acceptance_criteria(_body(args.repo, args.issue)))
+    asked = [{"id": issue_body.ac_id(c), "measure": issue_body.measure_clause(c.text)}
              for c in wanted]
     return {"verdict": "some" if asked else "none", "asked": asked}
 

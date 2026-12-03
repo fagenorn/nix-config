@@ -9,7 +9,8 @@ from pathlib import Path
 
 from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
-from agent_tools.delivery import acceptance_criteria, holding
+from agent_tools.claims import issue_body
+from agent_tools.delivery import holding
 
 from .test_verify_pending import ISSUE, MERGE, RETIRED, line, stored_comment
 from .test_verify_pending_owner import OwnerBase
@@ -48,7 +49,7 @@ class HeldProseEvidenceAskTest(OwnerBase):
 
         for row in json.loads(CASES.read_text(encoding="utf-8")):
             with self.subTest(text=row["text"]):
-                found = acceptance_criteria.command_clause(row["text"])
+                found = issue_body.command_clause(row["text"])
                 self.assertEqual(None if found is None else (found.command, found.shape),
                                  None if row["command"] is None else (row["command"], row["shape"]))
 

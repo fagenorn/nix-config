@@ -20,7 +20,7 @@ verification; a new commit or a dirty worktree makes `HEAD` another head, which 
 title with `"`, `'`, `$`, a backtick, a backslash, `!` and line breaks removed and runs of
 spaces collapsed, so the guard accepts it in a command line. `closes` is `criteria_close` of
 the issue body, and `body` is `Closes #<n>. Delivered by the engine.` when it is true and no criterion's
-measure asks for a posted result (`acceptance_criteria.posted_measures`: the merge would close the issue before
+measure asks for a posted result (`issue_body.posted_measures`: the merge would close the issue before
 close-out checks that result, which closes it itself once it is posted), else `Refs #<n>. Delivered by the engine.`, a space and `Size findings: ` and the size findings of the worktree
 against the merge base with `refs/remotes/origin/<integration>` (`size_findings.worktree_size_findings`: the
 reporting rules' findings, then the cap breaches of the worktree's own engine the merge base does not carry)
@@ -249,8 +249,8 @@ from datetime import datetime
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from agent_tools.claims import forge_land_lock
-from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
+from agent_tools.claims import forge_land_lock, issue_body
+from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
                                   touched_tests, unrelated_red)
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
@@ -447,8 +447,8 @@ def prepare(args: argparse.Namespace) -> dict:
     text = body if isinstance(body, str) else ""
     closes = criteria_close(text)
     # a merge that closes the issue would settle it before close-out finds a missing posted result
-    keyword = "Closes" if closes and not acceptance_criteria.posted_measures(
-        acceptance_criteria.acceptance_criteria(text)) else "Refs"
+    keyword = "Closes" if closes and not issue_body.posted_measures(
+        issue_body.acceptance_criteria(text)) else "Refs"
     path = place["worktree_path"]
     head = _git(path, "rev-parse", "HEAD").strip()
     clean = not _git(path, "status", "--porcelain", "--untracked-files=no").strip()

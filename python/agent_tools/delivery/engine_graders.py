@@ -49,7 +49,7 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
 - `outline-mapped`: an outline's slices, criteria and the issue text (read by the suffixes `.slices`, `.criteria`
   and `.issue_text`, so every planner step shares it) -> mapped when the slice numbers are exactly 1..n in list
   order, every criterion names a non-blank string id and the number of a slice in range, and the upper-cased ids are
-  distinct and hold every one of the issue's own acceptance criteria (`AC<index>`, `acceptance_criteria.
+  distinct and hold every one of the issue's own acceptance criteria (`AC<index>`, `issue_body.
   acceptance_criteria` of the text after its first line, the title, so only the body is read); an id beside them
   that is not of the `AC<n>` shape is a criterion of the plan's own and is allowed, while an `AC<n>` id the issue
   does not have is not; else unmapped.
@@ -71,7 +71,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
-from agent_tools.delivery import acceptance_criteria, lane_rule
+from agent_tools.claims import issue_body
+from agent_tools.delivery import lane_rule
 
 
 NON_CODE_KINDS: tuple[str, ...] = ("evidence", "human", "note")
@@ -460,9 +461,9 @@ def _outline_mapped(results: Mapping[str, object]) -> str:
                and 1 <= c["slice"] <= len(slices) for c in criteria):
         return "unmapped"
     ids = [c["id"].upper() for c in criteria]
-    wanted = {acceptance_criteria.ac_id(c) for c in acceptance_criteria.acceptance_criteria(text)}
+    wanted = {issue_body.ac_id(c) for c in issue_body.acceptance_criteria(text)}
     # An id of the issue's own `AC<n>` shape must be one of its criteria; any other id is the plan's own.
-    issue_shaped = {i for i in ids if acceptance_criteria.is_issue_id(i)}
+    issue_shaped = {i for i in ids if issue_body.is_issue_id(i)}
     return "mapped" if len(set(ids)) == len(ids) and issue_shaped == wanted else "unmapped"
 
 
