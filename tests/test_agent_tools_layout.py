@@ -66,7 +66,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.agent_platform",  # standards_lint, cleanup_issue, engine_shell
         "agent_tools.project_contract.attempt_history",  # attempt_budget
         "agent_tools.project_contract.derived_values",  # verify_slot
-        "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell
+        "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell, fail_proof
         "agent_tools.project_contract.size_findings",  # landing
         "agent_tools.verification.verified_tree",  # landing
         "agent_tools.verification.verify_block",  # holding

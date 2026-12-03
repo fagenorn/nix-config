@@ -1,0 +1,1268 @@
+{
+  "format": "Shared by tests/test_fleet_registry_fixture.py and the .NET ProjectContract.Tests; Python's agent_platform is the reference. Every case has a unique id. state_root: home (the HOME value), expect (the path state_root() returns). registry: home is temp (a fresh absolute directory), relative (relative-home), empty (the empty string) or linked (temp/link/../home, where temp/link links to a directory two levels below temp, so the kernel reads temp/deep/home and a lexical reader would read temp/home); setup.kind is absent, text (text, written as UTF-8), base64 (data, the file's bytes), directory, fifo, dangling_link_file (registry.json links to a missing target) or dangling_link_parent (the fleet directory links to a missing target), all beneath temp/.agents/state/fleet, except linked_text (text is the registry beneath temp/deep/home, which a linked home reads, and decoy the registry beneath temp/home, which a lexical reader would read instead) and linked_dangling_parent (the fleet directory beneath temp/deep/home links to a missing target, a valid decoy registry stays beneath temp/home); expect is {entries} (the project entries in file order) or {refused: {repair_id, violations}} with violations as ordered {pointer, message} pairs.",
+  "state_root": [
+    {
+      "id": "absolute",
+      "home": "/home/u",
+      "expect": "/home/u/.agents/state"
+    },
+    {
+      "id": "trailing-slash",
+      "home": "/home/u/",
+      "expect": "/home/u/.agents/state"
+    },
+    {
+      "id": "doubled-slash",
+      "home": "/home//u",
+      "expect": "/home/u/.agents/state"
+    },
+    {
+      "id": "dot-segment",
+      "home": "/home/./u",
+      "expect": "/home/u/.agents/state"
+    },
+    {
+      "id": "root",
+      "home": "/",
+      "expect": "/.agents/state"
+    },
+    {
+      "id": "leading-double-slash",
+      "home": "//home/u",
+      "expect": "//home/u/.agents/state"
+    },
+    {
+      "id": "empty",
+      "home": "",
+      "expect": ".agents/state"
+    },
+    {
+      "id": "relative",
+      "home": "home/u",
+      "expect": "home/u/.agents/state"
+    }
+  ],
+  "registry": [
+    {
+      "id": "absent-is-the-empty-fleet",
+      "home": "temp",
+      "setup": {
+        "kind": "absent"
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "empty-projects",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": []}"
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "entries-in-file-order",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"zeta\", \"root\": \"/z\"}, {\"project_id\": \"alpha\", \"root\": \"/a\"}]}"
+      },
+      "expect": {
+        "entries": [
+          {
+            "project_id": "zeta",
+            "root": "/z"
+          },
+          {
+            "project_id": "alpha",
+            "root": "/a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "entry-with-branch-override",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\"}, {\"root\": \"/q\", \"project_id\": \"q\", \"branch_override\": {\"branch\": \"main\", \"default_branch\": \"trunk\", \"reason\": \"default_contract_unresolved\"}}]}"
+      },
+      "expect": {
+        "entries": [
+          {
+            "project_id": "p",
+            "root": "/p"
+          },
+          {
+            "project_id": "q",
+            "root": "/q",
+            "branch_override": {
+              "branch": "main",
+              "default_branch": "trunk",
+              "reason": "default_contract_unresolved"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "not-an-object",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "[]"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.not_object",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "must be a JSON object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "null-document",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "null"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.not_object",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "must be a JSON object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "both-members-missing",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_missing",
+          "violations": [
+            {
+              "pointer": "/projects",
+              "message": "required member is absent"
+            },
+            {
+              "pointer": "/schema_version",
+              "message": "required member is absent"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-missing",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_missing",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "required member is absent"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "projects-missing",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_missing",
+          "violations": [
+            {
+              "pointer": "/projects",
+              "message": "required member is absent"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "top-level-member-unexpected",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [], \"extra\": 1}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/extra",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-zero",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 0, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-negative",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": -1, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-string",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": \"1\", \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-null",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": null, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-true",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": true, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-float-one",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1.0, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-nan",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": NaN, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-infinity",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": Infinity, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-two",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 2, \"projects\": []}"
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "schema-version-big-integer",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 123456789012345678901234567890, \"projects\": []}"
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "projects-not-array",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": {}}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.not_array",
+          "violations": [
+            {
+              "pointer": "/projects",
+              "message": "must be an array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-not-object",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [1]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.not_object",
+          "violations": [
+            {
+              "pointer": "/projects/0",
+              "message": "must be an object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-project-id-missing",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"root\": \"/p\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.member_missing",
+          "violations": [
+            {
+              "pointer": "/projects/0/project_id",
+              "message": "required member is absent"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-root-missing",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.member_missing",
+          "violations": [
+            {
+              "pointer": "/projects/0/root",
+              "message": "required member is absent"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-project-id-not-string",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": 7, \"root\": \"/p\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.not_string",
+          "violations": [
+            {
+              "pointer": "/projects/0/project_id",
+              "message": "must be a non-empty string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-root-empty-string",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.not_string",
+          "violations": [
+            {
+              "pointer": "/projects/0/root",
+              "message": "must be a non-empty string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-project-id-empty-string",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"\", \"root\": \"/p\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.not_string",
+          "violations": [
+            {
+              "pointer": "/projects/0/project_id",
+              "message": "must be a non-empty string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "entry-member-unexpected",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"verdict\": \"ok\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/projects/0/verdict",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-not-object",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": \"main\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.not_object",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override",
+              "message": "must be an object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-null",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": null}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.not_object",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override",
+              "message": "must be an object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-members-missing",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": {}}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.member_missing",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override/branch",
+              "message": "required member is absent"
+            },
+            {
+              "pointer": "/projects/0/branch_override/default_branch",
+              "message": "required member is absent"
+            },
+            {
+              "pointer": "/projects/0/branch_override/reason",
+              "message": "required member is absent"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-branch-empty-string",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": {\"branch\": \"\", \"default_branch\": \"trunk\", \"reason\": \"default_contract_unresolved\"}}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.not_string",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override/branch",
+              "message": "must be a non-empty string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-default-branch-not-string",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": {\"branch\": \"main\", \"default_branch\": 3, \"reason\": \"default_contract_unresolved\"}}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.not_string",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override/default_branch",
+              "message": "must be a non-empty string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-reason-unknown",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": {\"branch\": \"main\", \"default_branch\": \"trunk\", \"reason\": \"because\"}}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.reason_unknown",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override/reason",
+              "message": "is not a known override reason"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "override-member-unexpected",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/p\", \"branch_override\": {\"branch\": \"main\", \"default_branch\": \"trunk\", \"reason\": \"default_contract_unresolved\", \"note\": \"x\"}}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.branch_override.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/projects/0/branch_override/note",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "several-violations-ordered-by-pointer",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"zeta\": 1, \"projects\": [{\"root\": \"/a\", \"zzz\": 1, \"branch_override\": []}, 5, {\"project_id\": \"\", \"root\": \"/c\"}], \"alpha\": 2}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/alpha",
+              "message": "member is not part of this schema"
+            },
+            {
+              "pointer": "/projects/0/branch_override",
+              "message": "must be an object"
+            },
+            {
+              "pointer": "/projects/0/project_id",
+              "message": "required member is absent"
+            },
+            {
+              "pointer": "/projects/0/zzz",
+              "message": "member is not part of this schema"
+            },
+            {
+              "pointer": "/projects/1",
+              "message": "must be an object"
+            },
+            {
+              "pointer": "/projects/2/project_id",
+              "message": "must be a non-empty string"
+            },
+            {
+              "pointer": "/schema_version",
+              "message": "required member is absent"
+            },
+            {
+              "pointer": "/zeta",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pointers-sort-as-text-not-by-index",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p0\", \"root\": \"/r0\"},{\"project_id\": \"p1\", \"root\": \"/r1\"},{\"project_id\": \"p2\", \"root\": \"/r2\", \"x\": 1},{\"project_id\": \"p3\", \"root\": \"/r3\"},{\"project_id\": \"p4\", \"root\": \"/r4\"},{\"project_id\": \"p5\", \"root\": \"/r5\"},{\"project_id\": \"p6\", \"root\": \"/r6\"},{\"project_id\": \"p7\", \"root\": \"/r7\"},{\"project_id\": \"p8\", \"root\": \"/r8\"},{\"project_id\": \"p9\", \"root\": \"/r9\"},{\"project_id\": \"p10\", \"root\": \"/r10\", \"x\": 1}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.projects.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/projects/10/x",
+              "message": "member is not part of this schema"
+            },
+            {
+              "pointer": "/projects/2/x",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eleven-valid-entries-keep-file-order",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p0\", \"root\": \"/r0\"},{\"project_id\": \"p1\", \"root\": \"/r1\"},{\"project_id\": \"p2\", \"root\": \"/r2\"},{\"project_id\": \"p3\", \"root\": \"/r3\"},{\"project_id\": \"p4\", \"root\": \"/r4\"},{\"project_id\": \"p5\", \"root\": \"/r5\"},{\"project_id\": \"p6\", \"root\": \"/r6\"},{\"project_id\": \"p7\", \"root\": \"/r7\"},{\"project_id\": \"p8\", \"root\": \"/r8\"},{\"project_id\": \"p9\", \"root\": \"/r9\"},{\"project_id\": \"p10\", \"root\": \"/r10\"}]}"
+      },
+      "expect": {
+        "entries": [
+          {
+            "project_id": "p0",
+            "root": "/r0"
+          },
+          {
+            "project_id": "p1",
+            "root": "/r1"
+          },
+          {
+            "project_id": "p2",
+            "root": "/r2"
+          },
+          {
+            "project_id": "p3",
+            "root": "/r3"
+          },
+          {
+            "project_id": "p4",
+            "root": "/r4"
+          },
+          {
+            "project_id": "p5",
+            "root": "/r5"
+          },
+          {
+            "project_id": "p6",
+            "root": "/r6"
+          },
+          {
+            "project_id": "p7",
+            "root": "/r7"
+          },
+          {
+            "project_id": "p8",
+            "root": "/r8"
+          },
+          {
+            "project_id": "p9",
+            "root": "/r9"
+          },
+          {
+            "project_id": "p10",
+            "root": "/r10"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pointers-sort-by-code-point",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [], \"😀\": 1, \"￿\": 2}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/￿",
+              "message": "member is not part of this schema"
+            },
+            {
+              "pointer": "/😀",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "repeated-key-last-wins",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 0, \"schema_version\": 1, \"projects\": []}"
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "repeated-key-last-wins-invalid",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"schema_version\": \"1\", \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.schema_version.not_positive_int",
+          "violations": [
+            {
+              "pointer": "/schema_version",
+              "message": "must be a positive integer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "repeated-key-in-entry-last-wins",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"p\", \"root\": \"/old\", \"root\": \"/new\"}]}"
+      },
+      "expect": {
+        "entries": [
+          {
+            "project_id": "p",
+            "root": "/new"
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty-file",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": ""
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bad-json",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trailing-data",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": []} {}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trailing-comma",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [],}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "invalid-utf-8",
+      "home": "temp",
+      "setup": {
+        "kind": "base64",
+        "data": "eyJzY2hlbWFfdmVyc2lvbiI6IDEsICJwcm9qZWN0cyI6IFtdLCAieCI6ICL/In0="
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "utf-8-bom",
+      "home": "temp",
+      "setup": {
+        "kind": "base64",
+        "data": "77u/eyJzY2hlbWFfdmVyc2lvbiI6IDEsICJwcm9qZWN0cyI6IFtdfQ=="
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "directory-at-the-path",
+      "home": "temp",
+      "setup": {
+        "kind": "directory"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fifo-at-the-path",
+      "home": "temp",
+      "setup": {
+        "kind": "fifo"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dangling-link-at-the-file",
+      "home": "temp",
+      "setup": {
+        "kind": "dangling_link_file"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dangling-link-at-a-parent",
+      "home": "temp",
+      "setup": {
+        "kind": "dangling_link_parent"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "relative-home",
+      "home": "relative",
+      "setup": {
+        "kind": "absent"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "empty-home",
+      "home": "empty",
+      "setup": {
+        "kind": "absent"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lone-surrogate-bytes-in-utf-8",
+      "home": "temp",
+      "setup": {
+        "kind": "base64",
+        "data": "eyJzY2hlbWFfdmVyc2lvbiI6IDEsICJwcm9qZWN0cyI6IFtdLCAieCI6ICLtoIAifQ=="
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/x",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lone-surrogate-in-utf-16",
+      "home": "temp",
+      "setup": {
+        "kind": "base64",
+        "data": "//57ACIAcwBjAGgAZQBtAGEAXwB2AGUAcgBzAGkAbwBuACIAOgAgADEALAAgACIAcAByAG8AagBlAGMAdABzACIAOgAgAFsAXQAsACAAIgB4ACIAOgAgACIAANgiAH0A"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/x",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "lone-surrogate-in-utf-32",
+      "home": "temp",
+      "setup": {
+        "kind": "base64",
+        "data": "AAD+/wAAAHsAAAAiAAAAcwAAAGMAAABoAAAAZQAAAG0AAABhAAAAXwAAAHYAAABlAAAAcgAAAHMAAABpAAAAbwAAAG4AAAAiAAAAOgAAACAAAAAxAAAALAAAACAAAAAiAAAAcAAAAHIAAABvAAAAagAAAGUAAABjAAAAdAAAAHMAAAAiAAAAOgAAACAAAABbAAAAXQAAACwAAAAgAAAAIgAAAHgAAAAiAAAAOgAAACAAAAAiAADYAAAAACIAAAB9"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/x",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "nesting-600-deep-in-an-unexpected-member",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [], \"x\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.member_unexpected",
+          "violations": [
+            {
+              "pointer": "/x",
+              "message": "member is not part of this schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "nesting-beyond-python-recursion-limit",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1, \"projects\": [], \"x\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "schema-version-4300-digits",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111, \"projects\": []}"
+      },
+      "expect": {
+        "entries": []
+      }
+    },
+    {
+      "id": "schema-version-4301-digits",
+      "home": "temp",
+      "setup": {
+        "kind": "text",
+        "text": "{\"schema_version\": 11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111, \"projects\": []}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.parse",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry is not valid JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "home-through-a-link-then-dot-dot",
+      "home": "linked",
+      "setup": {
+        "kind": "linked_text",
+        "text": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"through-the-link\", \"root\": \"/l\"}]}",
+        "decoy": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"lexical-decoy\", \"root\": \"/d\"}]}"
+      },
+      "expect": {
+        "entries": [
+          {
+            "project_id": "through-the-link",
+            "root": "/l"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dangling-link-at-a-parent-through-a-link-then-dot-dot",
+      "home": "linked",
+      "setup": {
+        "kind": "linked_dangling_parent",
+        "decoy": "{\"schema_version\": 1, \"projects\": [{\"project_id\": \"lexical-decoy\", \"root\": \"/d\"}]}"
+      },
+      "expect": {
+        "refused": {
+          "repair_id": "platform.registry.unreadable",
+          "violations": [
+            {
+              "pointer": "",
+              "message": "the fleet registry could not be read"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -144,6 +144,9 @@ class GuardPolicyWorld:
         contract = json.loads(text.replace(OWN_SLUG, slug))
         # A test declares production rules through `mutate` (#1149): the `release` mutations below would strand a copied `release_profile`.
         contract.pop("production", None)
+        # This repository declares `workflow.tests` and its adapter (issue 2139): a test project starts without them and a test opts in.
+        contract["bindings"]["workflow"].pop("tests", None)
+        contract["bindings"]["commands"].pop("test-proof", None)
         contract["project"] = {"id": project_id, "name": project_id.split("/")[-1]}
         # This checkout configures Codex review; a test project starts without it and a test opts in.
         for capability in ("review.plan", "review.code"):
