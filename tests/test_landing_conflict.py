@@ -10,7 +10,6 @@ import os
 import unittest
 from unittest import mock
 
-from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import landing
 from tests.test_landing import (CHECKS_VIEW, FIXTURES, OTHER, SHA, SLUG, FakeClock, LandingWorld, check_run,
                                 lock_main)
@@ -22,8 +21,8 @@ class ConflictReadTest(unittest.TestCase):
     """A read of one view under a clock that only `sleep` moves; the module bounds are restored after each case."""
 
     def setUp(self):
-        for module, name in ((landing, "CHECK_BOUND_SECONDS"), (forge_land_lock, "BOUND")):
-            patcher = mock.patch.object(module, name, getattr(module, name))
+        for name in ("CHECK_BOUND_SECONDS", "LOCK_BOUND"):
+            patcher = mock.patch.object(landing, name, getattr(landing, name))
             patcher.start()
             self.addCleanup(patcher.stop)
 

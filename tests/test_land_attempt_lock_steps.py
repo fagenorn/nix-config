@@ -30,6 +30,7 @@ from .engine_look_support import read_argv
 from .engine_procedure_copies import PROCEDURES
 from .forge_world import ForgeWorld
 from .land_ledger_support import LedgerMaker
+from .land_lock_child import InProcessChild, install
 from .test_landing import (CHECKS_VIEW, ISSUE, LOCK_REF, OTHER, PULL_VIEW, SHA, SLUG, FakeClock, lock_main,
                            register_lock)
 
@@ -61,6 +62,7 @@ class Walk(LedgerMaker, unittest.TestCase):
         self.holder = f"host-a/{self.root.name}"
         self.forge = ForgeWorld(self)
         self.forge.answer_in_process(forge_api)
+        install(self, InProcessChild())  # the land lock's children run in this process, on the clock below
         register_lock(self.forge, None, {SHA: 7, OTHER: 8})
         self.forge.respond_json("gh", ["api", f"repos/{SLUG}/pulls/8"], {"state": "open"})
         self.beats = iter(range(1, 10_000))

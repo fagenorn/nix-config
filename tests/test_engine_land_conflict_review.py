@@ -18,7 +18,6 @@ import sys
 import unittest
 from unittest import mock
 
-from agent_tools.claims import forge_land_lock
 from agent_tools.delivery import landing
 from agent_tools.delivery.engine_core import RunCommand, Stop
 from tests.engine_land_replay import (CONFLICTED, FIXING, H1, H2, PASS, RESOLVED, LandReplay, fix_reply, merged,
@@ -133,7 +132,7 @@ class PendingTest(Replayed):
         declared = {"bindings": {"vcs": {"merge": {"required_checks": ["Fixture Checks"]}}}}
         self.enterContext(mock.patch.object(landing, "_resolve", return_value=declared))
         self.enterContext(mock.patch.object(landing, "CHECK_BOUND_SECONDS", 0))
-        self.enterContext(mock.patch.object(forge_land_lock, "BOUND", 0))  # `landing.main` sets both from the variable
+        self.enterContext(mock.patch.object(landing, "LOCK_BOUND", 0))  # `landing.main` sets both from the variable
         self.enterContext(mock.patch.dict(os.environ, {"LANDING_BOUND_SECONDS": "0"}))
 
         answer = self.command("land-attempt", "gate", "host-a/unused")

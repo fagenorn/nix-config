@@ -11,7 +11,8 @@ normalization the recorder stores); values never count. The sources it reads:
 - `engine_runs`: the `forge-claim` call of `engine_runs.py`, found in its syntax tree;
 - `deliver-standard.js` and `deliver-batch.js`: the command strings of their prompts;
 - `landing.py`: the `_land_lock` and `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
-  is `--wait`, a `since=` is `--keep-place --since`), each the CLI form with `--repo --branch --sha`;
+  is `--wait`, a `since=` is `--keep-place --since`, `tries=` and `bound=` are `--tries` and `--bound`), each the CLI
+  form with `--repo --branch --sha`;
 - `release_lock.py`: its `OPTIONS`, each action the CLI form with `--repo --branch --sha` and the `--` flags of its
   tail (`acquire` `--release --tries`, `release` `--tries`);
 - `forge_land_lock.py`: the background processes it starts, `spawn_beater`'s `land hold` and `spawn_keeper`'s
@@ -182,8 +183,8 @@ LAND_ARGS = ["--repo", "--branch", "--sha"]
 
 
 def landing_sites(path: Path) -> list[Site]:
-    """The `_land_lock(<action>, args, wait=...)` and `_lock_call(<action>, repo, branch, sha, wait=, since=)`
-    calls of `landing.py` with a constant action: the CLI form each makes in process."""
+    """The `_land_lock(<action>, args, wait=, tries=, bound=)` and `_lock_call(<action>, repo, branch, sha, wait=,
+    since=, tries=, bound=)` calls of `landing.py` with a constant action: the CLI form each makes as a child."""
     sites = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -193,6 +194,7 @@ def landing_sites(path: Path) -> list[Site]:
         keywords = {keyword.arg: keyword.value for keyword in node.keywords}
         wait = keywords.get("wait")
         flags = LAND_ARGS + (["--wait"] if isinstance(wait, ast.Constant) and wait.value is True else [])
+        flags += [f"--{name}" for name in ("bound", "tries") if name in keywords]
         flags += ["--keep-place", "--since"] if "since" in keywords else []
         sites.append(site("forge-claim", ["land", node.args[0].value], flags, path.name, path.name))
     return sites
@@ -301,7 +303,8 @@ class CallFormCoverageTest(unittest.TestCase):
                 found.setdefault(one.form, set()).add(one.source)
         shown = lambda extra: " ".join(sorted(["--branch", "--repo", "--sha", *extra.split()]))  # noqa: E731
         expected = {f"land {verb} {shown(extra)}".replace("  ", " ") for verb, extra in (
-            ("acquire", ""), ("acquire", "--wait"), ("acquire", "--lease"), ("acquire", "--lease --wait"),
+            ("acquire", ""), ("acquire", "--wait"), ("acquire", "--tries"), ("acquire", "--bound --wait"),
+            ("acquire", "--lease"), ("acquire", "--lease --wait"),
             ("acquire", "--release --tries"), ("acquire", "--follow-head --release --wait"),
             ("release", ""), ("release", "--tries"), ("release", "--keep-place --since"), ("status", ""), ("refresh", ""),
             ("hold", ""), ("hold", "--seconds"), ("hold", "--detach"), ("hold", "--owner --owner-start --seconds"),
