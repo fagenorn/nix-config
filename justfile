@@ -144,7 +144,7 @@ claude-guard-test-env:
 # A `!` entry is a real exception, one place for all of them: the files that need a built system (agent-installed-skill-tests runs most of them, test-touched runs the guard's test with the built settings, lib/omlx-check.nix runs the oMLX one) and the nightly one (engine-cut-sweep).
 # Verify durable workflow lifecycle and skill contracts, the host declaration's suite_jobs, else min(8, CPUs - 2), test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
 agent-workflow-tests *args:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" AGENT_TOOLS_DOTNET="${AGENT_TOOLS_DOTNET:-$({{just_executable()}} --justfile {{justfile()}} agent-tools-dotnet-path)}" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
     'tests/test_*.py' \
     'home/common/agent-skills/tests/test_*.py' \
     home/common/agent-skills/evals/tests/test-run-eval-tree.sh \
@@ -156,6 +156,27 @@ agent-workflow-tests *args:
     '!tests/test_promotion_installed.py' \
     '!tests/test_omlx_configure.py' \
     '!tests/test_engine_cut_sweep_daily.py'
+
+# The suite's .NET-driven members, `tests/test_*_on_dotnet.py`: they are members of `agent-workflow-tests` by name, and CI's .NET check runs them here with the built executable in AGENT_TOOLS_DOTNET (a value already set is kept, else the saved build's). With no such file it prints one line and exits 0.
+agent-workflow-tests-on-dotnet *args:
+  set -- tests/test_*_on_dotnet.py; \
+    if [ ! -e "$1" ]; then echo "no tests/test_*_on_dotnet.py member yet; nothing to run"; exit 0; fi; \
+    AGENT_TOOLS_DOTNET="${AGENT_TOOLS_DOTNET:-$({{just_executable()}} --justfile {{justfile()}} agent-tools-dotnet-path)}"; \
+    if [ -z "$AGENT_TOOLS_DOTNET" ]; then echo "AGENT_TOOLS_DOTNET is not set and there is no saved ./result build to take it from (run just build)" >&2; exit 1; fi; \
+    export AGENT_TOOLS_DOTNET; \
+    tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} 'tests/test_*_on_dotnet.py'
+
+# Print the `agent-tools` executable of the agent-tools-dotnet package in the saved ./result build (`just build` saves it; each build replaces it); nothing when there is no ./result.
+agent-tools-dotnet-path:
+  @if [ -e ./result ]; then \
+    set -- $(nix-store --query --requisites ./result \
+      | grep -E -- '-agent-tools-dotnet(-[0-9][^/]*)?$' || true); \
+    if [ "$#" -ne 1 ]; then \
+      echo "expected exactly one agent-tools-dotnet path in ./result; found $#" >&2; \
+      exit 1; \
+    fi; \
+    printf '%s/bin/agent-tools\n' "$1"; \
+  fi
 
 # Validate every explicit pipeline dispatch and print the representative trace.
 agent-model-matrix:
