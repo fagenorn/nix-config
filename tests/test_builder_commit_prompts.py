@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES
 from tests.engine_procedure_copies import PROCEDURES
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 TIER = "fast"
 
@@ -18,7 +21,7 @@ def prompt(name: str) -> str:
     return " ".join((PROCEDURES / name).read_text("utf-8").split())
 
 
-class BuilderCommitPromptTest(unittest.TestCase):
+class BuilderCommitPromptsTest(unittest.TestCase):
     def test_each_builder_prompt_says_to_commit_each_piece_once_its_test_passes(self):
         for name in BUILDER_PROMPTS:
             with self.subTest(prompt=name):
@@ -41,8 +44,16 @@ class BuilderCommitPromptTest(unittest.TestCase):
                 self.assertIn("A change that adds a test file has its `test-files --changed-since <start_head>` run", text)
                 self.assertIn("run them and satisfy them before you commit", text)
                 self.assertIn("a `TIER` line in the new file (docs/standards/testing.md)", text)
-                self.assertIn("a row of its measured seconds in `python/agent_tools/delivery/suite_timings.json`", text)
                 self.assertLess((PROCEDURES / name).stat().st_size, PROMPT_CAP_BYTES)
+
+    def test_no_builder_prompt_asks_for_seconds_to_be_recorded_by_hand(self):
+        for name in BUILDER_PROMPTS:
+            with self.subTest(prompt=name):
+                text = prompt(name)
+                self.assertNotIn("suite_timings.json", text)
+                self.assertNotIn("measured seconds", text)
+        justfile = (REPO_ROOT / "justfile").read_text("utf-8")
+        self.assertNotIn("refresh-suite-timings", justfile)
 
 
 if __name__ == "__main__":
