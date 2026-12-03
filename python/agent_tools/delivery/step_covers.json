@@ -113,6 +113,7 @@
   "catch_all": {
     "sources": [
       "python/agent_tools/delivery/engine*.py",
+      "python/agent_tools/delivery/brief_evidence.py",
       "python/agent_tools/delivery/cut_save.py",
       "python/agent_tools/delivery/session_spend.py",
       "python/agent_tools/delivery/planner_reads.py",

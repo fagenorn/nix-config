@@ -59,7 +59,12 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
   each test that still passes.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
-  every slice carries a non-blank test and a non-blank assertion; else unproven."""
+  every slice carries a non-blank test and a non-blank assertion; else unproven.
+- `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank
+  `decided_in`, a non-blank `extends` or a string `expensive_reason`; else tested.
+- `plan-tested`: a blueprint's tasks (read by the suffix `.tasks`), graded the same way over each task, and untested
+  too when its `task_numbers` (the suffix `.task_numbers`, which pick the task files the review reads) are not the `n`
+  of those tasks in order."""
 
 from __future__ import annotations
 
@@ -469,6 +474,42 @@ def _outline_proven(results: Mapping[str, object]) -> str:
                            for s in slices) else "unproven"
 
 
+def part_problems(parts: object, label: str = "part") -> list[str]:
+    """What keeps `parts` (an outline's slices or a plan's tasks) from being tested: one phrase for each part that lacks
+    a non-blank `decided_in` or `extends` or a string `expensive_reason` (an empty one counts), or the one phrase that
+    `parts` is no list."""
+    if not isinstance(parts, list):
+        return ["the parts are no list"]
+    problems = []
+    for index, part in enumerate(parts, 1):
+        name = f"{label} {part.get('n', index)}" if isinstance(part, Mapping) else f"{label} {index}"
+        if not isinstance(part, Mapping):
+            problems.append(f"{name} is no record")
+            continue
+        problems += [f"{name} lacks {field}" for field in ("decided_in", "extends") if _blank(part.get(field))]
+        if not isinstance(part.get("expensive_reason"), str):
+            problems.append(f"{name} lacks expensive_reason")
+    return problems
+
+
+def plan_problems(tasks: object, numbers: object) -> list[str]:
+    """`part_problems` of a plan's `tasks`, and one phrase when `numbers` (the `task_numbers` that pick the task files
+    the review reads) are not the `n` of those tasks, in order: the fields are graded on the files that are reviewed."""
+    problems = part_problems(tasks, "task")
+    if isinstance(tasks, list) and numbers != [task.get("n") if isinstance(task, Mapping) else None for task in tasks]:
+        problems.append("task_numbers are not the n of the tasks, in order")
+    return problems
+
+
+def _outline_tested(results: Mapping[str, object]) -> str:
+    return "untested" if part_problems(_suffixed(results, ".slices")) else "tested"
+
+
+def _plan_tested(results: Mapping[str, object]) -> str:
+    problems = plan_problems(_suffixed(results, ".tasks"), _suffixed(results, ".task_numbers"))
+    return "untested" if problems else "tested"
+
+
 PROVE_STOPS = ("test-passes", "prove-unresolved")
 
 
@@ -510,4 +551,6 @@ GRADERS: Mapping[str, Grader] = {
     "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_prove_names),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),
+    "outline-tested": Grader(("tested", "untested"), _outline_tested),
+    "plan-tested": Grader(("tested", "untested"), _plan_tested),
 }
