@@ -46,6 +46,10 @@ step reported is model text, which never rides this command's line.
    of the tests that still pass, undocumented, in `passing` and, as `named`, the restated findings the engine's stop
    `test-passes` names. A documented test that passes without the change keeps `fails_without_change` false and
    carries the behaviour as `documents` on its row. `measured` is true for both.
+8. A measured result of a `--branch` call is kept for the checks run (issue 2140), through `test_record.write_proof`, in
+   `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
+   with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
+   or `error` result leaves the file as it is, and a `--head` call writes none.
 """
 
 import argparse
@@ -56,10 +60,12 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 from agent_tools.delivery import never_rise, stdin_args
 from agent_tools.project_contract import resolve_project
+from agent_tools.verification import test_record
 
 RUN_SECONDS = 1500
 GIT_SECONDS = 120
@@ -251,6 +257,12 @@ def unmeasured(reason: str) -> dict:
     return {"verdict": "unmeasured", "measured": False, "reason": reason, "tests": [], "passing": []}
 
 
+def proof_path(root: Path, branch: str) -> Path:
+    """The hand-off file of a branch: `<git common dir>/agent-fail-proof/<escaped branch>.json`."""
+    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    return common / "agent-fail-proof" / f"{urllib.parse.quote(branch, safe='')}.json"
+
+
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
           branch: str | None = None, documents: object = None) -> dict:
     snapshot = resolve_project.resolve(repo_root)
@@ -260,8 +272,10 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     root = Path(snapshot["project"]["root"])
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
     clear_leftovers(root, fail_proof_dir)
+    keep_for = None
     if head is None:
         head = local_tip(root, branch or "")
+        keep_for = branch
     base = git(root, "merge-base", tip_of(root, integration_branch), head).stdout.strip()
     changed = changed_paths(root, base, head)
     is_test = {path: resolve_project.any_path_matches([path], declared["paths"])
@@ -311,6 +325,8 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
               "tests": tests, "passing": passing}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
+    if keep_for is not None:
+        test_record.write_proof(proof_path(root, keep_for), head, result)
     return result
 
 
