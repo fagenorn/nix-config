@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import brief_evidence, engine_core, engine_reply, engine_session, issue_setup, procedure_check
+from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, engine_session, issue_setup, outline_record,
+                                  procedure_check)
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
@@ -18,6 +19,18 @@ from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAM
 TIER = "fast"
 
 SHA = "a" * 40
+BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated", "verify-fix",
+          "land-ci-fix", "land-sync-fix", "look-fix", "outline", "outline-fix", "outline-revise", "plan", "plan-revise",
+          "design-review", "design-rereview", "plan-review", "plan-rereview", "direct-review", "direct-review-lite",
+          "direct-rereview-lite", "direct-rereview-full", "direct-rereview-escalated", "land-ci-review",
+          "land-sync-review", "land-sync-rereview", "look-review", "verify-fix-review")
+NEW_WORDING = re.compile(r"costly-test|decided_in|extends|expensive_reason|cheapest level")
+# Project, language and test-tool names; a name that is also an ordinary English word is left out.
+LISTED_NAMES = re.compile(
+    r"\b(nix|nixos|nix-config|darwin|flake|home-manager|devenv|python|pytest|unittest|pyright|mypy|ruff|bash|zsh|"
+    r"javascript|typescript|jest|mocha|vitest|jasmine|cypress|playwright|selenium|npm|pnpm|yarn|java|junit|kotlin|"
+    r"ruby|rspec|php|phpunit|perl|rust|cargo|rustc|golang|dotnet|xunit|nunit|mstest|csharp|tox|nox|bats|"
+    r"claude|codex|github|fagenorn)\b|\.NET", re.I)
 NAMED = [{"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}]
 GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
 PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": ""}
@@ -190,6 +203,33 @@ class DirectProcedureTest(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertNotIn("higher seams", path.read_text(encoding="utf-8"))
         self.assertTrue(any("cheapest level" in line for line in skill.read_text(encoding="utf-8").splitlines()))
+
+    def test_the_new_brief_wording_names_no_project_language_or_test_tool(self):
+        def named(lines):
+            return [line for line in lines if LISTED_NAMES.search(line)]
+
+        skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
+        sentences = set(brief_evidence.SENTENCES)
+        for name in BRIEFS:
+            with self.subTest(name):
+                lines = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8").splitlines()
+                collected = [line for line in lines if line in sentences or NEW_WORDING.search(line)]
+                self.assertTrue(collected)
+                self.assertEqual(named(collected), [])
+        with self.subTest("design skill"):
+            lines = [line for line in skill.read_text(encoding="utf-8").splitlines() if NEW_WORDING.search(line)]
+            self.assertTrue(lines)
+            self.assertEqual(named(lines), [])
+        with self.subTest("standards section"):
+            path = "STANDARDS-PATH-MARKER"
+            section = brief_evidence.standards_section([path])
+            self.assertIn(path, section)
+            self.assertEqual(named(section.replace(path, "").splitlines()), [])
+            self.assertEqual(brief_evidence.standards_section([]), "")
+        with self.subTest("render labels"):
+            self.assertEqual(named([label for _, label in outline_record.PLAN_FIELD_LABELS]), [])
+        with self.subTest("positive control"):
+            self.assertEqual(named(["Add the case to the existing pytest file."]), ["Add the case to the existing pytest file."])
 
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {

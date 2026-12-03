@@ -8,10 +8,12 @@ the briefs alone, and the brief tests read the briefs from disk and compare each
 copy with the sentence here. The sentences name no project, language or test tool:
 the project's own testing standard decides what the cheapest level is.
 
-It imports nothing.
+It imports nothing but the standard library.
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 # A builder and fix brief asks for evidence that fails without the change.
 EVIDENCE = ("Give the change evidence that fails without it, at the cheapest level the project's testing standard "
@@ -32,3 +34,17 @@ PLAN_FIELDS = ("Name for each part where its decision is made (decided_in), the 
                "standard calls expensive (expensive_reason, else an empty string).")
 
 SENTENCES = (EVIDENCE, KEEP, COSTLY_TEST, PLAN_FIELDS)
+
+
+def standards_section(standards: Sequence[str]) -> str:
+    """The section a brief gets that hands it the project's standards paths, or an empty string for none.
+
+    The contract carries a list of standards paths and no named testing standard, so the section names the paths and
+    leaves the agent to find the testing rules in them.
+    """
+    if not standards:
+        return ""
+    paths = "\n".join(f"- {path}" for path in standards)
+    return ("The project's testing standard is in these files:\n" + paths + "\n"
+            "Read them for the test levels, the expensive level and what makes a test cost more than the fault needs, "
+            "and judge each test you write or review by them.")
