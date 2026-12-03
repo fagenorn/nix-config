@@ -1,4 +1,4 @@
-"""Stubbed deliveries of a stacked dependent (issue 2176, ADR-delivery-038): a later commit on its blocker's branch reaches
+"""Stubbed deliveries of a stacked dependent (issue 2176, ADR-delivery-040): a later commit on its blocker's branch reaches
 the dependent before its next stage, and a conflict there is resolved by the dependent's own `restack` run.
 
 Each whole delivery is `engine deliver` on the fixture project (`tests/engine_stubbed_world.py`) with a prepared blocker

@@ -2,7 +2,7 @@
 
 A dependent issue starts on the branch of its one unmerged in-batch blocker once that blocker is built, and records
 where it started. This module holds the record and the readings; the batch, `issue-setup` and the procedures use
-them and it stores nothing else (ADR-delivery-038).
+them and it stores nothing else (ADR-delivery-040).
 
 `Stack(blocker, run, branch, head)` is the record: the blocker's issue number, its root run id, its branch and the
 head of that branch the dependent started from (40 hex). `write(run_dir, stack)` stores it as `stack.json` in a

@@ -25,7 +25,7 @@ inputs, each only to a procedure that declares it: `issue` (the issue number), `
 `repo_root` (the project root) and `holder` (`<host>/<run id>` of the root run, which a child run inherits); a declared one with no value in the project is refused.
 
 A new root run of a `--batch` child copies the batch's `stacks/<issue>.json`, when the file exists, into its directory as
-`stack.json` (issue 2176; ADR-delivery-038), refusing a file that is not a stack record; a continued run keeps the copy it has, whichever
+`stack.json` (issue 2176; ADR-delivery-040), refusing a file that is not a stack record; a continued run keeps the copy it has, whichever
 entry continues it, and a run created without the file is unstacked.
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a

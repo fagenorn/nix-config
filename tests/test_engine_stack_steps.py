@@ -1,4 +1,4 @@
-"""The stack steps of the shipped entry procedures, replayed in this process (issue 2176, ADR-delivery-038).
+"""The stack steps of the shipped entry procedures, replayed in this process (issue 2176, ADR-delivery-040).
 
 A dropped blocker stops the dependent: the `stack-sync` step is run in process through `issue_setup.main` over a git
 world whose blocker branch was reset past the head the dependent started from, and the shipped procedures are replayed

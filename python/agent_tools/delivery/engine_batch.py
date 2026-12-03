@@ -31,7 +31,7 @@ has inside the batch has ended `done`; when one ends any other way, the issue re
 and has an `ended` event with no run. A blocker that ends open (exit 4) is no failure: the issue is not admitted and
 ends open too (`end` null, no `ended` event), so a continued batch admits it once the blocker is done.
 
-A stacked admission (#2176, ADR-delivery-038) starts an issue before its blocker is done. `_drive` takes the `built`
+A stacked admission (#2176, ADR-delivery-040) starts an issue before its blocker is done. `_drive` takes the `built`
 seam (`run` wires `stacked_branch.built` over the engine runs root and the project root): an issue is admitted, within the
 same `len(running) < limit` count as any other, when every blocker it has inside the batch has ended `done` but one that
 is still running and reads built (the blocker's newest run stored a `verification` `done` and its branch tip has the

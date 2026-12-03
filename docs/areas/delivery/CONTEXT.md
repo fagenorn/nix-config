@@ -87,7 +87,7 @@ _Avoid_: loader
 The router's answer for one change at one stage: the bar, the stack shards its file extensions choose (a stack's package-specific shards only when the project file governing a path references their packages), the project shards whose `governs` globs match its paths, the stage's hint file, the decision records its changed files cite, a one-line index (id and title) of the records of each context-map area its paths match, each routed shard's rule ids, the platform revision and the total size in bytes. It names files and pastes none, and a wide change is never cut (issue 1509).
 
 **Stacked issue**:
-A dependent issue that starts on the verified branch of its one unmerged in-batch blocker instead of waiting for the blocker's merge (issue 2176, ADR-delivery-038). Its root run's `stack.json` records `{blocker, run, branch, head}` once; `agent_tools.delivery.stacked_branch` reads the blocker from git and its ledger as built, live, landed or dropped, and every entry procedure that calls `land` passes through the landing gate, so the dependent never lands before its blocker.
+A dependent issue that starts on the verified branch of its one unmerged in-batch blocker instead of waiting for the blocker's merge (issue 2176, ADR-delivery-040). Its root run's `stack.json` records `{blocker, run, branch, head}` once; `agent_tools.delivery.stacked_branch` reads the blocker from git and its ledger as built, live, landed or dropped, and every entry procedure that calls `land` passes through the landing gate, so the dependent never lands before its blocker.
 _Avoid_: child issue
 
 **Standard**:

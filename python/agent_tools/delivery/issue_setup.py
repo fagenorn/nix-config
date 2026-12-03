@@ -22,7 +22,7 @@ it is handed and never derives again (a title edited since may select another br
 but `merged_refs`, plus `routed`, `route_detail` and `adopted`.
 `adopted` is `{branch, merge_base, commits}` (`commits` the `{sha, subject}` of the branch's commits beyond its
 merge base with `origin/<integration>`, oldest first), or null when the worktree is absent or the branch holds none.
-A run with a `stack.json` (a stacked issue, ADR-delivery-038) counts them beyond the recorded blocker head instead, which
+A run with a `stack.json` (a stacked issue, ADR-delivery-040) counts them beyond the recorded blocker head instead, which
 is then the `merge_base`, so the blocker's commits are never shown as the dependent's own.
 `routed` is `router`'s document at `planning` for the paths the issue text names (the lane rule's path
 grammar after a `:<line>` reference is dropped; a file the issue proposes to create counts), read in the
@@ -41,7 +41,7 @@ tree. A clean detached HEAD at the branch tip is switched back to the branch (`a
 It never resets, cleans, restores, stashes or deletes.
 
 `stack-sync --holder <h> --issue <n> --worktree-path <p>` brings a stacked run's blocker up to date in the worktree
-(ADR-delivery-038), at a stage boundary. The run `<h>` names has no `stack.json`, or its blocker has landed
+(ADR-delivery-040), at a stage boundary. The run `<h>` names has no `stack.json`, or its blocker has landed
 (`stacked_branch.blocker_state`; the landing gate brings the integration branch in): `free`. HEAD already holds the
 blocker branch's tip: `current`. Else `git merge --no-ff <tip>` with the message `Merge #<blocker> head into <branch>`:
 `merged` with `head`; a conflict aborts the merge and is `conflict` with the unmerged `files`. Every answer but `free`
@@ -51,7 +51,7 @@ gone, or reset so that it no longer holds the recorded head, while the blocker i
 its `branch` and a detail that names `#<blocker>` and the reason (`stacked_branch.blocker_state`'s text); a merge git
 refuses for another reason is `error`.
 
-`stack-landed --holder <h> --issue <n> --worktree-path <p>` is the landing gate of a stacked run (ADR-delivery-038), after
+`stack-landed --holder <h> --issue <n> --worktree-path <p>` is the landing gate of a stacked run (ADR-delivery-040), after
 `git fetch origin`: the run `<h>` names has no `stack.json`: `free`. Its blocker is live and unlanded: `waiting`, with the
 blocker's `tip`. Its blocker has landed (`stacked_branch.blocker_state`) and HEAD already holds `origin/<integration>`:
 `landed`; else `git merge --no-ff origin/<integration>`, which holds the blocker: `merged` with `head`, or, once the merge is
