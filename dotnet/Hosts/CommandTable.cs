@@ -21,11 +21,16 @@ public static class CommandTable
             {
                 var forge = new Forge(gh, loggers.CreateLogger<Forge>());
                 return new ForgeClaimCommand(
-                    new ForgeClaim(forge, new ClaimHost(new SessionRegistry(new HostSystem(), Environment.GetEnvironmentVariable), Environment.GetEnvironmentVariable)),
+                    new ForgeClaim(forge, ForgeClaimHost()),
                     loggers.CreateLogger<ForgeClaimCommand>(),
                     land: new ForgeLand(forge, null, new LandProcesses(Environment.GetEnvironmentVariable))).RunAsync(rest, output, cancellationToken);
             },
         };
+
+    /// <summary>The host forge-claim runs on: this machine's identity and git reads, and its holder liveness read through the
+    /// console's <see cref="SessionRegistry"/>.</summary>
+    public static ClaimHost ForgeClaimHost() =>
+        new(new SessionRegistry(new HostSystem(), Environment.GetEnvironmentVariable), Environment.GetEnvironmentVariable);
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)
         .Subcommands
