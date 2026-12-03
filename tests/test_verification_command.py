@@ -656,6 +656,16 @@ DOTNET_EXECUTABLE_RUN = "\n".join([
     '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
     'grep -qx commands "$RUNNER_TEMP/commands.txt"',
 ])
+DOTNET_PARITY_REPLAY = "\n".join([
+    "exe=\"$(nix build --no-link --print-out-paths "
+    "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+    "code=0",
+    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help '
+    '--forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity.txt" || code=$?',
+    'cat "$RUNNER_TEMP/parity.txt"',
+    'test "$code" = 0',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"',
+])
 SETUP = ("not-lint", "runner setup")
 
 CI_STEP_CLASSES = {
@@ -675,6 +685,8 @@ CI_STEP_CLASSES = {
         ("not-lint", "runs the .NET tests"),
     ("ci.yaml", "dotnet-solution", DOTNET_EXECUTABLE_RUN):
         ("not-lint", "runs the built .NET executable's commands verb"),
+    ("ci.yaml", "dotnet-solution", DOTNET_PARITY_REPLAY):
+        ("not-lint", "replays the recorded forge-claim corpus against the built .NET executable"),
     ("ci.yaml", "dotnet-solution", DOTNET_GC_ROOTS):
         ("not-lint", "roots the .NET builds' outputs and inputs through the Nix store collection"),
     ("ci.yaml", "dotnet-solution", DOTNET_FORMAT_PROOF):

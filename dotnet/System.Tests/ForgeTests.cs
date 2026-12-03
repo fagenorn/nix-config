@@ -176,6 +176,84 @@ public sealed class ForgeTests
     }
 
     [Fact]
+    public async Task TheServerNowIsTheRateLimitDateHeaderAndAn5xxIsTransient()
+    {
+        string[] rateLimit = ["api", "--include", "rate_limit"];
+        gh.Respond(
+            rateLimit,
+            stdout: "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nDate: Wed, 02 Dec 2026 10:30:15 GMT\r\n\r\n{\"rate\":{}}");
+
+        var now = await forge.ServerNowAsync(Token);
+
+        Assert.Equal(new DateTimeOffset(2026, 12, 2, 10, 30, 15, TimeSpan.Zero), now);
+        Assert.Equal(TimeSpan.Zero, now.Offset);
+
+        gh.Respond(rateLimit, exit: 1, stderr: "gh: Bad Gateway (HTTP 502)");
+        var transient = await Failure(() => forge.ServerNowAsync(Token));
+        Assert.Equal("gh_failed", transient.Code);
+        Assert.True(transient.Transient);
+
+        gh.Respond(rateLimit, exit: 1, stderr: "gh: Not Found (HTTP 404)");
+        var permanent = await Failure(() => forge.ServerNowAsync(Token));
+        Assert.Equal("gh_failed", permanent.Code);
+        Assert.False(permanent.Transient);
+    }
+
+    [Fact]
+    public async Task AnUnreadableDateHeaderIsPayloadInvalid()
+    {
+        gh.Respond(["api", "--include", "rate_limit"], stdout: "HTTP/2.0 200 OK\r\nContent-Type: x\r\n\r\n{}");
+
+        var error = await Failure(() => forge.ServerNowAsync(Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.Equal("no readable Date header", error.Detail);
+    }
+
+    [Theory]
+    [InlineData("10:30:15")]
+    [InlineData("Wed, 02 Dec 2026")]
+    [InlineData("Dec 2026 10:30:15 GMT")]
+    public async Task ADateHeaderWithoutACompleteDateAndTimeIsPayloadInvalid(string date)
+    {
+        // A time alone would take the day from the host's clock, which must never decide a claim's staleness.
+        gh.Respond(["api", "--include", "rate_limit"], stdout: $"HTTP/2.0 200 OK\r\nDate: {date}\r\n\r\n{{}}");
+
+        var error = await Failure(() => forge.ServerNowAsync(Token));
+
+        Assert.Equal("payload_invalid", error.Code);
+        Assert.Equal("no readable Date header", error.Detail);
+    }
+
+    [Fact]
+    public async Task ATimedOutCallAndAConnectionFailureAreTransient()
+    {
+        gh.TimeOut(IssueRead);
+        Assert.True((await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token))).Transient);
+
+        gh.Respond(IssueRead, exit: 1, stderr: "error connecting to api.github.com");
+        Assert.True((await Failure(() => forge.GetAsync("repos/o/r/issues/5", Token))).Transient);
+    }
+
+    [Fact]
+    public async Task LabelCallsUseForgeApisArgvAndToleratesTheirAllowedStatus()
+    {
+        string[] create = ["api", "-X", "POST", "repos/o/r/labels", "-f", "name=in progress", "-f", "color=ededed"];
+        gh.Respond(create, exit: 1, stderr: "gh: Validation Failed (HTTP 422)");
+        await forge.EnsureLabelAsync("o/r", "in progress", "ededed", Token);
+
+        string[] add = ["api", "-X", "POST", "repos/o/r/issues/5/labels", "-f", "labels[]=in progress"];
+        gh.Respond(add, stdout: "[]");
+        await forge.AddLabelAsync("o/r", new BigInteger(5), "in progress", Token);
+
+        string[] remove = ["api", "-X", "DELETE", "repos/o/r/issues/5/labels/in%20progress%2Fx"];
+        gh.Respond(remove, exit: 1, stderr: "gh: Not Found (HTTP 404)");
+        await forge.RemoveLabelAsync("o/r", new BigInteger(5), "in progress/x", Token);
+
+        Assert.Equal(new[] { create, add, remove }, gh.Calls);
+    }
+
+    [Fact]
     public async Task GraphQlPassesTheQueryAndEachVariableAsAField()
     {
         gh.Respond(["api", "graphql", "-f", "query=q", "-f", "owner=o", "-f", "name=r"], stdout: "{\"data\":{}}");

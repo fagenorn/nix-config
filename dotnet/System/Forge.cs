@@ -26,8 +26,70 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
             [404],
             cancellationToken);
 
+    /// <summary>The forge's current time: the <c>Date</c> header of a free <c>rate_limit</c> call.</summary>
+    public async Task<DateTimeOffset> ServerNowAsync(CancellationToken cancellationToken)
+    {
+        string[] argv = ["api", "--include", "rate_limit"];
+        var stdout = await RunAsync(argv, cancellationToken);
+        var lines = HeaderEnd().Split(stdout, 2)[0].ReplaceLineEndings("\n").Split('\n');
+        foreach (var line in lines.Skip(1))
+        {
+            var colon = line.IndexOf(':', StringComparison.Ordinal);
+            if (colon < 0 || !line[..colon].Trim().Equals("date", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var value = line[(colon + 1)..].Trim();
+            if (CompleteDate().IsMatch(value) && DateTimeOffset.TryParse(
+                value,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var parsed))
+            {
+                return parsed.ToUniversalTime();
+            }
+
+            break;
+        }
+
+        throw Fail("payload_invalid", "no readable Date header", argv);
+    }
+
+    /// <summary>Creates the label; HTTP 422 means it already exists.</summary>
+    public async Task EnsureLabelAsync(string slug, string name, string color, CancellationToken cancellationToken) =>
+        await RunAllowingAsync(
+            ["api", "-X", "POST", $"repos/{slug}/labels", "-f", $"name={name}", "-f", $"color={color}"],
+            [422],
+            cancellationToken);
+
+    public async Task AddLabelAsync(string slug, BigInteger issue, string name, CancellationToken cancellationToken) =>
+        await RunAsync(
+            ["api", "-X", "POST", string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/labels"), "-f", $"labels[]={name}"],
+            cancellationToken);
+
+    /// <summary>Removes the label; HTTP 404 means it is not there.</summary>
+    public async Task RemoveLabelAsync(string slug, BigInteger issue, string name, CancellationToken cancellationToken) =>
+        await RunAllowingAsync(
+            [
+                "api",
+                "-X",
+                "DELETE",
+                string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/labels/{Uri.EscapeDataString(name)}"),
+            ],
+            [404],
+            cancellationToken);
+
     public async Task<JsonElement> GetAsync(string path, CancellationToken cancellationToken) =>
         await JsonAsync(["api", path], cancellationToken);
+
+    /// <summary>One <c>gh api</c> read; null when HTTP 404 says it is absent.</summary>
+    public async Task<JsonElement?> GetIfPresentAsync(string path, CancellationToken cancellationToken)
+    {
+        string[] argv = ["api", path];
+        var result = await RunAllowingAsync(argv, [404], cancellationToken);
+        return result.ExitCode != 0 ? null : Parse(result.Stdout, argv);
+    }
 
     public async Task<IReadOnlyList<JsonElement>> PagesAsync(string path, CancellationToken cancellationToken)
     {
@@ -196,7 +258,7 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
 
         if (result.TimedOut)
         {
-            throw Fail("gh_timeout", string.Join(" ", argv), argv);
+            throw Fail("gh_timeout", string.Join(" ", argv), argv, transient: true);
         }
 
         if (result.ExitCode != 0)
@@ -219,6 +281,13 @@ public sealed partial class Forge(IGh gh, ILogger<Forge> logger)
         @"\bHTTP 5[0-9][0-9]\b|error connecting to|dial tcp|network is unreachable|connection refused|connection reset|no such host|i/o timeout|TLS handshake timeout|unexpected EOF",
         RegexOptions.IgnoreCase)]
     private static partial Regex Transport();
+
+    [GeneratedRegex(@"\r?\n\r?\n")]
+    private static partial Regex HeaderEnd();
+
+    // A day, month, year and time of day: a partial date would take its missing parts from the host's clock.
+    [GeneratedRegex(@"\b\d{1,2}\s+[A-Za-z]{3,}\s+\d{4}\s+\d{1,2}:\d{2}", RegexOptions.CultureInvariant)]
+    private static partial Regex CompleteDate();
 
     private ForgeError Fail(string code, string detail, IReadOnlyList<string> argv, bool? transient = null)
     {

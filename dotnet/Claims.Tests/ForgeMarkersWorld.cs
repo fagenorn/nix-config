@@ -41,6 +41,9 @@ public sealed class ForgeMarkersWorld : IGh
 
     public Forge Forge { get; }
 
+    /// <summary>The <c>updated_at</c> an edit stamps: the server's now unless a test says another.</summary>
+    public string EditedAt { get; set; } = T0;
+
     /// <summary>How long a scheduled operation waits for its turn before it fails.</summary>
     public static TimeSpan Wait { get; } = TimeSpan.FromSeconds(10);
 
@@ -171,7 +174,7 @@ public sealed class ForgeMarkersWorld : IGh
             }
 
             found["body"] = argv[5]["body=".Length..];
-            found["updated_at"] = T0;
+            found["updated_at"] = EditedAt;
             return Ok(found.ToJsonString());
         }
 
