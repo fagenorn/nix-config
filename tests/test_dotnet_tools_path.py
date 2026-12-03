@@ -29,6 +29,7 @@ SOLUTION = "dotnet/AgentTools.slnx"
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
 FIXTURES = (Path("tests/fixtures/forge-issue-dependencies.json"),
             Path("tests/fixtures/forge-markers-grammar.json"),
+            Path("tests/fixtures/owner-action-prompts.json"),
             Path("tests/fixtures/claims-parity/forge-claim.json"),
             Path("tests/fixtures/fleet-registry-cases.json"))
 BUILD_TIMEOUT = 1200
@@ -59,6 +60,7 @@ class CopySolutionTest(unittest.TestCase):
                          "docs/guides/architecture.md",
                          "tests/fixtures/forge-issue-dependencies.json",
                          "tests/fixtures/forge-markers-grammar.json",
+                         "tests/fixtures/owner-action-prompts.json",
                          "tests/fixtures/claims-parity/forge-claim.json",
                          "tests/fixtures/fleet-registry-cases.json",
                          "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
@@ -75,7 +77,8 @@ class CopySolutionTest(unittest.TestCase):
                  "tests/fixtures/claims-parity/forge-claim.json",
                  "tests/fixtures/fleet-registry-cases.json",
                  "tests/fixtures/forge-issue-dependencies.json",
-                 "tests/fixtures/forge-markers-grammar.json"],
+                 "tests/fixtures/forge-markers-grammar.json",
+                 "tests/fixtures/owner-action-prompts.json"],
                 found,
             )
 
