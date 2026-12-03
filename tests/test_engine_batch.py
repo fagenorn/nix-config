@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_batch, engine_batch_intake, engine_shell
+from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_stubbed_batch import BatchIssue, StubbedBatch
@@ -144,6 +144,21 @@ class FakePost:
     def __call__(self, slug: str, issue: int, reason: str, holder: str, items: list[str]) -> str | None:
         self.calls.append((slug, issue, reason, holder, items))
         return None
+
+
+class FakeAsk:
+    """Stands in for the `sprint ask` seam: records each round with the number of children started by then, and
+    answers `round_id` or, with `error`, that no round was sent."""
+
+    def __init__(self, spawner: FakeSpawner, round_id: int | None = 7, error: str | None = None) -> None:
+        self.spawner = spawner
+        self.round_id = round_id
+        self.error = error
+        self.calls: list[tuple[dict, int]] = []
+
+    def __call__(self, round_: dict) -> tuple[int | None, str | None]:
+        self.calls.append((round_, len(self.spawner.started)))
+        return (None, self.error) if self.error is not None else (self.round_id, None)
 
 
 class EngineBatchStepTest(unittest.TestCase):
@@ -316,3 +331,58 @@ class EngineBatchStepTest(unittest.TestCase):
         with mock.patch.object(engine_batch, "_list_label", return_value=[7]) as listed:
             self.assertEqual(engine_batch._label_issues("example/fixture", "example/fixture", "other"), [7])
         listed.assert_called_once()
+
+    def test_the_start_needs_of_three_issues_are_asked_as_one_round_before_any_child_and_an_issue_without_one_starts_at_once(
+            self) -> None:
+        body = engine_needs.Entry(41, "Decide the greeting wording", False)
+        manager = engine_needs.Entry(43, "the DNS token", True)
+        facts = {n: engine_batch_intake.IssueFacts(n, "open", [], True, (body,) if n == 41 else ())
+                 for n in self.ISSUES}
+
+        def new_batch(spawner: FakeSpawner, ask: FakeAsk) -> tuple[int, dict]:
+            return engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, spawner,
+                                       FakePost(), ask=ask, needs=[manager])
+
+        spawner = FakeSpawner()
+        ask = FakeAsk(spawner)
+        code, table = new_batch(spawner, ask)
+
+        self.assertEqual(code, engine_batch.EXIT_DONE)
+        self.assertNotIn("start_needs", table)
+        ((round_, started),) = ask.calls
+        self.assertEqual(started, 0)
+        self.assertEqual([(q["need"], "#%d" % q["need"]["issue"] in q["question"]) for q in round_["questions"]],
+                         [({"issue": 41, "start": True}, True),
+                          ({"issue": 43, "credential": True, "start": True}, True)])
+        self.assertEqual(spawner.started, [41, 42, 43])
+        (directory,) = engine_batch.batches_root().iterdir()
+        events = engine_batch._events(directory)
+        names = [e["event"] for e in events]
+        self.assertEqual(names.count("needs"), 1)
+        self.assertLess(names.index("needs"), names.index("admitted"))
+        needs = next(e for e in events if e["event"] == "needs")
+        self.assertEqual((needs["entries"], needs["round"], needs["error"]), (
+            [{"issue": 41, "text": "Decide the greeting wording", "credential": False, "source": "issue"},
+             {"issue": 43, "text": "the DNS token", "credential": True, "source": "manager"}], 7, None))
+
+        # A continued batch reads the ledger and asks nothing again.
+        again = FakeSpawner(cut_at=42)
+        cut_ask = FakeAsk(again)
+        with self.assertRaises(Cut):
+            new_batch(again, cut_ask)
+        self.assertEqual(len(cut_ask.calls), 1)  # a new batch, its rows all final before, asks again
+        continued = FakeSpawner()
+        engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None, continued,
+                            FakePost(), ask=cut_ask)
+        self.assertEqual((len(cut_ask.calls), continued.started), (1, [41, 42, 43]))
+
+        # The console refuses the round: nothing waits, and both entries come back with the reason.
+        refused = FakeSpawner()
+        refusing = FakeAsk(refused, error="a round of questions is already open")
+        code, table = new_batch(refused, refusing)
+        self.assertEqual(refused.started, [41, 42, 43])
+        self.assertEqual(table["start_needs"], [
+            {"issue": 41, "text": "Decide the greeting wording", "credential": False, "source": "issue",
+             "reason": "a round of questions is already open"},
+            {"issue": 43, "text": "the DNS token", "credential": True, "source": "manager",
+             "reason": "a round of questions is already open"}])

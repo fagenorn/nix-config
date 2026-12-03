@@ -9,13 +9,15 @@ member of the batch) and whether the forge reads `issue-setup read` makes (`issu
 issue and its comments) succeeded. A read of the issue, its blockers or the repository the forge fails is a refusal;
 an `issue-setup read` that fails reads as `no-lane`, the row `deliver.json` gives the same failure, a stop that needs a
 retry. `_batch` is the body after that: it takes the project, the slug, the issues, the limit, `unattended` and the facts
-already read, and the `spawn` and `post` seams a test fakes (`_sleep`, the poll pause, is patched through the module).
+already read, the `needs` (the entries of the manager's `--needs-file`), and the `spawn`, `post` and `ask` seams a test
+fakes (`_sleep`, the poll pause, is patched through the module).
 
 The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engine/`), a new directory for each run:
 - `batch.json`: `{"attended", "issues", "label"?, "project"}`, the issues in the owner's order, `label` present when the
   batch was named by `--label`;
 - `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
-  `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`, `run`, `pr`, `exit`) with an `at` instant;
+  `needs` (#2175: `entries`, `round`, `error`), `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`,
+  `run`, `pr`, `exit`) with an `at` instant;
 - `lock`: an `flock` held for the whole run, the pid of its holder written in it (a held lock is exit 4);
 - `slots/`: the agent slots the batch's children share (ADR-delivery-031).
 
@@ -51,6 +53,20 @@ The table is one compact sorted-key JSON line: `{"batch": <id>, "rows": [...]}`,
 order with `issue`, `end`, `need`, `detail`, `run` and `pr`. The exit code is 0 when every row is `done` and 3 when any
 is not.
 
+The needs a person must meet (#2175) are asked once, when a new batch starts. `read_facts` parses the entries each issue
+body lists under `## Needs from a person` (`engine_needs.parse`); the entries of the manager's `--needs-file` come with
+them. Before the first `admitted` event, and after the `intake` event, a new batch merges the body entries (in the
+owner's issue order, `source` `issue`) with the file's (`source` `manager`) and, when any exist, sends the one start
+round `engine_needs.start_round` builds through the `ask` seam. The default seam runs `sprint ask --round-file <tmp>`
+(`sibling_argv`) in the inherited environment and returns `(round id, None)` or `(None, why no round was sent)`: no
+`CONSOLE_SPRINT_ID`, or the console's refusal text, such as `a round of questions is already open`. The `needs` event
+records `entries` (`issue`, `text`, `credential`, `source`), the `round` id and the `error`, once; an `ask` that raises
+is the batch's fault. No issue waits on a need: admission is as before. The table then carries `start_needs` (only when
+an entry went unsent): each such entry with its `reason`, the whole list when the ask failed and the entries past the
+round's ten-question cap otherwise, for the manager to ask by hand. A continued batch reads the ledger and no forge,
+so it asks nothing again and rebuilds `start_needs` from its `needs` event; a new batch, its rows all final before,
+asks again from fresh issue bodies.
+
 A child that ends at the `sync` stop (an unresolved landing conflict, `need` `owner-decision`) is handled by whether the
 batch is attended. With `--unattended` the batch runs `forge-claim owner-action post --reason conflict` for the issue,
 its holder `<host>/<batch id>` and its items the conflict (`#<issue>: <the stop's detail>`): the verb posts no second
@@ -68,16 +84,18 @@ import secrets
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO
 from urllib.parse import quote
 
+from agent_tools.console import sprints
 from agent_tools.delivery import (
-    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_shell, issue_reads)
+    engine_batch_intake, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_shell, issue_reads)
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
+from agent_tools.delivery.engine_needs import Entry
 from agent_tools.delivery.engine_runs import Refused
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
@@ -94,6 +112,10 @@ NOT_ADMITTED = "not-admitted"
 PULL_STEPS = ("find-pull", "opened")
 SYNC = "sync"
 CONFLICT = "conflict"
+NO_SPRINT = "no sprint in the environment: CONSOLE_SPRINT_ID is not set"
+OVERFLOW = "past the ten questions one round takes"
+ROUND_SENT = re.compile(r"sprint: round (\d+) sent")
+REFUSED = re.compile(r"sprint: (?:refused \d+: )?")
 
 
 def batches_root() -> Path:
@@ -166,7 +188,9 @@ def read_facts(slug: str, issues: list[int]) -> dict[int, IssueFacts]:
             lane_read = True
         except forge_api.ForgeError:
             lane_read = False
-        facts[number] = IssueFacts(number, issue["state"], blockers, lane_read)
+        body = issue.get("body")
+        needs = tuple(engine_needs.parse(body, number)) if isinstance(body, str) else ()
+        facts[number] = IssueFacts(number, issue["state"], blockers, lane_read, needs)
     return facts
 
 
@@ -285,9 +309,43 @@ def _ended(issue: int, child: Child) -> tuple[dict, int]:
     return _row(issue, FAILED, None, reason, run, _pull_request(run)), code
 
 
-def _table(batch_id: str, issues: list[int], rows: dict[int, dict]) -> tuple[int, dict]:
+def _ask(round_: dict) -> tuple[int | None, str | None]:
+    """Send `round_` with `sprint ask` in the inherited environment: `(round id, None)`, or `(None, why none was sent)`."""
+    if not os.environ.get("CONSOLE_SPRINT_ID"):
+        return None, NO_SPRINT
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "round.json"
+        path.write_text(json.dumps(round_), encoding="utf-8")
+        done = subprocess.run([*sibling_argv("console.sprint"), "ask", "--round-file", str(path)],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    sent = ROUND_SENT.search(done.stdout)
+    if done.returncode == 0 and sent:
+        return int(sent.group(1)), None
+    lines = done.stderr.strip().splitlines()
+    return None, REFUSED.sub("", " ".join(lines[-1].split()), count=1) if lines else "the console gave no answer"
+
+
+def _need_entry(entry: Entry, source: str) -> dict:
+    return {"credential": entry.credential, "issue": entry.issue, "source": source, "text": entry.text}
+
+
+def _start_needs(events: list[dict]) -> list[dict]:
+    """The entries of the batch's `needs` event that no card was asked for, each with its `reason`."""
+    found = next((e for e in events if e["event"] == "needs"), None)
+    if found is None:
+        return []
+    if found["error"] is not None:
+        return [{**entry, "reason": found["error"]} for entry in found["entries"]]
+    return [{**entry, "reason": OVERFLOW} for entry in found["entries"][sprints.MAX_ROUND_QUESTIONS:]]
+
+
+def _table(batch_id: str, issues: list[int], rows: dict[int, dict],
+           start_needs: list[dict] | None = None) -> tuple[int, dict]:
     table = [rows[n] for n in issues]
-    return (EXIT_DONE if all(row["end"] == DONE for row in table) else EXIT_STOP), {"batch": batch_id, "rows": table}
+    document: dict = {"batch": batch_id, "rows": table}
+    if start_needs:
+        document["start_needs"] = start_needs
+    return (EXIT_DONE if all(row["end"] == DONE for row in table) else EXIT_STOP), document
 
 
 def _events(directory: Path) -> list[dict]:
@@ -366,6 +424,18 @@ def _conflict(issue: int, row: dict, directory: Path, slug: str, unattended: boo
     return row
 
 
+def _ask_needs(ledger: Ledger, entries: list[tuple[Entry, str]],
+               ask: Callable[[dict], tuple[int | None, str | None]]) -> None:
+    """Send the one start round of `entries` (each with its source) and record it in a `needs` event; nothing when
+    there is no entry."""
+    if not entries:
+        return
+    start = engine_needs.start_round([entry for entry, _ in entries])
+    round_id, error = ask(start.round) if start.round is not None else (None, None)
+    ledger.append("needs", entries=[_need_entry(entry, source) for entry, source in entries], round=round_id,
+                  error=error)
+
+
 def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dict[int, list[int]],
            rows: dict[int, dict], limit: int, resume: list[int], died: int | None,
            slug: str, unattended: bool,
@@ -415,7 +485,8 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
             _sleep(POLL_SECONDS)
 
 
-def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[int, dict]:
+def run(issues: list[int] | None, label: str | None, unattended: bool,
+        needs_file: Path | None = None) -> tuple[int, dict]:
     snapshot, _ = engine_shell._resolve()
     guard = engine_shell._guard()
     if not isinstance(guard, engine_guard.Hook):
@@ -428,16 +499,19 @@ def run(issues: list[int] | None, label: str | None, unattended: bool) -> tuple[
     project, slug = snapshot["project"]["id"], snapshot["bindings"]["tracker"].get("repo_slug")
     if issues is None:
         issues = _label_issues(project, slug, str(label))
+    needs = engine_needs.read_needs_file(needs_file, set(issues)) if needs_file is not None else []
     facts = None if _open_batch(project, issues) is not None else read_facts(slug, issues)
-    return _batch(project, slug, issues, min(slots, parallel), unattended, facts, label=label)
+    return _batch(project, slug, issues, min(slots, parallel), unattended, facts, label=label, needs=needs)
 
 
 def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: bool,
            facts: dict[int, IssueFacts] | None, spawn: Callable[[int, Path], Child] = _spawn,
            post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action,
-           label: str | None = None) -> tuple[int, dict]:
-    """The batch of `issues`: the open batch of the project and issue set continued (`facts` is None, nothing is read),
-    else a new one from `facts`, the issues' facts already read."""
+           label: str | None = None, needs: Sequence[Entry] = (),
+           ask: Callable[[dict], tuple[int | None, str | None]] = _ask) -> tuple[int, dict]:
+    """The batch of `issues`: the open batch of the project and issue set continued (`facts` is None, nothing is read,
+    nothing is asked), else a new one from `facts`, the issues' facts already read; a new batch asks the start needs
+    (those of the issue bodies in `facts` and `needs`) once, before its first admission."""
     found = _open_batch(project, issues)
     if found is not None:
         directory = found
@@ -450,7 +524,7 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
                    post, spawn)
         finally:
             os.close(lock)
-        return _table(directory.name, issues, rows)
+        return _table(directory.name, issues, rows, _start_needs(_events(directory)))
     if facts is None:
         raise Refused("the open batch of these issues ended while it was read")
     intake = engine_batch_intake.intake(issues, facts)
@@ -470,8 +544,10 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
         rows = {r.issue: _row(r.issue, r.end, r.need, r.detail) for r in intake.rows}
         ledger.append("intake", rows=list(rows.values()), eligible=intake.eligible, blockers={
             str(n): blockers for n, blockers in intake.blockers.items()})
+        _ask_needs(ledger, [(e, "issue") for n in issues for e in facts[n].needs]
+                   + [(e, "manager") for e in needs], ask)
         _drive(directory, ledger, list(intake.eligible), intake.blockers, rows, limit, [], None, slug, unattended,
                post, spawn)
     finally:
         os.close(lock)
-    return _table(batch_id, issues, rows)
+    return _table(batch_id, issues, rows, _start_needs(_events(directory)))
