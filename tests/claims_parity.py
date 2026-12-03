@@ -4,6 +4,8 @@
 the implementation named on its command line and prints `<case>: same` or `<case>: differs (<what>)`
 per case, with `<what>` the comma-joined parts that differ (`exit`, `stdout`, `gh calls`, `cache`), then
 `parity: <n> cases, <d> differ`. It exits 0 only when `d` is 0 and `n` is above 0.
+`--only` takes one or several comma-separated prefixes (`--only acquire,usage`): a case is replayed
+when its name starts with any of them.
 
 `--forge-claim "<argv prefix>"` and `--owner-actions "<argv prefix>"` name the implementations of
 `forge-claim` and `owner-actions` (the defaults are the Python source entries: for `forge-claim` the
@@ -276,8 +278,18 @@ def load_corpus(directory: Path) -> list[tuple[str, dict]]:
     return cases
 
 
+def only_prefixes(only: str) -> tuple[str, ...]:
+    """The prefixes `--only` names; an omitted option names the empty prefix every case starts with, and an
+    empty element of a list (`acquire,`) is refused, since it would select every case."""
+    starts = tuple(only.split(","))
+    if only and "" in starts:
+        raise ValueError(f"--only names an empty prefix: {only!r}")
+    return starts
+
+
 def replay(directory: Path, prefixes: dict[str, list[str]], only: str = "") -> int:
-    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(only)]
+    starts = only_prefixes(only)
+    cases = [(command, case) for command, case in load_corpus(directory) if case["name"].startswith(starts)]
     differing = 0
     for command, case in cases:
         try:
@@ -923,7 +935,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Replay (or --record) the claims commands' parity corpus.")
     parser.add_argument("--record", action="store_true", help="record the corpus from the implementation")
     parser.add_argument("--corpus", type=Path, default=CORPUS, help="the corpus directory")
-    parser.add_argument("--only", default="", help="replay only the cases whose name starts with this")
+    parser.add_argument("--only", default="", help="replay only the cases whose name starts with one of these comma-separated prefixes")
     parser.add_argument("--forge-claim", help="the forge-claim implementation's argv prefix, one string")
     parser.add_argument("--owner-actions", help="the owner-actions implementation's argv prefix, one string")
     args = parser.parse_args()
@@ -934,6 +946,10 @@ def main() -> int:
     if not any(args.corpus.glob("*.json")):
         print(f"no corpus under {args.corpus}", file=sys.stderr)
         return 2
+    try:
+        only_prefixes(args.only)
+    except ValueError as error:
+        parser.error(str(error))
     return replay(args.corpus, prefixes, args.only)
 
 
