@@ -273,11 +273,11 @@ class ProofCases(unittest.TestCase):
            "    def test_inherited(self):\n        pass\n\n\nclass Child(Parent):\n    def test_own(self):\n        pass\n\n\n"
            "class Opaque(Foreign):\n    def test_x(self):\n        pass\n")
 
-    def repo(self, scratch: str, base_text: str | None = None) -> Path:
+    def repo(self, scratch: str) -> Path:
         root = Path(scratch)
         (root / "tests").mkdir()
         (root / "python/agent_tools/delivery").mkdir(parents=True)
-        (root / "tests/test_old.py").write_text(self.BASE if base_text is None else base_text, encoding="utf-8")
+        (root / "tests/test_old.py").write_text(self.BASE, encoding="utf-8")
         (root / "src.py").write_text("VALUE = 1\n", encoding="utf-8")
         (root / "justfile").write_text(
             "agent-workflow-tests *args:\n  python3 -m agent_tools.delivery.suite_runner {{args}} \\\n"
@@ -288,6 +288,14 @@ class ProofCases(unittest.TestCase):
         git(root, "init", "--quiet")
         git(root, "add", ".")
         git(root, "commit", "--quiet", "-m", "base")
+        return root
+
+    def repo_of(self, scratch: str, base_text: str) -> Path:
+        """`repo` with `base_text` committed as the base of `tests/test_old.py`."""
+        root = self.repo(scratch)
+        (root / "tests/test_old.py").write_text(base_text, encoding="utf-8")
+        git(root, "add", "tests/test_old.py")
+        git(root, "commit", "--quiet", "--amend", "-m", "base")
         return root
 
     def test_a_new_file_is_one_target_per_test_case_and_a_class_of_unknown_bases_stays_one_target(self):
@@ -303,6 +311,24 @@ class ProofCases(unittest.TestCase):
         for label, text, expected in rows:
             with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
                 root = self.repo(scratch)
+                (root / "tests/test_new.py").write_text(text, encoding="utf-8")
+
+                targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
+
+                self.assertEqual(targets, expected)
+
+    def test_a_base_class_with_no_test_of_its_own_is_its_own_target_when_the_loader_collects_a_test_of_a_mixin(self):
+        text = ("import unittest\n\nfrom tests.mixhelp import Mixin\n\n\nclass Base(Mixin, unittest.TestCase):\n    pass\n\n\n"
+                "class Sub(Base):\n    def test_shared(self):\n        pass\n")
+        rows = [
+            ("a mixin that supplies a test the subclass overrides", "class Mixin:\n    def test_shared(self):\n        pass\n",
+             ["tests/test_new.py::Base", "tests/test_new.py::Sub"]),
+            ("a mixin that supplies no test", "class Mixin:\n    pass\n", ["tests/test_new.py::Sub"]),
+        ]
+        for label, mixin, expected in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo(scratch)
+                (root / "tests/mixhelp.py").write_text(mixin, encoding="utf-8")
                 (root / "tests/test_new.py").write_text(text, encoding="utf-8")
 
                 targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
@@ -345,7 +371,7 @@ class ProofCases(unittest.TestCase):
         ]
         for label, base_text, work_text in rows:
             with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
-                root = self.repo(scratch, base_text)
+                root = self.repo_of(scratch, base_text)
                 (root / "tests/test_old.py").write_text(work_text, encoding="utf-8")
 
                 targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
@@ -366,7 +392,7 @@ class ProofCases(unittest.TestCase):
         ]
         for label, base_text, work_text in rows:
             with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
-                root = self.repo(scratch, base_text)
+                root = self.repo_of(scratch, base_text)
                 (root / "tests/test_old.py").write_text(work_text, encoding="utf-8")
 
                 targets = proof_cases(root, "HEAD", ["tests/test_old.py"])

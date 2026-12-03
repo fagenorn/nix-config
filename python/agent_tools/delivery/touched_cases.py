@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import os
 import re
 import subprocess
 from collections.abc import Collection, Iterable
@@ -60,7 +61,7 @@ from typing import NamedTuple, TypedDict
 from agent_tools.delivery.added_names import MODULE_FIXTURES, added_members, added_names, reach
 from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES, added_since, adds_test_file, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
-from agent_tools.delivery.suite_runner import suite_members
+from agent_tools.delivery.suite_runner import suite_members, test_classes
 from agent_tools.delivery.touched_tests import parse_cover_table
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -509,7 +510,10 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     A base class is never its own target when its tests cannot be listed (an imported base that is neither `*TestCase`
     nor `object`), it holds no test method of its own and another class of the file subclasses it: run alone it would
     find no test and end the run as not passing. Its in-file subclasses stand for it, listed or as class targets
-    (`stood_for`), and still run the tests it inherits from a mixin. The file stays whole when such a class is touched."""
+    (`stood_for`), and still run the tests it inherits from a mixin. A base that the unittest loader lists (`suite_part
+    --list`, read where the proof runs) collects a test from its imported base, which a subclass may override, so it is
+    its own target as well; a listing that fails keeps the stand-ins alone. The file stays whole when such a class is
+    touched."""
     targets: list[str] = []
     selection = select_cases(root, base, paths)
     entries = selection.entries
@@ -528,12 +532,15 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
         if by_name is not None:
             mine = by_name
         stand_ins = stood_for(tree, tests)
+        # The loader decides what a class with an imported base collects: a base it lists has a test of its own to measure.
+        collected = {name for name, _count in test_classes(path, dict(os.environ), root)} if stand_ins else set()
         for entry in mine:
             target = entry if isinstance(entry, str) else entry["target"]
             _file, _, name = target.partition("::")
             wanted = [name] if name else list(tests)
             for item in wanted:
                 if item in stand_ins:
+                    targets += [f"{path}::{item}"] if item in collected else []
                     targets += [f"{path}::{owner}" for owner in stand_ins[item]]
                     continue
                 owner, _, method = item.partition(".")
