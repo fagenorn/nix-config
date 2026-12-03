@@ -19,6 +19,11 @@ spaces or tabs. `ac_id` is the id a verify block's `ac` uses for a criterion: `A
 read, so a caller can tell an issue whose criteria are written without the checkbox form.
 
 `measure_clause(text)` is what follows the first `measured:` or `measure:` (any case) in a criterion's text, or None;
+`command_clause(text)` is the `command:` part of a criterion's measure clause with its shape (issue 2183): an
+`id` (a backticked or bare token of an id's characters, `just <id>` read as `<id>`) or `prose` (anything else, a
+backticked shell line included), or None when the clause has no such part. The part ends where the next field of the
+clause (`, threshold:`, `, expiry:`, `, trigger:`, a semicolon in place of the comma too) begins. Its rows are the shared table
+`tests/fixtures/command_clause_cases.json`, which the Workflow program's port reads as well.
 `posted_measures(criteria)` is the criteria whose measure clause asks to post a result: it holds the word `post`,
 `posted` or `posting` (not as part of a hyphenated word, as in `post-deploy`), so
 `measured: post the before and after numbers` is one and `measured: a stubbed engine run` is not.
@@ -39,6 +44,9 @@ _CRITERION = re.compile(r"^\s*[-*+][ \t]+\[( |x|X)\][ \t]+(.*)$")
 _KIND = re.compile(r"\[(code|evidence|human|note)\]\s*(.*)$")
 _MEASURE = re.compile(r"\bmeasured?\s*:\s*(.*)$", re.IGNORECASE)
 _PLAIN = re.compile(r"^\s*(?:[-*+][ \t]+)?(?:\*\*|__)?(AC\d+)\b(?!\s*\])", re.IGNORECASE)
+_COMMAND = re.compile(r"\bcommand\s*:\s*(.*)$", re.IGNORECASE)
+_NEXT_FIELD = re.compile(r"\s*[,;]\s*(?:threshold|expiry|expires|trigger)\s*:.*$", re.IGNORECASE)
+_COMMAND_ID = re.compile(r"(?:just\s+)?([A-Za-z0-9][\w.-]*)")
 _POST = re.compile(r"(?<![\w-])post(?:ed|ing)?(?![\w-])", re.IGNORECASE)
 
 
@@ -179,3 +187,30 @@ def measure_clause(text: str) -> str | None:
 def posted_measures(criteria: list[Criterion]) -> list[Criterion]:
     """The criteria whose measure clause asks to post a result (the verb post, posted or posting)."""
     return [c for c in criteria if (clause := measure_clause(c.text)) is not None and _POST.search(clause)]
+
+
+@dataclass(frozen=True)
+class CommandClause:
+    """The command a criterion's measure clause names and its `shape`: `id` or `prose`."""
+    command: str
+    shape: str
+
+
+def command_clause(text: str) -> CommandClause | None:
+    """The `command:` part of the measure clause of a criterion's text, or None when it has no measure clause or no such part.
+
+    Backticks around the whole command are stripped, a trailing period is dropped and `just <id>` is read as
+    `<id>`. The shape is `id` when what is left is one id token, else `prose`: `just test` is the id `test`, and a
+    backticked multi-word shell line is prose."""
+    clause = measure_clause(text)
+    found = _COMMAND.search(clause) if clause is not None else None
+    if found is None:
+        return None
+    command = _NEXT_FIELD.sub("", found.group(1)).strip().rstrip(".").strip()
+    if len(command) > 1 and command.startswith("`") and command.endswith("`"):
+        command = command[1:-1].strip()
+    command = " ".join(command.split())
+    if not command:
+        return None
+    token = _COMMAND_ID.fullmatch(command)
+    return CommandClause(token.group(1), "id") if token else CommandClause(command, "prose")

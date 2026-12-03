@@ -92,16 +92,23 @@ class VerifyBeforePullRequestTest(unittest.TestCase):
         self.assertIn("verify", program.labels(calls))
         self.assertIn(program.slotted(BEFORE), program.prompt(calls, "verify"))
 
-    def test_an_evidence_command_of_a_pre_pull_request_only_id_is_still_refused(self):
+    def test_an_evidence_command_of_a_pre_pull_request_only_id_is_held_and_the_hold_lint_refuses_an_undeclared_one(self):
         merge = "d" * 40
         bad = program.criterion(program.EVIDENCE, verify_run={"command": "test-touched"})
+        block = {"v": 1, "merge": merge, "checks": [{"ac": "AC2", "kind": "evidence", "run": {"command": "test-touched"}}]}
+        hold = {"merge_commit_local": True, "code_unmet": [], "blocks": [], "split": [], "block": block,
+                "lint": {"ok": True, "errors": []}, "verify_run": {"ran": True, "exit": 0}, "issue_state": "OPEN", "notes": "n"}
         patch = {"direct-impl": {"acceptance": [{"id": "AC1", "text": "works", "kind": "code"}, bad]},
                  "merge": {"merge_commit": merge}, "close-out": {"issue_state": "OPEN"},
                  **setup_with(verification_before_pull_request=BEFORE)}
-        result, calls = program.run(args=program.DIRECT, patch=patch, replies={"verify": PASSED})
-        self.assertEqual((result["stage"], result["unattended"]), ("hold", ["AC2"]))
-        self.assertIn("hold-draft", program.labels(calls))
-        self.assertNotIn("hold", program.labels(calls))
+        result, calls = program.run(args=program.DIRECT, patch=patch, replies={"verify": PASSED, "hold": hold})
+        self.assertEqual(result["stage"], "done", result)
+        self.assertNotIn("unattended", result)
+        refused = dict(hold, lint=program.refused(("checks[0].run.command", "not_declared")))
+        result, calls = program.run(args=program.DIRECT, patch=patch, replies={"verify": PASSED, "hold": refused})
+        self.assertEqual(result["stage"], "hold")
+        self.assertNotIn("unattended", result)
+        self.assertNotIn("close-out", program.labels(calls))
 
     def test_the_setup_reads_the_binding(self):
         _, calls = program.run(patch=setup_with())

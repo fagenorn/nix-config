@@ -109,7 +109,7 @@ class CloseOutStepsTest(LedgerMaker, CloseOutWalk):
     def to_the_regrade(self) -> list[dict]:
         draft = drafted(EVIDENCE_CHECK)
         gate = holding.gate(criteria=CRITERIA, posted=[], blocks=[], answered=[], written=draft["written"],
-                            merge=MERGE, issue=41, verification=["lint", "test"])
+                            merge=MERGE, issue=41, declared=["lint", "test"])
         self.assertEqual(gate["verdict"], "ready")
         return self.to_the_draft(CRITERIA, draft) + reported("hold-gate", "ready", gate)
 

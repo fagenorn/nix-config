@@ -111,7 +111,7 @@ class CloseOutCutTest(CloseOutWalk):
         self.env = store_gh(self.forge, SPLIT_BODY)
         draft = drafted(EVIDENCE_CHECK, HUMAN_CHECK)
         gate = holding.gate(criteria=CRITERIA, posted=[], blocks=[50], answered=[], written=draft["written"],
-                            merge=MERGE, issue=ISSUE, verification=["lint", "test"])
+                            merge=MERGE, issue=ISSUE, declared=["lint", "test"])
         self.assertEqual(gate["verdict"], "ready")
         evidence = {"v": 1, "merge": MERGE, "checks": [EVIDENCE_CHECK]}
         self.assertEqual((gate["block"], [entry["ac"] for entry in gate["split"]]), (evidence, ["AC3"]))
@@ -150,7 +150,7 @@ class CloseOutCutTest(CloseOutWalk):
         self.assertEqual([(fence["issue"], fence["merge"]) for fence in fences],
                          [(ISSUE, MERGE), (created["number"], MERGE)])
         again = holding.gate(criteria=CRITERIA, posted=fences, blocks=[50], answered=[], written=draft["written"],
-                             merge=MERGE, issue=ISSUE, verification=["lint", "test"])
+                             merge=MERGE, issue=ISSUE, declared=["lint", "test"])
         self.assertEqual(again["verdict"], "ready")
         held = {"hold-gate.block": again["block"], "hold-gate.split": again["split"]}
 

@@ -802,6 +802,45 @@ OUTLINE_SUBCOMMANDS = ("outline-read", "outline-note", "outline-note-check", "ou
                        "outline-built")
 
 
+class CriteriaFormTest(unittest.TestCase):
+    """Issue 2183: intake flags an `[evidence]` criterion whose command is an id the contract does not declare."""
+
+    def setUp(self):
+        self.world = GuardPolicyWorld(self)
+        self.root = self.world.project(SLUG, SLUG, register=False)
+        self.forge = ForgeWorld(self)
+        gh_dir = gh_only(self.forge, self.world.tmp / "gh-only")
+        self.env = {**self.world.env, "PATH": f"{gh_dir}{os.pathsep}{self.world.env['PATH']}",
+                    "FORGE_WORLD": str(self.forge.state)}
+        for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+            self.env.pop(name, None)
+
+    def criteria_form(self, body):
+        issue = {"number": 7, "title": "Add a greeting", "body": body, "state": "open", "labels": []}
+        self.forge.respond_json("gh", ISSUE_READ, issue)
+        return run_setup(self.env, "criteria-form", "--repo-root", str(self.root), "--repo", SLUG, "--issue", "7")
+
+    @staticmethod
+    def evidence(command):
+        return ("Sign in.\n\n## Acceptance criteria\n\n"
+                f"- [ ] [evidence] A new account can sign in. measured: a held check; command: {command}\n")
+
+    def test_an_undeclared_command_id_is_flagged_and_a_prose_command_is_clear_before_the_first_run(self):
+        declared = resolve_project.resolve(str(self.root))["bindings"]["commands"]
+        self.assertTrue({"lint", "test"} <= set(declared) and "lnt" not in declared)
+        code, typo = self.criteria_form(self.evidence("`lnt`"))
+        self.assertEqual((code, typo["verdict"]), (0, "undeclared"), typo)
+        self.assertIn("AC1", typo["detail"])
+        self.assertIn("lnt", typo["detail"])
+        code, fielded = self.criteria_form(self.evidence("lnt, threshold: exit 0, expiry: 7 days"))
+        self.assertEqual((code, fielded["verdict"]), (0, "undeclared"), fielded)
+        self.assertIn("lnt", fielded["detail"])
+        code, prose = self.criteria_form(self.evidence("a sign-up and a second sign-in with a Google account"))
+        self.assertEqual((code, prose["verdict"]), (0, "clear"), prose)
+        code, known = self.criteria_form(self.evidence("just lint"))
+        self.assertEqual((code, known["verdict"]), (0, "clear"), known)
+
+
 class OutlineCommandsTest(unittest.TestCase):
     def setUp(self):
         self.world = GuardPolicyWorld(self)
