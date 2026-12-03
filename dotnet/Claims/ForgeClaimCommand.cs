@@ -18,7 +18,7 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
 
     private readonly Func<TimeSpan, CancellationToken, Task> pause = sleep ?? Task.Delay;
 
-    private readonly ForgeLand landLock = land ?? new ForgeLand();
+    private readonly ForgeLand landLock = land ?? new ForgeLand(claim.Forge);
 
     public async Task<int> RunAsync(IReadOnlyList<string> argv, TextWriter output, CancellationToken cancellationToken)
     {
@@ -33,13 +33,27 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 await output.WriteAsync(argv.Count > 0 && argv[0] == "land" ? LandResult.Usage(argv, refused.Message).Line() : UsageLine(argv, refused.Message));
                 return ForgeClaimExit.Usage;
             case LandParsed parsed:
-                var landed = await landLock.RunAsync(parsed.Request, cancellationToken);
-                await output.WriteAsync(landed.Result.Line());
-                return landed.Exit;
+                return await RunLandAsync(parsed.Request, output, cancellationToken);
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
             default:
                 throw new InvalidOperationException("unknown parsed arguments");
+        }
+    }
+
+    private async Task<int> RunLandAsync(LandRequest request, TextWriter output, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var landed = await landLock.RunAsync(request, cancellationToken);
+            await output.WriteAsync(landed.Result.Line());
+            return landed.Exit;
+        }
+        catch (ForgeError error)
+        {
+            var extras = new Dictionary<string, object?> { ["error"] = error.Code, ["detail"] = error.Detail, ["transient"] = error.Transient };
+            await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "error", Extras: extras).Line());
+            return ForgeClaimExit.ForgeError;
         }
     }
 

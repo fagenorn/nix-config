@@ -19,8 +19,7 @@ public static class CommandTable
             ["forge-claim"] = (rest, output, gh, loggers, cancellationToken) =>
                 new ForgeClaimCommand(
                     new ForgeClaim(new Forge(gh, loggers.CreateLogger<Forge>()), new ClaimHost()),
-                    loggers.CreateLogger<ForgeClaimCommand>(),
-                    land: new ForgeLand()).RunAsync(rest, output, cancellationToken),
+                    loggers.CreateLogger<ForgeClaimCommand>()).RunAsync(rest, output, cancellationToken),
         };
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)
