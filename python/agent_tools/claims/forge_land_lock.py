@@ -329,11 +329,6 @@ monotonic = time.monotonic
 sleep = time.sleep
 
 
-def forge_now() -> int:
-    """D12: the forge's clock in whole seconds; no host clock orders or expires a waiter."""
-    return int(forge_api.server_now().timestamp())
-
-
 class Attempts:
     """What earlier tries of one retried `acquire` may have written (issue 740).
 
@@ -403,7 +398,7 @@ class Queue:
 
     def look(self, pr: int, sha: str) -> None:
         """One poll: read the forge's clock and the registrations, and order them."""
-        self.sha, self.now = sha, forge_now()
+        self.sha, self.now = sha, int(forge_api.server_now().timestamp())
         listed = []
         for ref, oid in fm.matching_refs(self.slug, self.prefix).items():
             match = WAITER.fullmatch(ref[len(self.prefix):])
@@ -1053,7 +1048,7 @@ def _lease(args: Any, node: Callable[[], str], out: dict[str, Any]) -> dict[str,
     not stick is tried once more, and this runs whether or not the write was confirmed."""
     out["lease"], sha, written, lease = None, out["lock_sha"], None, None
     try:
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         old = [w for w in read_leases(args.repo, args.branch) if w.pr == out["pr"]]
         if fm.read_ref(args.repo, lock_ref(args.branch)) == sha:
             since = None
@@ -1187,7 +1182,7 @@ def _hold(args: Any) -> tuple[int, dict[str, Any]]:
         if lock != args.sha:
             pr = _pr_of(args.repo, args.branch, lock)
             return 3, result(args, "not_held", lock_sha=lock, pr=pr, by=holder(args.repo, pr))
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         mine = trusted([w for w in read_leases(args.repo, args.branch) if w.oid == args.sha], now)
         if not mine:
             return 0, result(args, "unleased", lock_sha=lock)
@@ -1197,7 +1192,7 @@ def _hold(args: Any) -> tuple[int, dict[str, Any]]:
         left = args.seconds - (monotonic() - start)
         if left <= 0:
             return 0, result(args, "held", lock_sha=lock, pr=prior.pr, lease=lease,
-                             held_s=forge_now() - lease["since"])
+                             held_s=int(forge_api.server_now().timestamp()) - lease["since"])
         sleep(min(LEASE_BEAT, left))
 
 
@@ -1218,7 +1213,7 @@ def _keep_place(args: Any, node_id: str) -> tuple[dict[str, int] | None, bool]:
         pr = _own_pr(args)
         if pr is None:
             return None, False
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         regs, freed = read_returns(args.repo, args.branch)
         mine = trusted([w for w in regs if w.pr == pr], now)
         if fm.read_ref(args.repo, lock_ref(args.branch)) != args.sha:
@@ -1308,7 +1303,7 @@ def _keep(args: Any) -> tuple[int, dict[str, Any]]:
     while True:
         if owner is not None and not owner_alive(owner, getattr(args, "owner_start", None)):
             return 0, result(args, "abandoned", pr=args.pr)
-        now = forge_now()
+        now = int(forge_api.server_now().timestamp())
         regs, _ = read_returns(args.repo, args.branch)
         mine = trusted([w for w in regs if w.pr == args.pr and w.oid == args.sha], now)
         if not mine:

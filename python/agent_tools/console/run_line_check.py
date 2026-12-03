@@ -38,7 +38,6 @@ import argparse
 import http.client
 import os
 
-from agent_tools.claims import forge_land_lock
 from agent_tools.console import deliveries, lock_wait_check, manager_check, movement, service
 from agent_tools.system.forge_api import ForgeError
 
@@ -81,7 +80,7 @@ def _run_issues(run: dict) -> set[int]:
 
 
 def main(argv=None, *, read_pulls=movement.read_pulls,
-         read_waiters=lock_wait_check.default_read_waiters, forge_now=forge_land_lock.forge_now,
+         read_waiters=lock_wait_check.default_read_waiters, forge_now=lock_wait_check.default_forge_now,
          read_state=lock_wait_check.default_read_state) -> int:
     args = build_parser().parse_args(argv)
     pattern = args.pattern if args.pattern is not None else deliveries.configured_branch_pattern(

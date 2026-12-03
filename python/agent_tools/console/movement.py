@@ -8,16 +8,16 @@ updated open pull requests with the head commit's `committedDate` and its check 
 each one's `headRefOid`, `baseRefName` and `isCrossRepository`. The land lock is read by a second call, REST
 `git/matching-refs/agent-locks/land` (`locks_argv`), because GraphQL does not list `refs/agent-locks/`.
 `locks_from_answer` maps base branch name to lock oid from every item whose `ref` starts with
-`forge_land_lock.LOCK_PREFIX` (the branch is the rest of the ref); `land-beat/` refs are ignored there and
+`land_lock_adapter.LOCK_PREFIX` (the branch is the rest of the ref); `land-beat/` refs are ignored there and
 `land-wait/` refs are read by `waiters_from_answer` (below); an answer that is not a list, or an item that is not an object with a str `ref` and an object
 `object` holding a str `sha`, raises `ForgeError("payload_invalid")`. A pull request is `holding` the lock
-(forge_land_lock D2) when the lock of its base branch is at its head oid, or, being a release pull request,
+(land lock D2) when the lock of its base branch is at its head oid, or, being a release pull request,
 when it is not cross-repository and the lock of its own head branch is at its head oid: a release's head is
 the locked integration branch itself, whatever its base, and a fork's branch of that name never holds. A
 node whose `headRefOid` or `baseRefName` is not a str or whose `isCrossRepository` is not a bool is
 payload_invalid. Its place in the queue: `waiters_from_answer` maps base branch to the `(since, pr)`
-pairs of every item whose ref starts with `forge_land_lock.WAIT_PREFIX`, the branch being the text up to the
-last `/` and the last segment matching `WAITER` entirely (others are skipped, shape errors as for the
+pairs of every item whose ref starts with `land_lock_adapter.WAIT_PREFIX`, the branch being the text up to the
+last `/` and the last segment matching `WAITER_PATTERN` entirely (others are skipped, shape errors as for the
 locks). A pull request's `queue_position` is its 1-based place among the pull requests of one read with the
 same base that have a registration and are not `holding`, ordered by `(smallest since, number)`; it is
 None otherwise, and a holder never has one. Display only: nothing is written and no call is added, the
@@ -147,8 +147,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent_tools.claims import owner_actions
-from agent_tools.claims.forge_land_lock import LOCK_PREFIX, WAIT_PREFIX, WAITER
+from agent_tools.claims import land_lock_adapter, owner_actions
 from agent_tools.console import sprints
 from agent_tools.console.deliveries import branch_issue
 from agent_tools.console.sessions import at_ms
@@ -196,6 +195,9 @@ CHECK_CPU_MS = 1000
 # `idle.IDLE_AFTER_MS`, defined here because `idle` imports `view`, which imports this module (#1185).
 NUDGE_REPLY_MS = 300_000
 
+LOCK_PREFIX = land_lock_adapter.LOCK_PREFIX
+WAIT_PREFIX = land_lock_adapter.WAIT_PREFIX
+WAITER_PATTERN = re.compile(land_lock_adapter.WAITER_PATTERN)
 _BODY_ISSUE = re.compile(r"(?<![\w/])#(\d+)\b")
 _REFLOG_TIME = re.compile(r"(\d+) [+-]\d{4}$")
 
@@ -365,7 +367,7 @@ def waiters_from_answer(answer: object) -> dict[str, tuple[tuple[int, int], ...]
         if not ref.startswith(WAIT_PREFIX):
             continue
         branch, slash, name = ref[len(WAIT_PREFIX):].rpartition("/")
-        match = WAITER.fullmatch(name)
+        match = WAITER_PATTERN.fullmatch(name)
         if slash and match:
             found.setdefault(branch, []).append((int(match.group(1)), int(match.group(2))))
     return {branch: tuple(pairs) for branch, pairs in found.items()}

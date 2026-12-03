@@ -2069,7 +2069,7 @@ class QueueTest(Base):
                 raise fm.ForgeError("gh_failed", "HTTP 403")
             return real_create(slug, ref, sha)
         real_create = fm.create_ref
-        reads = {"the clock has no Date header": (land_lock, "forge_now", fm.ForgeError("payload_invalid", "x")),
+        reads = {"the clock has no Date header": (forge_api, "server_now", fm.ForgeError("payload_invalid", "x")),
                  "the listing fails": (fm, "matching_refs", fm.ForgeError("gh_failed", "HTTP 502")),
                  "the listing times out": (fm, "matching_refs", fm.ForgeError("gh_timeout", "x")),
                  "the pull request ahead is refused": (fm, "pull_open", fm.ForgeError("gh_failed", "HTTP 403"))}
