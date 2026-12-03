@@ -4,8 +4,8 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The production <see cref="ClaimHost"/>: holder liveness from the liveness it was given, and the worktree report over
-/// a script for the git programs it runs.</summary>
+/// <summary>The production <see cref="ClaimHost"/>: holder liveness from the liveness it was given. Its worktree report is in
+/// <see cref="WorktreeReportTests"/>.</summary>
 public sealed class ClaimHostTests
 {
     private const string Sprint = "0123456789abcdef";
@@ -49,65 +49,5 @@ public sealed class ClaimHostTests
         Assert.Contains("took=5", live.Body);
         Assert.Contains($"session={Caller}", live.Body);
         Assert.Contains("pid=500", live.Body); // the claim records the caller's own running process
-    }
-
-    [Fact]
-    public void TheWorktreeReportNamesTheBranchsWorktreeAndItsChangedPaths()
-    {
-        var calls = new List<string>();
-        string? Run(string program, IReadOnlyList<string> arguments)
-        {
-            calls.Add(program + " " + string.Join(" ", arguments));
-            return string.Join(" ", arguments) switch
-            {
-                "--no-optional-locks remote get-url origin" => "git@github.com:Octo/Widgets.git\n",
-                "--no-optional-locks worktree list --porcelain -z" =>
-                    "worktree /w/main\0HEAD aaa\0branch refs/heads/main\0\0worktree /w/gone\0branch refs/heads/topic\0prunable gitdir file points to non-existent location\0\0worktree /w/topic\0HEAD bbb\0branch refs/heads/topic\0\0",
-                "--no-optional-locks -C /w/topic status --porcelain -z --untracked-files=all" => " M a.txt\0R  new.txt\0old.txt\0?? b.txt\0",
-                _ => null,
-            };
-        }
-
-        var report = Host(Run).WorktreeReport("octo/widgets", "topic");
-
-        Assert.Equal("/w/topic", report.Worktree);
-        Assert.Equal(["a.txt", "new.txt", "b.txt"], report.Uncommitted);
-        Assert.Equal(3, calls.Count);
-    }
-
-    [Theory]
-    [InlineData("https://gitlab.com/octo/widgets.git")]
-    [InlineData("https://github.com.evil.example/octo/widgets")]
-    [InlineData("git@github.com:other/repo.git")]
-    public void AnotherRepositoryOrHostNamesNoWorktree(string origin)
-    {
-        var report = Host((_, arguments) => arguments.Contains("get-url") ? origin : throw new InvalidOperationException("no further git command")).WorktreeReport("octo/widgets", "topic");
-
-        Assert.Equal(new WorktreeReport(null, null).Worktree, report.Worktree);
-        Assert.Null(report.Uncommitted);
-    }
-
-    [Fact]
-    public void ABranchlessClaimRunsNoGit()
-    {
-        var report = Host((_, _) => throw new InvalidOperationException("no git")).WorktreeReport("octo/widgets", null);
-
-        Assert.Null(report.Worktree);
-    }
-
-    [Fact]
-    public void AStatusThatCannotBeReadLeavesTheUncommittedPathsUnknown()
-    {
-        string? Run(string program, IReadOnlyList<string> arguments) => arguments switch
-        {
-            [_, "remote", ..] => "https://github.com/octo/widgets\n",
-            [_, "worktree", ..] => "worktree /w/topic\0branch refs/heads/topic\0\0",
-            _ => null,
-        };
-
-        var report = Host(Run).WorktreeReport("octo/widgets", "topic");
-
-        Assert.Equal("/w/topic", report.Worktree);
-        Assert.Null(report.Uncommitted);
     }
 }
