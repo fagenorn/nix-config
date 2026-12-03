@@ -30,4 +30,22 @@ public sealed class SolutionTreeTests
             outside.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void ADevenvFolderIsNotRead()
+    {
+        using var planted = new PlantedSolution();
+        planted.Props("true");
+        planted.Project("System");
+        planted.Project("Hosts", "System");
+        planted.Source(".devenv/state/Stray/Stray.csproj", "<Project />");
+        planted.Source(".devenv/Directory.Build.rsp", "-p:Stray=true");
+        planted.Source(".tools/Directory.Build.rsp", "-p:Tool=true");
+
+        var files = SolutionTree.Files(planted.Root).Select(path => SolutionTree.Relative(planted.Root, path));
+
+        Assert.Equal(
+            new[] { ".tools/Directory.Build.rsp", "Directory.Build.props", "Hosts/Hosts.csproj", "System/System.csproj" },
+            files);
+    }
 }

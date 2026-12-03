@@ -32,7 +32,8 @@ public static class SolutionTree
             foreach (var child in new DirectoryInfo(directory).EnumerateDirectories())
             {
                 // A folder link can leave the tree or loop back into it, so it is never entered.
-                if (child.Name is not ("bin" or "obj") && !child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                // `.devenv` holds tool state, not solution files.
+                if (child.Name is not ("bin" or "obj" or ".devenv") && !child.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
                     pending.Push(child.FullName);
                 }
