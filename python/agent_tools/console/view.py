@@ -366,11 +366,12 @@ is none. Its entry is
      "look": null | {"issue", "pr", "head", "state": "open" | "moved" | "posting" | "failed",
                      "line": <str>, "approve_index": <int> | null},
      "items": [], "answers": [], "answered": false, "waiting_since": "<time it was asked>",
-     "started_by": "<login>" | null, "owner_only"?: true, "consequential"?: true,
+     "started_by": "<login>" | null, "owner_only"?: true, "consequential"?: true, "credential"?: true,
      "action"?: {"command": "<text>", "approve_index": <int> | null, "line": "<text>"}}
 
 `owner_only` is present, and true, only on a question the manager marked for the owner alone
-(#1263); a colleague never answers it. `consequential` is present, and true, on a question the
+(#1263); a colleague never answers it. `credential` (#2175) is present, and true, only on a question whose `need` is a credential: the
+page draws no words box on it and the console refuses typed words (`sprints.CREDENTIAL_ANSWER`). `consequential` is present, and true, on a question the
 manager marked consequential and on every look card (a `look`, or a before and an after picture);
 the page opens such a card with no option picked (#1265, ADR-console-092). Absent, the card opens
 with its recommendation picked, as before. On a consequential card the question's `recommended` and
@@ -2241,6 +2242,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
         entry["answered_by"] = question.answered_by
     if question.owner_only:
         entry["owner_only"] = True
+    if question.need is not None and question.need.get("credential") is True:
+        entry["credential"] = True
     if question.action is not None:
         entry["action"] = card_entries.action_entry(question)
     if (question.consequential or question.look is not None or question.action is not None

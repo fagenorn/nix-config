@@ -5116,7 +5116,7 @@ function answerBox(item, state, lead) {
     if (held !== null) box.appendChild(held);
   }
   const card = { send: null };
-  if (isQuestion(item)) wordsBox(item, state, box, card);
+  if (isQuestion(item) && item.credential !== true) wordsBox(item, state, box, card);
   if (textCard(item)) draftBox(item, state, box);
   box.appendChild(actionLine(item, state, lead, card));
   return box;

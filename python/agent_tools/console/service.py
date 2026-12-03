@@ -9837,6 +9837,8 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
+            if text is not None and asked.need is not None and asked.need.get("credential") is True:
+                raise sprints.Refused(sprints.CREDENTIAL_ANSWER)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):

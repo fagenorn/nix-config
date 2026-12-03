@@ -943,6 +943,7 @@ NEEDS_WORDS_SHAPE = "question {n}'s needs_words must list some of its options, e
 NEED_SHAPE = ("question {n}'s need is not an object of issue (a whole number of at least 1), "
               "and credential and start, each true when given")
 CREDENTIAL_WORDS = "question {n} is a credential need and takes no needs_words: its one option is the answer"
+CREDENTIAL_ANSWER = "this card only asks whether the key is in place: pick its option and type nothing"
 OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"

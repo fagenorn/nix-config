@@ -11,7 +11,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .test_console_page import DONE_SPRINT, START, full, of_class, render, with_sprints
 from .test_console_view import A, MIN, R, T0, closed, entry, line, reported, started
 
-TIER = "fast"
+TIER = "integration"  # the page assertion runs the page under node
 
 START_ASK = Question(41, 0, T0, True, "Is the registrar key for #12 in place?", "the deploy of #12",
                      ("It is in place",), "It is in place", answer="It is in place",

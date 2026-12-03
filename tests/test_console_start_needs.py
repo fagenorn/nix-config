@@ -5,6 +5,8 @@ Run: just agent-workflow-tests
 from agent_tools.console import sprints
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_answer import view_of
+from .test_console_page import START, frame, has_class, nodes, question, render
 from .test_console_questions import ROUND, QuestionRoutes
 from .test_console_sprints import QUESTION, SID, asked, question_state
 
@@ -44,3 +46,26 @@ class StartNeedsRoundTest(QuestionRoutes):
         got = self.assert_unchanged(svc, lambda: self.ask(
             svc, sid, self.secret(sid), {"questions": [IN_PLACE]}))
         self.assertEqual((got[0], got[2]), (409, sprints.ROUND_OPEN.encode() + b"\n"))
+
+    def test_a_credential_need_is_answered_by_its_one_option_and_never_by_typed_words(self):
+        svc = self.open()
+        sid, round_id = self.asked(svc, {"questions": [IN_PLACE]})
+        for member in ({"choice": 0, "text": "sk-live-0123456789"}, {"text": "sk-live-0123456789"}):
+            got = self.assert_unchanged(
+                svc, lambda: self.reply(svc, self.answer_body(sid, round_id, 0, **member)))
+            self.assertEqual((got[0], got[2]), (409, sprints.CREDENTIAL_ANSWER.encode() + b"\n"))
+        self.assertEqual(self.reply(svc, self.answer_body(sid, round_id, 0, choice=0))[0], 204)
+        (row,) = self.rows("question.answered")
+        self.assertEqual((row["chosen"], row.get("words")), ("It is in place", None))
+
+    def test_a_credential_card_carries_its_mark_and_the_page_draws_no_words_box_on_it(self):
+        svc = self.open()
+        self.asked(svc, {"questions": [IN_PLACE]})
+        (item,) = view_of(svc)["inbox"]["open"]
+        self.assertIs(item.get("credential"), True)
+
+        plain = question(0, "Which store keeps the checkpoints?", ["sqlite", "files"], "files")
+        key = question(1, "Is the key in place?", ["It is in place"], "It is in place", credential=True)
+        (snap,) = render([START, {"frame": frame([plain, key])}, {"snapshot": True}])
+        boxes = [n for n in nodes(snap["inbox"]) if has_class(n, "words-text")]
+        self.assertEqual(len(boxes), 1)
