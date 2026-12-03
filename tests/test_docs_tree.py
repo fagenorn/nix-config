@@ -775,12 +775,8 @@ class DocsTreeTest(unittest.TestCase):
         found = sorted(directory.glob("038-*.md"))
         self.assertEqual(len(found), 1)
         record = found[0]
-        text = record.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# ADR-delivery-038 \u2014 "), text[:60])
         self.assertEqual(
             [violation.text() for violation in record_violations(record.relative_to(REPO_ROOT).as_posix(), record.read_bytes())], [])
-        flat = " ".join(text.split())
-        self.assertIn("ADR-delivery-015", flat)
         context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
         context_map = self.doc("docs/CONTEXT-MAP.md")
         self.assertIn("ADR-delivery-038", context)

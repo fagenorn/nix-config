@@ -11,6 +11,8 @@ from pathlib import Path
 
 from agent_tools.console import suite_time
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
 TIER = "integration"  # the history is read from a real git repository
 
 DAY = 86400
