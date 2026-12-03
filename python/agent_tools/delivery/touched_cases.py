@@ -29,7 +29,7 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 - a file that does not parse on either side, or cannot be read.
 
 `cases` gives such a file whole. `proof_cases` reads a file whose only reasons are module-level statements or helper
-classes by name, with `added_names` (issue 2232, ADR-delivery-038).
+classes by name, with `added_names` (issue 2232, ADR-delivery-039).
 
 Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
 is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
@@ -423,7 +423,7 @@ def class_tests(tree: ast.Module) -> dict[str, list[str] | None]:
 
 
 def stood_for(tree: ast.Module, tests: dict[str, list[str] | None]) -> dict[str, list[str]]:
-    """The classes of `tree` that are never their own target (issue 2232, ADR-delivery-038), each with the in-file classes
+    """The classes of `tree` that are never their own target (issue 2232, ADR-delivery-039), each with the in-file classes
     that stand for it: a class whose tests cannot be listed, that holds no test method of its own and that another class
     of the file subclasses. Run alone it would find no test; its subclasses run what it prepares, and the tests it
     inherits. The stand-ins are its subclasses, direct or not, that are not themselves stood for, in file order."""
@@ -500,7 +500,7 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     base text already reaches, and a class whose tests cannot be listed keep the whole class.
 
     A file that `cases` gives whole only for module-level statements, or for helper classes that hold no test, is read
-    by name (issue 2232, ADR-delivery-038): when its changes only add names (an import alias, a constant, a def, a
+    by name (issue 2232, ADR-delivery-039): when its changes only add names (an import alias, a constant, a def, a
     helper class), it is measured as its line-based cases plus the tests that reach an added name (`added_names`), and
     the file's other tests are not run. When a changed statement binds no name, a base name is edited, removed or
     rebound, a star import, `setUpModule`, a `global` or a name that the base text already loads is involved, or an

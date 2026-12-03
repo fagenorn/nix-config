@@ -41,7 +41,7 @@ added members of each class beside the module-level names. Every reason is a fal
 - an added member whose name a base of the class in the file defines, or that the base text reaches already through
   `self`, `cls`, `super()` or a class-level statement.
 
-Accepted gap (ADR-delivery-038): a test that reaches an added name only dynamically, through `getattr`, a
+Accepted gap (ADR-delivery-039): a test that reaches an added name only dynamically, through `getattr`, a
 `mock.patch` string target, `importlib` or a name that a decorator injects, is not measured.
 """
 
