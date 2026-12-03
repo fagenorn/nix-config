@@ -138,6 +138,7 @@
 | Spend | Console |
 | Spend page | Console |
 | Sprint | Console |
+| Stacked issue | Delivery |
 | Stale claim | Claims |
 | Standard | Delivery |
 | Step | Delivery |

@@ -105,8 +105,8 @@ class LookMovesTest(Replayed):
         for _ in range(4):  # an approval of the head, then a base move: the land hands the new head back
             events = self.continued(events)
             self.assertEqual(self.replayed(events).action.step, "looking")
-            events += events_of([("looking", "done", ended("done")), ("landing", "awaiting-look",
-                                                                        ended("awaiting-look"))])
+            events += events_of([("looking", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
+                                 ("landing", "awaiting-look", ended("awaiting-look"))])
             if isinstance(self.replayed(events).action, RunCall):  # the look asks the owner about the new head
                 self.assertEqual(self.replayed(events).action.step, "looking")
                 events += events_of([("looking", "awaiting-look", ended("awaiting-look"))])
@@ -118,6 +118,8 @@ class LookMovesTest(Replayed):
                                   ("looking", "exhausted"), ("looking", "exhausted")])
         events = self.continued(events)  # the owner approves the last head and the base has not moved again
         events += events_of([("looking", "done", ended("done"))])
+        self.assertEqual(self.replayed(events).action.step, "land-gate")
+        events += events_of([("land-gate", "free", {"verdict": "free"})])
         self.assertEqual(self.replayed(events).action.step, "landing")
         events += events_of([("landing", "done", ended("done"))])
         self.assertEqual(self.replayed(events).action.step, "closing")

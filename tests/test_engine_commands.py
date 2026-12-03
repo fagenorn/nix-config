@@ -542,7 +542,8 @@ class SpawnSiteTest(unittest.TestCase):
                     ("engine_session.py", "own_worktree", "subprocess.run"),
                     ("engine_session.py", "launch", "subprocess.Popen"),
                     ("engine_shell.py", "read_head", "subprocess.run"),
-                    ("engine_stop.py", "process_started_at", "subprocess.run")]
+                    ("engine_stop.py", "process_started_at", "subprocess.run"),
+                    ("stacked_branch.py", "_git", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)
         self.assertEqual(unguarded_in(sources), {})
         plants = {

@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import signal
 import tempfile
 import unittest
@@ -25,12 +26,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell
+from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell, stacked_branch
 from agent_tools.system.siblings import sibling_argv
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_stubbed_batch import BatchIssue, StubbedBatch
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.outline_runs import RunTree
 
 TIER = "integration"  # every case builds a repository and runs the engine as child processes
 
@@ -81,13 +83,97 @@ class EngineBatchTest(unittest.TestCase):
         self.assertEqual(json.loads((directory / "batch.json").read_text("utf-8")),
                          {"attended": True, "issues": [41, 42, 43], "project": "example/fixture"})
         events = batch.batch_events(directory)
-        self.assertEqual([(e["event"], e.get("issue")) for e in events if e["event"] != "intake"],
-                         [("admitted", 41), ("ended", 41), ("admitted", 43), ("ended", 43)])
+        # 43 is stacked on 41 (#2176): it starts while 41 runs, and is parked at the landing gate and run again when 41
+        # has not landed by then, so only the first start of 41 and the final `ended` of each issue are fixed
+        steps = [(e["event"], e.get("issue"), e.get("end")) for e in events if e["event"] != "intake"]
+        self.assertEqual(steps[0], ("admitted", 41, None))
+        self.assertIn(("admitted", 43, None), steps)
+        self.assertEqual([step for step in steps if step[0] == "ended" and step[2] != "blocker-unlanded"],
+                         [("ended", 41, "done"), ("ended", 43, "done")])
         self.assertEqual([run for run in batch.run_dirs() if (run / "slots").exists()], [])
         self.assertTrue((directory / "lock").exists())
         self.assertTrue(any((directory / "slots").glob("slot-*.lock")))
         self.assertGreaterEqual(batch.session_count(), 4)
         self.assertLessEqual(batch.live_peak(), SLOTS)
+
+    def test_a_dependent_starts_from_its_blockers_verified_head_records_it_and_lands_after_it(self) -> None:
+        issues = [BatchIssue(41, "Add a greeting"), BatchIssue(43, "Add a salutation", blocked_by=[(41, "open")])]
+        batch = StubbedBatch(self, issues, slots=SLOTS, fixtures=FIXTURES)
+
+        done = batch.run_batch("41", "43")
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        table = batch.line(done)
+        rows = {row["issue"]: row for row in table["rows"]}
+        self.assertEqual({n: row["end"] for n, row in rows.items()}, {41: "done", 43: "done"})
+        (directory,) = batch.batch_dirs()
+        events = batch.batch_events(directory)
+        admitted = next(i for i, e in enumerate(events) if e["event"] == "admitted" and e["issue"] == 43)
+        blocker_ended = next(i for i, e in enumerate(events) if e["event"] == "ended" and e["issue"] == 41)
+        self.assertLess(admitted, blocker_ended, "the dependent starts before its blocker is done")
+        stacked = events[admitted]["stacked"]
+        run = next(run for run in batch.runs() if run.name.startswith("43-"))
+        record = json.loads((run / "stack.json").read_text("utf-8"))
+        self.assertEqual(stacked["issue"], 41)
+        self.assertEqual((stacked["run"], stacked["branch"], stacked["head"]),
+                         (record["run"], record["branch"], record["head"]))
+        self.assertEqual((record["blocker"], record["branch"]), (41, batch.branch_of(issues[0])))
+        started = [json.loads(path.read_text("utf-8")) for child in batch.children(run)
+                   for path in (child / "results").glob("worktree.1.json")]
+        self.assertEqual(len(started), 1, started)
+        self.assertEqual(started[0]["head"], stacked["head"], "the dependent's worktree starts on the blocker's verified head")
+        self.assertEqual(started[0]["base_sha"], stacked["head"])
+        self.assertEqual(json.loads((directory / "stacks" / "43.json").read_text("utf-8")), record)
+        merges = [line["payload"]["tool_input"]["command"] for line in payloads(batch.guard_log)
+                  if " pr merge " in line["payload"]["tool_input"]["command"]]
+        merged = [int(re.search(r" pr merge (\d+) ", command).group(1)) for command in merges]
+        # the branch is deleted by its merge: its head at the merge is the one the merge command pins
+        tip = re.search(r"--match-head-commit (\w{40})", merges[merged.index(rows[43]["pr"])]).group(1)
+        self.assertTrue(batch.is_ancestor(stacked["head"], tip), "the recorded head lies on the dependent's branch")
+        self.assertNotIn("stacked", [e for e in events if e["event"] == "admitted" and e["issue"] == 41][0])
+        self.assertLess(merged.index(rows[41]["pr"]), merged.index(rows[43]["pr"]), "the blocker's pull request merges first")
+        self.assertEqual(sorted(pull["state"] for pull in batch.pulls()), ["MERGED", "MERGED"])
+        self.assertLessEqual(batch.live_peak(), SLOTS)
+
+
+class StackableTest(unittest.TestCase):
+    """`engine_batch.stackable`: an issue starts stacked only when no open run of it would be continued without a record."""
+
+    def setUp(self) -> None:
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.tree = RunTree(self, Path(root.name))
+        self.stack = stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-blocker", "a" * 40)
+
+    def stackable(self) -> stacked_branch.Stack | None:
+        return engine_batch.stackable(self.tree.root, "example/project", 43, self.stack)
+
+    def new_run(self) -> Path:
+        return self.tree.run("default", [{"id": "start", "kind": "command"}], issue=43, inputs={})
+
+    def test_an_open_run_of_the_issue_without_a_record_of_this_blocker_is_never_admitted_stacked(self) -> None:
+        self.assertEqual(self.stackable(), self.stack, "no run of the issue yet")
+        self.assertIsNone(engine_batch.stackable(self.tree.root, "example/project", 43, None))
+
+        unstacked = self.new_run()  # the child would continue it and copy no record: its landing gate would read it free
+        self.assertIsNone(self.stackable())
+
+        self.tree.done(unstacked)
+        self.assertEqual(self.stackable(), self.stack, "a finished run is not continued")
+
+        other = self.new_run()
+        stacked_branch.write(other, stacked_branch.Stack(7, "7-run", "issue-7-b", "b" * 40))
+        self.assertIsNone(self.stackable(), "an open run stacked on another blocker")
+        self.tree.done(other)
+
+        matching = self.new_run()
+        stacked_branch.write(matching, self.stack)
+        self.assertEqual(self.stackable(), self.stack, "an open run that already carries this blocker's record")
+        self.tree.done(matching)
+
+        broken = self.new_run()
+        (broken / stacked_branch.STACK_FILE).mkdir()
+        self.assertIsNone(self.stackable(), "a record that cannot be read refuses")
 
 
 class Cut(Exception):
@@ -97,12 +183,17 @@ class Cut(Exception):
 class FakeChild:
     """What `_ended` reads of a child: a finished process with its exit code, and out/err files holding the result line."""
 
-    def __init__(self, code: int, line: dict) -> None:
+    def __init__(self, code: int, line: dict, polls: int = 0) -> None:
         self.returncode = code
+        self.polls = polls
         self.out, self.err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
         self.out.write((json.dumps(line) + "\n").encode("utf-8"))
 
-    def poll(self) -> int:
+    def poll(self) -> int | None:
+        """None for the first `polls` calls (the child still runs), then its exit code."""
+        if self.polls > 0:
+            self.polls -= 1
+            return None
         return self.returncode
 
 
@@ -110,11 +201,18 @@ class FakeSpawner:
     """Stands in for `engine_batch._spawn`: records the issues it starts, each ending done with a line of its own,
     except those of `conflicts`, which end at the `sync` stop asking the owner, those of `held`, whose run another
     process holds (exit 4), those of `killed`, which die of SIGKILL, and those of `stopped`, which end at
-    `stopped-by-request`; `cut_at` is the issue whose start raises `Cut`."""
+    `stopped-by-request`; `cut_at` is the issue whose start raises `Cut`. Those of `unlanded` end, the first time they
+    start, at the `blocker-unlanded` stop with the run id `<issue>-first-run` and end done with that run id after; those of
+    `failed` exit 2; `slow` maps an issue to the polls its child stays running."""
 
     def __init__(self, cut_at: int | None = None, conflicts: tuple[int, ...] = (),
-                 held: tuple[int, ...] = (), killed: tuple[int, ...] = (), stopped: tuple[int, ...] = ()) -> None:
+                 held: tuple[int, ...] = (), killed: tuple[int, ...] = (), stopped: tuple[int, ...] = (),
+                 unlanded: tuple[int, ...] = (), failed: tuple[int, ...] = (),
+                 slow: dict[int, int] | None = None) -> None:
         self.started: list[int] = []
+        self.unlanded = unlanded
+        self.failed = failed
+        self.slow = slow or {}
         self.cut_at = cut_at
         self.conflicts = conflicts
         self.held = held
@@ -125,7 +223,15 @@ class FakeSpawner:
         self.started.append(issue)
         if issue == self.cut_at:
             raise Cut(issue)
-        if issue in self.held:
+        if issue in self.unlanded and self.started.count(issue) == 1:
+            child = FakeChild(engine_batch.EXIT_STOP, {"end": "blocker-unlanded", "need": "retry", "run": f"{issue}-first-run",
+                                                       "detail": "#41 has not landed."})
+        elif issue in self.unlanded:
+            child = FakeChild(0, {"end": "done", "need": None, "detail": f"Issue #{issue} landed.",
+                                  "run": f"{issue}-first-run"})
+        elif issue in self.failed:
+            child = FakeChild(2, {})
+        elif issue in self.held:
             child = FakeChild(engine_batch.EXIT_RUNNING, {"detail": f"Issue #{issue} is held by another process."})
         elif issue in self.killed:
             child = FakeChild(-signal.SIGKILL, {})
@@ -137,6 +243,7 @@ class FakeSpawner:
                                                        "detail": f"Issue #{issue} met a conflict in a.txt."})
         else:
             child = FakeChild(0, {"end": "done", "need": None, "detail": f"Issue #{issue} landed.", "run": None})
+        child.polls = self.slow.get(issue, 0)
         return engine_batch.Child(child, child.out, child.err)  # type: ignore[arg-type]
 
 
@@ -334,6 +441,69 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertIn(43, continued.started)
         self.assertEqual((rows[41]["end"], rows[43]["end"]), ("done", "done"))
         self.assertIsNone(engine_batch._open_batch("example/fixture", self.ISSUES))
+
+    def test_a_child_stopped_at_blocker_unlanded_is_spawned_again_only_after_its_blocker_is_done(self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-unlanded", waits={43: 41})
+        spawner = FakeSpawner(unlanded=(43,), slow={41: 3})
+        rows: dict[int, dict] = {}
+        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, "example/fixture", False,
+                            FakePost(), spawner)
+
+        self.assertEqual(spawner.started, [41, 43, 43])
+        events = [(e["event"], e["issue"], e.get("end")) for e in engine_batch._events(directory) if e["event"] != "intake"]
+        self.assertEqual(events, [("admitted", 41, None), ("admitted", 43, None), ("ended", 43, "blocker-unlanded"),
+                                  ("ended", 41, "done"), ("admitted", 43, None), ("ended", 43, "done")])
+        self.assertEqual((rows[41]["end"], rows[43]["end"], rows[43]["run"]), ("done", "done", "43-first-run"))
+
+        # a batch cut while 43 waited reads it as waiting, not final and not to be run again at once
+        cut, cut_ledger, cut_intake = self.batch("20260101T000001Z-parked", waits={43: 41})
+        cut_ledger.append("admitted", issue=41)
+        cut_ledger.append("admitted", issue=43)
+        cut_ledger.append("ended", exit=3, issue=43, end="blocker-unlanded", need="retry", detail="#41 has not landed.",
+                          run="43-first-run", pr=None)
+        rows, pending, blockers, resume, died = engine_batch._replay(cut)
+        self.assertEqual((sorted(rows), pending, resume, died), ([], [42, 43], [41], None))
+        self.assertEqual(blockers[43], [41])
+        self.assertEqual(engine_batch._open_batch("example/fixture", self.ISSUES), cut)
+
+        # the blocker ends failed: the waiting dependent reads blocked by it and is never spawned again
+        directory, ledger, intake = self.batch("20260101T000002Z-failed", waits={43: 41})
+        spawner = FakeSpawner(unlanded=(43,), failed=(41,), slow={41: 3})
+        rows = {}
+        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, "example/fixture", False,
+                            FakePost(), spawner)
+
+        self.assertEqual(spawner.started, [41, 43])
+        self.assertEqual((rows[41]["end"], rows[43]["end"]), ("failed", "blocked"))
+        self.assertEqual(rows[43]["detail"], "blocked by #41, which ended failed")
+
+    def test_a_stacked_admission_asks_for_the_blocker_and_the_issue_and_records_the_stack_before_the_spawn(self) -> None:
+        directory, ledger, intake = self.batch("20260101T000003Z-stacked", waits={43: 41})
+        spawner = FakeSpawner(slow={41: 3})
+        stack = stacked_branch.Stack(41, "41-first-run", "issue-41-b", "a" * 40)
+        asked: list[tuple[int, int]] = []
+
+        def built(blocker: int, issue: int) -> stacked_branch.Stack | None:
+            asked.append((blocker, issue))
+            return stack
+
+        rows: dict[int, dict] = {}
+        engine_batch._drive(directory, ledger, [43], {43: [41]}, rows, 3, [41], None, "example/fixture", False,
+                            FakePost(), spawner, built)
+
+        self.assertEqual((asked[0], spawner.started), ((41, 43), [41, 43]))
+        admitted = [e for e in engine_batch._events(directory) if e["event"] == "admitted" and e["issue"] == 43]
+        self.assertEqual(admitted[0]["stacked"], {"issue": 41, "run": "41-first-run", "branch": "issue-41-b", "head": "a" * 40})
+        self.assertEqual(json.loads((directory / "stacks" / "43.json").read_text("utf-8"))["head"], "a" * 40)
+
+        # a seam that answers none (the issue has an open run that carries no record) leaves it waiting for its blocker
+        directory, ledger, intake = self.batch("20260101T000004Z-unstacked", waits={43: 41})
+        spawner = FakeSpawner(slow={41: 3})
+        engine_batch._drive(directory, ledger, [43], {43: [41]}, {}, 3, [41], None, "example/fixture", False,
+                            FakePost(), spawner, lambda blocker, issue: None)
+        events = [(e["event"], e["issue"], e.get("stacked") is not None) for e in engine_batch._events(directory)
+                  if e["event"] != "intake"]
+        self.assertEqual(events, [("admitted", 41, False), ("ended", 41, False), ("admitted", 43, False), ("ended", 43, False)])
 
     def test_a_label_run_after_a_cut_continues_the_batch_though_its_finished_issues_left_the_open_label_list(
             self) -> None:

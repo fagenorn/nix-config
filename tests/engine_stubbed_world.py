@@ -78,6 +78,14 @@ contents reads are 404s. Between runs, `post_comment(body)` adds a trusted owner
 `commit_to_main(path, text)` commits to the bare's `main` and returns the new tip. The event
 `close-pull` closes a pull request after its first `statusCheckRollup` read.
 
+`blocker` (an issue number) prepares a stacked dependent (issue 2176): the fixture checkout gets the local branch
+`blocker_branch` one commit past `main` (`blocker_head`), a finished blocker run in the run store (`blocker_run`, which
+`run_dirs` leaves out) and the batch directory `batch`, whose `stacks/<issue>.json` records them, so `deliver` passes
+`--batch` and the run it creates is stacked on that head. `blocker_tip()` reads the branch now. An entry's `blocker`
+effect (see the launcher stand-in; `repo` and `branch` default to the fixture checkout and `blocker_branch`) commits to
+that branch while its step runs, and a `merge` effect's `ref` names what a session merges (`blocker_branch` for a
+`restack-resolve` entry).
+
 `blocks` is the issue numbers the issue blocks (the answer to the hold path's blocking read; none by
 default). The world also answers the `needs-verification` label creation of the hold path and of its
 split children, and registers no `gh auth status`, so the close-out's `verify-pending run` does nothing. `fail_once` is the tracker's one-shot
@@ -87,6 +95,7 @@ failures, as `ForgeWorld.comment_store` takes them (a bare operation kind, or `a
 from __future__ import annotations
 
 import copy
+import datetime
 import fcntl
 import hashlib
 import json
@@ -103,7 +112,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers
-from agent_tools.delivery import engine_stop, issue_branch
+from agent_tools.delivery import engine_ledger, engine_stop, issue_branch
 from agent_tools.delivery.engine_guard import payload
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_guards import script, standin_guard, write_settings
@@ -187,7 +196,7 @@ class StubbedRun:
                  extra_files: Mapping[str, str] | None = None, shared: StubbedRun | None = None,
                  forge_clock: bool = False, holds: Sequence[int] = (),
                  main_runs: Sequence[Sequence[dict]] | None = None, screenshot: str | None = None,
-                 tests: str | None = None) -> None:
+                 tests: str | None = None, blocker: int | None = None) -> None:
         self.test = test_case
         self.issue = issue
         self.title = title
@@ -218,6 +227,9 @@ class StubbedRun:
                                                issue_branch.title_slug(title))
         self.worktree_path: Path = self.fixture.worktree_root / (self.fixture.worktree_prefix + self.branch)
         self.bare = self.world.git(self.fixture.root, "remote", "get-url", "origin").strip()
+        self.blocker_branch: str | None = None if blocker is None else f"issue-{blocker}-the-blocker"
+        self.blocker_run: Path | None = None
+        self.batch: Path | None = None
         self.replies = self._with_worktree({**DEFAULT_REPLIES, **(replies or {})})
         self.scenario = self.tmp / "scenario.json"
         self.scenario.write_text(json.dumps(self.replies), encoding="utf-8")
@@ -261,6 +273,43 @@ class StubbedRun:
         self.env["VERIFY_SLOT_DIR"] = str(self.tmp / "verify-slots")
         self.forge.ref_store(slug, {}, **({"refuse_to": ["0" * 40]} if lock_release_fails else {}))
         self._install_home(pulls_bin / "gh", slug)
+        if blocker is not None:
+            self._prepare_blocker(blocker)
+
+    def _prepare_blocker(self, blocker: int) -> None:
+        """The blocker's branch (one commit past `main`), its finished run and the batch file that stacks this run on it."""
+        root, git = self.fixture.root, self.world.git
+        scratch = self.tmp / "blocker-worktree"
+        git(root, "worktree", "add", "-q", "-b", self.blocker_branch, str(scratch), "main")
+        (scratch / "blocker_base.txt").write_text("the blocker's verified change\n", encoding="utf-8")
+        git(scratch, "add", "blocker_base.txt")
+        git(scratch, "commit", "-q", "-m", "blocker base")
+        self.blocker_head = git(scratch, "rev-parse", "HEAD").strip()
+        git(root, "worktree", "remove", "--force", str(scratch))
+        procedures = self.tmp / "blocker-procedures"
+        procedures.mkdir()
+        (procedures / "default.json").write_text(json.dumps({"format": 1, "steps": [{"id": "start", "kind": "command"}]}),
+                                                 encoding="utf-8")
+        now = datetime.datetime(2026, 11, 27, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        runs = self.world.home / ".agents/state/engine/runs"
+        self.blocker_run = engine_ledger.create_run(
+            project=self.fixture.slug, issue=blocker, procedure="default", procedures_dir=procedures,
+            platform_revision="0" * 40, host="host-a", inputs={}, now=now, token="blk0", root=runs)
+        at = "2026-11-27T12:00:00Z"
+        for step, result in (("start", {"branch": self.blocker_branch, "worktree_path": str(scratch)}),
+                             ("verification", {"items": [{"end": "done", "item": None, "run": self.blocker_run.name}]})):
+            engine_ledger.store_result(self.blocker_run, step=step, visit=1, result=result, at=at, wall_seconds=0, turns=0,
+                                       tokens={"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}, spend_usd=0)
+        engine_ledger.append_event(self.blocker_run, {"event": "run_done", "at": at})
+        self.batch = self.tmp / "batch"
+        (self.batch / "stacks").mkdir(parents=True)
+        (self.batch / "stacks" / f"{self.issue}.json").write_text(json.dumps(
+            {"blocker": blocker, "branch": self.blocker_branch, "head": self.blocker_head, "run": self.blocker_run.name},
+            sort_keys=True), encoding="utf-8")
+
+    def blocker_tip(self) -> str:
+        """The tip of the blocker's branch now."""
+        return self.world.git(self.fixture.root, "rev-parse", f"refs/heads/{self.blocker_branch}").strip()
 
     def _install_pulls(self, forge_gh: Path, slug: str, rollup: list, events, knobs: dict,
                        draft_pull: bool = False, shared: StubbedRun | None = None) -> Path:
@@ -328,7 +377,9 @@ class StubbedRun:
                                           ("same_head", "worktree", self.worktree_path),
                                           ("leave", "worktree", self.worktree_path),
                                           ("switch", "worktree", self.worktree_path),
-                                          ("upstream", "bare", self.bare)):
+                                          ("upstream", "bare", self.bare),
+                                          ("blocker", "repo", self.fixture.root),
+                                          ("blocker", "branch", self.blocker_branch)):
                 if isinstance(entry.get(effect), dict) and member not in entry[effect]:
                     entry[effect][member] = str(value)
         return filled
@@ -425,6 +476,7 @@ class StubbedRun:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
         extra += ["--plan", plan] if plan is not None else []
         extra += ["--answer", str(answer)] if answer is not None else []
+        extra += ["--batch", str(self.batch)] if self.batch is not None else []
         entry = ["-c", VALIDATOR_UNIMPORTABLE_ENGINE] if validator_unimportable else ["-m", "agent_tools.delivery.engine"]
         return [sys.executable, *entry, "deliver", str(self.issue), *extra]
 
@@ -506,7 +558,8 @@ class StubbedRun:
         root = self.world.home / ".agents/state/engine/runs"
         if not root.is_dir():
             return []
-        return sorted(entry for entry in root.iterdir() if (entry / "run.json").is_file())
+        return sorted(entry for entry in root.iterdir()
+                      if (entry / "run.json").is_file() and entry != self.blocker_run)
 
     @staticmethod
     def _parent(run: Path) -> str | None:

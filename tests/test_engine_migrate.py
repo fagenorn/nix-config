@@ -324,7 +324,7 @@ class MigrateTest(unittest.TestCase):
             now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="abcd", root=self.base / "runs")
         (run / "results").mkdir(exist_ok=True)
         planned = {"issue_text": "t", "plan": "p", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
-                   "fail_proof": "builder"}
+                   "base": "origin/main", "fail_proof": "builder"}
         implemented = {"ineligible": False, "status": "done", "start_head": "h", "commit": "c",
                        "acceptance": [{"id": "AC1", "kind": "code", "text": "x"}],
                        "sensitive": False, "tests": []}

@@ -324,6 +324,15 @@ class FetchRetryTest(IssueBranchCase):
         self.assertEqual(json.loads(out)["branch"], "issue-9-" + SHORT)
         self.assertEqual(self.left(env), 0)
 
+    def test_a_fetch_that_loses_a_race_for_a_tracking_ref_is_run_once_more(self):
+        # another run of the same repository fetching at the same moment (a stacked dependent beside its blocker, #2176)
+        stderr = "error: fetching ref refs/remotes/origin/main failed: incorrect old value provided\n"
+        env = self.fail_fetches(1, stderr)
+        code, out, err = self.issue_branch(env=env)
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertEqual(json.loads(out)["branch"], "issue-9-" + SHORT)
+        self.assertEqual(self.left(env), 0)
+
     def test_two_network_failures_exit_one_marked_transient(self):
         env = self.fail_fetches(5)
         self.assertEqual(self.failed(env), {"code": "git_failed", "detail": UNREACHABLE.strip(), "transient": True})

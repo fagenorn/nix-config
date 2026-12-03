@@ -258,7 +258,7 @@ class FallbackTest(ReviewCase):
     def test_a_fallback_with_no_time_left_keeps_the_codex_answer_and_starts_no_session(self):
         self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"review": CLEAN}})
         args = argparse.Namespace(repo_root=str(self.root), issue=7, worktree_path=str(self.root), branch="topic",
-                                  integration_branch="main", acceptance=json.loads(ACCEPTANCE))
+                                  integration_branch="main", base=None, acceptance=json.loads(ACCEPTANCE))
 
         with mock.patch.dict(os.environ, self.world.env), \
                 mock.patch.object(independent_review, "COMMAND_SECONDS", independent_review.FALLBACK_RESERVE):
@@ -292,6 +292,22 @@ class ReviewTest(ReviewCase):
                                              "--cwd", str(self.root), "--json"])
         for text in (self.base, self.head, "AC1", "diff-review"):
             self.assertIn(text, call["stdin"])
+
+    def test_a_given_base_starts_the_range_there_so_a_stacked_runs_blocker_change_is_not_reviewed(self):
+        self.arrange([VALID])
+        blocker_head = self.head  # the first commit stands for the blocker's work
+        (self.root / "src" / "b.py").write_text("y = 2\n", encoding="utf-8")
+        self.world.git(self.root, "add", "-A")
+        self.world.git(self.root, "commit", "--quiet", "-m", "own")
+        own_head = self.world.git(self.root, "rev-parse", "HEAD").strip()
+
+        code, reply = self.run_review("--base", blocker_head)
+
+        self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
+        self.assertIn(f"base {blocker_head} head {own_head}", reply["raw_summary"])
+        (call,) = self.calls()
+        self.assertIn(blocker_head, call["stdin"])
+        self.assertNotIn(self.base, reply["raw_summary"].splitlines()[1])
 
     def test_an_unsupported_review_code_answers_none_and_starts_nothing(self):
         self.arrange([VALID], supported=False)

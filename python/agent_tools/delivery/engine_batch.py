@@ -17,8 +17,10 @@ The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engi
   batch was named by `--label`;
 - `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
   `asking` (#2175: written before the start round is sent), `needs` (`entries`, `round`, `error`, `sprint`),
-  `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`,
+  `admitted` (`issue`, and `stacked` for a stacked admission) and `ended` (`issue`, `end`, `need`, `detail`,
   `run`, `pr`, `exit`) with an `at` instant;
+- `stacks/<issue>.json`: the record `{blocker, run, branch, head}` of a stacked admission (#2176), written once before the
+  child's first spawn and reused unchanged by a continued batch; the child copies it into its new run as `stack.json`;
 - `lock`: an `flock` held for the whole run, the pid of its holder written in it (a held lock is exit 4);
 - `slots/`: the agent slots the batch's children share (ADR-delivery-031).
 
@@ -27,8 +29,27 @@ default entry, so the lane picks the route), at most `min(declared engine slots,
 being the contract's `workflow.orchestration.max_parallel` from `resolve-project`. An issue waits until each blocker it
 has inside the batch has ended `done`; when one ends any other way, the issue reads `blocked` by it, is never admitted
 and has an `ended` event with no run. A blocker that ends open (exit 4) is no failure: the issue is not admitted and
-ends open too (`end` null, no `ended` event), so a continued batch admits it once the blocker is done. A child that
-ends with exit 0 or 3 has its end, need, detail and run from its
+ends open too (`end` null, no `ended` event), so a continued batch admits it once the blocker is done.
+
+A stacked admission (#2176, ADR-delivery-040) starts an issue before its blocker is done. `_drive` takes the `built`
+seam, `built(blocker, issue)` (`run` wires `stacked_branch.built` over the engine runs root and the project root, then
+`stackable`): an issue is admitted, within the
+same `len(running) < limit` count as any other, when every blocker it has inside the batch has ended `done` but one that
+is still running and reads built (the blocker's newest run stored a `verification` `done` and its branch tip has the
+verified tree), and the issue has no open run that lacks a `stack.json` of that blocker: a run the child would continue
+copies no record, so its landing gate would read it free, and such an issue waits for its blocker like any other. A chain of stacked issues works the same way; an issue with two unmerged blockers still waits, and so
+does one parked at `blocker-unlanded`, which is run again only once its blockers are done. The `admitted` event carries
+`stacked` `{issue, run, branch, head}` (the blocker's number, run, branch and the head the issue starts from), and before
+the spawn `stacks/<issue>.json` is written atomically, or read when a cut batch left it. That file is never invalidated:
+a blocker that was rebuilt is caught by the dependent's own `dropped` reading.
+
+A child that ends at the stop `blocker-unlanded` (#2176: a stacked dependent parked at the landing gate while its
+blocker has not landed) is not final: its `ended` event is kept, but the issue goes back to waiting with its run kept,
+reads open in the table while it waits, is run again (a new `admitted` event, which continues its open run) once every
+blocker's row is `done`, and reads `blocked by #<b>, which ended <end>` when a blocker ends any other way. A continued
+batch reads such an `ended` event the same way, until a later `admitted` and `ended` event of the issue supersede it.
+
+A child that ends with exit 0 or 3 has its end, need, detail and run from its
 result line; one that exits 4 (its run is held by another process) ends open (`end` null); any other exit ends
 `failed`, its stderr line as the detail. `pr` is the pull request number the last `landing pull` of the run's family
 recorded (`find-pull` or `opened`), null when none. The step-visit count of a `done` detail ("after 3 step visits") is
@@ -102,8 +123,8 @@ from urllib.parse import quote
 
 from agent_tools.console import sprints
 from agent_tools.delivery import (
-    engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_shell,
-    issue_reads)
+    engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_runs,
+    engine_shell, issue_reads, stacked_branch)
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
 from agent_tools.delivery.engine_needs import Entry
 from agent_tools.delivery.engine_runs import Refused
@@ -121,6 +142,7 @@ FAILED = "failed"
 NOT_ADMITTED = "not-admitted"
 PULL_STEPS = ("find-pull", "opened")
 SYNC = "sync"
+UNLANDED = "blocker-unlanded"
 CONFLICT = "conflict"
 NO_SPRINT = "no sprint in the environment: CONSOLE_SPRINT_ID is not set"
 OVERFLOW = "past the ten questions one round takes"
@@ -286,6 +308,40 @@ def _spawn(issue: int, directory: Path) -> Child:
     return Child(process, out, err)
 
 
+def stackable(runs_root: Path, project: str, issue: int, stack: stacked_branch.Stack | None) -> stacked_branch.Stack | None:
+    """`stack` when `issue` may start on it, else None: an open run of the issue is continued by its child, which copies
+    no record into it, so it must already carry one of the same blocker (a record that cannot be read refuses too)."""
+    if stack is None:
+        return None
+    try:
+        for run_dir in engine_runs.open_runs(engine_ledger.find_runs(Path(runs_root), issue, project)):
+            held = stacked_branch.read(run_dir)
+            if held is None or held.blocker != stack.blocker:
+                return None
+    except (engine_ledger.LedgerError, stacked_branch.StackError, OSError):
+        return None
+    return stack
+
+
+def _stack_record(directory: Path, issue: int, stack: stacked_branch.Stack) -> dict:
+    """The `stacked` member of `issue`'s `admitted` event; `stacks/<issue>.json` is written atomically first, unless a cut
+    batch left it, which is read and reused unchanged."""
+    path = directory / "stacks" / f"{issue}.json"
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+        stack = stacked_branch.Stack(held["blocker"], held["run"], held["branch"], held["head"])
+    except (OSError, ValueError, KeyError, TypeError):
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".stack-", suffix=".tmp")
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"blocker": stack.blocker, "branch": stack.branch, "head": stack.head,
+                                     "run": stack.run}, sort_keys=True, separators=(",", ":")))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    return {"issue": stack.blocker, "run": stack.run, "branch": stack.branch, "head": stack.head}
+
+
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
@@ -365,6 +421,18 @@ def _events(directory: Path) -> list[dict]:
     return [json.loads(line) for line in (directory / "events.jsonl").read_text(encoding="utf-8").splitlines() if line]
 
 
+def _parked(events: list[dict]) -> dict[int, str | None]:
+    """The issues whose latest event is an `ended` at `blocker-unlanded` (a later `admitted` supersedes it), each with the
+    run that event kept."""
+    parked: dict[int, str | None] = {}
+    for event in events:
+        if event["event"] == "admitted":
+            parked.pop(event["issue"], None)
+        elif event["event"] == "ended" and event["end"] == UNLANDED:
+            parked[event["issue"]] = event["run"]
+    return parked
+
+
 def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list[int]], list[int], int | None]:
     """What the ledger of `directory` holds: the final rows (the intake's and each `ended` event with an `end`), the
     eligible issues never admitted, their blockers, the issues admitted but never ended, and the first child that died."""
@@ -372,19 +440,20 @@ def _replay(directory: Path) -> tuple[dict[int, dict], list[int], dict[int, list
     intake = next(e for e in events if e["event"] == "intake")
     rows = {row["issue"]: row for row in intake["rows"]}
     admitted: list[int] = []
+    parked = _parked(events)
     died = None
     for event in events:
         if event["event"] == "admitted":
             admitted.append(event["issue"])
         elif event["event"] == "ended":
-            if event["end"] is not None:
+            if event["end"] is not None and event["end"] != UNLANDED:
                 rows[event["issue"]] = _row(event["issue"], event["end"], event["need"], event["detail"],
                                             event["run"], event["pr"], event.get("owner_ask"))
             code = event.get("exit")
             if died is None and code is not None and (code < 0 or code == EXIT_FAULT):
                 died = event["issue"]
-    resume = [n for n in dict.fromkeys(admitted) if n not in rows]
-    pending = [n for n in intake["eligible"] if n not in rows and n not in admitted]
+    resume = [n for n in dict.fromkeys(admitted) if n not in rows and n not in parked]
+    pending = [n for n in intake["eligible"] if n not in rows and (n not in admitted or n in parked)]
     return rows, pending, {int(n): blockers for n, blockers in intake["blockers"].items()}, resume, died
 
 
@@ -518,10 +587,13 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
            rows: dict[int, dict], limit: int, resume: list[int], died: int | None,
            slug: str, unattended: bool,
            post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action,
-           spawn: Callable[[int, Path], Child] = _spawn) -> None:
+           spawn: Callable[[int, Path], Child] = _spawn,
+           built: Callable[[int, int], stacked_branch.Stack | None] | None = None) -> None:
     """Run again the children of `resume`, then admit the `pending` issues in order and wait for every child; `rows`
-    gains each issue's final row. `died` is the child whose death already ended admission, when one did."""
+    gains each issue's final row. `died` is the child whose death already ended admission, when one did. `built` reads
+    whether a running blocker has a verified branch (see the module docstring); with none, no issue is admitted stacked."""
     running: dict[int, Child] = {}
+    parked = _parked(_events(directory))
     for issue in resume:
         ledger.append("admitted", issue=issue)
         running[issue] = spawn(issue, directory)
@@ -531,9 +603,13 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
                 row, code = _ended(issue, child)
                 if row["end"] == SYNC and row["need"] == engine_shell.OWNER_DECISION:
                     row = _conflict(issue, row, directory, slug, unattended, post)
-                rows[issue] = row
                 ledger.append("ended", exit=code, **row)
                 del running[issue]
+                if row["end"] == UNLANDED:  # not final: back to waiting with its run kept
+                    parked[issue] = row["run"]
+                    pending.append(issue)
+                else:
+                    rows[issue] = row
                 if died is None and (code < 0 or code == EXIT_FAULT):
                     died = issue
         for issue in list(pending):
@@ -542,23 +618,30 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
             open_ = [b for b in blockers if b in rows and rows[b]["end"] is None]
             if died is not None:
                 rows[issue] = _row(issue, NOT_ADMITTED, None,
-                                   f"not admitted: the child of #{died} died, which ended admission")
+                                   f"not admitted: the child of #{died} died, which ended admission", parked.get(issue))
                 ledger.append("ended", exit=None, **rows[issue])
                 pending.remove(issue)
             elif failed:
                 rows[issue] = _row(issue, engine_batch_intake.BLOCKED, None,
-                                   f"blocked by #{failed[0]}, which ended {rows[failed[0]]['end']}")
+                                   f"blocked by #{failed[0]}, which ended {rows[failed[0]]['end']}", parked.get(issue))
                 ledger.append("ended", exit=None, **rows[issue])
                 pending.remove(issue)
             elif open_:
                 # A blocker that ended open (its run is held by another process) is not a failure: the issue ends open
                 # too, with no `ended` event, so a continued batch admits it once the blocker is done.
-                rows[issue] = _row(issue, None, None, f"waiting on #{open_[0]}, whose run another process holds")
+                rows[issue] = _row(issue, None, None, f"waiting on #{open_[0]}, whose run another process holds", parked.get(issue))
                 pending.remove(issue)
             elif all(b in rows for b in blockers) and len(running) < limit:
                 ledger.append("admitted", issue=issue)
                 running[issue] = spawn(issue, directory)
                 pending.remove(issue)
+            elif len(running) < limit and built is not None and issue not in parked:
+                unmerged = [b for b in blockers if b not in rows]
+                stack = built(unmerged[0], issue) if len(unmerged) == 1 and unmerged[0] in running else None
+                if stack is not None:
+                    ledger.append("admitted", issue=issue, stacked=_stack_record(directory, issue, stack))
+                    running[issue] = spawn(issue, directory)
+                    pending.remove(issue)
         if pending or running:
             _sleep(POLL_SECONDS)
 
@@ -579,14 +662,19 @@ def run(issues: list[int] | None, label: str | None, unattended: bool,
         issues = _label_issues(project, slug, str(label))
     needs = engine_needs.read_needs_file(needs_file, set(issues)) if needs_file is not None else []
     facts = None if _open_batch(project, issues) is not None else read_facts(slug, issues)
-    return _batch(project, slug, issues, min(slots, parallel), unattended, facts, label=label, needs=needs)
+    root = Path(snapshot["project"]["root"])
+    return _batch(project, slug, issues, min(slots, parallel), unattended, facts, label=label, needs=needs,
+                  built=lambda blocker, issue: stackable(
+                      engine_ledger.runs_root(), project, issue,
+                      stacked_branch.built(engine_ledger.runs_root(), blocker, project, root)))
 
 
 def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: bool,
            facts: dict[int, IssueFacts] | None, spawn: Callable[[int, Path], Child] = _spawn,
            post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action,
            label: str | None = None, needs: Sequence[Entry] = (),
-           ask: Callable[[dict], tuple[int | None, str | None]] = _ask) -> tuple[int, dict]:
+           ask: Callable[[dict], tuple[int | None, str | None]] = _ask,
+           built: Callable[[int, int], stacked_branch.Stack | None] | None = None) -> tuple[int, dict]:
     """The batch of `issues`: the open batch of the project and issue set continued (`facts` is None, nothing is read,
     nothing is asked), else a new one from `facts`, the issues' facts already read; a new batch asks the start needs
     (those of the issue bodies in `facts` and `needs`) once, before its first admission."""
@@ -600,7 +688,7 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
             rows, pending, blockers, resume, died = _replay(directory)
             _reconcile_needs(directory, ask)
             _drive(directory, Ledger(directory), pending, blockers, rows, limit, resume, died, slug, unattended,
-                   post, spawn)
+                   post, spawn, built)
         finally:
             os.close(lock)
         return _table(directory.name, issues, rows, _start_needs(_events(directory)))
@@ -628,7 +716,7 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
             str(n): blockers for n, blockers in intake.blockers.items()}, **({"needs": entries} if entries else {}))
         _ask_needs(ledger, entries, ask)
         _drive(directory, ledger, list(intake.eligible), intake.blockers, rows, limit, [], None, slug, unattended,
-               post, spawn)
+               post, spawn, built)
     finally:
         os.close(lock)
     return _table(batch_id, issues, rows, _start_needs(_events(directory)))

@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_session, issue_setup, outline_record
+from agent_tools.delivery import engine_session, issue_setup, outline_record, stacked_branch
 from agent_tools.project_contract import resolve_project
 
 from .forge_world import ForgeWorld
@@ -110,9 +110,10 @@ class WorktreeTest(unittest.TestCase):
         self.path = self.root / worktree["root"] / (worktree["prefix"] + BRANCH)
         self.env = self.world.env
 
-    def call(self, sub, *, path=None, branch=BRANCH):
+    def call(self, sub, *, path=None, branch=BRANCH, holder=None):
+        extra = ["--holder", holder] if holder else []
         return run_setup(self.env, sub, "--repo-root", str(self.root), "--branch", branch,
-                         "--worktree-path", str(path or self.path))
+                         "--worktree-path", str(path or self.path), *extra)
 
     def git(self, *args, root=None):
         return self.world.git(root or self.root, *args)
@@ -250,6 +251,42 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual((code, report["verdict"]), (1, "error"))
         self.assertNotIn(f"worktree {os.path.realpath(self.path)}",
                          self.git("worktree", "list", "--porcelain").splitlines())
+
+    def test_a_stacked_run_makes_its_branch_at_the_recorded_blocker_head_and_plan_preflight_adopts_none_of_the_blockers_commits(self):
+        base = self.git("rev-parse", "origin/main").strip()
+        first = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "blocker one").strip()
+        head = self.git("commit-tree", f"{first}^{{tree}}", "-p", first, "-m", "blocker two").strip()
+        self.git("branch", "issue-41-blocker", head)
+        runs = RunTree(self, Path(self.env["HOME"]) / ".agents" / "state" / "engine" / "runs")
+        run = runs.run("default", [{"id": "start", "kind": "command"}], issue=7, inputs={})
+        holder = f"host-a/{run.name}"
+        stacked_branch.write(run, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-blocker", head))
+
+        code, made = self.call("worktree-check", holder=holder)
+        self.assertEqual((code, made["verdict"]), (0, "absent"), made)
+        code, made = self.call("worktree", holder=holder)
+
+        self.assertEqual((code, made["verdict"]), (0, "made"), made)
+        self.assertEqual((made["head"], made["base_sha"]), (head, head))
+        self.assertEqual(made["stacked"], 41)
+        self.assertIn("#41", made["detail"])
+        self.assertEqual(self.git("rev-parse", "HEAD", root=self.path).strip(), head)
+        self.assertEqual(self.git("branch", "--show-current", root=self.path).strip(), BRANCH)
+        code, again = self.call("worktree", holder=holder)
+        self.assertEqual((code, again["verdict"], again["head"]), (0, "adopted", head))
+
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                mock.patch.object(issue_setup, "_issue", return_value=issue), \
+                mock.patch.object(issue_setup, "_comments", return_value=[]), \
+                mock.patch.object(issue_setup.forge_api, "gh_json", return_value=[]):
+            code = issue_setup.main(["plan-preflight", "--repo-root", str(self.root), "--issue", "7", "--branch", BRANCH,
+                                     "--worktree-path", str(self.path), "--holder", holder])
+        report = json.loads(out.getvalue())
+        self.assertEqual((code, report["verdict"]), (0, "clear"), report)
+        self.assertEqual(self.git("rev-list", "--count", f"{base}..HEAD", root=self.path).strip(), "2")
+        self.assertIsNone(report["adopted"])
 
     def test_worktree_check_is_absent_before_and_adopted_after(self):
         code, report = self.call("worktree-check")
@@ -941,6 +978,24 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(report["digest"], "d")
         self.assertIn("fixture/one.txt", report["diff"])
 
+    def test_outline_slice_of_a_stacked_run_reads_only_the_work_beyond_what_it_holds_of_its_blocker(self):
+        self.store_note()
+        blocker_head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()  # the `one` commit stands for the blocker's
+        self.world.git(self.root, "branch", "issue-41-blocker", blocker_head)
+        stacked_branch.write(self.run_dir, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-blocker", blocker_head))
+        (self.worktree / "fixture" / "two.txt").write_text("two\n", encoding="utf-8")
+        self.world.git(self.worktree, "add", "fixture/two.txt")
+        self.world.git(self.worktree, "commit", "--quiet", "-m", "two")
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "2")
+
+        self.assertEqual((code, report["verdict"]), (0, "read"), report)
+        self.assertIn("fixture/two.txt", report["diff"])
+        self.assertNotIn("fixture/one.txt", report["diff"], "the blocker's change is not the slice's")
+        self.assertEqual([commit["subject"] for commit in report["commits"]], ["two"])
+        code, preflight = self.command("outline-preflight", *self.holder_issue())
+        self.assertEqual((code, preflight["base"]), (0, blocker_head), preflight)
+
     def test_outline_slice_of_a_staged_procedure_without_repo_root_reads_the_project_the_command_runs_in(self):
         self.store_note()
 
@@ -1267,7 +1322,7 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report), (0, {"verdict": "clear", "worktree_path": str(self.worktree),
                                               "branch": OUTLINE_BRANCH, "integration_branch": "main",
-                                              "slices": [1, 2], "digest": "d"}))
+                                              "base": "origin/main", "slices": [1, 2], "digest": "d"}))
 
     def test_outline_slice_of_a_slice_already_built_is_built_and_an_unknown_one_is_refused(self):
         self.store_note()
