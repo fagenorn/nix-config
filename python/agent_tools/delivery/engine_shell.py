@@ -157,6 +157,11 @@ A command step ended by the engine records it the same way: cause `request` (`St
 lifecycle guard's, which refuses the step) or `signal` (a SIGTERM's `SystemExit`), naming the pids `engine_stop.end_tree`
 signalled of the command or of the guard it was judged by.
 
+An agent step that names a worktree records it as the `cwd` of its `process_started` (the worktree's real path). A
+stopped run's worktree is where a process that escaped the step's tree can still be found: `engine_strays` lists the live
+processes of the engine's uid with no controlling tty whose cwd is at or under a recorded worktree, and `engine status`
+reports them as `strays` for a run whose lock has no live holder.
+
 An agent step's session ended by the engine appends `process_stopped {step, visit, cause, ended}` (`engine_ledger`) once its
 tree is ended, naming the pids `engine_stop.end_tree` signalled: cause `request` before the stop is recorded, `bound` before
 the result is stored, `signal` while a SIGTERM's `SystemExit` unwinds (re-raised after the append) and, for a group member
@@ -1437,7 +1442,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                 "account": os.environ.get("CLAUDE_ACCOUNT") or "console"})
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system), scope.stop,
-            defer=member, resumed=resumed, answered=answered)
+            defer=member, resumed=resumed, answered=answered, worktree=w is not None)
     if stopped is not None:
         return stopped
     wall = (launched.wall_seconds if launched.timed_out or reading.wall_seconds is None
@@ -1483,12 +1488,14 @@ def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
         launch_of: tuple[engine_session.Role, Mapping, Path], stop: Callable[[], bool],
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
+        worktree: bool = False,
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
     first launch that is none of these, its record stored and the wait ended (earlier launches summed in), the
     `quota-wait` stop (wait open; unrecorded with `defer`) and whether the outcome is `no-reply`. With `resumed` a
-    miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`)."""
+    miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`). With
+    `worktree` (the step names one) each `process_started` records the session's directory as its `cwd`."""
     name, visit, session = visit_of
     role, schema, system = launch_of
     attempt, limited, waiting, released, retried, no_reply = (
@@ -1530,7 +1537,8 @@ def _launch_until_answered(
         def on_start(pid: int) -> None:
             started.append(pid)
             event("process_started", step=name, visit=visit, pid=pid, started=_now(),
-                  **({"answered": True} if answered and attempt == 1 else {}))  # the first spawn delivers the brief
+                  **({"answered": True} if answered and attempt == 1 else {}),
+                  **({"cwd": root} if worktree else {}))  # a step that names a worktree records it  # the first spawn delivers the brief
 
         root = session_dir()  # the directory is validated before each launch, a resume included
         guard = _guard(root)

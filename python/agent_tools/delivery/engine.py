@@ -21,7 +21,9 @@ graders or a prompt file exceeds; a breach is reported, never refused, and the c
 prints one line of compact sorted-key JSON, the state one fold of the run's `events.jsonl` derives, with the lock holder
 and whether it lives. It writes nothing and creates no directory:
 
-- exit 0: the folded state (`engine_ledger.RunState.as_json()`);
+- exit 0: the folded state (`engine_ledger.RunState.as_json()`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
+  the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
+  has a live holder;
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
 - exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
@@ -116,7 +118,9 @@ import shutil
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, procedure_terms
+from agent_tools.delivery import (
+    engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms,
+)
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -204,7 +208,7 @@ def _status(issue: int, project: str | None) -> int:
             break
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         return _usage(str(error))
-    sys.stdout.write(compact(state.as_json()))
+    sys.stdout.write(compact({**state.as_json(), "strays": engine_strays.strays(run_dir)}))
     return 0
 
 

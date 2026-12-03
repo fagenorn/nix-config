@@ -43,7 +43,8 @@ non-empty list of `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id
 to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries `answer`, a
 non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`). `process_started` of
 an agent step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`)
-reached the brief it delivered. `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
+reached the brief it delivered; that of a step that names a worktree carries `cwd`, the worktree's real path (append-only:
+a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread` (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is
 appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the
 tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`,
 `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is
@@ -149,7 +150,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("head", "outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
-    "process_started": frozenset(("answered",)),
+    "process_started": frozenset(("answered", "cwd")),
     "stop_reached": frozenset(("named", "look")),
     "run_continued": frozenset(("step", "visit", "answer")),
 }
@@ -500,6 +501,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
+    elif key == "cwd":
+        if not isinstance(value, str) or not os.path.isabs(value):
+            raise LedgerError("cwd must be an absolute path")
     elif key == "answered":
         if value is not True:
             raise LedgerError("answered must be true")

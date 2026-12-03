@@ -1,0 +1,114 @@
+"""Contract tests for the processes left in a stopped run's worktree (#2224).
+
+An agent step that names a worktree records it as the `cwd` of its `process_started`; `engine status` of a run whose lock
+has no live holder lists, as `strays`, each live process of the engine's uid with no controlling tty whose cwd is at or under
+a worktree the run recorded. Every case runs the engine as a child process on a fixture project with a stand-in launcher.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from agent_tools.delivery import engine_ledger
+from tests.test_engine_deliver import STANDIN, EngineProject, step
+from tests.test_engine_session import (
+    RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
+)
+from tests.test_engine_stop import pid_in, reap, reap_recorded, until
+
+TIER = "integration"  # the cases start engine and stand-in processes
+
+BRANCH = "issue-branch"
+
+
+class WorktreeProject(EngineProject):
+    """A project whose command `standin-worktree` names a worktree of the project, as the step before an implementer does."""
+
+    def add_standins(self, contract: dict) -> None:
+        super().add_standins(contract)
+        self.worktree = self.tmp / "issue-worktree"
+        document = json.dumps({"path": str(self.worktree), "branch": BRANCH})
+        contract["bindings"]["commands"]["standin-worktree"] = {
+            "argv": [sys.executable, str(STANDIN), "emit", "0", document], "cwd": ".", "env": []}
+
+
+def sleeper(test: unittest.TestCase, cwd: Path) -> int:
+    """A detached python process sleeping in `cwd`, with no controlling tty."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=cwd,
+                               start_new_session=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    test.addCleanup(process.wait)
+    test.addCleanup(reap, process.pid)
+    return process.pid
+
+
+class StrayStatusTest(unittest.TestCase):
+    def stopped_run(self) -> tuple[WorktreeProject, Path]:
+        """A run of an implementer step in a worktree, stopped by request while its session hangs."""
+        project = WorktreeProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(project, "implementer")
+        hold = project.tmp / "hold.pids"
+        install_stub(project, RESULT_NORMAL, hold=hold)
+        project.git("worktree", "add", str(project.worktree), "-b", BRANCH)
+        procedures = write_procedures(
+            project,
+            [step("prep", "standin-worktree", "draft"),
+             agent_step("draft", "implementer", {"drafted": "done", "stuck": "needs-owner"},
+                        **{"in": ["prep.path", "prep.branch"],
+                           "worktree": {"path": "prep.path", "branch": "prep.branch"}})],
+            files={"draft.md": "Draft in {{prep.path}} on {{prep.branch}}.\n",
+                   "draft.reply.json": json.dumps({
+                       "type": "object", "additionalProperties": False, "required": ["status"],
+                       "properties": {"status": {"enum": ["drafted", "stuck"]}}})})
+        argv, options = project.command("deliver", "2224", "--procedures", str(procedures), "--plan", "blueprint",
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        running = subprocess.Popen(argv, **options)
+        self.addCleanup(running.communicate)
+        self.addCleanup(reap_recorded, project)
+        self.addCleanup(running.kill)
+        until(self, lambda: any(e["event"] == "process_started" and e["step"] == "draft"
+                                for run in project.runs() for e in project.events(run)) and pid_in(hold))
+        argv, options = project.command("stop", "2224")
+        stopped = subprocess.run(argv, capture_output=True, timeout=60, **options)
+        self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        self.assertEqual(running.wait(60), 3)
+        (run,) = project.runs()
+        return project, run
+
+    def strays(self, project: EngineProject) -> list[dict]:
+        done = project.status(2224)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return json.loads(done.stdout)["strays"]
+
+    def test_status_reports_a_live_process_whose_cwd_is_a_stopped_runs_worktree(self):
+        project, run = self.stopped_run()
+        worktree = os.path.realpath(project.worktree)
+        (started,) = [e for e in project.events(run) if e["event"] == "process_started" and e["step"] == "draft"]
+        self.assertEqual(started["cwd"], worktree)
+        self.assertEqual(self.strays(project), [])
+        with tempfile.TemporaryDirectory() as elsewhere:
+            unrelated = sleeper(self, Path(elsewhere))
+            stray = sleeper(self, project.worktree)
+            until(self, lambda: self.strays(project) != [])
+            self.assertEqual(self.strays(project), [{"cwd": worktree, "pid": stray}])
+            self.assertNotIn(unrelated, [one["pid"] for one in self.strays(project)])
+            held = engine_ledger.take_run_lock(run, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            try:
+                self.assertEqual(self.strays(project), [])
+            finally:
+                os.close(held)
+            self.assertEqual(self.strays(project), [{"cwd": worktree, "pid": stray}])
+        os.kill(stray, signal.SIGKILL)
+
+
+if __name__ == "__main__":
+    unittest.main()
