@@ -490,7 +490,8 @@ class DocsTreeTest(unittest.TestCase):
             "`<!-- agent:... -->` markers", "Issue-body acceptance criteria",
             "Fleet registry `registry.json`, `.agents/state` root", "`.agents/project.json`",
             "Release profile grammar and adapter catalog", "Memory-watch files, cache-proxy log",
-            "Lint timing record", "Release transaction `state.json`"})
+            "Lint timing record", "Release transaction `state.json`",
+            "Test timings and catches record"})
         for cells in rows:
             self.assertIn(cells[1].split()[0], projects, cells[0])
             self.assertTrue(cells[2].strip(), cells[0])
@@ -768,6 +769,28 @@ class DocsTreeTest(unittest.TestCase):
         context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
         self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
         self.assertIn("ADR-delivery-035", context)
+
+    def test_every_decision_record_is_indexed_and_its_terms_are_in_the_context(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        found = sorted(directory.glob("038-*.md"))
+        self.assertEqual(len(found), 1)
+        record = found[0]
+        text = record.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# ADR-delivery-038 \u2014 "), text[:60])
+        self.assertEqual(
+            [violation.text() for violation in record_violations(record.relative_to(REPO_ROOT).as_posix(), record.read_bytes())], [])
+        flat = " ".join(text.split())
+        self.assertIn("ADR-delivery-015", flat)
+        context = (REPO_ROOT / "docs/areas/delivery/CONTEXT.md").read_text(encoding="utf-8")
+        context_map = self.doc("docs/CONTEXT-MAP.md")
+        self.assertIn("ADR-delivery-038", context)
+        for term in ("Timings record", "Alone catch", "Test upkeep"):
+            with self.subTest(term=term):
+                self.assertIsNotNone(re.search(rf"^\*\*{term}\*\*:", context, re.M))
+                self.assertIn(f"| {term} | Delivery |", context_map)
+        self.assertIn("ADR-delivery-038", self.doc("docs/standards/testing.md"))
+        guide = self.doc("docs/guides/architecture.md")
+        self.assertIn("| Test timings and catches record | Verification \u00b7 `TestRecord` | Python |", guide)
 
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [
