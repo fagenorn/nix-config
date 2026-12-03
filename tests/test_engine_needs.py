@@ -132,6 +132,23 @@ class EngineNeedsTest(unittest.TestCase):
         self.assertLessEqual(len(question["question"]), sprints.MAX_ASK_CHARS)
         self.assertIn("sops", question["context"])
 
+    def test_a_credential_child_at_any_indent_or_marker_still_makes_a_credential_card(self) -> None:
+        head = "## Needs from a person\n\n- Set up Cloudflare for the site\n"
+        for name, children, text in (
+                ("four spaces", "    - credential: the DNS API token\n", "the DNS API token"),
+                ("tab", "\t- credential: the DNS API token\n", "the DNS API token"),
+                ("grandchild", "  - for the site\n      - credential: the DNS API token\n",
+                 "for the site the DNS API token"),
+                ("ordered", "  1. credential: the DNS API token\n", "the DNS API token"),
+                ("ordered paren, four spaces", "    2) credential: the DNS API token\n", "the DNS API token"),
+                ("tab grandchild", "\t- for the site\n\t\t- credential: the DNS API token\n",
+                 "for the site the DNS API token")):
+            with self.subTest(name):
+                entries = engine_needs.parse(head + children + "- Decide the cut\n", 12)
+                self.assertEqual([(e.credential, e.text) for e in entries],
+                                 [(True, "Set up Cloudflare for the site " + text), (False, "Decide the cut")])
+                (question,) = sprints.checked_round(engine_needs.start_round(entries[:1]).round)["questions"]
+                self.assertEqual((question["options"], "needs_words" in question), ([engine_needs.IN_PLACE], False))
 
     def test_an_entry_naming_a_picture_file_or_screenshots_still_makes_a_card_the_console_accepts(self) -> None:
         entries = [engine_needs.Entry(12, "Supply logo.png", False),
