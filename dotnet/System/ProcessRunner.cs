@@ -8,7 +8,7 @@ namespace AgentTools.System;
 /// <summary>The only place in the solution that starts a process: no shell, stdin closed, the environment inherited
 /// minus <c>unset</c>. A run ends within its timeout plus <c>drainGrace</c>: after a kill the process is reaped, then
 /// its output pipes get <c>drainGrace</c> to reach end of file, since a surviving descendant holding a pipe would
-/// hold the run; output not yet read then is dropped.</summary>
+/// hold the run; output not yet read then is dropped. Standard output is read as UTF-8 unless the caller names another encoding.</summary>
 public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drainGrace = null)
 {
     private static readonly TimeSpan DefaultDrainGrace = TimeSpan.FromSeconds(5);
@@ -20,14 +20,15 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
         IReadOnlyList<string> arguments,
         IReadOnlyCollection<string> unset,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Encoding? stdoutEncoding = null)
     {
         var info = new ProcessStartInfo(program)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
+            StandardOutputEncoding = stdoutEncoding ?? Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,
         };

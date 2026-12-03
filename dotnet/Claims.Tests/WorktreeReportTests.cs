@@ -172,6 +172,37 @@ public sealed class WorktreeReportTests
         Assert.Equal(Status("/srv/re\npo"), git.Calls[2]);
     }
 
+    // A string with every char outside printable ASCII spelled \uXXXX: a lone surrogate cannot reach a test report as itself.
+    private static string Visible(string text) =>
+        string.Concat(text.Select(unit => unit is >= ' ' and <= '~' && unit != '\\' ? unit.ToString() : unit == '\\' ? "\\\\" : $"\\u{(int)unit:x4}"));
+
+    [Fact]
+    public void TheRunnerReadsARawBytePathAsFsdecodeDoes()
+    {
+        // Python: os.fsdecode(b"caf\xe9.txt") is "caf\udce9.txt", distinct from the printable spelling `caf\xe9.txt`.
+        var printed = RepositoryProgram.Run("sh", ["-c", "printf '?? caf\\351.txt\\0?? caf\\\\xe9.txt\\0?? caf\\303\\251.txt\\0'"]);
+
+        Assert.Equal("?? caf\\udce9.txt\\u0000?? caf\\\\xe9.txt\\u0000?? caf\\u00e9.txt\\u0000", Visible(printed!));
+    }
+
+    [Fact]
+    public void ARawBytePathIsReportedDistinctFromItsPrintableSpelling()
+    {
+        var git = new Git(status: "?? caf\udce9.txt\0?? caf\\xe9.txt\0 M a\nb.txt\0");
+
+        var report = git.Host().WorktreeReport(Slug, Branch);
+
+        Assert.Equal(["caf\\udce9.txt", "caf\\\\xe9.txt", "a\\u000ab.txt"], report.Uncommitted!.Select(Visible));
+    }
+
+    [Fact]
+    public void AnArgumentThatHoldsARawByteIsNeverPassedLossy()
+    {
+        // A process argument is UTF-8 text: the raw byte 0xe9 of a path cannot be handed to git, and a replacement
+        // character would name another directory, so the run does not happen.
+        Assert.Null(RepositoryProgram.Run("echo", ["caf\udce9.txt"]));
+    }
+
     [Fact]
     public void TheClaimsRunnerRemovesTheRepositorySelectors()
     {
