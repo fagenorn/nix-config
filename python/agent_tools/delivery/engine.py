@@ -93,10 +93,11 @@ one `forge-claim owner-action post --reason conflict` (never a second), otherwis
 `--needs-file <file>` (#2175) is the manager's list of what only a person can supply: a JSON list of `{issue, text}`
 (each issue a member of the batch, a leading `credential:` tag marking a key), read before anything is written; an
 unreadable or malformed file is exit 2. A new batch asks those entries and the ones each issue body lists under
-`## Needs from a person` as one start round with `sprint ask`, records them in a `needs` event, and starts every
-issue at once, none waiting on a card. The table then carries `start_needs`, a list of each entry that no card was
-asked for with its `reason` (no sprint in the environment, the console's refusal, or the entries past the round's ten
-questions), only when there is one (`engine_batch` is the contract).
+`## Needs from a person` (only for an issue it admits, and none an earlier batch of the project asked) as one start
+round with `sprint ask`, records them in a `needs` event, and starts every issue at once, none waiting on a card. An
+entry that no card was asked for is named with its `reason` (no sprint in the environment, the console's refusal, or
+the entries past the round's ten questions) on stderr as `start_needs: <JSON list>` before the first issue starts, and
+again in the table's `start_needs`, only when there is one (`engine_batch` is the contract).
 
 `--answer <file>` continues a run stopped at any stop whose recorded need is `owner-decision` with the owner's binding answer,
 the file's UTF-8 text: the continue records it with the one `run_continued` it appends, and the steps that list `run.answers`
