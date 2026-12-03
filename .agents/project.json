@@ -187,11 +187,6 @@
         "run": "test-proof",
         "results": {
           "file": ".test-proof/results.json"
-        },
-        "record": {
-          "timings": "python/agent_tools/delivery/suite_timings.json",
-          "catches": "python/agent_tools/delivery/suite_catches.json",
-          "case_separator": "::"
         }
       }
     }
