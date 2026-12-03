@@ -1,8 +1,9 @@
 """Naming a GitHub repository: from a remote URL (#124; issue 126 D9), and from a checkout (issue 2187).
 
 P1: a checkout's `origin` is read by decoding `.git/config` in-process with git's own syntax
-(quoting, comments, continuations, case rules), because a regular expression over the text
-accepts what git would reject and rejects what git would accept.
+(quoting, comments, continuations, case rules; one tolerated exception, see `_header`),
+because a regular expression over the text accepts what git would reject and rejects what
+git would accept.
 P2: identity never starts a process, so the statusline can ask it on every render at no cost.
 `git_common_dir` names a checkout's common git dir, for the console's activity reading.
 """
@@ -64,7 +65,11 @@ def _config_path(git_dir: Path) -> Path:
 
 
 def _header(text: str, i: int) -> tuple[str, str | None, int]:
-    """Decode the header whose `[` is at `text[i - 1]`: (section, subsection, index after `]`)."""
+    """Decode the header whose `[` is at `text[i - 1]`: (section, subsection, index after `]`).
+
+    Compatibility exception to git's syntax: blanks just inside the brackets (`[ remote "origin" ]`)
+    are tolerated, though git rejects them; checkout identity has always read such a header.
+    """
     n = len(text)
     while i < n and text[i] in _BLANK:
         i += 1

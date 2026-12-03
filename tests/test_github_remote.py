@@ -6,22 +6,11 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.system import github_remote
-from .forge_world import ForgeWorld
+from .forge_world import ForgeWorld, checkout
 
 TIER = "fast"
 
 SLUG = "octo/widgets"
-
-
-def checkout(root: Path, slug: str | None, *, remote: str = "origin", url: str | None = None) -> Path:
-    """A plain checkout at `root`: a `.git/config` whose `remote` names `slug` on github.com."""
-    (root / ".git").mkdir(parents=True)
-    lines = ["[core]", "\tbare = false"]
-    if slug is not None or url is not None:
-        lines += [f'[remote "{remote}"]', f"\turl = {url or f'git@github.com:{slug}.git'}",
-                  "\tfetch = +refs/heads/*:refs/remotes/origin/*"]
-    (root / ".git" / "config").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return root
 
 
 class CheckoutIdentityTest(unittest.TestCase):
@@ -104,7 +93,9 @@ class CheckoutIdentityTest(unittest.TestCase):
             "same-line": '[remote "origin"] url = git@github.com:octo/widgets.git\n',
             "legacy": '[remote.origin]\n\turl = git@github.com:octo/widgets.git\n',
             "continued": '[remote "origin"]\n\turl = https://github.com/octo/\\\nwidgets.git\n',
-            "spaced-header": '[ remote  "origin" ]\n\turl=git@github.com:octo/widgets.git\n',
+            # Compatibility exception: git itself rejects blanks inside the brackets
+            # (`bad config line 1`); the parser tolerates them to keep the pre-move behaviour.
+            "spaced-header-tolerated-beyond-git": '[ remote  "origin" ]\n\turl=git@github.com:octo/widgets.git\n',
         }
         for name, text in forms.items():
             self.assertEqual(github_remote.checkout_slug(self.raw(name, text)), SLUG, name)
@@ -120,6 +111,10 @@ class CheckoutIdentityTest(unittest.TestCase):
         }
         for name, text in forms.items():
             self.assertIsNone(github_remote.checkout_slug(self.raw(name, text)), name)
+
+    def test_a_repo_named_with_a_leading_dot_is_a_slug(self):
+        dot = "octo/.github"
+        self.assertEqual(github_remote.checkout_slug(checkout(self.root / "d", dot)), dot)
 
     def test_dot_names_and_dot_owners_are_not_slugs(self):
         for bad in ("octo/.", "octo/..", ".octo/widgets", "octo/", "/widgets"):

@@ -16,20 +16,9 @@ from unittest import mock
 from agent_tools.project_contract import agent_platform
 from agent_tools.claims import owner_actions as oa
 from agent_tools.system import siblings
-from .forge_world import ForgeWorld
+from .forge_world import ForgeWorld, checkout
 
 SLUG, OTHER, STRANGER = "octo/widgets", "octo/gadgets", "octo/stranger"
-
-
-def checkout(root: Path, slug: str | None, *, remote: str = "origin", url: str | None = None) -> Path:
-    """A plain checkout at `root`: a `.git/config` whose `remote` names `slug` on github.com."""
-    (root / ".git").mkdir(parents=True)
-    lines = ["[core]", "\tbare = false"]
-    if slug is not None or url is not None:
-        lines += [f'[remote "{remote}"]', f"\turl = {url or f'git@github.com:{slug}.git'}",
-                  "\tfetch = +refs/heads/*:refs/remotes/origin/*"]
-    (root / ".git" / "config").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return root
 
 
 class Scratch(unittest.TestCase):
@@ -61,7 +50,6 @@ class IdentityTest(Scratch):
     def test_a_repo_named_with_a_leading_dot_is_a_fleet_repo(self):
         dot = "octo/.github"
         self.register(checkout(self.root / "d", dot))
-        self.assertEqual(oa.checkout_slug(self.root / "d"), dot)
         self.assertEqual(oa.fleet_slugs(), frozenset({dot}))
         self.world.respond_json("gh", oa.search_argv(dot), answer([]))
         self.assertEqual(run_main(["refresh", "--repo", dot])[0], 0)
@@ -78,7 +66,6 @@ class IdentityTest(Scratch):
         self.register(checkout(self.root / "w", SLUG))
         with mock.patch.object(subprocess, "run", side_effect=AssertionError("run")), \
                 mock.patch.object(subprocess, "Popen", side_effect=AssertionError("Popen")):
-            self.assertEqual(oa.checkout_slug(self.root / "w"), SLUG)
             self.assertEqual(oa.fleet_slugs(), frozenset({SLUG}))
         self.assertEqual(self.world.calls(), [])
 
