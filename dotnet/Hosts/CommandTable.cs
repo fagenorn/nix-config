@@ -17,9 +17,13 @@ public static class CommandTable
                     new ForgeIssue(new Forge(gh, loggers.CreateLogger<Forge>()), loggers.CreateLogger<ForgeIssue>()),
                     loggers.CreateLogger<ForgeIssueCommand>()).RunAsync(rest, output, cancellationToken),
             ["forge-claim"] = (rest, output, gh, loggers, cancellationToken) =>
-                new ForgeClaimCommand(
-                    new ForgeClaim(new Forge(gh, loggers.CreateLogger<Forge>()), new ClaimHost()),
-                    loggers.CreateLogger<ForgeClaimCommand>()).RunAsync(rest, output, cancellationToken),
+            {
+                var forge = new Forge(gh, loggers.CreateLogger<Forge>());
+                return new ForgeClaimCommand(
+                    new ForgeClaim(forge, new ClaimHost()),
+                    loggers.CreateLogger<ForgeClaimCommand>(),
+                    land: new ForgeLand(forge, null, new LandProcesses(Environment.GetEnvironmentVariable))).RunAsync(rest, output, cancellationToken);
+            },
         };
 
     public static IReadOnlyList<string> Ids { get; } = Build(TextWriter.Null)

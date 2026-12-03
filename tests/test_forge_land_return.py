@@ -64,6 +64,33 @@ class ReturnPlaceTest(base.QueueTest):
         self.assertEqual(self.world.refs().get(REF), B)
         self.assertEqual(self.returned(), {f"{EPOCH}-11-{EPOCH + 100}": A, f"freed-11-{EPOCH + 100}": A})
 
+    def test_a_release_retried_after_its_read_back_was_lost_still_starts_the_beater_once(self):
+        self.world.set_ref(REF, A)
+        self.forge_time(100)
+        self.now = 100
+        swapped, read = land_lock.fm.cas_ref, land_lock.fm.read_ref
+        state = {"deleted": False, "lost": False}
+
+        def cas(*args, **kwargs):
+            failure = swapped(*args, **kwargs)
+            state["deleted"] = True
+            return failure
+
+        def lost_once(*args, **kwargs):
+            value = read(*args, **kwargs)
+            if state["deleted"] and not state["lost"]:
+                state["lost"] = True
+                raise land_lock.fm.ForgeError("gh_failed", "network is unreachable", transient=True)
+            return value
+
+        with mock.patch.object(land_lock.fm, "cas_ref", cas), mock.patch.object(land_lock.fm, "read_ref", lost_once), \
+                mock.patch.object(land_lock, "spawn_keeper", return_value=4343) as spawn:
+            code, out = run(*land("release", A, "--keep-place", "--since", str(EPOCH)))
+
+        self.assertEqual((code, out["verdict"], out["place"], out["pid"]), (0, "released", {"since": EPOCH, "pr": 11}, 4343))
+        self.assertEqual((spawn.call_count, self.slept), (1, [20]))  # the retry found the registration it had written
+        self.assertEqual(self.returned(), {f"{EPOCH}-11-{EPOCH + 100}": A, f"freed-11-{EPOCH + 100}": A})
+
     def test_a_landing_that_freed_the_lock_to_sync_asks_again_first_and_holds_off_a_later_waiter_only_within_its_bound(self):
         code, out, spawn = self.free_it()
         self.assertEqual((code, out["verdict"], out["place"]), (0, "released", {"since": EPOCH, "pr": 11}))

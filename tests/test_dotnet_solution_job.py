@@ -97,11 +97,11 @@ DOTNET_RUNS = {
         "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
         "          code=0",
         "          python3 tests/claims_parity.py "
-        "--only acquire,renew,release,park,status,usage,help "
+        "--only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/ "
         "--forge-claim \"$exe forge-claim\" > \"$RUNNER_TEMP/parity.txt\" || code=$?",
         '          cat "$RUNNER_TEMP/parity.txt"',
         '          test "$code" = 0',
-        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"',
+        '          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 102 cases, 0 differ"',
     ],
     "Root the build outputs and inputs": [
         "      - name: Root the build outputs and inputs",
@@ -235,10 +235,10 @@ class DotnetSolutionJobTest(unittest.TestCase):
         script = "\n".join(line[10:] for line in owned(
             step_blocks(DOTNET_JOB, WORKFLOW)["Replay the claims parity corpus"])[2:])
         for last, code, passes in (
-            ("parity: 73 cases, 0 differ", 0, True),
-            ("parity: 72 cases, 0 differ", 0, False),
-            ("parity: 73 cases, 1 differ", 1, False),
-            ("parity: 73 cases, 0 differ", 1, False),
+            ("parity: 102 cases, 0 differ", 0, True),
+            ("parity: 101 cases, 0 differ", 0, False),
+            ("parity: 102 cases, 1 differ", 1, False),
+            ("parity: 102 cases, 0 differ", 1, False),
         ):
             with self.subTest(last=last, code=code), tempfile.TemporaryDirectory() as scratch:
                 bin_dir = Path(scratch, "bin")
