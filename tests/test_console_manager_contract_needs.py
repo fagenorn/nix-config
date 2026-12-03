@@ -66,6 +66,16 @@ class StartNeedsContractTest(unittest.TestCase):
         self.assertIn("never run `engine deliver` for it as well", one)
         self.assertIn("`engine deliver <issue>` for one issue with no need", one)
 
+    def test_the_deliver_batch_skill_passes_the_needs_file_and_asks_each_start_need_left_by_hand(self) -> None:
+        skill = REPO_ROOT / "home/common/claude-code/skills/deliver-batch/SKILL.md"
+        text = _flat(skill.read_text(encoding="utf-8"))
+        fallback = text.index("deliver-batch.js")
+        for needle in ("`--needs-file <file>`", "`start_needs`"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+                self.assertLess(text.index(needle), fallback)
+        self.assertIn("by hand", text)
+
 
 if __name__ == "__main__":
     unittest.main()
