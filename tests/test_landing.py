@@ -1181,6 +1181,27 @@ class ReleaseTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertNotIn(LOCK_REF, land.forge.refs())
         self.assertEqual(children.argvs[1:], [[*base, "land", "status", *tail], [*base, "land", "release", *tail, "--tries", "1"]])
 
+    def test_release_forgets_the_return_registration_through_land_forget(self):
+        land, holder, attempt = self.world(SHA)
+        self.visit(attempt, "opened", 1, "open", {"verdict": "open", "pr": 7, "head": SHA})
+        returns = "refs/agent-locks/land-return/main/"
+        mine, theirs = (f"{returns}1000-7-1100", f"{returns}freed-7-1050"), (f"{returns}1000-8-1100", f"{returns}freed-8-1050")
+        for ref in (*mine, *theirs):
+            land.forge.set_ref(ref, SHA)
+        children = RecordingChild(land.env)
+        install(self, children)
+        items = json.dumps([{"end": "checks", "item": None, "run": attempt.name}])
+        status, answer = land.call("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
+                                   "--repo", SLUG, "--holder", holder, "--items", items)
+        self.assertEqual((status, answer["verdict"]), (0, "checks"), answer)
+        base = siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW)
+        forgets = [argv for argv in children.argvs if "forget" in argv]
+        self.assertEqual(forgets, [[*base, "land", "forget", "--repo", SLUG, "--branch", "main", "--pr", "7"]])
+        self.assertEqual(children.argvs[-1], forgets[0])
+        refs = land.forge.refs()
+        self.assertFalse(any(ref in refs for ref in mine), refs)
+        self.assertTrue(all(ref in refs for ref in theirs), refs)
+
     def test_release_answers_the_attempt_end_once_the_lock_is_free(self):
         land, holder, attempt = self.world(SHA)
         items = json.dumps([{"end": "checks", "item": None, "run": attempt.name}])

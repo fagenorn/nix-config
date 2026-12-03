@@ -236,6 +236,8 @@ are graded, not an exit status: `no_open_pr` is `no-pull`, `usage` a `usage` fai
 its code, detail and `transient`, `land-contended`, `held_by` and `lost_to` are `contended`; a line that is no JSON
 answer, or a `dotnet` row without `AGENT_TOOLS_DOTNET`, is `payload_invalid`. A one-shot `acquire` and a release that
 keeps no place pass `--tries 1`; `free` reads `land status` only when a lock step held a sha, passing one of them.
+`release` ends the attempt with one `land forget --repo --branch --pr <opened pr>` child, its answer ignored: a
+registration it leaves lapses after the land lock's `LEASE_LAPSE`. Landing imports no `forge_land_lock`.
 
 `criteria_close(body)` and `placement(repo_root, issue)` are the policy the engine's later
 steps import: whether the issue's criteria let a pull request close it, and the branch, the
@@ -256,7 +258,7 @@ from datetime import datetime
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from agent_tools.claims import forge_land_lock, land_lock_adapter
+from agent_tools.claims import land_lock_adapter
 from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
                                   touched_tests, unrelated_red)
 from agent_tools.project_contract import resolve_project, size_findings
@@ -783,18 +785,19 @@ def free(args: argparse.Namespace) -> dict:
 
 
 def _forget_place(repo: str, integration_branch: str, holder: str) -> None:
-    """Delete the return registration (and its free time) of the delivery's pull request: the attempt is over."""
+    """Delete the return registration (and its free time) of the delivery's pull request: the attempt is over.
+
+    One `land forget` child; its answer is ignored, as a forge failure was: the registration lapses by itself
+    after `LEASE_LAPSE`."""
     try:
         opened = land_tally.recorded(holder, land_tally.OPENED)
         pr = opened.get("pr") if isinstance(opened, dict) else None
         if not isinstance(pr, int) or isinstance(pr, bool):
             return
-        registered, freed = forge_land_lock.read_returns(repo, integration_branch)
-        mine = [w for w in registered + freed if w.pr == pr]
-        if mine:
-            node = forge_land_lock.fm.repo_node_id(repo)
-            forge_land_lock.drop_leases(repo, lambda: node, mine)
-    except (forge_api.ForgeError, land_tally.TallyError):
+        argv = [*siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW), "land", "forget",
+                "--repo", repo, "--branch", integration_branch, "--pr", str(pr)]
+        land_lock_adapter.land(argv)
+    except (ValueError, OSError, siblings.DotnetToolUnset, land_tally.TallyError):
         pass  # it lapses by itself after LEASE_LAPSE
 
 

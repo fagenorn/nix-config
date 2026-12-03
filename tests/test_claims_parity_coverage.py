@@ -10,7 +10,8 @@ normalization the recorder stores); values never count. The sources it reads:
   `preflight.branch` is `--branch`), and a `check` taking its step's members;
 - `engine_runs`: the `forge-claim` call of `engine_runs.py`, found in its syntax tree;
 - `deliver-standard.js` and `deliver-batch.js`: the command strings of their prompts;
-- `landing.py`: the `_land_lock` and `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
+- `landing.py`: the argv written out whole (`_forget_place`'s `land forget --repo --branch --pr`), and the `_land_lock` and
+  `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
   is `--wait`, a `since=` is `--keep-place --since`, `tries=` and `bound=` are `--tries` and `--bound`), each the CLI
   form with `--repo --branch --sha`;
 - `release_lock.py`: its `OPTIONS`, each action the CLI form with `--repo --branch --sha` and the `--` flags of its
@@ -197,6 +198,13 @@ def landing_sites(path: Path) -> list[Site]:
         flags += [f"--{name}" for name in ("bound", "tries") if name in keywords]
         flags += ["--keep-place", "--since"] if "since" in keywords else []
         sites.append(site("forge-claim", ["land", node.args[0].value], flags, path.name, path.name))
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):  # an argv written out whole, as `land forget` is
+        words = [item.value for item in node.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)] \
+            if isinstance(node, ast.List) else []
+        if "land" in words and words.index("land") + 1 < len(words) and not words[words.index("land") + 1].startswith("-"):
+            tail = words[words.index("land") + 1:]
+            sites.append(site("forge-claim", ["land", tail[0]], [word for word in tail if word.startswith("--")],
+                              path.name, path.name))
     return sites
 
 
@@ -309,7 +317,9 @@ class CallFormCoverageTest(unittest.TestCase):
             ("release", ""), ("release", "--tries"), ("release", "--keep-place --since"), ("status", ""), ("refresh", ""),
             ("hold", ""), ("hold", "--seconds"), ("hold", "--detach"), ("hold", "--owner --owner-start --seconds"),
             ("keep", "--pr --seconds --since"), ("keep", "--owner --owner-start --pr --seconds --since"))}
+        expected.add("land forget --branch --pr --repo")
         self.assertEqual(set(found), expected)
+        self.assertEqual(found["land forget --branch --pr --repo"], {"landing.py"})
         for form in ("land acquire --branch --lease --repo --sha", "land acquire --branch --lease --repo --sha --wait"):
             self.assertTrue({"deliver-standard.js", "deliver-batch.js"} <= found[form], form)
         self.assertIn("landing.py", found["land release --branch --keep-place --repo --sha --since"])
