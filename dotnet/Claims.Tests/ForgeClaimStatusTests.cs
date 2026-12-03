@@ -22,13 +22,13 @@ public sealed class ForgeClaimStatusTests
     private static KeyValuePair<string, string> F(string key, string value) => KeyValuePair.Create(key, value);
 
     private static Task<ForgeClaimOutcome> Status(ForgeClaimWorld world, IClaimHost? host = null) =>
-        new ForgeClaim(world.Forge, host ?? new ClaimHost(_ => null)).RunAsync(new StatusRequest(Slug, Issue, Me), Token);
+        new ForgeClaim(world.Forge, host ?? new ClaimHost(new StubLiveness(), _ => null)).RunAsync(new StatusRequest(Slug, Issue, Me), Token);
 
     private static Task<ForgeClaimOutcome> Acquire(ForgeClaimWorld world, string holder = Me) =>
-        new ForgeClaim(world.Forge, new ClaimHost(_ => null)).RunAsync(new AcquireRequest(Slug, Issue, holder, null), Token);
+        new ForgeClaim(world.Forge, new ClaimHost(new StubLiveness(), _ => null)).RunAsync(new AcquireRequest(Slug, Issue, holder, null), Token);
 
     private static Task<ForgeClaimOutcome> Renew(ForgeClaimWorld world, string holder) =>
-        new ForgeClaim(world.Forge, new ClaimHost(_ => null)).RunAsync(new RenewRequest(Slug, Issue, holder, null), Token);
+        new ForgeClaim(world.Forge, new ClaimHost(new StubLiveness(), _ => null)).RunAsync(new RenewRequest(Slug, Issue, holder, null), Token);
 
     private static bool IsListing(IReadOnlyList<string> argv) => argv.SequenceEqual(ForgeMarkersWorld.List);
 
@@ -393,7 +393,7 @@ public sealed class ForgeClaimStatusTests
     private static async Task<(int Exit, global::System.Text.Json.Nodes.JsonObject Line)> Command(ForgeClaimWorld world, List<TimeSpan> slept)
     {
         var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            new ForgeClaim(world.Forge, new ClaimHost(new StubLiveness(), _ => null)),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ForgeClaimCommand>.Instance,
             (delay, _) =>
             {

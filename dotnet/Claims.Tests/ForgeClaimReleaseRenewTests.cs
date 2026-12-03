@@ -15,7 +15,7 @@ public sealed class ForgeClaimReleaseRenewTests
 
     private static KeyValuePair<string, string> F(string key, string value) => KeyValuePair.Create(key, value);
 
-    private static ForgeClaim ClaimOf(ForgeClaimWorld world, IClaimHost? host = null) => new(world.Forge, host ?? new ClaimHost(_ => null));
+    private static ForgeClaim ClaimOf(ForgeClaimWorld world, IClaimHost? host = null) => new(world.Forge, host ?? new ClaimHost(new StubLiveness(), _ => null));
 
     private static Task<ForgeClaimOutcome> Renew(ForgeClaimWorld world, string holder = Me, string? branch = null, IClaimHost? host = null) =>
         ClaimOf(world, host).RunAsync(new RenewRequest(Slug, Issue, holder, branch), Token);

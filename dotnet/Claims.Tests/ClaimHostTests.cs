@@ -38,10 +38,12 @@ public sealed class ClaimHostTests : IDisposable
 
     public void Dispose() => Directory.Delete(root, recursive: true);
 
-    private ClaimHost Host(Func<string, IReadOnlyList<string>, string?>? run = null, int ownPid = 600, Func<int, ProcessState>? probe = null) =>
-        new(
-            name => environment.GetValueOrDefault(name),
-            new HostSystem { Home = Home, Proc = Proc, MachineId = MachineId, OwnPid = ownPid, Run = run ?? ((_, _) => null), Probe = probe ?? (_ => ProcessState.Missing) });
+    private ClaimHost Host(Func<string, IReadOnlyList<string>, string?>? run = null, int ownPid = 600, Func<int, ProcessState>? probe = null)
+    {
+        Func<string, string?> env = name => environment.GetValueOrDefault(name);
+        var system = new HostSystem { Home = Home, Proc = Proc, MachineId = MachineId, OwnPid = ownPid, Run = run ?? ((_, _) => null), Probe = probe ?? (_ => ProcessState.Missing) };
+        return new(new SessionRegistry(system, env), env, system.Run);
+    }
 
     private void Register(string file, string session, string cwd, int pid, string? start, string? domain = Domain, string directory = ".claude/sessions")
     {
@@ -78,6 +80,18 @@ public sealed class ClaimHostTests : IDisposable
 
     private static Marker Recording(string host, string pid = "4242", string start = "99") =>
         Claim(host, KeyValuePair.Create("pid", pid), KeyValuePair.Create("pstart", start));
+
+    [Fact]
+    public void TheHostAnswersHolderLivenessFromTheLivenessItWasGiven()
+    {
+        // Nothing is registered under the host's home: only the given liveness can answer Gone, pid 7 and held.
+        var liveness = new StubLiveness { Reading = SessionReading.Gone, Fields = new Dictionary<string, string> { ["pid"] = "7" }, Held = true };
+        var host = new ClaimHost(liveness, name => environment.GetValueOrDefault(name));
+
+        Assert.Equal(SessionReading.Gone, host.SessionReading("other-1", Caller, 4242, "99"));
+        Assert.Equal(new Dictionary<string, string> { ["pid"] = "7" }, host.ProcessFields(Caller));
+        Assert.True(host.WorktreeHeld("/w/other", Caller));
+    }
 
     [Fact]
     public void AHolderWhoseRecordedProcessIsGoneIsTakenOverThroughTheProductionHost()

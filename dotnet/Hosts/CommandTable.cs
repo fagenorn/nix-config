@@ -20,7 +20,7 @@ public static class CommandTable
             {
                 var forge = new Forge(gh, loggers.CreateLogger<Forge>());
                 return new ForgeClaimCommand(
-                    new ForgeClaim(forge, new ClaimHost()),
+                    new ForgeClaim(forge, new ClaimHost(new SessionRegistry(new HostSystem(), Environment.GetEnvironmentVariable), Environment.GetEnvironmentVariable)),
                     loggers.CreateLogger<ForgeClaimCommand>(),
                     land: new ForgeLand(forge, null, new LandProcesses(Environment.GetEnvironmentVariable))).RunAsync(rest, output, cancellationToken);
             },

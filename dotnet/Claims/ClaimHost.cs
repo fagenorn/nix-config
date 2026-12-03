@@ -4,25 +4,23 @@ using global::System.Text.RegularExpressions;
 namespace AgentTools.Claims;
 
 /// <summary>The production host, as <c>agent_tools.claims.claim_takeover</c> reads this machine: the caller's identity from the
-/// environment, this host's short name, the claim's process fields, whether a holding session provably no longer runs (the
-/// session registry and the process file system, see <see cref="SessionRegistry"/>), the claimed worktree and whether another
+/// environment, this host's short name, the claim's process fields, whether a holding session provably no longer runs (read by
+/// the <see cref="IHolderLiveness"/> it was given), the claimed worktree and whether another
 /// session may run in it (three read-only git commands). Every reading that fails is unreadable, never an exception.</summary>
 public sealed partial class ClaimHost : IClaimHost
 {
+    private readonly IHolderLiveness liveness;
     private readonly Func<string, string?> environment;
-    private readonly HostSystem system;
-    private readonly SessionRegistry registry;
+    private readonly Func<string, IReadOnlyList<string>, string?> run;
 
-    public ClaimHost(Func<string, string?> environment, HostSystem? system = null)
+    /// <param name="liveness">What reads whether a holding session runs; the host passes its readings through.</param>
+    /// <param name="environment">The caller's environment.</param>
+    /// <param name="run">Runs a program for the worktree report's git commands; by default <see cref="RepositoryProgram.Run"/>.</param>
+    public ClaimHost(IHolderLiveness liveness, Func<string, string?> environment, Func<string, IReadOnlyList<string>, string?>? run = null)
     {
+        this.liveness = liveness;
         this.environment = environment;
-        this.system = system ?? new HostSystem();
-        registry = new SessionRegistry(this.system, environment);
-    }
-
-    public ClaimHost()
-        : this(Environment.GetEnvironmentVariable)
-    {
+        this.run = run ?? RepositoryProgram.Run;
     }
 
     public string ThisHost => Dns.GetHostName().Split('.', 2)[0];
@@ -43,12 +41,12 @@ public sealed partial class ClaimHost : IClaimHost
         return identity;
     }
 
-    public IReadOnlyDictionary<string, string> ProcessFields(string? holder) => registry.ProcessFields(holder);
+    public IReadOnlyDictionary<string, string> ProcessFields(string? holder) => liveness.ProcessFields(holder);
 
     public SessionReading SessionReading(string? session, string caller, long? pid, string? start) =>
-        registry.Read(session, caller, pid, start);
+        liveness.SessionReading(session, caller, pid, start);
 
-    public bool WorktreeHeld(string? worktree, string caller) => registry.WorktreeHeld(worktree, caller);
+    public bool WorktreeHeld(string? worktree, string caller) => liveness.WorktreeHeld(worktree, caller);
 
     /// <summary>The path of <paramref name="branch"/>'s worktree in the repository <paramref name="slug"/> and its changed paths;
     /// null for what cannot be read.</summary>
@@ -75,7 +73,7 @@ public sealed partial class ClaimHost : IClaimHost
         return new(worktree, status is null ? null : StatusPaths(status));
     }
 
-    private string? Git(IReadOnlyList<string> arguments) => system.Run("git", ["--no-optional-locks", .. arguments]);
+    private string? Git(IReadOnlyList<string> arguments) => run("git", ["--no-optional-locks", .. arguments]);
 
     // `owner/name` of a remote URL on the host github.com exactly (the three GitHub spellings), else null.
     private static string? GithubSlug(string url)

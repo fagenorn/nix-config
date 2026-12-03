@@ -27,8 +27,8 @@ public sealed class ClaimTakeoverTests
     [Fact]
     public void AProductionHostThatCanProveNothingNeverQualifiesAClaimButAGoneReadingDoes()
     {
-        // No registry under this home: the caller has no running record, so the session reads unreadable.
-        var production = new ClaimHost(name => Environment.GetValueOrDefault(name), new HostSystem { Home = Path.Combine(Path.GetTempPath(), "no-such-home-" + Guid.NewGuid()) });
+        // A liveness that can prove nothing: the caller has no running record, so the session reads unreadable.
+        var production = new ClaimHost(new StubLiveness(), name => Environment.GetValueOrDefault(name));
         var fake = new FakeHost(production.ThisHost, SessionReading.Gone);
 
         var live = Claim(

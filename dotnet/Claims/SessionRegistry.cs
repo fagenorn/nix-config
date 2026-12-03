@@ -10,11 +10,13 @@ namespace AgentTools.Claims;
 /// <see cref="SessionReading.Gone"/> only when the registry was read whole without an error, the caller's own session has a
 /// running record, and both the process its claim records and each record naming the session are conclusively dead; every
 /// other reading is running or unreadable, and any failure reading is unreadable.</summary>
-internal sealed partial class SessionRegistry(HostSystem system, Func<string, string?> environment)
+public sealed partial class SessionRegistry(HostSystem system, Func<string, string?> environment) : IHolderLiveness
 {
     private const int AncestorLimit = 64;
 
     private sealed record Record(string SessionId, string Cwd, BigInteger Pid, string? Start, string? Domain);
+
+    SessionReading IHolderLiveness.SessionReading(string? session, string caller, long? pid, string? start) => Read(session, caller, pid, start);
 
     /// <summary>The reading of <paramref name="session"/> by <paramref name="caller"/>; never throws. The holder is the process
     /// <paramref name="pid"/> (start time <paramref name="start"/>) its claim records plus every record naming the session,
