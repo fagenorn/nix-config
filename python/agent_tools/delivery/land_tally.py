@@ -111,12 +111,16 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
 # stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit.
 FIX_STOPS = ("committed", "untested", "not-done", "silent")
-COMMITS = frozenset([(proc, "merge-of", outcome) for proc in COUNTING for outcome in ("review", "moved")]
+COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed") for outcome in FIX_STOPS])
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("merge-review", "pass"), ("merge-rereview", "pass")))
+# a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
+# merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
+MOVES = frozenset((proc, "merge-of", "moved") for proc in COUNTING)
+MOVES_SETTLED = REVIEWED | frozenset((proc, "merge-of", "clean") for proc in COUNTING)
 VERIFY_COMMITS = frozenset((VERIFY, "fixed", outcome) for outcome in ("done", "unrelated"))
 VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "done")})
 STALE = "stale"
@@ -394,16 +398,17 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
 def unreviewed(holder: str, root: Path | None = None) -> bool:
     """Whether a run may have left a local commit that no review passed and no push published.
 
-    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix and a verify
-    fix are two kinds, so a passing verify never clears a CI fix its review rejected."""
-    flags: dict[str, bool] = {"review": False, "verify": False}
+    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix, a verify fix and
+    a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
+    CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
+    flags: dict[str, bool] = {"review": False, "verify": False, "move": False}
     for run in delivery_runs(holder, root):
         procedure = _procedure(run)
         for step, outcome in transitions(run):
-            for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS)):
+            for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS), ("move", MOVES)):
                 if (procedure, step, outcome) in table:
                     flags[kind] = True
-            for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED)):
+            for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED), ("move", MOVES_SETTLED)):
                 if (procedure, step, outcome) in table:
                     flags[kind] = False
     return any(flags.values())

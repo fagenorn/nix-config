@@ -172,6 +172,19 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
         ]
         self.check_unreviewed(cases)
 
+    def test_a_merge_main_moved_past_is_unreviewed_until_a_clean_merge_or_a_review_settles_it(self):
+        """A `moved` merge may hold a resolved conflict no review passed; a later `clean` merge-of grades every merge
+        since the published head, so it settles that, but never a fix commit some other review owes."""
+        cases = (
+            ("land-attempt", [("merge-of", "moved")], True),
+            ("land-attempt", [("merge-of", "moved"), ("merge-of", "clean")], False),
+            ("land-attempt", [("merge-of", "moved"), ("merge-of", "review"), ("merge-review", "pass")], False),
+            ("land-attempt", [("merge-of", "moved"), ("merge-of", "review")], True),
+            ("land-attempt", [("ci-fixed", "committed"), ("merge-of", "moved"), ("merge-of", "clean")], True),
+            ("land-attempt", [("merge-of", "review"), ("merge-of", "clean")], True),
+        )
+        self.check_unreviewed(cases)
+
     def check_unreviewed(self, cases) -> None:
         for procedure, visits, want in cases:
             with self.subTest(procedure=procedure, visits=visits):
