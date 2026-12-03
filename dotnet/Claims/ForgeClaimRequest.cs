@@ -20,3 +20,16 @@ public sealed record ParkRequest(string Repo, BigInteger Issue, string Holder, s
 /// <summary><c>status</c>: reports the claim, honouring a ticked release box first and posting the stale-claim owner-action.</summary>
 public sealed record StatusRequest(string Repo, BigInteger Issue, string Holder)
     : ForgeClaimRequest("status", Repo, Issue, Holder);
+
+/// <summary>One <c>owner-action</c> invocation, already validated by argparse's grammar: the action (<c>post</c>, <c>end</c> or
+/// <c>status</c>), the <c>--repo</c>, <c>--issue</c> and <c>--reason</c> every action takes, and what only <c>post</c> takes
+/// (<c>--holder</c>, <c>--items-file</c>, <c>--questions-file</c>, <c>--clears</c>; null elsewhere). The files are named, not read.</summary>
+public sealed record OwnerActionRequest(
+    string Action,
+    string Repo,
+    BigInteger Issue,
+    string Reason,
+    string? Holder = null,
+    string? ItemsFile = null,
+    string? QuestionsFile = null,
+    string? Clears = null);

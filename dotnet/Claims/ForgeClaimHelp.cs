@@ -1,7 +1,7 @@
 namespace AgentTools.Claims;
 
 /// <summary>The help texts of forge-claim, byte for byte as argparse 3.13 prints them at its default width (the top-level
-/// text and the five verbs the .NET runs; <c>owner-action</c> and <c>land</c> are not built here).</summary>
+/// text, the five verbs the .NET runs and the <c>owner-action</c> parent and its three actions; <c>land</c> is not built here).</summary>
 public static class ForgeClaimHelp
 {
     public const string Root = """
@@ -73,5 +73,56 @@ public static class ForgeClaimHelp
           --repo REPO
           --issue ISSUE
           --holder HOLDER
+        """ + "\n";
+
+    public const string OwnerAction = """
+        usage: forge-claim owner-action [-h] {post,end,status} ...
+
+        positional arguments:
+          {post,end,status}
+
+        options:
+          -h, --help         show this help message and exit
+        """ + "\n";
+
+    public const string OwnerActionPost = """
+        usage: forge-claim owner-action post [-h] --repo REPO --issue ISSUE
+                                             --holder HOLDER
+                                             --reason {decision,conflict,needs-label}
+                                             [--items-file ITEMS_FILE]
+                                             [--questions-file QUESTIONS_FILE]
+                                             [--clears CLEARS]
+
+        options:
+          -h, --help            show this help message and exit
+          --repo REPO
+          --issue ISSUE
+          --holder HOLDER
+          --reason {decision,conflict,needs-label}
+          --items-file ITEMS_FILE
+          --questions-file QUESTIONS_FILE
+          --clears CLEARS
+        """ + "\n";
+
+    public const string OwnerActionEnd = """
+        usage: forge-claim owner-action end [-h] --repo REPO --issue ISSUE
+                                            --reason {decision,conflict,needs-label}
+
+        options:
+          -h, --help            show this help message and exit
+          --repo REPO
+          --issue ISSUE
+          --reason {decision,conflict,needs-label}
+        """ + "\n";
+
+    public const string OwnerActionStatus = """
+        usage: forge-claim owner-action status [-h] --repo REPO --issue ISSUE
+                                               --reason {decision,conflict,needs-label}
+
+        options:
+          -h, --help            show this help message and exit
+          --repo REPO
+          --issue ISSUE
+          --reason {decision,conflict,needs-label}
         """ + "\n";
 }

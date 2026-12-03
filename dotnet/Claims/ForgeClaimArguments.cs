@@ -8,10 +8,13 @@ namespace AgentTools.Claims;
 /// <summary>A validated forge-claim request.</summary>
 public sealed record ClaimParsed(ForgeClaimRequest Request) : ParsedArguments;
 
+/// <summary>A validated <c>forge-claim owner-action</c> request.</summary>
+public sealed record OwnerActionParsed(OwnerActionRequest Request) : ParsedArguments;
+
 /// <summary>
 /// forge-claim's command line, as Python 3.13's argparse read it: the grammar of the five verbs, its error texts and its
-/// order of checks. Pure: it returns every refusal as a value and never calls gh. <c>owner-action</c> and <c>land</c> are
-/// choices of the top-level parser but are not built here: they are refused as usage.
+/// order of checks, and the grammar of <c>owner-action post|end|status</c>. Pure: it returns every refusal as a value and never
+/// calls gh. <c>land</c> is a choice of the top-level parser but is not built here: it is refused as usage.
 /// </summary>
 public static class ForgeClaimArguments
 {
@@ -33,6 +36,10 @@ public static class ForgeClaimArguments
     private static readonly Option Branch = new(["--branch"], "branch");
     private static readonly Option Reason = new(["--reason"], "reason");
     private static readonly Option StopName = new(["--stop"], "stop", Required: true);
+    private static readonly Option OwnerReason = new(["--reason"], "owner_reason", Required: true);
+    private static readonly Option ItemsFile = new(["--items-file"], "items_file");
+    private static readonly Option QuestionsFile = new(["--questions-file"], "questions_file");
+    private static readonly Option Clears = new(["--clears"], "clears");
 
     private static readonly Dictionary<string, (Option[] Options, string Help)> Subcommands = new()
     {
@@ -41,6 +48,13 @@ public static class ForgeClaimArguments
         ["release"] = ([Help, Repo, Issue, Holder, Reason], ForgeClaimHelp.Release),
         ["park"] = ([Help, Repo, Issue, Holder, StopName], ForgeClaimHelp.Park),
         ["status"] = ([Help, Repo, Issue, Holder], ForgeClaimHelp.Status),
+    };
+
+    private static readonly Dictionary<string, (Option[] Options, string Help)> OwnerActions = new()
+    {
+        ["post"] = ([Help, Repo, Issue, Holder, OwnerReason, ItemsFile, QuestionsFile, Clears], ForgeClaimHelp.OwnerActionPost),
+        ["end"] = ([Help, Repo, Issue, OwnerReason], ForgeClaimHelp.OwnerActionEnd),
+        ["status"] = ([Help, Repo, Issue, OwnerReason], ForgeClaimHelp.OwnerActionStatus),
     };
 
     private static readonly Dictionary<string, Regex> Patterns = new()
@@ -80,7 +94,33 @@ public static class ForgeClaimArguments
     private static ParsedArguments ParseCore(string[] argv)
     {
         var unrecognized = new List<string>();
-        string? command = null;
+        var (command, rest) = Choose(argv, ForgeClaimHelp.Root, unrecognized, "command", Commands);
+        if (command == "owner-action")
+        {
+            return ParseOwnerAction(argv[rest..], unrecognized);
+        }
+
+        if (!Subcommands.TryGetValue(command, out var spec))
+        {
+            throw Refuse($"forge-claim {command} is not available here");
+        }
+
+        var values = ParseSubcommand(spec.Options, spec.Help, argv[rest..], unrecognized);
+        RequireAll(spec.Options, values);
+
+        if (unrecognized.Count > 0)
+        {
+            throw Refuse($"unrecognized arguments: {string.Join(' ', unrecognized)}");
+        }
+
+        return new ClaimParsed(Request(command, values));
+    }
+
+    // The parser's one positional, a choice of subparsers: the first value token (or the one after `--`), with the options of
+    // that parser (only -h) and unknown flags walked past on the way.
+    private static (string Choice, int After) Choose(string[] argv, string help, List<string> unrecognized, string dest, IReadOnlyList<string> choices)
+    {
+        string? chosen = null;
         var rest = argv.Length;
         for (var i = 0; i < argv.Length; i++)
         {
@@ -88,7 +128,7 @@ public static class ForgeClaimArguments
             {
                 if (i + 1 < argv.Length)
                 {
-                    command = argv[i + 1];
+                    chosen = argv[i + 1];
                     rest = i + 2;
                 }
 
@@ -98,7 +138,7 @@ public static class ForgeClaimArguments
             var token = Classify(argv[i], [Help]);
             if (token.Kind == Kind.Value)
             {
-                command = argv[i];
+                chosen = argv[i];
                 rest = i + 1;
                 break;
             }
@@ -109,37 +149,51 @@ public static class ForgeClaimArguments
                 continue;
             }
 
-            Reached(token, ForgeClaimHelp.Root);
+            Reached(token, help);
         }
 
-        if (command is null)
+        if (chosen is null)
         {
-            throw Refuse("the following arguments are required: command");
+            throw Refuse($"the following arguments are required: {dest}");
         }
 
-        if (!Commands.Contains(command))
+        if (!choices.Contains(chosen))
         {
-            throw Refuse($"argument command: invalid choice: {PythonRepr.Of(command)} (choose from {string.Join(", ", Commands)})");
+            throw Refuse($"argument {dest}: invalid choice: {PythonRepr.Of(chosen)} (choose from {string.Join(", ", choices)})");
         }
 
-        if (!Subcommands.TryGetValue(command, out var spec))
-        {
-            throw Refuse($"forge-claim {command} is not available here");
-        }
+        return (chosen, rest);
+    }
 
+    private static OwnerActionParsed ParseOwnerAction(string[] argv, List<string> unrecognized)
+    {
+        var (action, rest) = Choose(argv, ForgeClaimHelp.OwnerAction, unrecognized, "action", OwnerActionPrompt.Actions);
+        var spec = OwnerActions[action];
         var values = ParseSubcommand(spec.Options, spec.Help, argv[rest..], unrecognized);
-        var missing = spec.Options.Where(option => option.Required && !values.ContainsKey(option.Dest)).Select(option => option.Names[0]).ToList();
-        if (missing.Count > 0)
-        {
-            throw Refuse($"the following arguments are required: {string.Join(", ", missing)}");
-        }
-
+        RequireAll(spec.Options, values);
         if (unrecognized.Count > 0)
         {
             throw Refuse($"unrecognized arguments: {string.Join(' ', unrecognized)}");
         }
 
-        return new ClaimParsed(Request(command, values));
+        return new OwnerActionParsed(new OwnerActionRequest(
+            action,
+            values["repo"],
+            BigInteger.Parse(values["issue"], CultureInfo.InvariantCulture),
+            values["owner_reason"],
+            values.GetValueOrDefault("holder"),
+            values.GetValueOrDefault("items_file"),
+            values.GetValueOrDefault("questions_file"),
+            values.GetValueOrDefault("clears")));
+    }
+
+    private static void RequireAll(Option[] options, Dictionary<string, string> values)
+    {
+        var missing = options.Where(option => option.Required && !values.ContainsKey(option.Dest)).Select(option => option.Names[0]).ToList();
+        if (missing.Count > 0)
+        {
+            throw Refuse($"the following arguments are required: {string.Join(", ", missing)}");
+        }
     }
 
     private static Dictionary<string, string> ParseSubcommand(Option[] options, string help, string[] argv, List<string> unrecognized)
@@ -204,6 +258,11 @@ public static class ForgeClaimArguments
             }
 
             return value;
+        }
+
+        if (option.Dest == "owner_reason" && !OwnerActionPrompt.Reasons.Contains(value))
+        {
+            throw Refuse($"argument --reason: invalid choice: {PythonRepr.Of(value)} (choose from {string.Join(", ", OwnerActionPrompt.Reasons)})");
         }
 
         if (Patterns.TryGetValue(option.Dest, out var pattern) && !pattern.IsMatch(value))

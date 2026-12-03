@@ -32,6 +32,10 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 return ForgeClaimExit.Usage;
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
+            case OwnerActionParsed owner:
+                // The grammar is read; the verbs run from slice 4 on. Until then a parsed request is a usage refusal.
+                await output.WriteAsync(UsageLine(argv, $"forge-claim owner-action {owner.Request.Action} is not available here"));
+                return ForgeClaimExit.Usage;
             default:
                 throw new InvalidOperationException("unknown parsed arguments");
         }
@@ -149,8 +153,25 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
     }
 
     // Exit 2 (D8): `command` is the verb only for one of the five this host runs, `takeover` null for an acquire.
+    // An owner-action refusal is owner-action's own usage_result: command owner-action, `action` only when argv[1] is a known action.
     private static string UsageLine(IReadOnlyList<string> argv, string message)
     {
+        if (argv.Count > 0 && argv[0] == "owner-action")
+        {
+            return Join(
+            [
+                KeyValuePair.Create("command", Text("owner-action")),
+                KeyValuePair.Create("action", Text(argv.Count > 1 && OwnerActionPrompt.Actions.Contains(argv[1]) ? argv[1] : null)),
+                KeyValuePair.Create("repo", "null"),
+                KeyValuePair.Create("issue", "null"),
+                KeyValuePair.Create("reason", "null"),
+                KeyValuePair.Create("verdict", Text("error")),
+                KeyValuePair.Create("comment_id", "null"),
+                KeyValuePair.Create("error", Text("usage")),
+                KeyValuePair.Create("detail", Text(message)),
+            ]);
+        }
+
         var members = Base(argv.Count > 0 && Verbs.Contains(argv[0]) ? argv[0] : null, null, null, null, "error", null, null);
         members.Add(KeyValuePair.Create("error", Text("usage")));
         members.Add(KeyValuePair.Create("detail", Text(message)));
