@@ -41,19 +41,33 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         }
     }
 
+    // A one-shot `acquire` retries whole on a transient forge error, the same LandAttempts carried through the tries; `status`
+    // and every other action run once (issue 740 D3).
     private async Task<int> RunLandAsync(LandRequest request, TextWriter output, CancellationToken cancellationToken)
     {
-        try
+        var tries = request.Action == "acquire" && !request.Wait ? Tries : 1;
+        var attempts = new LandAttempts();
+        for (var attempt = 0; ; attempt++)
         {
-            var landed = await landLock.RunAsync(request, cancellationToken);
-            await output.WriteAsync(landed.Result.Line());
-            return landed.Exit;
-        }
-        catch (ForgeError error)
-        {
-            var extras = new Dictionary<string, object?> { ["error"] = error.Code, ["detail"] = error.Detail, ["transient"] = error.Transient };
-            await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "error", Extras: extras).Line());
-            return ForgeClaimExit.ForgeError;
+            try
+            {
+                var landed = await landLock.RunAsync(request, cancellationToken, attempts);
+                await output.WriteAsync(landed.Result.Line());
+                return landed.Exit;
+            }
+            catch (ForgeError error)
+            {
+                attempts.Failed();
+                if (!error.Transient || attempt + 1 >= tries)
+                {
+                    var extras = new Dictionary<string, object?> { ["error"] = error.Code, ["detail"] = error.Detail, ["transient"] = error.Transient };
+                    await output.WriteAsync(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "error", Extras: extras).Line());
+                    return ForgeClaimExit.ForgeError;
+                }
+
+                logger.LogWarning("forge-claim land {Action} try {Attempt} failed with {Code}; retrying", request.Action, attempt + 1, error.Code);
+                await pause(Backoff[attempt], cancellationToken);
+            }
         }
     }
 
