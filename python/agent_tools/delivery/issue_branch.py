@@ -22,7 +22,7 @@ A fetch that fails on the network (issue 999: unreachable, timed out, reset, an
 unresolved host, an early EOF, a hung-up remote) is run once more after
 `FETCH_RETRY_PAUSE` seconds. When it fails again, and when the fetch times out, the
 `git_failed` error carries `transient: true` beside `code` and `detail`. A fetch that lost a race for a
-tracking ref to another fetch of the same repository (`incorrect old value provided`) is run once more the same way.
+tracking ref to another fetch of the same repository (`incorrect old value provided`, `is at <oid> but expected <oid>`) is run once more the same way.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ GIT_TIMEOUT = 120
 FETCH_RETRY_PAUSE = 2
 NETWORK_FAILURES = ("network is unreachable", "connection timed out", "connection reset",
                     "could not resolve host", "early eof", "remote end hung up")
-RACE_FAILURES = ("incorrect old value",)  # another fetch of the same repository moved the tracking ref first
+RACE_FAILURES = ("incorrect old value", "but expected")  # another fetch of the same repository moved the tracking ref first
 PLACEHOLDERS = re.compile(r"(<num>|<slug>)")
 
 
@@ -126,14 +126,19 @@ def network_failure(detail: object) -> bool:
     return isinstance(detail, str) and any(marker in detail.lower() for marker in NETWORK_FAILURES)
 
 
+def lost_race(detail: object) -> bool:
+    """True when git's stderr says another fetch of the same repository moved the tracking ref first, in either of
+    its two wordings (`incorrect old value provided`, `cannot lock ref '...': is at <oid> but expected <oid>`)."""
+    return isinstance(detail, str) and any(marker in detail for marker in RACE_FAILURES)
+
+
 def fetch_origin(root: str) -> None:
     """`git fetch origin`, run once more after a pause when the network failed it or when it lost a race for a
     tracking ref to another fetch of the same repository (a stacked dependent runs beside its blocker, #2176)."""
     try:
         _git(root, "fetch", "--quiet", "origin")
     except BranchRefusal as refusal:
-        lost = isinstance(refusal.detail, str) and any(marker in refusal.detail for marker in RACE_FAILURES)
-        if not (network_failure(refusal.detail) or lost):
+        if not (network_failure(refusal.detail) or lost_race(refusal.detail)):
             raise
     else:
         return

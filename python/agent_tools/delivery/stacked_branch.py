@@ -35,10 +35,11 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, issue_branch
 from agent_tools.verification import verified_tree
 
 STACK_FILE = "stack.json"
@@ -180,7 +181,8 @@ def _remote_tip(root: Path, branch: str) -> str | None:
     """The commit origin's branch `branch` is at now, None when origin has no such branch.
 
     Origin is asked: the remote-tracking ref a fetch without pruning leaves behind is no proof that the branch exists. A
-    tip this repository does not hold yet is fetched; an origin that cannot be asked is a `StackError`."""
+    tip this repository does not hold yet is fetched (once more when that fetch lost a race for a tracking ref to a
+    concurrent fetch, as `issue_branch.fetch_origin` does); an origin that cannot be asked is a `StackError`."""
     done = _git(root, "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}")
     if done.returncode == 2:
         return None
@@ -189,6 +191,9 @@ def _remote_tip(root: Path, branch: str) -> str | None:
         raise StackError(f"git ls-remote failed: {done.stderr.strip()}")
     if _rev(root, f"{first[0]}^{{commit}}") is None:
         fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
+        if fetched.returncode != 0 and issue_branch.lost_race(fetched.stderr):
+            time.sleep(issue_branch.FETCH_RETRY_PAUSE)  # lost a race for the tracking ref to the blocker run's own fetch
+            fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
         if fetched.returncode != 0:
             raise StackError(f"git fetch failed: {fetched.stderr.strip()}")
     return first[0]
