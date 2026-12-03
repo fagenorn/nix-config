@@ -301,6 +301,13 @@ def _resolve(repo_root: str) -> dict:
                                            "violations": error.violations}) from None
 
 
+def fail_proof(snapshot: Mapping) -> str:
+    """Who proves that the tests fail without the change (issue 2139): `engine` when the contract declares
+    `workflow.tests` with its `paths` and `run`, else `builder`, whose prompt keeps its own removal run."""
+    tests = snapshot["bindings"]["workflow"].get("tests")
+    return "engine" if isinstance(tests, Mapping) and tests.get("paths") and tests.get("run") else "builder"
+
+
 def preflight(args: argparse.Namespace) -> dict:
     snapshot = _resolve(args.repo_root)
     try:
@@ -332,7 +339,7 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
     return {"verdict": verdict, "branch": branch, "worktree_path": derived["worktree_path"],
             "integration_branch": snapshot["bindings"]["vcs"]["integration_branch"],
             "issue_text": issue_text(issue, comments), "plan": plan, "pr": pr, "detail": detail,
-            "merged_refs": merged_refs(pulls, args.issue)}
+            "merged_refs": merged_refs(pulls, args.issue), "fail_proof": fail_proof(snapshot)}
 
 
 def _commit_list(path: str, *span: str) -> list[dict] | None:
@@ -367,7 +374,7 @@ def adopted_work(path: str, branch: str, integration: str) -> dict | None:
 def plan_preflight(args: argparse.Namespace) -> dict:
     adopted = {"branch": args.branch, "worktree_path": args.worktree_path}
     out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
-    del out["merged_refs"]
+    del out["merged_refs"], out["fail_proof"]
     out["routed"] = None
     out["adopted"] = adopted_work(out["worktree_path"], args.branch, out["integration_branch"])
     worktree = Path(out["worktree_path"])
@@ -885,7 +892,7 @@ def outline_slice(args: argparse.Namespace) -> dict:
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
             "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
             "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
-            "commits": commits}
+            "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root or str(Path.cwd())))}
 
 
 def _contains(path: str, commit: str) -> bool:
@@ -1193,6 +1200,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--digest", required=True)
         if name in ("outline-slice", "outline-lane"):
             sub.add_argument("--item", required=True, type=number)
+        if name == "outline-slice":
+            sub.add_argument("--repo-root", default=None)  # a staged run's procedure passes none: the command's own working directory is the project root
     sub = commands.add_parser("read")
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)

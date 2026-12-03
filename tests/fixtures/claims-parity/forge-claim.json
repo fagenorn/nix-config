@@ -4456,6 +4456,5840 @@
    }
   },
   {
+   "name": "land/acquire/free-lock",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"acquired\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/at-its-own-sha",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"already_held\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/moved-to-a-later-head",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:main&sort=updated&direction=desc&per_page=100"
+      ],
+      "stdout": "[]"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"moved\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:main&sort=updated&direction=desc&per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "-f",
+       "after=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/takes-over-a-merged-holder",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"closed\", \"merged_at\": \"2026-11-06T09:00:00Z\", \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:main&sort=updated&direction=desc&per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": \"closed\", \"verdict\": \"acquired\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "-f",
+       "after=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/takes-over-a-closed-holder",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"closed\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:main&sort=updated&direction=desc&per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": \"closed\", \"verdict\": \"acquired\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "-f",
+       "after=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/held-by-another",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"held_by\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/no-open-pull-request",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:main&sort=updated&direction=desc&per_page=100"
+      ],
+      "stdout": "[]"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"no open pull request on main has head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"error\": \"no_open_pr\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/forge-error",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Forbidden (HTTP 403)"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"gh: Forbidden (HTTP 403)\", \"error\": \"gh_failed\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"transient\": false, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/lease-on-a-free-lock",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--lease"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --lease --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lease\": {\"beat\": 1793959200, \"since\": 1793959200}, \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"acquired\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-lease/main/1793959200-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/lease-over-an-existing-lease",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--lease"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-lease/main/1793958700-11-1793959100": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --lease --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lease\": {\"beat\": 1793959200, \"since\": 1793958700}, \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"already_held\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-lease/main/1793958700-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-lease/main/1793958700-11-1793959100",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/release-takes-the-lock",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--release"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 21, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"stable\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"main\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".default_branch"
+      ],
+      "stdout": "stable\n"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --release --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 21, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"acquired\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".default_branch"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/release/released",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land release --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"release\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"released\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/release/not-held",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land release --branch --repo --sha",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"action\": \"release\", \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"not_held\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/release/keep-place-repeated-over-a-return-registration",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--keep-place",
+    "--since",
+    "1793958900"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land-return/main/1793958900-11-1793959140": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-return/main/freed-11-1793959000": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land release --branch --keep-place --repo --sha --since",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"release\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": null, \"pid\": null, \"place\": {\"pr\": 11, \"since\": 1793958900}, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"released\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/release/keep-place-starts-a-keeper-owned-by-its-session",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--keep-place",
+    "--since",
+    "1793958900"
+   ],
+   "stdin": null,
+   "env": {
+    "CLAIMS_PARITY_OWNER": "4321 Mon Nov  2 10:00:00 2026"
+   },
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land release --branch --keep-place --repo --sha --since",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"release\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": null, \"pid\": 4242, \"place\": {\"pr\": 11, \"since\": 1793958900}, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"released\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-return/main/freed-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-return/main/1793958900-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     }
+    ],
+    "spawned": [
+     [
+      "land",
+      "keep",
+      "--repo",
+      "octo/widgets",
+      "--branch",
+      "main",
+      "--sha",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "--pr",
+      "11",
+      "--since",
+      "1793958900",
+      "--seconds",
+      "2400",
+      "--owner",
+      "4321",
+      "--owner-start",
+      "Mon Nov  2 10:00:00 2026"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "land/release/keep-place-starts-a-keeper-without-an-owner",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--keep-place",
+    "--since",
+    "1793958900"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land release --branch --keep-place --repo --sha --since",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"release\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": null, \"pid\": 4242, \"place\": {\"pr\": 11, \"since\": 1793958900}, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"released\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-return/main/freed-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-return/main/1793958900-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land/main",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     }
+    ],
+    "spawned": [
+     [
+      "land",
+      "keep",
+      "--repo",
+      "octo/widgets",
+      "--branch",
+      "main",
+      "--sha",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "--pr",
+      "11",
+      "--since",
+      "1793958900",
+      "--seconds",
+      "2400"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "land/status/free",
+   "argv": [
+    "land",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land status --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"free\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/status/held-by",
+   "argv": [
+    "land",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs/agent-locks/land-lease/main/1793958700-9-1793959100": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land status --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"held_by\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/status/stale",
+   "argv": [
+    "land",
+    "status",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"closed\", \"merged_at\": \"2026-11-06T09:00:00Z\", \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=all&head=octo:main&sort=updated&direction=desc&per_page=100"
+      ],
+      "stdout": "[]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land status --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"status\", \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"stale\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/refresh/refreshed",
+   "argv": [
+    "land",
+    "refresh",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land refresh --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"refresh\", \"beat\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"refreshed\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-beat/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/refresh/not-held",
+   "argv": [
+    "land",
+    "refresh",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land refresh --branch --repo --sha",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"action\": \"refresh\", \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"not_held\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/hold/unleased",
+   "argv": [
+    "land",
+    "hold",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land hold --branch --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"hold\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"unleased\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/hold/held",
+   "argv": [
+    "land",
+    "hold",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--seconds",
+    "120"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-lease/main/1793958700-11-1793959100": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land hold --branch --repo --seconds --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"hold\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"held_s\": 500, \"lease\": {\"beat\": 1793959200, \"since\": 1793958700}, \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"held\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-lease/main/1793958700-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-lease/main/1793958700-11-1793959100",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/hold/not-held",
+   "argv": [
+    "land",
+    "hold",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land hold --branch --repo --sha",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"action\": \"hold\", \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"not_held\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/hold/detach-starts-a-beater-owned-by-its-session",
+   "argv": [
+    "land",
+    "hold",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--detach"
+   ],
+   "stdin": null,
+   "env": {
+    "CLAIMS_PARITY_OWNER": "4321 Mon Nov  2 10:00:00 2026"
+   },
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-lease/main/1793958700-11-1793959100": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land hold --branch --detach --repo --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"hold\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lease\": {\"beat\": 1793959200, \"since\": 1793958700}, \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pid\": 4242, \"pr\": 11, \"repo\": \"octo/widgets\", \"seconds\": 3000, \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"beating\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-lease/main/1793958700-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-lease/main/1793958700-11-1793959100",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ],
+    "spawned": [
+     [
+      "land",
+      "hold",
+      "--repo",
+      "octo/widgets",
+      "--branch",
+      "main",
+      "--sha",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "--seconds",
+      "3000",
+      "--owner",
+      "4321",
+      "--owner-start",
+      "Mon Nov  2 10:00:00 2026"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "land/hold/detach-for-a-bound-without-an-owner",
+   "argv": [
+    "land",
+    "hold",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--detach",
+    "--seconds",
+    "120"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-lease/main/1793958700-11-1793959100": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "changes": []
+    }
+   },
+   "form": "land hold --branch --detach --repo --seconds --sha",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"hold\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lease\": {\"beat\": 1793959200, \"since\": 1793958700}, \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"pid\": 4242, \"pr\": 11, \"repo\": \"octo/widgets\", \"seconds\": 120, \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"beating\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-lease/main/1793958700-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-lease/main/1793958700-11-1793959100",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     }
+    ],
+    "spawned": [
+     [
+      "land",
+      "hold",
+      "--repo",
+      "octo/widgets",
+      "--branch",
+      "main",
+      "--sha",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "--seconds",
+      "120"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "land/usage/lease-with-release",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--lease",
+    "--release"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --lease --release --repo --sha",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"--lease cannot be used with --release\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/usage/follow-head-without-wait",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--follow-head"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --follow-head --repo --sha",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"--follow-head needs --release and --wait\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/acquire-wait/freed-on-a-later-poll",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--wait"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": [
+      {
+       "ref": "refs/agent-locks/land/main",
+       "after": 3,
+       "value": null
+      }
+     ]
+    }
+   },
+   "form": "land acquire --branch --repo --sha --wait",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"ahead\": [], \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"position\": 1, \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"since\": 1793959200, \"took_over\": null, \"verdict\": \"acquired\", \"waited_on\": [9], \"waited_s\": 60}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-wait/main/1793959200-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls/9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-wait/main/1793959200-11-1793959200",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire-wait/contended-until-the-bound-with-the-queue-unreadable",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--wait"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs/agent-locks/land-lease/main/1793958700-9-1793959100": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha --wait",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"action\": \"acquire\", \"ahead\": [], \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"position\": null, \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"land-contended\", \"waited_on\": [9], \"waited_s\": 3000}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire-wait/lease-freed-on-a-later-poll",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--lease",
+    "--wait"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": [
+      {
+       "ref": "refs/agent-locks/land/main",
+       "after": 3,
+       "value": null
+      }
+     ]
+    }
+   },
+   "form": "land acquire --branch --lease --repo --sha --wait",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"ahead\": [], \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lease\": {\"beat\": 1793959200, \"since\": 1793959200}, \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"position\": 1, \"pr\": 11, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"since\": 1793959200, \"took_over\": null, \"verdict\": \"acquired\", \"waited_on\": [9], \"waited_s\": 60}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-wait/main/1793959200-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls/9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-wait/main/1793959200-11-1793959200",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-lease/main/1793959200-11-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire-wait/release-follows-a-moved-head",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--release",
+    "--wait",
+    "--follow-head"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&head=octo:main&per_page=100"
+      ],
+      "stdout": "[{\"number\": 21, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"stable\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"main\", \"sha\": \"cccccccccccccccccccccccccccccccccccccccc\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".default_branch"
+      ],
+      "stdout": "stable\n"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": [
+      {
+       "ref": "refs/agent-locks/land/main",
+       "after": 3,
+       "value": null
+      }
+     ]
+    }
+   },
+   "form": "land acquire --branch --follow-head --release --repo --sha --wait",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"ahead\": [], \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"head_moved\": true, \"lock_sha\": \"cccccccccccccccccccccccccccccccccccccccc\", \"position\": 1, \"pr\": 21, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"since\": 1793959200, \"took_over\": null, \"verdict\": \"acquired\", \"waited_on\": [9], \"waited_s\": 60}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&head=octo:main&per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".default_branch"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-wait/main/1793959200-21-1793959200",
+       "-f",
+       "sha=cccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls/9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls?state=open&head=octo:main&per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=cccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-wait/main/1793959200-21-1793959200",
+       "-f",
+       "before=cccccccccccccccccccccccccccccccccccccccc",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire-wait/release-resumes-at-its-head",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--release",
+    "--wait"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 21, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"stable\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"main\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".default_branch"
+      ],
+      "stdout": "stable\n"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     },
+     {
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdout": "HTTP/2.0 200 OK\nDate: Fri, 06 Nov 2026 10:00:00 GMT\n\n{}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": [
+      {
+       "ref": "refs/agent-locks/land/main",
+       "after": 3,
+       "value": null
+      }
+     ]
+    }
+   },
+   "form": "land acquire --branch --release --repo --sha --wait",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"acquire\", \"ahead\": [], \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"position\": 1, \"pr\": 21, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"since\": 1793959200, \"took_over\": null, \"verdict\": \"acquired\", \"waited_on\": [9], \"waited_s\": 60}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".default_branch"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-lease/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land-wait/main/1793959200-21-1793959200",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/pulls/9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-wait/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "-X",
+       "POST",
+       "repos/octo/widgets/git/refs",
+       "-f",
+       "ref=refs/agent-locks/land/main",
+       "-f",
+       "sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-wait/main/1793959200-21-1793959200",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/help/land",
+   "argv": [
+    "land",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land [-h] {acquire,release,status,refresh,hold,keep} ...\n\npositional arguments:\n  {acquire,release,status,refresh,hold,keep}\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/help/acquire",
+   "argv": [
+    "land",
+    "acquire",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land acquire [-h] --repo REPO --branch BRANCH --sha SHA\n                                [--wait] [--release] [--follow-head] [--lease]\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --branch BRANCH\n  --sha SHA\n  --wait\n  --release\n  --follow-head\n  --lease\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/help/release",
+   "argv": [
+    "land",
+    "release",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land release -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land release [-h] --repo REPO --branch BRANCH --sha SHA\n                                [--keep-place] [--since SINCE]\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --branch BRANCH\n  --sha SHA\n  --keep-place\n  --since SINCE\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/help/status",
+   "argv": [
+    "land",
+    "status",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land status -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land status [-h] --repo REPO --branch BRANCH --sha SHA\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --branch BRANCH\n  --sha SHA\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/help/refresh",
+   "argv": [
+    "land",
+    "refresh",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land refresh -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land refresh [-h] --repo REPO --branch BRANCH --sha SHA\n\noptions:\n  -h, --help       show this help message and exit\n  --repo REPO\n  --branch BRANCH\n  --sha SHA\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/help/hold",
+   "argv": [
+    "land",
+    "hold",
+    "-h"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land hold -h",
+   "result": {
+    "exit": 0,
+    "stdout": "usage: forge-claim land hold [-h] --repo REPO --branch BRANCH --sha SHA\n                             [--seconds SECONDS] [--detach]\n\noptions:\n  -h, --help         show this help message and exit\n  --repo REPO\n  --branch BRANCH\n  --sha SHA\n  --seconds SECONDS\n  --detach\n",
+    "gh": []
+   }
+  },
+  {
    "name": "owner-action/post/conflict-items-file",
    "argv": [
     "owner-action",

@@ -20,3 +20,6 @@ producer-report-*.json
 # .NET build output under the solution root
 dotnet/**/bin/
 dotnet/**/obj/
+
+# The fail proof's results file (issue 2139), written by `just test-proof` in the engine's throwaway checkout
+.test-proof/

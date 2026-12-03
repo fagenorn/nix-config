@@ -40,7 +40,8 @@ reads `CLEAN` while `main` is not an ancestor of the head, and a merge of such a
 The environment always sets `LANDING_BOUND_SECONDS` to 0 (no wait on a lock or a pending check).
 The replies' `commit_again`, `merge`, `same_head`, `leave`, `switch` and `upstream` effects (see the launcher stand-in) are given the
 run's worktree and bare origin when they name none. `screenshot` (a key of `engine_fixture.SCREENSHOTS`) makes the fixture declare `workflow.screenshot` with that stub
-command. `extra_files` (relative path to text) is passed to
+command. `tests` (a key of `engine_fixture.TESTS`) makes it declare `workflow.tests` over `checks/check_*.py` with that stub
+adapter, which writes every test it is given as passing. `extra_files` (relative path to text) is passed to
 `FixtureProject`: each file is committed on `main` after the adoption, outside every branch diff.
 A resumed session that answered replays its recorded answer and runs no effect again. `deliver_until(cut)` starts
 `engine deliver` and kills its process group once `cut()` holds; an entry's `sleep` keeps a session open until then.
@@ -185,7 +186,8 @@ class StubbedRun:
                  fixtures: AdoptedFixtures | None = None,
                  extra_files: Mapping[str, str] | None = None, shared: StubbedRun | None = None,
                  forge_clock: bool = False, holds: Sequence[int] = (),
-                 main_runs: Sequence[Sequence[dict]] | None = None, screenshot: str | None = None) -> None:
+                 main_runs: Sequence[Sequence[dict]] | None = None, screenshot: str | None = None,
+                 tests: str | None = None) -> None:
         self.test = test_case
         self.issue = issue
         self.title = title
@@ -200,6 +202,8 @@ class StubbedRun:
             options["extra_files"] = dict(extra_files)
         if screenshot is not None:
             options["screenshot"] = screenshot
+        if tests is not None:
+            options["tests"] = tests
         self.fixture = (FixtureProject(test_case, self.world, **options) if fixtures is None
                         else fixtures.project(test_case, self.world, **options))
         if shared is not None:  # one bare origin: this checkout pushes and fetches where the first run's do

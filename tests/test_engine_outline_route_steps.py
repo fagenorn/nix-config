@@ -41,6 +41,7 @@ from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FIN
                                            SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import UNMEASURED
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import full_findings
 from tests.forge_world import ForgeWorld
@@ -58,7 +59,8 @@ JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-map
           "outline-build.lite-fixed", "outline-build.escalated-fixed", "outline-build.full-fixed",
           "outline-build.lite-rereview", "outline-build.escalated-rereview", "outline-build.full-rereview",
           "outline-build.lite-settled", "outline-build.escalated-settled", "outline-build.full-settled",
-          "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush")
+          "outline-build.lite-repush", "outline-build.escalated-repush", "outline-build.full-repush",
+          "outline-build.lite-reprove", "outline-build.escalated-reprove", "outline-build.full-reprove")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
@@ -73,7 +75,7 @@ FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
-BUILD_INPUTS = {**INPUTS, "rounds": [], "answers": []}
+BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "rounds": [], "answers": []}
 SHA = "a" * 40
 BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": BODY,
                    "plan": "", "slices": [1]}
@@ -227,7 +229,7 @@ def to_the_implement() -> list[dict]:
 
 
 def to_the_review(built: dict = BUILT) -> list[dict]:
-    return to_the_implement() + reported("implement", "built", built)
+    return to_the_implement() + reported("implement", "built", built) + reported("prove", "unmeasured", UNMEASURED)
 
 
 def group(*members: tuple[str, dict]) -> list[dict]:
@@ -244,7 +246,7 @@ def group(*members: tuple[str, dict]) -> list[dict]:
 
 def fixed_and_rereviewed(route: str, rereview: dict = CLEAN_REREVIEW) -> list[dict]:
     return (reported(f"{route}-fix", "done", FIXED) + called(f"{route}-repush", "done")
-            + reported(f"{route}-rereview", rereview["verdict"], rereview))
+            + reported(f"{route}-reprove", "unmeasured", UNMEASURED) + reported(f"{route}-rereview", rereview["verdict"], rereview))
 
 
 class OutlineBuildRouteTest(Replayed):
@@ -256,9 +258,10 @@ class OutlineBuildRouteTest(Replayed):
                                                    ("lite-independent", INDEPENDENT)),
                             fixed_and_rereviewed("lite"))
 
-        self.assertEqual(self.edges(replay)[-6:], [("lite-tally", "findings"), ("lite-fix", "done"),
+        self.assertEqual(self.edges(replay)[-7:], [("lite-tally", "findings"), ("lite-fix", "done"),
                                                    ("lite-fixed", "done"), ("lite-repush", "done"),
-                                                   ("lite-rereview", "pass"), ("lite-settled", "clean")])
+                                                   ("lite-reprove", "unmeasured"), ("lite-rereview", "pass"),
+                                                   ("lite-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_findings_of_the_full_review_of_a_sensitive_change_are_fixed_once_and_settle_clean(self):
@@ -266,10 +269,10 @@ class OutlineBuildRouteTest(Replayed):
                             group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
                             fixed_and_rereviewed("full"))
 
-        self.assertEqual(self.edges(replay)[-9:], [
+        self.assertEqual(self.edges(replay)[-10:], [
             ("implemented", "full"), ("full-publish", "done"), ("full-group", "pass"), ("full-tally", "findings"),
-            ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"), ("full-rereview", "pass"),
-            ("full-settled", "clean")])
+            ("full-fix", "done"), ("full-fixed", "done"), ("full-repush", "done"), ("full-reprove", "unmeasured"),
+            ("full-rereview", "pass"), ("full-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
 
     def test_findings_of_the_escalated_review_are_fixed_once_and_settle_clean(self):
@@ -302,7 +305,7 @@ class OutlinePromptTest(Replayed):
         """The implementer's prompt for `slice_` of `outline`, the slice command's reply being the approved record's."""
         read = {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
                 "slice": slice_, "outline": outline_record.render(41, outline), "details": details, "merged_refs": [],
-                "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": []}
+                "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": [], "fail_proof": "builder"}
         action = engine_core.replay(SLICE_PROCEDURE, SLICE_INPUTS, reported("slice", "read", read)).action
         self.assertEqual(getattr(action, "step", None), "build")
         return self.rendered(action)

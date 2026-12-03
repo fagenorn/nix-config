@@ -95,6 +95,7 @@ let
     "copied-test-lint" = "delivery.copied_test_lint";
     "diff-scope" = "delivery.diff_scope";
     "engine" = "delivery.engine";
+    "fail-proof" = "delivery.fail_proof";
     "fallback-audit" = "project_contract.fallback_audit";
     "fleet-preflight" = "project_contract.fleet_preflight";
     "folder-trust" = "console.folder_trust";
