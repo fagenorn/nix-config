@@ -292,16 +292,17 @@ from collections.abc import Collection
 from typing import Any, Callable, NamedTuple
 
 from agent_tools.claims import forge_markers as fm
+from agent_tools.claims import land_lock_adapter
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
 
-LOCK_PREFIX = "refs/agent-locks/land/"
-BEAT_PREFIX = "refs/agent-locks/land-beat/"
-WAIT_PREFIX = "refs/agent-locks/land-wait/"
-RETURN_PREFIX = "refs/agent-locks/land-return/"
-LEASE_PREFIX = "refs/agent-locks/land-lease/"
-WAITER = re.compile(r"(\d+)-(\d+)-(\d+)")  # D12: <since>-<pr>-<beat>, a lease's name too (D13)
-FREED = re.compile(r"freed-(\d+)-(\d+)")  # D12: freed-<pr>-<time>, beside a return registration
+LOCK_PREFIX = land_lock_adapter.LOCK_PREFIX
+BEAT_PREFIX = land_lock_adapter.BEAT_PREFIX
+WAIT_PREFIX = land_lock_adapter.WAIT_PREFIX
+RETURN_PREFIX = land_lock_adapter.RETURN_PREFIX
+LEASE_PREFIX = land_lock_adapter.LEASE_PREFIX
+WAITER = re.compile(land_lock_adapter.WAITER_PATTERN)  # D12: <since>-<pr>-<beat>, a lease's name too (D13)
+FREED = re.compile(land_lock_adapter.FREED_PATTERN)  # D12: freed-<pr>-<time>, beside a return registration
 CREATE_ROUNDS = 3
 READBACK_RETRIES = 3
 READBACK_DELAY = 1.0
@@ -310,9 +311,9 @@ POLL = 120
 BOUND = 3000
 FAILED_POLLS = 3
 FAST_POLL = 20  # D12: the first in line reads the lock ref this often between two polls
-QUEUE_LIVE = 3 * POLL + 30  # D12: a registration not refreshed for this long is dead
+QUEUE_LIVE = land_lock_adapter.QUEUE_LIVE  # D12: a registration not refreshed this long is dead (3 * POLL + 30)
 QUEUE_REFRESH = POLL // 2  # D12: a registration is rewritten at most this often
-QUEUE_SKEW = 60  # D12: a registration whose beat is this far ahead of the forge's clock is dead
+QUEUE_SKEW = land_lock_adapter.QUEUE_SKEW  # D12: a beat this far ahead of the forge's clock is dead
 FREE_GRACE = 60  # D12: a lock watched free this long is tried by a waiter that is not first
 CLOSED_GRACE = POLL + 30  # D12: and one seen closed this long; the first in line sees that in a whole poll
 # D13: a lease held this long is taken over by the first in line. It must outlast the required check the holder waits
