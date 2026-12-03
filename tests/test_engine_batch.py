@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import signal
 import tempfile
 import unittest
@@ -81,12 +82,51 @@ class EngineBatchTest(unittest.TestCase):
         self.assertEqual(json.loads((directory / "batch.json").read_text("utf-8")),
                          {"attended": True, "issues": [41, 42, 43], "project": "example/fixture"})
         events = batch.batch_events(directory)
-        self.assertEqual([(e["event"], e.get("issue")) for e in events if e["event"] != "intake"],
-                         [("admitted", 41), ("ended", 41), ("admitted", 43), ("ended", 43)])
+        # 43 is stacked on 41 (#2176): it starts while 41 runs, and is parked at the landing gate and run again when 41
+        # has not landed by then, so only the first start of 41 and the final `ended` of each issue are fixed
+        steps = [(e["event"], e.get("issue"), e.get("end")) for e in events if e["event"] != "intake"]
+        self.assertEqual(steps[0], ("admitted", 41, None))
+        self.assertIn(("admitted", 43, None), steps)
+        self.assertEqual([step for step in steps if step[0] == "ended" and step[2] != "blocker-unlanded"],
+                         [("ended", 41, "done"), ("ended", 43, "done")])
         self.assertEqual([run for run in batch.run_dirs() if (run / "slots").exists()], [])
         self.assertTrue((directory / "lock").exists())
         self.assertTrue(any((directory / "slots").glob("slot-*.lock")))
         self.assertGreaterEqual(batch.session_count(), 4)
+        self.assertLessEqual(batch.live_peak(), SLOTS)
+
+    def test_a_dependent_starts_from_its_blockers_verified_head_records_it_and_lands_after_it(self) -> None:
+        issues = [BatchIssue(41, "Add a greeting"), BatchIssue(43, "Add a salutation", blocked_by=[(41, "open")])]
+        batch = StubbedBatch(self, issues, slots=SLOTS, fixtures=FIXTURES)
+
+        done = batch.run_batch("41", "43")
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        table = batch.line(done)
+        rows = {row["issue"]: row for row in table["rows"]}
+        self.assertEqual({n: row["end"] for n, row in rows.items()}, {41: "done", 43: "done"})
+        (directory,) = batch.batch_dirs()
+        events = batch.batch_events(directory)
+        admitted = next(i for i, e in enumerate(events) if e["event"] == "admitted" and e["issue"] == 43)
+        blocker_ended = next(i for i, e in enumerate(events) if e["event"] == "ended" and e["issue"] == 41)
+        self.assertLess(admitted, blocker_ended, "the dependent starts before its blocker is done")
+        stacked = events[admitted]["stacked"]
+        run = next(run for run in batch.runs() if run.name.startswith("43-"))
+        record = json.loads((run / "stack.json").read_text("utf-8"))
+        self.assertEqual(stacked["issue"], 41)
+        self.assertEqual((stacked["run"], stacked["branch"], stacked["head"]),
+                         (record["run"], record["branch"], record["head"]))
+        self.assertEqual((record["blocker"], record["branch"]), (41, batch.branch_of(issues[0])))
+        self.assertEqual(json.loads((directory / "stacks" / "43.json").read_text("utf-8")), record)
+        merges = [line["payload"]["tool_input"]["command"] for line in payloads(batch.guard_log)
+                  if " pr merge " in line["payload"]["tool_input"]["command"]]
+        merged = [int(re.search(r" pr merge (\d+) ", command).group(1)) for command in merges]
+        # the branch is deleted by its merge: its head at the merge is the one the merge command pins
+        tip = re.search(r"--match-head-commit (\w{40})", merges[merged.index(rows[43]["pr"])]).group(1)
+        self.assertTrue(batch.is_ancestor(stacked["head"], tip), "the recorded head lies on the dependent's branch")
+        self.assertNotIn("stacked", [e for e in events if e["event"] == "admitted" and e["issue"] == 41][0])
+        self.assertLess(merged.index(rows[41]["pr"]), merged.index(rows[43]["pr"]), "the blocker's pull request merges first")
+        self.assertEqual(sorted(pull["state"] for pull in batch.pulls()), ["MERGED", "MERGED"])
         self.assertLessEqual(batch.live_peak(), SLOTS)
 
 

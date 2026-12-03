@@ -83,7 +83,9 @@ the forge fails to read, no issue or both ways to name them, an issue listed twi
 `~/.agents/state/engine/batches/<batch id>/` and runs each eligible issue as a child `engine deliver <n> --batch <dir>`,
 at most min(the declared engine slots, the contract's `max_parallel`) at once. An issue closed, blocked by an open
 blocker outside the batch or by a blocker cycle, or with no readable lane gets its final row at once; an issue waits for
-its blockers inside the batch and reads `blocked` when one does not end `done`. It prints one compact JSON line,
+its blockers inside the batch and reads `blocked` when one does not end `done`, but starts early, stacked on its blocker's
+verified branch (#2176), when its one unmerged in-batch blocker is still running and built: the child lands after that
+blocker, and a child parked at `blocker-unlanded` is run again once its blockers are done. It prints one compact JSON line,
 `{"batch", "rows": [{"detail", "end", "issue", "need", "pr", "run"}, ...]}`, a row for each issue in the order given:
 A row whose child ended at the `sync` stop (a landing conflict) is handled as `engine_batch` says: `--unattended` posts
 one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`.
