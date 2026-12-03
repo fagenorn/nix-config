@@ -46,7 +46,7 @@ step reported is model text, which never rides this command's line.
    of the tests that still pass, undocumented, in `passing` and, as `named`, the restated findings the engine's stop
    `test-passes` names. A documented test that passes without the change keeps `fails_without_change` false and
    carries the behaviour as `documents` on its row. `measured` is true for both.
-8. A measured result of a `--branch` call is kept for the checks run (issue 2140), through `test_record.write_proof`, in
+8. A measured result of a `--branch` call is kept for the checks run (issue 2140), through `suite_record.write_proof`, in
    `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
    with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
    or `error` result leaves the file as it is, and a `--head` call writes none.
@@ -65,7 +65,7 @@ from pathlib import Path
 
 from agent_tools.delivery import never_rise, stdin_args
 from agent_tools.project_contract import resolve_project
-from agent_tools.verification import test_record
+from agent_tools.verification import suite_record
 
 RUN_SECONDS = 1500
 GIT_SECONDS = 120
@@ -326,7 +326,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
     if keep_for is not None:
-        test_record.write_proof(proof_path(root, keep_for), head, result)
+        suite_record.write_proof(proof_path(root, keep_for), head, result)
     return result
 
 

@@ -255,9 +255,9 @@ PARTS: dict[str, Part] = {
       command = c.launchd.daemons.proof-run.command;
       plist = c.environment.launchDaemons."org.nixos.proof-run.plist".text;
     }""", ("eleven-m5",)),
-    "test-upkeep": Part("""c: u: {
-      command = c.launchd.daemons.test-upkeep.command;
-      plist = c.environment.launchDaemons."org.nixos.test-upkeep.plist".text;
+    "suite-upkeep": Part("""c: u: {
+      command = c.launchd.daemons.suite-upkeep.command;
+      plist = c.environment.launchDaemons."org.nixos.suite-upkeep.plist".text;
     }""", ("eleven-m5",)),
     "owner-activation": Part("""c: u: {
           pre = c.system.activationScripts.preActivation.text;

@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import fail_proof
-from agent_tools.verification import test_record
+from agent_tools.verification import suite_record
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
 
@@ -147,7 +147,7 @@ class ProveTest(unittest.TestCase):
         self.prove(self.declared(), which=["--head", self.head])
         self.assertFalse(kept.exists())
         result = self.prove(self.declared(), which=["--branch", "issue"])
-        proof = test_record.read_proof(kept)
+        proof = suite_record.read_proof(kept)
         self.assertEqual((proof["verdict"], proof["head"]), ("passing", self.head))
         self.assertEqual(proof["tests"], result["tests"])
         self.assertEqual({row["name"]: row["fails_without_change"] for row in proof["tests"]},

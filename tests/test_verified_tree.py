@@ -21,7 +21,7 @@ from io import StringIO
 from unittest import mock
 
 from agent_tools.delivery import touched_tests
-from agent_tools.verification import test_record, verified_tree
+from agent_tools.verification import suite_record, verified_tree
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
@@ -1368,7 +1368,7 @@ class RunTimingsTest(RunCase):
         common = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.worktree))
         rows = [{"name": name, "passes_with_change": True, "fails_without_change": fails, "seconds": 1.0}
                 for name, fails in (("tests/test_a.py", True), ("tests/test_b.py", True), ("tests/test_c.py", False))]
-        test_record.write_proof(common / "agent-fail-proof" / "work.json", head, {"verdict": "proved", "tests": rows})
+        suite_record.write_proof(common / "agent-fail-proof" / "work.json", head, {"verdict": "proved", "tests": rows})
         return head
 
     def test_a_passed_run_commits_the_timings_its_report_measured_and_reports_the_new_head(self):
@@ -1383,7 +1383,7 @@ class RunTimingsTest(RunCase):
         self.assertEqual(self.git("show", "--name-only", "--format=", cwd=self.worktree).splitlines(),
                          [self.CATCHES, self.TIMINGS])
         self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8"),
-                         '{\n"tests/test_a.py": 2.5,\n"tests/test_b.py": 4.0,\n"tests/test_new.py": 0.5\n}\n')
+                         '{\n"tests/test_a.py": 2.5,\n\n"tests/test_b.py": 4.0,\n\n"tests/test_new.py": 0.5\n}\n')
         self.assertEqual((self.worktree / self.CATCHES).read_text(encoding="utf-8"),
                          f'[\n{{"proof": "{proof}", "failed": ["tests/test_a.py", "tests/test_b.py"]}}\n]\n')
         self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")

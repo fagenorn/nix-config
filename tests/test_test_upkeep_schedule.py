@@ -17,18 +17,18 @@ TIER = "integration"  # evaluates the host configuration
 class ScheduleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.got = host_readings.read("eleven-m5", "test-upkeep")
+        cls.got = host_readings.read("eleven-m5", "suite-upkeep")
         cls.owner = host_readings.username()
 
     def test_eleven_m5_runs_the_upkeep_weekly_through_command(self):
         plist = plistlib.loads(self.got["plist"].encode())
 
         self.assertRegex(self.got["command"],
-                         r"^/nix/store/[0-9a-z]{32}-\S+/bin/test-upkeep file --host eleven-m5$")
+                         r"^/nix/store/[0-9a-z]{32}-\S+/bin/suite-upkeep file --host eleven-m5$")
         # only `command` makes launchd wait for the Nix volume; a hand-written ProgramArguments would not
         self.assertEqual(plist["ProgramArguments"],
                          ["/bin/sh", "-c", "/bin/wait4path /nix/store && exec " + self.got["command"]])
-        self.assertEqual(plist["Label"], "org.nixos.test-upkeep")
+        self.assertEqual(plist["Label"], "org.nixos.suite-upkeep")
         (when,) = plist["StartCalendarInterval"]
         self.assertEqual(set(when), {"Weekday", "Hour", "Minute"})
         self.assertIn(when["Weekday"], range(0, 8))
@@ -37,7 +37,7 @@ class ScheduleTest(unittest.TestCase):
         path = plist["EnvironmentVariables"]["PATH"].split(":")
         self.assertTrue(any(re.fullmatch(r"/nix/store/\S+-gh-[^/]+/bin", entry) for entry in path), path)
         self.assertIn("/run/current-system/sw/bin", path)
-        log = f"/Users/{self.owner}/Library/Logs/test-upkeep.log"
+        log = f"/Users/{self.owner}/Library/Logs/suite-upkeep.log"
         self.assertEqual((plist["StandardOutPath"], plist["StandardErrorPath"]), (log, log))
 
 

@@ -180,7 +180,7 @@ The checks run writes the project's test record (issue 2140). When the contract 
 `bindings.workflow.tests.record` and `results.file`, a full or narrowed `run` deletes the declared results file
 before its commands, so a stale report is never read. After a `passed` verdict (its tree clean, HEAD unmoved) it
 reads the declared report (the file, or the stdout of the `results.command`), merges it into the timings through
-`test_record.merge_timings`, adds, through `test_record.record_fault`, the fault of the branch's fail-proof hand-off
+`suite_record.merge_timings`, adds, through `suite_record.record_fault`, the fault of the branch's fail-proof hand-off
 file (`<git common dir>/agent-fail-proof/<percent-encoded branch>.json`, written by `fail-proof prove --branch`)
 when the proof's head is HEAD or an ancestor of it, writes both record files and, when their bytes changed,
 commits only those two paths with the subject `Record the suite timings of the checks run`. The `head` and `tree` of
@@ -276,7 +276,7 @@ import urllib.parse
 from agent_tools.project_contract import resolve_project
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
-from agent_tools.verification import test_record
+from agent_tools.verification import suite_record
 
 SCHEMA = "verified-tree/v1"
 RECORD_NAME = "verified-tree.json"
@@ -1103,7 +1103,7 @@ def _proof_of(root: Path, head: str) -> dict | None:
         common = Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root))
     except VerifiedTreeError:
         return None
-    proof = test_record.read_proof(common / "agent-fail-proof" / f"{urllib.parse.quote(branch, safe='')}.json")
+    proof = suite_record.read_proof(common / "agent-fail-proof" / f"{urllib.parse.quote(branch, safe='')}.json")
     if proof is None or subprocess.run(["git", "merge-base", "--is-ancestor", proof["head"], head], cwd=root,
                                        capture_output=True, check=False).returncode != 0:
         return None
@@ -1194,15 +1194,15 @@ def _record_timings(root: Path, tests: Mapping | None, commands: Mapping, head: 
         rows = _report_rows(root, tests, commands)
         timings = _read_record_file(_declared(root, path), {}, dict)
         faults = _read_record_file(_declared(root, record["catches"]), [], list)
-        reported = {test_record.path_of(row["name"], separator) for row in rows}
+        reported = {suite_record.path_of(row["name"], separator) for row in rows}
         edited = set(changed or ())  # a changed test file the run reported nothing of is no longer run by it
-        merged = test_record.merge_timings(
+        merged = suite_record.merge_timings(
             timings, rows, lambda name: (root / name).exists() and not (name in edited and name not in reported),
             separator, tests["paths"])
         proof = _proof_of(root, head)
         if proof is not None:
-            faults = test_record.record_fault(faults, proof["head"], proof["tests"])
-        files = {path: test_record.dump_timings(merged), record["catches"]: test_record.dump_catches(faults)}
+            faults = suite_record.record_fault(faults, proof["head"], proof["tests"])
+        files = {path: suite_record.dump_timings(merged), record["catches"]: suite_record.dump_catches(faults)}
         files = {name: text for name, text in files.items()
                  if not (root / name).is_file() or (root / name).read_text(encoding="utf-8") != text}
         if not files:

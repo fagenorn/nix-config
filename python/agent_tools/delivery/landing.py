@@ -28,7 +28,7 @@ joined by `; `, each encoded by `guard_safe` (a character the guard refuses in a
 `%` and its two hex digits, so a path reads back exactly). The section holds at most `FINDINGS_BYTES` bytes:
 the findings that fit, then `and <n> more; the conformance ci job log lists every one`. When none is found
 nothing is added, and when they cannot be read it ends `Size findings unavailable: <reason>`. When the contract declares
-`bindings.workflow.tests.record` (issue 2140), `Suite time: ...` follows (`test_record.suite_line` of the declared timings file
+`bindings.workflow.tests.record` (issue 2140), `Suite time: ...` follows (`suite_record.suite_line` of the declared timings file
 at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, and in the worktree, the changed paths being
 those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings and the
 suite line inform and never gate: the verdict is that of the worktree and the tree alone.
@@ -257,7 +257,7 @@ from agent_tools.delivery import (acceptance_criteria, dotnet_format_lint, issue
                                   touched_tests, unrelated_red)
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
-from agent_tools.verification import test_record, verified_tree, verify_checks
+from agent_tools.verification import suite_record, verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
 CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it returned no notes"
@@ -429,14 +429,14 @@ def findings_text(repo_root: str, worktree: str) -> str:
 
 def _timings_of(text: str | None) -> dict[str, float] | None:
     try:
-        timings = test_record.load_timings(text) if text is not None else None
+        timings = suite_record.load_timings(text) if text is not None else None
     except ValueError:
         return None
     return timings if isinstance(timings, dict) else None
 
 
 def suite_text(repo_root: str, worktree: str) -> str:
-    """`Suite time: ...` for the pull request's body (`test_record.suite_line` of the declared timings record at the
+    """`Suite time: ...` for the pull request's body (`suite_record.suite_line` of the declared timings record at the
     merge base with `origin/<integration>` and in the worktree), `` with no declaration, and
     `Suite time unavailable: <reason>` when git cannot be read."""
     try:
@@ -456,7 +456,7 @@ def suite_text(repo_root: str, worktree: str) -> str:
             at_head = (Path(worktree) / record["timings"]).read_text(encoding="utf-8")
         except OSError:
             at_head = None
-        return guard_safe(test_record.suite_line(
+        return guard_safe(suite_record.suite_line(
             _timings_of(at_base), _timings_of(at_head), changed, record.get("case_separator")))
     except Exception as error:
         reason = error.detail if isinstance(error, Failure) else str(error)

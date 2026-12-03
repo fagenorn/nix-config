@@ -52,7 +52,7 @@ in
     ./github-runners.nix
     ./memory-watch.nix
     ./proof-run.nix
-    ./test-upkeep.nix
+    ./suite-upkeep.nix
   ];
 
   # Nobody is logged in at the screen as the owner and automatic login stays off, so launchd

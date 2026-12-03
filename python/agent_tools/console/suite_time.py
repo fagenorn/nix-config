@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from agent_tools.project_contract import resolve_project
-from agent_tools.verification import test_record
+from agent_tools.verification import suite_record
 
 WEEKS = 12
 WEEK_SECONDS = 7 * 86400
@@ -84,7 +84,7 @@ def read(root: str, now: float, resolve: Callable[[str], Mapping] = resolve_proj
         if sha is None:
             continue
         if sha not in sums:
-            sums[sha] = float(sum(test_record.load_timings(_git(root, "show", f"{sha}:{path}")).values()))
+            sums[sha] = float(sum(suite_record.load_timings(_git(root, "show", f"{sha}:{path}")).values()))
         weeks.append(sums[sha])
     if not weeks:
         return None

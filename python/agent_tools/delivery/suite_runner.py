@@ -88,7 +88,7 @@ longest-first (LPT): the order comes from `python/agent_tools/delivery/suite_tim
 committed map of member path to wall seconds taken from a full run's timing table, with
 members it does not name starting first in list order, ties in list order, and a missing or
 malformed file meaning list order. Serial mode keeps list order, and the report stays in
-list order for ties. The file is written by each delivery's checks run (`agent_tools.verification.test_record`
+list order for ties. The file is written by each delivery's checks run (`agent_tools.verification.suite_record`
 merges the run's per-test report into it, one sorted row per line, in the delivery's own commit), so adding a
 test file adds no line by hand. A member the file does not name is unrecorded: it starts first
 and weighs `default_estimate` in a shard until a checks run records it. A stale file only costs wall

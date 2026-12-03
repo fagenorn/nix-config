@@ -1,22 +1,29 @@
-"""`test_record`: the two record formats of a project's test suite and every calculation on them (issue 2140).
+"""`suite_record`: the two record formats of a project's test suite and every calculation on them (issue 2140).
 
 It is the sole owner of both formats. Every function here is pure except `read_proof` and `write_proof`, which
 read and write the fail-proof hand-off file.
 
 Timings are the flat `{test name: seconds}` object. `dump_timings` writes it with sorted keys and one row per line,
-so that branches touching different tests merge by lines. Catches are a JSON list of recorded faults
-`{"proof": <40-hex head>, "failed": [sorted names]}`, sorted by proof, one fault per line (`dump_catches`).
+a blank line between two rows, so that branches changing different rows merge by lines: git treats edits of two
+touching lines as a conflict, and the blank line keeps the rows' lines apart. Only a row added after the last one
+changes the line before it (its comma), so that one edit still conflicts with another branch's edit of that last row.
+Catches are a JSON list of recorded faults `{"proof": <40-hex head>, "failed": [sorted names]}`, sorted by proof, one
+fault per line with a blank line between two (`dump_catches`).
 
 `merge_timings(record, report_rows, exists, separator, paths)` replaces the seconds of every passed row of a
-common-form report, drops each row whose test path (the name before `separator`, when it matches a glob of `paths`
+common-form report that is new or differs from the recorded seconds by more than `NOISE_SECONDS` and `NOISE_RATIO` of
+them (a smaller difference is measurement noise and leaves the row as recorded, so concurrent deliveries seldom edit
+the same row), drops each row whose test path (the name before `separator`, when it matches a glob of `paths`
 under `fnmatch.fnmatchcase`) `exists` no longer reports, and keeps every other row.
 
 `record_fault(faults, proof_head, proof_rows)` adds one fault naming every proof row with `fails_without_change`
 true (a documented row is never one) and replaces an earlier fault of the same proof head; a proof with no failing
 test adds nothing.
 
-A name maps to a row when it equals the row or starts with `<row><separator>`. A row has an alone catch when some
-fault's failing names all map to that row, so a fault two rows fail together credits neither (`alone_catchers`).
+A name maps to a row when it equals the row or starts with `<row><separator>`; when it maps to several rows (`a.py`
+and `a.py::Case.test_x` both recorded) it belongs to the longest, the most specific one. A row has an alone catch when
+some fault's failing names all belong to that row, so a fault two rows fail together credits neither
+(`alone_catchers`).
 `uncaught` is every timings row with no alone catch, slowest first, ties by name.
 
 `suite_line(base, head, changed_paths, separator)` is the one sentence for a pull request body: the sums of both
@@ -38,6 +45,8 @@ from pathlib import Path
 
 HEAD = re.compile(r"[0-9a-f]{40}")
 NO_RECORD = "Suite time: no record."
+NOISE_SECONDS = 0.5
+NOISE_RATIO = 0.25
 
 
 def path_of(name: str, separator: str | None) -> str:
@@ -52,8 +61,10 @@ def merge_timings(record: Mapping[str, float], report_rows: Iterable[Mapping], e
                   separator: str | None = None, paths: Sequence[str] = ()) -> dict[str, float]:
     merged = dict(record)
     for entry in report_rows:
-        if entry["passed"]:
-            merged[entry["name"]] = entry["seconds"]
+        name, seconds = entry["name"], entry["seconds"]
+        if entry["passed"] and (name not in merged
+                                or abs(seconds - merged[name]) > max(NOISE_SECONDS, NOISE_RATIO * merged[name])):
+            merged[name] = seconds
     return {name: seconds for name, seconds in merged.items()
             if not any(fnmatch.fnmatchcase(path_of(name, separator), glob) for glob in paths)
             or exists(path_of(name, separator))}
@@ -70,8 +81,16 @@ def record_fault(faults: Sequence[Mapping], proof_head: str, proof_rows: Iterabl
 
 def alone_catchers(faults: Iterable[Mapping], rows: Iterable[str], separator: str | None) -> set[str]:
     rows = list(rows)
-    return {row for fault in faults if fault["failed"] for row in rows
-            if all(maps_to(name, row, separator) for name in fault["failed"])}
+
+    def owner(name: str) -> str | None:
+        return max((row for row in rows if maps_to(name, row, separator)), key=len, default=None)
+
+    caught: set[str] = set()
+    for fault in faults:
+        owners = {owner(name) for name in fault["failed"]}
+        if len(owners) == 1 and None not in owners:
+            caught |= owners
+    return caught
 
 
 def uncaught(timings: Mapping[str, float], faults: Iterable[Mapping],
@@ -104,7 +123,7 @@ def suite_line(base: Mapping[str, float] | None, head: Mapping[str, float] | Non
 def dump_timings(timings: Mapping[str, float]) -> str:
     if not timings:
         return "{}\n"
-    rows = ",\n".join(f"{json.dumps(name)}: {json.dumps(timings[name])}" for name in sorted(timings))
+    rows = ",\n\n".join(f"{json.dumps(name)}: {json.dumps(timings[name])}" for name in sorted(timings))
     return "{\n" + rows + "\n}\n"
 
 
@@ -113,7 +132,7 @@ def load_timings(text: str) -> dict[str, float]:
 
 
 def dump_catches(faults: Iterable[Mapping]) -> str:
-    rows = ",\n".join(json.dumps({"proof": fault["proof"], "failed": sorted(fault["failed"])})
+    rows = ",\n\n".join(json.dumps({"proof": fault["proof"], "failed": sorted(fault["failed"])})
                       for fault in sorted(faults, key=lambda fault: fault["proof"]))
     return f"[\n{rows}\n]\n" if rows else "[]\n"
 

@@ -50,8 +50,6 @@ TEST_NAME_PATTERNS = (
 )
 # The eval fixture repository's tests are data the evals copy, never tests of this repository.
 FIXTURE_PREFIX = "home/common/agent-skills/evals/fixture-repo/"
-# A module under the source root named like a test (`verification/test_record.py`) is source, never a test file.
-SOURCE_PREFIX = "python/"
 
 SHELL_TIER = re.compile(r"^TIER=([a-z]+)$")
 TIER_CELL = re.compile(r"^`([a-z]+)`$")
@@ -181,7 +179,7 @@ def candidates(paths: Iterable[str], justfile_text: str) -> list[str]:
         found.update(path for path in recipe_paths(justfile_text, recipe) if path in repo)
     for path in paths:
         parts = path.split("/")
-        if "fixtures" in parts[:-1] or path.startswith((FIXTURE_PREFIX, SOURCE_PREFIX)):
+        if "fixtures" in parts[:-1] or path.startswith(FIXTURE_PREFIX):
             continue
         if any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in TEST_NAME_PATTERNS):
             found.add(path)
@@ -382,6 +380,7 @@ class CandidatesTest(unittest.TestCase):
             "a/b_test.py",
             "run.sh",
             "home/x/tests/activate-test.sh",
+            "python/pkg/tests/test_example.py",
         ]
         self.assertEqual(
             candidates(paths, text),
@@ -390,6 +389,7 @@ class CandidatesTest(unittest.TestCase):
                 "extra/check.sh",
                 "home/x/tests/activate-test.sh",
                 "n/test_n.py",
+                "python/pkg/tests/test_example.py",
                 "tests/test-example.sh",
             ],
         )

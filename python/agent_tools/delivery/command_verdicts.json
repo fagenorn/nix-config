@@ -293,7 +293,7 @@
   "skipped-test-lint": null,
   "sprint": null,
   "standards-lint": null,
-  "test-upkeep": null,
+  "suite-upkeep": null,
   "verified-tree": {
     "subcommands": {
       "run": ["passed", "failed", "dirty", "error"]

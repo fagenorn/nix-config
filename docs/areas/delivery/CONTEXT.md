@@ -103,7 +103,7 @@ _Avoid_: test target
 The marker that names a rule id and a reason and leaves its line's finding out of that rule's count; without either it is itself a violation (ADR-project-contract-019).
 
 **Test upkeep**:
-The weekly `test-upkeep file` run of the eleven-m5 host: every timings row with no alone catch is listed, slowest first, and the top 5 are filed as one marked issue asking each to earn its place or be removed or moved to nightly; none is filed for an empty list or while a marked issue is open (issue 2140, ADR-delivery-038).
+The weekly `suite-upkeep file` run of the eleven-m5 host: every timings row with no alone catch is listed, slowest first, and the top 5 are filed as one marked issue asking each to earn its place or be removed or moved to nightly; none is filed for an empty list or while a marked issue is open (issue 2140, ADR-delivery-038).
 
 **Timings record**:
 A project's two committed files declared as `workflow.tests.record`: the seconds of each test and the faults its fail proofs recorded. A passed checks run rewrites both in its own commit (issue 2140, ADR-delivery-038).

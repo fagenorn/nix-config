@@ -1,11 +1,11 @@
 """The weekly test upkeep: one issue asks the slowest tests with no alone catch to earn their place (issue 2140).
 
-    test-upkeep file --host H [--repo SLUG] [--report]
+    suite-upkeep file --host H [--repo SLUG] [--report]
 
 For every project of the fleet registry whose tracker is GitHub, it reads the contract and the two record files
 (`bindings.workflow.tests.record`) at the integration branch commit `origin` lists, as `verify-pending run` reads
 its projects, never the checkout. A project with no record declaration is skipped. The list is
-`test_record.uncaught`: every timings row that no recorded fault credits to it alone, slowest first; a row that failed
+`suite_record.uncaught`: every timings row that no recorded fault credits to it alone, slowest first; a row that failed
 only in faults shared with another row stays on it.
 
 An open issue by a trusted author (`cleanup_issue.trusted`) with `MARKER` as a whole line, found through the full REST
@@ -31,11 +31,11 @@ from agent_tools.delivery import cleanup_issue
 from agent_tools.delivery.cleanup_issue import Issue
 from agent_tools.project_contract import agent_platform
 from agent_tools.system import forge_api
-from agent_tools.verification import test_record, verify_exec
+from agent_tools.verification import suite_record, verify_exec
 from agent_tools.verification.verify_block import HOST
 
-COMMAND = "test-upkeep"
-MARKER = "<!-- agent:test-upkeep v1 -->"
+COMMAND = "suite-upkeep"
+MARKER = "<!-- agent:suite-upkeep v1 -->"
 TOP = 5
 
 
@@ -62,7 +62,7 @@ def draft(listed: list[tuple[str, float]], total: int) -> tuple[str, str]:
         "\n## Acceptance criteria\n\n"
         + "".join(f"- [ ] [code] {name} has a recorded fail proof of a fault it alone catches, or is removed or "
                   "moved to nightly — measured: the test is no longer in the slowest "
-                  f"{TOP} rows `test_record.uncaught` lists for the project's record\n" for name, _ in listed))
+                  f"{TOP} rows `suite_record.uncaught` lists for the project's record\n" for name, _ in listed))
     return title, body
 
 
@@ -76,7 +76,7 @@ def read_record(root: Path, commit: str, record: dict) -> tuple[dict, list]:
     if None in texts:
         raise ValueError("a record file is not at the integration branch commit")
     try:
-        return test_record.load_timings(texts[0]), test_record.load_catches(texts[1])
+        return suite_record.load_timings(texts[0]), suite_record.load_catches(texts[1])
     except ValueError as error:
         raise ValueError(f"a record file is not JSON: {error}") from None
 
@@ -97,7 +97,7 @@ def file_project(args: argparse.Namespace, entry: dict, source: verify_exec.Sour
         timings, faults = read_record(Path(entry["root"]), source.commit, record)
     except ValueError as error:
         return line(args.host, slug, "skipped", reason=str(error))
-    listed = test_record.uncaught(timings, faults, record.get("case_separator"))
+    listed = suite_record.uncaught(timings, faults, record.get("case_separator"))
     if not listed:
         return line(args.host, slug, "empty")
     top = listed[:TOP]

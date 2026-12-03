@@ -9,8 +9,8 @@
 let
   home = "/Users/${username}";
   launcher =
-    inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.agent-platform.launchers.test-upkeep;
-  log = "${home}/Library/Logs/test-upkeep.log";
+    inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.agent-platform.launchers.suite-upkeep;
+  log = "${home}/Library/Logs/suite-upkeep.log";
   # The same search path as the verify-pending host job: gh and git for the forge and the project
   # sources, the home profile, then the system tools.
   path = lib.concatStringsSep ":" [
@@ -35,10 +35,10 @@ in
   # session (ownerServices.atBoot), where a user agent never loads, so it is a daemon that runs as the
   # owner, as verify-pending and proof-run are. It sets `command`, which nix-darwin runs after the Nix
   # volume is mounted, never `serviceConfig.ProgramArguments`.
-  launchd.daemons.test-upkeep = {
+  launchd.daemons.suite-upkeep = {
     command = "${launcher} file --host ${config.networking.hostName}";
     serviceConfig = {
-      Label = "org.nixos.test-upkeep";
+      Label = "org.nixos.suite-upkeep";
       UserName = username;
       StartCalendarInterval = [
         {

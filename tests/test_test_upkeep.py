@@ -1,4 +1,4 @@
-"""The `test-upkeep file` command of `agent_tools.delivery.test_upkeep` (issue 2140).
+"""The `suite-upkeep file` command of `agent_tools.delivery.suite_upkeep` (issue 2140).
 
 A real git repository holds a project's two record files at a commit; the registry, the project source and the
 forge are stubbed, so the command is measured end to end through `main` without a network.
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import test_upkeep
+from agent_tools.delivery import suite_upkeep
 from agent_tools.verification import verify_exec
 
 TIER = "integration"  # the record files are read from a real git commit
@@ -62,7 +62,7 @@ class FileTest(unittest.TestCase):
         self.commit = git(self.root, "rev-parse", "HEAD")
 
     def file(self, *extra, issues=(), projects=None):
-        """Run `test-upkeep file`; (exit code, stdout lines, the issues created)."""
+        """Run `suite-upkeep file`; (exit code, stdout lines, the issues created)."""
         projects = projects or [("octo/widgets", snapshot(True))]
         entries = [{"project_id": name, "root": str(self.root)} for name, _ in projects]
         by_name = dict(projects)
@@ -72,13 +72,13 @@ class FileTest(unittest.TestCase):
             yield verify_exec.Source(by_name[entry["project_id"]], self.root, self.commit, "main")
 
         out = io.StringIO()
-        with mock.patch.object(test_upkeep.agent_platform, "read_registry", return_value=entries), \
-                mock.patch.object(test_upkeep.verify_exec, "project_source", source), \
-                mock.patch.object(test_upkeep.forge_api, "api_get", return_value=None), \
-                mock.patch.object(test_upkeep.forge_api, "api_pages", return_value=[list(issues)]), \
-                mock.patch.object(test_upkeep.forge_api, "create_issue", return_value=77) as create, \
+        with mock.patch.object(suite_upkeep.agent_platform, "read_registry", return_value=entries), \
+                mock.patch.object(suite_upkeep.verify_exec, "project_source", source), \
+                mock.patch.object(suite_upkeep.forge_api, "api_get", return_value=None), \
+                mock.patch.object(suite_upkeep.forge_api, "api_pages", return_value=[list(issues)]), \
+                mock.patch.object(suite_upkeep.forge_api, "create_issue", return_value=77) as create, \
                 contextlib.redirect_stdout(out):
-            code = test_upkeep.main(["file", "--host", "eleven-m5", *extra])
+            code = suite_upkeep.main(["file", "--host", "eleven-m5", *extra])
         return code, [json.loads(line) for line in out.getvalue().splitlines()], create.call_args_list
 
     def test_a_recorded_project_files_one_issue_naming_its_five_slowest_tests_with_no_alone_catch_and_an_empty_list_files_none(self):
@@ -87,7 +87,7 @@ class FileTest(unittest.TestCase):
         self.assertEqual(len(created), 1)
         (slug, title, body), _ = created[0]
         self.assertEqual(slug, REPO)
-        self.assertEqual(body.splitlines()[0], test_upkeep.MARKER)
+        self.assertEqual(body.splitlines()[0], suite_upkeep.MARKER)
         shown = [line for line in body.splitlines() if line.startswith("| tests/")]
         self.assertEqual(shown, ["| tests/a.py | 100.0 |", "| tests/b.py | 90.0 |", "| tests/c.py | 80.0 |",
                                  "| tests/d.py | 70.0 |", "| tests/e.py | 60.0 |"])
@@ -101,7 +101,7 @@ class FileTest(unittest.TestCase):
         self.assertEqual((code, created, [line["action"] for line in lines]), (0, [], ["empty"]))
 
         self.commit_record(SECONDS, [SHARED, ALONE])
-        marked = {"number": 5, "body": f"{test_upkeep.MARKER}\nlisted", **BOT}
+        marked = {"number": 5, "body": f"{suite_upkeep.MARKER}\nlisted", **BOT}
         code, lines, created = self.file(issues=[marked])
         self.assertEqual((code, created, [(l["action"], l["issue"]) for l in lines]), (0, [], [("open", 5)]))
         code, _, created = self.file(issues=[{**marked, **OUTSIDER}])
