@@ -17,7 +17,7 @@ import re
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_graders, review_findings
+from agent_tools.delivery import brief_evidence, engine_graders, review_findings
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.delivery.engine_reply import cites_rules, without_unknown_rules
 from agent_tools.delivery.review_findings import (
@@ -27,6 +27,10 @@ TIER = "fast"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
+REVIEW_BRIEFS = (
+    "design-review", "design-rereview", "plan-review", "plan-rereview", "direct-review", "direct-review-lite",
+    "direct-rereview-lite", "direct-rereview-full", "direct-rereview-escalated", "land-ci-review",
+    "land-sync-review", "land-sync-rereview", "look-review", "verify-fix-review")
 FIX_STEPS = ("lite-fix", "escalated-fix", "full-fix", "merge-fix", "ci-fix", "plan-revise")
 FINDINGS_PLACEHOLDER = re.compile(r"\{\{\s*[a-z-]+\.findings\s*\}\}")
 DECLINES = {"type": "array", "items": {"type": "object", "properties": {
@@ -99,6 +103,18 @@ class ShippedPromptTest(unittest.TestCase):
                 for kind in KINDS:
                     self.assertIn(kind, prompt)
                 self.assertIn("rule", prompt)
+
+    def test_every_review_prompt_names_the_costly_test_kind_and_judges_it_by_the_testing_standard(self):
+        self.assertIn("costly-test", KINDS)
+        self.assertIn("costly-test", brief_evidence.COSTLY_TEST)
+        self.assertIn(brief_evidence.COSTLY_TEST, brief_evidence.SENTENCES)
+        for name in REVIEW_BRIEFS:
+            with self.subTest(name):
+                lines = (PROCEDURES / f"{name}.md").read_text("utf-8").splitlines()
+                self.assertIn(brief_evidence.COSTLY_TEST, lines)
+                kind_lines = [line for line in lines if "Give each finding a kind" in line]
+                self.assertEqual(len(kind_lines), 1)
+                self.assertIn("costly-test", kind_lines[0])
 
     def test_every_re_review_prompt_renders_its_fixs_declines(self):
         reviews = {step["id"]: (step, prompt) for step, _, prompt in review_steps()}

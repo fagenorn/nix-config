@@ -42,7 +42,6 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.claims.forge_markers",  # answer, inbox, look_check, look_kept_check
         "agent_tools.claims.forge_land_lock",  # movement, lock_wait_check
         "agent_tools.claims.forge_owner_action",  # answer, inbox
-        "agent_tools.claims.owner_actions",  # inbox, look_check, movement, service
         "agent_tools.delivery.look_marker",  # inbox, look_check, look_kept_check
         "agent_tools.delivery.acceptance_criteria",  # inbox
         "agent_tools.delivery.engine_ledger",  # console, engine_runs
@@ -129,7 +128,6 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check
         "agent_tools.claims.forge_markers",  # landing_reading, verify_facts, verify_issues, verify_owner, verify_run
         "agent_tools.claims.forge_owner_action",  # verify_owner, verify_run
-        "agent_tools.claims.owner_actions",  # verify_pending
         "agent_tools.guard.guard_policy",  # verify_exec
         "agent_tools.project_contract.adopt_inspection",  # verify_exec
         "agent_tools.project_contract.adopt_verify",  # verify_exec
@@ -408,17 +406,20 @@ class LayoutRuleTest(unittest.TestCase):
 
 
 class LayoutTest(unittest.TestCase):
-    def test_no_module_outside_claims_imports_the_forge_claim_command(self):
+    def test_no_module_outside_claims_imports_a_claims_command(self):
+        commands = ("agent_tools.claims.forge_claim", "agent_tools.claims.owner_actions")
         reaching = []
         for source in sorted(PACKAGE.rglob("*.py")):
             relative = source.relative_to(PACKAGE)
             if relative.parts[0] == "claims":
                 continue
+            importer = ".".join(("agent_tools", *relative.with_suffix("").parts))
             for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8"))):
-                if not level and "agent_tools.claims.forge_claim" in _targets(PACKAGE, module, names):
-                    reaching.append(".".join(("agent_tools", *relative.with_suffix("").parts)))
-                    break
-        self.assertEqual(reaching, [])
+                if level:
+                    continue
+                reaching += [(importer, command) for command in commands
+                             if command in _targets(PACKAGE, module, names)]
+        self.assertEqual(sorted(set(reaching)), [])
 
     def test_the_owner_actions_cache_does_not_import_the_forge_claim_command(self):
         source = PACKAGE / "claims" / "owner_actions.py"

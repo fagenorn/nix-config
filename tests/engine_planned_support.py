@@ -5,7 +5,7 @@ branches they replay in process."""
 from __future__ import annotations
 
 from agent_tools.delivery import engine_core, engine_session
-from tests.engine_plan_fixtures import PLAN_FINDING, PLAN_TEXT, PLANNED, REVISED_PLAN_TEXT
+from tests.engine_plan_fixtures import PLAN_FINDING, PLAN_TASK, PLAN_TEXT, PLANNED, REVISED_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import BRANCH, PREFLIGHT, DirectWalk, Replayed, reported
 from tests.engine_stubbed_scenario import Scenario
@@ -56,7 +56,7 @@ def planning_setup(marked: bool = False, body: str = "t", lane_paths: dict | Non
 
 def read_plan(text: str = PLAN_TEXT, marked: bool = False, evidence: str = PLAN_TEXT) -> list[dict]:
     """The events of the planning up to the read of the plan files, which hold `text` (the planner returned `evidence`)."""
-    return (planning_setup(marked) + reported("plan", "planned", dict(PLANNED, evidence=evidence, task_numbers=[1]))
+    return (planning_setup(marked) + reported("plan", "planned", dict(PLANNED, evidence=evidence, task_numbers=[1], tasks=[PLAN_TASK]))
             + reported("plan-read", "read", {"text": text, "digest": "d1"}))
 
 
@@ -69,7 +69,7 @@ def revised(rereview: dict, findings: list[dict] = (PLAN_FINDING,), text: str = 
     """The events of the one revise a review with findings gets: the open findings, the revise, the reread of the revised
     plan and the re-review's reply `rereview`."""
     return (reported("open-findings", "read", {"findings": list(findings)})
-            + reported("plan-revise", "planned", dict(PLANNED, evidence=text, task_numbers=[1], declines=[]))
+            + reported("plan-revise", "planned", dict(PLANNED, evidence=text, task_numbers=[1], tasks=[PLAN_TASK], declines=[]))
             + reported("plan-reread", "read", {"text": text, "digest": "d2"})
             + reported("plan-rereview", rereview["verdict"], rereview))
 

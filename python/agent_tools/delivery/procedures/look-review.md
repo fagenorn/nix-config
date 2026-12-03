@@ -2,7 +2,8 @@ Re-review the fix of the owner's finding in the worktree {{looked.worktree_path}
 
 Check only that finding against the fix. Report the finding when it is still unresolved, and any new Important or Critical defect the fix introduced, each with a concrete failing input and a path:line file. Report no style point and no defect outside the fix. Return verdict pass when there is none, else findings. Edit nothing.
 
-Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
+Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, contract-mismatch, stale-docs, security, concurrency, plan-step-not-executable, costly-test or other, and a rule only when the finding breaches a standard: that standard's id, as B12; leave rule out otherwise.
+Report a test that costs more than the fault needs, of kind costly-test: one at the wrong level, a duplicate of an existing test, or broader than the decision it proves, judged against the project's testing standard.
 
 A reply with a finding that names neither a file nor a failing input is discarded and this step runs once more.
 

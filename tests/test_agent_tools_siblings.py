@@ -1,7 +1,9 @@
 """Module-interface seam for agent_tools.system.siblings (#177 D5, D9, D15)."""
 
+import os
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -30,6 +32,48 @@ class SiblingArgvTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue(completed.stdout.startswith("usage: diff-scope "),
                         completed.stdout[:200])
+
+
+class PlatformArgvTest(unittest.TestCase):
+    def test_a_dotnet_row_runs_the_named_dotnet_tool_and_an_installed_package_runs_the_rows_launcher(self):
+        self.assertEqual(siblings.platform_argv("forge-claim", "claims.forge_claim", {}),
+                         siblings.sibling_argv("claims.forge_claim"))
+        self.assertEqual(
+            siblings.platform_argv("forge-claim", "dotnet", {"AGENT_TOOLS_DOTNET": "/x/agent-tools"}),
+            ["/x/agent-tools", "forge-claim"])
+        with self.assertRaises(siblings.DotnetToolUnset):
+            siblings.platform_argv("forge-claim", "dotnet", {})
+        with self.assertRaises(siblings.DotnetToolUnset):
+            siblings.platform_argv("forge-claim", "dotnet", {"AGENT_TOOLS_DOTNET": ""})
+        with tempfile.TemporaryDirectory() as tmp:
+            package = os.path.join(tmp, "pkg")
+            os.makedirs(os.path.join(package, "bin"))
+            os.makedirs(os.path.join(package, "share", "agent-platform"))
+            launcher = os.path.join(package, "bin", "forge-claim")
+            with open(launcher, "w") as handle:
+                handle.write("#!/bin/sh\n")
+            os.chmod(launcher, 0o755)
+            environ = {"AGENT_PLATFORM_ROOT": os.path.join(package, "share", "agent-platform")}
+            for row in ("claims.forge_claim", "dotnet"):
+                self.assertEqual(siblings.platform_argv("forge-claim", row, environ), [launcher])
+            # A source run that sets the root but holds no launcher is not installed.
+            self.assertEqual(siblings.platform_argv("other", "claims.forge_claim", environ),
+                             siblings.sibling_argv("claims.forge_claim"))
+
+    def test_a_source_manifest_root_does_not_select_an_unrelated_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "home", "bin"))
+            root = os.path.join(tmp, "home", "common", "agent-skills")
+            os.makedirs(root)
+            stray = os.path.join(tmp, "home", "bin", "forge-claim")
+            with open(stray, "w") as handle:
+                handle.write("#!/bin/sh\n")
+            os.chmod(stray, 0o755)
+            environ = {"AGENT_PLATFORM_ROOT": root, "AGENT_TOOLS_DOTNET": "/x/agent-tools"}
+            self.assertEqual(siblings.platform_argv("forge-claim", "claims.forge_claim", environ),
+                             siblings.sibling_argv("claims.forge_claim"))
+            self.assertEqual(siblings.platform_argv("forge-claim", "dotnet", environ),
+                             ["/x/agent-tools", "forge-claim"])
 
 
 if __name__ == "__main__":

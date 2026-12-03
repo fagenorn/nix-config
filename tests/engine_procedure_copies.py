@@ -50,7 +50,7 @@ def marked_on_the_direct_lane(tmp: Path) -> Path:
     shutil.copytree(PROCEDURES, copy)
     path = copy / "deliver.json"
     document = json.loads(path.read_text("utf-8"))
-    planning = ("plan", "open-findings")
+    planning = ("plan", "replan", "open-findings")
     document["steps"] = [step for step in document["steps"] if not step["id"].startswith(planning)]
     document["stops"] = {name: stop for name, stop in document["stops"].items() if not name.startswith("plan-")}
     for step in document["steps"]:

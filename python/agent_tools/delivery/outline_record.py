@@ -16,7 +16,9 @@ function reads the worktree or derives a branch: the store is the only source.
   `BUILD_PROCEDURE` children the root's own `call` events name, either directly (the one-lane shape: root, build,
   slice) or through a `LANE_PROCEDURE` child (root, build, lane, slice); a later `call` event wins.
 - `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
-  `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest.
+  `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest. A slice's optional `decided_in`, `extends` and
+  `expensive_reason` print their `Decided in`, `Extends` and `Expensive level` lines only when the slice holds them,
+  for the same reason.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ BUILD_PROCEDURE = "outline-build"
 LANE_PROCEDURE = "outline-lane"
 SLICE_PROCEDURE = "outline-slice"
 SLICE_READ = "slice"
+PLAN_FIELD_LABELS = (("decided_in", "Decided in"), ("extends", "Extends"), ("expensive_reason", "Expensive level"))
 OUTLINE_MEMBERS = ("approach", "rejected", "slices", "criteria", "risks", "questions")
 SNAPSHOT = (("start", ("details", "merged_refs")),
             ("plan-preflight", ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
@@ -181,6 +184,9 @@ def render(issue: int, outline: Mapping) -> str:
             lines.append(f"- Carries: {item['carries'] or '(empty)'}")
         if item.get("depends"):  # a slice without the member, or with none, keeps its reviewed digest
             lines.append(f"- Needs: {', '.join(f'slice {n}' for n in item['depends'])}")
+        for member, label in PLAN_FIELD_LABELS:  # a slice without the members keeps its reviewed digest
+            if member in item:
+                lines.append(f"- {label}: {item[member] or '(empty)'}")
     lines += ["", "## Acceptance criteria"]
     lines += [f"- {c['id']} ({c['kind']}, slice {c['slice']}): {c['text']}" for c in outline["criteria"]]
     lines += ["", "## Risks"] + [f"- {risk}" for risk in outline["risks"] or ["none"]]

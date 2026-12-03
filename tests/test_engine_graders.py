@@ -101,6 +101,8 @@ COLON_ISSUE = "# t\n\nbody\n\n## Acceptance criteria:\n\n- [ ] [code] one\n"
 TITLED_ISSUE = "# Acceptance criteria\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n"
 S1 = {"n": 1, "change": "c", "files": ["a.py"], "test": "t", "assertion": "a"}
 S2 = dict(S1, n=2, change="d")
+T1 = dict(S1, decided_in="the shell", extends="none", expensive_reason="")
+TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "the shell", "extends": "t.py T.t", "expensive_reason": "r"}
 
 
 def mapping(slices, criteria, issue=OUTLINE_ISSUE, step="outline"):
@@ -126,6 +128,26 @@ class GraderTest(unittest.TestCase):
         ("prove-gate", {"run.stopped": "prove-unresolved", "prove.named": []}, "answer"),
         ("outline-proven", {"outline.slices": [S1]}, "proven"),
         ("outline-proven", {"outline.slices": []}, "unproven"),
+        ("outline-tested", {"outline.slices": [T1]}, "tested"),
+        ("outline-tested", {"outline-fix.slices": [T1, dict(T1, n=2, expensive_reason="a run shows it")]}, "tested"),
+        ("outline-tested", {"outline.slices": [dict(T1, decided_in="")]}, "untested"),
+        ("outline-tested", {"outline.slices": [{k: v for k, v in T1.items() if k != "extends"}]}, "untested"),
+        ("outline-tested", {"outline.slices": [dict(T1, extends="  ")]}, "untested"),
+        ("outline-tested", {"outline.slices": [{k: v for k, v in T1.items() if k != "expensive_reason"}]}, "untested"),
+        ("outline-tested", {"outline.slices": [dict(T1, expensive_reason=None)]}, "untested"),
+        ("outline-tested", {"outline.slices": [T1, S2]}, "untested"),
+        ("outline-tested", {"outline.slices": None}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK], "plan.task_numbers": [1]}, "tested"),
+        ("plan-tested", {"plan-revise.tasks": [], "plan-revise.task_numbers": []}, "tested"),
+        ("plan-tested", {"plan.tasks": [], "plan.task_numbers": [1]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK], "plan.task_numbers": [2]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK], "plan.task_numbers": [1, 2]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK]}, "untested"),
+        ("plan-tested", {"plan.tasks": [{k: v for k, v in TASK.items() if k != "decided_in"}],
+                         "plan.task_numbers": [1]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK, dict(TASK, n=2, extends=" ")], "plan.task_numbers": [1, 2]}, "untested"),
+        ("plan-tested", {"plan.tasks": [dict(TASK, expensive_reason=3)], "plan.task_numbers": [1]}, "untested"),
+        ("plan-tested", {"plan.tasks": "none", "plan.task_numbers": []}, "untested"),
         ("toy-tally", {"review-a.verdict": "approve", "review-b.verdict": "approve"}, "accept"),
         ("toy-tally", {"review-a.verdict": "approve", "review-b.verdict": "revise"}, "revise"),
         ("review-capability", {"contract.capabilities": {
@@ -792,6 +814,8 @@ class OutlineGraderTest(unittest.TestCase):
     def test_the_outline_graders_declare_their_outcomes(self):
         self.assertEqual(GRADERS["outline-mapped"].outcomes, ("mapped", "unmapped"))
         self.assertEqual(GRADERS["outline-proven"].outcomes, ("proven", "unproven"))
+        self.assertEqual(GRADERS["outline-tested"].outcomes, ("tested", "untested"))
+        self.assertEqual(GRADERS["plan-tested"].outcomes, ("tested", "untested"))
 
 
 if __name__ == "__main__":

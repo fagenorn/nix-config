@@ -1290,7 +1290,7 @@ class RecipeWiringTest(unittest.TestCase):
         body = lines[start + 1:end]
         self.assertEqual(
             body[0],
-            '  tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
+            '  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
             ' && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin"'
             ' PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \\')
         self.assertTrue(all(line.endswith(" \\") for line in body[:-1]), body)
@@ -1306,7 +1306,7 @@ class RecipeWiringTest(unittest.TestCase):
     def recipe_command(self) -> str:
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         first = lines[lines.index("agent-workflow-tests *args:") + 1]
-        return (first.strip().removesuffix(" \\")
+        return (first.strip().removesuffix(" \\").removeprefix("{{dotnet_env}}; ")
                 .replace("{{justfile_directory()}}", "/repo")
                 .replace("{{agent_tools_path}}", "/repo/python").replace("{{args}}", ""))
 
