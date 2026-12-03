@@ -60,6 +60,21 @@ class PlatformArgvTest(unittest.TestCase):
             self.assertEqual(siblings.platform_argv("other", "claims.forge_claim", environ),
                              siblings.sibling_argv("claims.forge_claim"))
 
+    def test_a_source_manifest_root_does_not_select_an_unrelated_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "home", "bin"))
+            root = os.path.join(tmp, "home", "common", "agent-skills")
+            os.makedirs(root)
+            stray = os.path.join(tmp, "home", "bin", "forge-claim")
+            with open(stray, "w") as handle:
+                handle.write("#!/bin/sh\n")
+            os.chmod(stray, 0o755)
+            environ = {"AGENT_PLATFORM_ROOT": root, "AGENT_TOOLS_DOTNET": "/x/agent-tools"}
+            self.assertEqual(siblings.platform_argv("forge-claim", "claims.forge_claim", environ),
+                             siblings.sibling_argv("claims.forge_claim"))
+            self.assertEqual(siblings.platform_argv("forge-claim", "dotnet", environ),
+                             ["/x/agent-tools", "forge-claim"])
+
 
 if __name__ == "__main__":
     unittest.main()

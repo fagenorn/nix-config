@@ -322,9 +322,11 @@ class EngineBatchStepTest(unittest.TestCase):
 class OwnerActionPostTest(unittest.TestCase):
     def post(self, rows, environ) -> list[str]:
         calls: list[list[str]] = []
+        items_seen: list[object] = []
 
         def run(argv, **_kwargs):
             calls.append(list(argv))
+            items_seen.append(json.loads(Path(argv[argv.index("--items-file") + 1]).read_text(encoding="utf-8")))
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         with mock.patch.dict(os.environ, environ, clear=True), \
@@ -332,13 +334,29 @@ class OwnerActionPostTest(unittest.TestCase):
                 mock.patch.object(engine_batch.subprocess, "run", run):
             self.assertIsNone(engine_batch._post_owner_action("o/r", 7, "conflict", "host/run", ["#7: x"]))
         self.assertEqual(len(calls), 1)
+        self.assertEqual(items_seen, [["#7: x"]])
         return calls[0]
 
     def test_the_owner_action_post_runs_forge_claim_through_its_command_row(self) -> None:
         rows = engine_batch.engine_commands.PLATFORM_MODULES
+        tail = ["owner-action", "post", "--repo", "o/r", "--issue", "7", "--reason", "conflict",
+                "--holder", "host/run", "--items-file"]
         argv = self.post({**rows, "forge-claim": "dotnet"}, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"})
-        self.assertEqual(argv[:7], ["/x/agent-tools", "forge-claim", "owner-action", "post", "--repo", "o/r",
-                                    "--issue"])
+        self.assertEqual(argv[:2], ["/x/agent-tools", "forge-claim"])
+        self.assertEqual(argv[2:-1], tail)
         argv = self.post(rows, {})
-        self.assertEqual(argv[:len(sibling_argv("claims.forge_claim"))], sibling_argv("claims.forge_claim"))
-        self.assertEqual(argv[len(sibling_argv("claims.forge_claim")):][:2], ["owner-action", "post"])
+        head = sibling_argv("claims.forge_claim")
+        self.assertEqual(argv[:len(head)], head)
+        self.assertEqual(argv[len(head):-1], tail)
+
+    def test_a_missing_dotnet_tool_or_a_failed_launch_is_the_posts_failure_reason(self) -> None:
+        rows = {**engine_batch.engine_commands.PLATFORM_MODULES, "forge-claim": "dotnet"}
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(engine_batch.engine_commands, "PLATFORM_MODULES", rows):
+            why = engine_batch._post_owner_action("o/r", 7, "conflict", "host/run", ["#7: x"])
+        self.assertIn("AGENT_TOOLS_DOTNET", why)
+        with mock.patch.dict(os.environ, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"}, clear=True), \
+                mock.patch.object(engine_batch.engine_commands, "PLATFORM_MODULES", rows), \
+                mock.patch.object(engine_batch.subprocess, "run", side_effect=FileNotFoundError("no such tool")):
+            why = engine_batch._post_owner_action("o/r", 7, "conflict", "host/run", ["#7: x"])
+        self.assertIn("no such tool", why)

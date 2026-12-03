@@ -80,7 +80,7 @@ from agent_tools.delivery import (
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
 from agent_tools.delivery.engine_runs import Refused
 from agent_tools.system import forge_api
-from agent_tools.system.siblings import platform_argv, sibling_argv
+from agent_tools.system.siblings import DotnetToolUnset, platform_argv, sibling_argv
 
 BATCHES = "batches"
 POLL_SECONDS = 0.2
@@ -343,11 +343,14 @@ def _post_owner_action(slug: str, issue: int, reason: str, holder: str, items: l
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "items.json"
         path.write_text(json.dumps(items), encoding="utf-8")
-        done = subprocess.run(
-            [*platform_argv("forge-claim", engine_commands.PLATFORM_MODULES["forge-claim"]),
-             "owner-action", "post", "--repo", slug, "--issue", str(issue),
-             "--reason", reason, "--holder", holder, "--items-file", str(path)],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        try:
+            done = subprocess.run(
+                [*platform_argv("forge-claim", engine_commands.PLATFORM_MODULES["forge-claim"]),
+                 "owner-action", "post", "--repo", slug, "--issue", str(issue),
+                 "--reason", reason, "--holder", holder, "--items-file", str(path)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        except (DotnetToolUnset, OSError) as error:
+            return " ".join(str(error).split())
     if done.returncode == 0:
         return None
     return " ".join((done.stdout.strip().splitlines() or [done.stderr])[-1].split())

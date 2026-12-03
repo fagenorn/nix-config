@@ -72,7 +72,7 @@ from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_guard, engine_stop, procedure_terms
-from agent_tools.system.siblings import platform_argv
+from agent_tools.system.siblings import DotnetToolUnset, platform_argv
 
 PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "closing": "delivery.closing",
@@ -324,7 +324,7 @@ def run(table: CommandTable, command: str, subcommand: str | None,
     started = time.monotonic()
     try:
         invocation = table.invocation(command, subcommand, args, model)
-    except ModelTextInArgument as refusal:
+    except (ModelTextInArgument, DotnetToolUnset) as refusal:
         if stop is not None and stop():
             raise engine_stop.Stopped from None
         return _refused(str(refusal), started)

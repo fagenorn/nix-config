@@ -288,6 +288,21 @@ class WallBoundTest(unittest.TestCase):
             commands.wall_seconds("nothing")
 
 
+    def test_a_dotnet_row_with_no_dotnet_tool_is_a_refused_result_that_starts_nothing(self):
+        dotnet = {**PLATFORM_MODULES, "forge-claim": "dotnet"}
+        environ = {key: value for key, value in os.environ.items()
+                   if key not in ("AGENT_PLATFORM_ROOT", "AGENT_TOOLS_DOTNET")}
+        on_start = mock.Mock()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(engine_commands.subprocess, "Popen") as popen:
+            ran = run(CommandTable(dotnet, {}, "/root"), "forge-claim", "park",
+                      (("run.repo", "o/r"), ("run.issue", 7)),
+                      guard=Unavailable("no guard"), on_start=on_start)
+        self.assertEqual(ran.outcome, "refused")
+        self.assertIn("AGENT_TOOLS_DOTNET", ran.result["reason"])
+        popen.assert_not_called()
+        on_start.assert_not_called()
+
 
 class GuardTest(unittest.TestCase):
     def setUp(self):

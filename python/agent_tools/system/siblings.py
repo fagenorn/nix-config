@@ -34,15 +34,15 @@ def sibling_argv(module: str) -> list[str]:
 def platform_argv(name: str, row: str, environ: Mapping[str, str] = os.environ) -> list[str]:
     """argv that runs platform command `name` from its command row value `row`.
 
-    In an installed package (`AGENT_PLATFORM_ROOT` set and the package two
-    levels above it holding an executable `bin/<name>`) it is that launcher.
+    In an installed package (`AGENT_PLATFORM_ROOT` is `<package>/share/agent-platform`
+    and `<package>/bin/<name>` is an executable) it is that launcher.
     Otherwise a `dotnet` row is `[AGENT_TOOLS_DOTNET, name]`, and raises
     `DotnetToolUnset` when that is unset or empty; any other row is
     `sibling_argv(row)`.
     """
-    root = environ.get("AGENT_PLATFORM_ROOT", "")
-    if root:
-        launcher = Path(root).parent.parent / "bin" / name
+    root = Path(environ.get("AGENT_PLATFORM_ROOT", ""))
+    if root.name == "agent-platform" and root.parent.name == "share":  # the installed layout, not a source manifest
+        launcher = root.parent.parent / "bin" / name
         if launcher.is_file() and os.access(launcher, os.X_OK):
             return [str(launcher)]
     if row == "dotnet":
