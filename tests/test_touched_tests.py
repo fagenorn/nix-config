@@ -563,6 +563,49 @@ class TouchedTestsTest(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(len([a for a, _ in self.calls if a[:3] == RUNNER]), 2)
 
+    AFTER_BUILD = ("--env-after-build", "TOOL=just tool")
+
+    def looking_up(self, tool="/built/tool\n", code=0):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            if argv == ["just", "tool"]:
+                return code, tool
+            return 0, self.ENV_OUTPUT
+        return capture
+
+    def test_a_variable_after_the_build_is_looked_up_once_the_build_is_done_and_reaches_every_run(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--build-when", "*.nix", *self.AFTER_BUILD,
+                                   capture=self.looking_up())
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [["just", "build"], ["just", "env"], ["just", "tool"],
+                          [*RUNNER, "tests/test_beta.py"], [*RUNNER, "tests/test_alpha.py"]])
+        self.assertEqual(self.environments[3], {"TOOL": "/built/tool"})
+        self.assertEqual(self.environments[4], {"TOOL": "/built/tool", "FIRST_PATH": "/store/first",
+                                                "SECOND_PATH": "/store/second"})
+
+    def test_a_variable_after_the_build_is_looked_up_even_when_nothing_is_built(self):
+        self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD, capture=self.looking_up())
+        self.assertEqual(self.calls, [(["just", "tool"], self.root), ([*RUNNER, "tests/test_alpha.py"], self.root)])
+        self.assertEqual(self.environments[1], {"TOOL": "/built/tool"})
+
+    def test_a_variable_the_environment_already_has_is_kept_and_not_looked_up(self):
+        with mock.patch.dict(os.environ, {"TOOL": "/given/tool"}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD, capture=self.looking_up())
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
+        self.assertEqual(self.environments, [None])
+
+    def test_a_lookup_that_prints_nothing_sets_no_variable(self):
+        self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD, capture=self.looking_up(" \n"))
+        self.assertEqual(self.environments[1:], [None])
+
+    def test_a_failed_lookup_stops_before_the_suite(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD,
+                                   capture=self.looking_up("/built/tool\n", 6))
+        self.assertEqual(code, 6)
+        self.assertEqual([argv for argv, _ in self.calls], [["just", "tool"]])
+
     @staticmethod
     def report(member, seconds, passed):
         return {"version": 1, "members": 1, "passed": int(passed), "failed": int(not passed),
@@ -1293,6 +1336,14 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when '*.nix'", self.recipe)
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
+
+    def test_the_recipe_looks_the_dotnet_tool_up_after_its_own_build(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        value = words[words.index("--env-after-build") + 1]
+        self.assertTrue(value.startswith("AGENT_TOOLS_DOTNET="), value)
+        self.assertEqual(value, "AGENT_TOOLS_DOTNET={{dotnet_lookup}}")
+        self.assertRegex(self.justfile, r"\ndotnet_lookup := .* ' agent-tools-dotnet-path'\n")
+        self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"

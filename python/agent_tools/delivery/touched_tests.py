@@ -3,7 +3,7 @@
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
 [--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--build-command CMD] [--env-from MEMBER=CMD]...
-[--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
+[--env-after-build NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
 `agent_tools.delivery.verification_command`). It reads no project policy: the base, the
@@ -75,6 +75,12 @@ at the `SUITE_RUNNER_REPORT` path (resolved against the root) covering the whole
 a run that wrote no report adds no rows. `--env-from` without
 `--build-command` is a usage error (exit 2), as is a value with no `=` or an empty side, or
 the same MEMBER twice.
+
+Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
+(trimmed). CMD runs from the root once the build step is over, so it reads what that build made,
+just before the first run; a non-zero exit is the result with no suite run, and nothing printed sets no
+variable. A NAME already in the environment is kept and its CMD does not run. The same NAME twice is a
+usage error (exit 2).
 
 Selection file: when the environment variable `VERIFIED_TREE_SELECTION` (`SELECTION_ENV`)
 names a path, the selection is written there before anything runs, as one line of JSON with
@@ -766,6 +772,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-when", action="append", default=[])
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
+    parser.add_argument("--env-after-build", action="append", default=[])
     parser.add_argument("--dotnet-tests", action="store_true")
     parser.add_argument("--dotnet-input", action="append", default=[])
     args = parser.parse_args(argv)
@@ -782,6 +789,10 @@ def main(argv: Sequence[str] | None = None, *,
     for member, commands in env_commands.items():
         if len(commands) > 1:
             parser.error(f"--env-from names {member!r} twice")
+    after_build = _parse_mapping(parser, "--env-after-build", "NAME=CMD", args.env_after_build)
+    for name, commands in after_build.items():
+        if len(commands) > 1:
+            parser.error(f"--env-after-build names {name!r} twice")
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
@@ -886,14 +897,24 @@ def main(argv: Sequence[str] | None = None, *,
         except ValueError as error:
             _say(sys.stderr, f"test-touched: {env_commands[member][0]}: {error}")
             return 2
+    shared: dict[str, str] = {}
     if selected:
+        # After the build, which can create or replace what these commands read; a variable already set is kept.
+        for name, commands in after_build.items():
+            if name in os.environ:
+                continue
+            code, output = capture_output(shlex.split(commands[0]), root)
+            if code != 0:
+                return code
+            if output.strip():
+                shared[name] = output.strip()
         _say(sys.stderr, f"test-touched: running {len(selected)}: {' '.join(selected)}")
     runner = [sys.executable, "-m", "agent_tools.delivery.suite_runner"]
     plain = [m for m in selected if m not in prepared]
     launches: list[tuple[list[str], dict[str, str] | None]] = []
     if plain:
-        launches.append((plain, None))
-    launches.extend(([member], prepared[member]) for member in selected if member in prepared)
+        launches.append((plain, shared or None))
+    launches.extend(([member], {**shared, **prepared[member]}) for member in selected if member in prepared)
     report_value = os.environ.get(REPORT_ENV, "")
     merging = bool(report_value) and len(launches) > 1
     results: list[int] = []

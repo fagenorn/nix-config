@@ -1306,7 +1306,6 @@ class RecipeWiringTest(unittest.TestCase):
     def recipe_command(self) -> str:
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         first = lines[lines.index("agent-workflow-tests *args:") + 1]
-        # The environment the recipe hands the runner is tested in tests/test_dotnet_tool_checks.py.
         return (first.strip().removesuffix(" \\").removeprefix("{{dotnet_env}}; ")
                 .replace("{{justfile_directory()}}", "/repo")
                 .replace("{{agent_tools_path}}", "/repo/python").replace("{{args}}", ""))

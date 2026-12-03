@@ -97,9 +97,13 @@ evals skill id:
 agent_tools_path := justfile_directory() / "python"
 system_result := justfile_directory() / "result"
 
+# The command that prints the saved ./result build's `agent-tools` executable (`agent-tools-dotnet-path`), quoted for a shell.
+dotnet_lookup := quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-path'
+
 # Shell text that gives the suite runner AGENT_TOOLS_DOTNET: a value already set is kept, else the saved ./result build's
-# (`agent-tools-dotnet-path`), and with no saved build the variable stays unset (a CI shard has none). A failed lookup stops the recipe.
-dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$(' + quote(just_executable()) + ' --justfile ' + quote(justfile()) + ' agent-tools-dotnet-path)" || exit 1; fi; if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi'
+# (`dotnet_lookup`), and with no saved build the variable stays unset (a CI shard has none). A failed lookup stops the recipe.
+# A recipe that builds first (`test-touched`) cannot use it, because the build replaces ./result: it passes `dotnet_lookup` to `--env-after-build`.
+dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$(' + dotnet_lookup + ')" || exit 1; fi; if [ -n "$AGENT_TOOLS_DOTNET" ]; then export AGENT_TOOLS_DOTNET; else unset AGENT_TOOLS_DOTNET; fi'
 
 # Run the lints (verification command `lint`): every member runs and each failing one is named.
 lint:
@@ -121,7 +125,7 @@ test-proof base +files:
 
 # Run the suite members this branch touches, or the whole suite when a build input changes (the `test-touched` command).
 test-touched:
-  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'python/agent_tools/delivery/suite_timings.json=tests/test_suite_runner_split.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
+  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'python/agent_tools/delivery/suite_timings.json=tests/test_suite_runner_split.py' --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --env-after-build "AGENT_TOOLS_DOTNET={{dotnet_lookup}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
 
 # Run Conformance over every rule as the required CI check does (the conformance command).
 conformance:
@@ -165,16 +169,15 @@ agent-workflow-tests *args:
 agent-workflow-tests-on-dotnet *args:
   set -- tests/test_*_on_dotnet.py; \
     if [ ! -e "$1" ]; then echo "no tests/test_*_on_dotnet.py member yet; nothing to run"; exit 0; fi; \
-    AGENT_TOOLS_DOTNET="${AGENT_TOOLS_DOTNET:-$({{just_executable()}} --justfile {{justfile()}} agent-tools-dotnet-path)}"; \
-    if [ -z "$AGENT_TOOLS_DOTNET" ]; then echo "AGENT_TOOLS_DOTNET is not set and there is no saved ./result build to take it from (run just build)" >&2; exit 1; fi; \
-    export AGENT_TOOLS_DOTNET; \
+    {{dotnet_env}}; \
+    if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then echo "AGENT_TOOLS_DOTNET is not set and there is no saved ./result build to take it from (run just build)" >&2; exit 1; fi; \
     tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} 'tests/test_*_on_dotnet.py'
 
-# Print the `agent-tools` executable of the agent-tools-dotnet package in the saved ./result build (`just build` saves it; each build replaces it); nothing when there is no ./result.
+# Print the `agent-tools` executable of the agent-tools-dotnet package in the saved ./result build (`just build` saves it; each build replaces it); nothing when there is no ./result. A failed query stops it.
 agent-tools-dotnet-path:
   @if [ -e ./result ]; then \
-    set -- $(nix-store --query --requisites ./result \
-      | grep -E -- '-agent-tools-dotnet(-[0-9][^/]*)?$' || true); \
+    requisites="$(nix-store --query --requisites ./result)" || exit 1; \
+    set -- $(printf '%s\n' "$requisites" | grep -E -- '-agent-tools-dotnet(-[0-9][^/]*)?$' || true); \
     if [ "$#" -ne 1 ]; then \
       echo "expected exactly one agent-tools-dotnet path in ./result; found $#" >&2; \
       exit 1; \
