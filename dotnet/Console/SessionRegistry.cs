@@ -1,8 +1,10 @@
 using global::System.Numerics;
+using global::System.Runtime.InteropServices;
 using global::System.Text;
 using global::System.Text.Json;
 using global::System.Text.RegularExpressions;
 using AgentTools.Claims;
+using Microsoft.Win32.SafeHandles;
 
 namespace AgentTools.Console;
 
@@ -14,6 +16,9 @@ namespace AgentTools.Console;
 public sealed partial class SessionRegistry(HostSystem system, Func<string, string?> environment) : IHolderLiveness
 {
     private const int AncestorLimit = 64;
+    private const int Interrupted = 4;
+    private const int NoSuchFile = 2;
+    private const int RegularFile = 0x8000;
 
     private sealed record Record(string SessionId, string Cwd, BigInteger Pid, string? Start, string? Domain);
 
@@ -315,30 +320,76 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         return new Record(sessionId, cwd, pid, start, root.TryGetProperty("pidDomain", out var domain) ? Text(domain) : null);
     }
 
-    // The record at `path`; null for a name that vanished, an exception for anything but a readable regular file.
-    private static JsonDocument? ReadRecord(string path)
+    // The flag values of the platforms this runs on; the runtime's own open takes none of them. O_NOFOLLOW is 0x8000 on Linux ARM.
+    private static int OpenFlags => OperatingSystem.IsMacOS()
+        ? 0x4 | 0x100 | 0x1000000 // O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
+        : 0x800 | (RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x8000 : 0x20000) | 0x80000;
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_FStat", SetLastError = true)]
+    private static extern int FStat(SafeFileHandle descriptor, byte[] status);
+
+    // The runtime's FileStatus: Flags (int) then Mode (int), the POSIX st_mode bits.
+    private static int TypeOf(byte[] status) => BitConverter.ToInt32(status, 4) & 0xF000;
+
+    // A refused operation throws what the file system throws for a denied path.
+    private void Access(string operation, string path)
     {
-        FileAttributes attributes;
-        try
+        if (system.Denied(operation, path))
         {
-            attributes = File.GetAttributes(path);
+            throw new UnauthorizedAccessException($"{operation} denied: {path}");
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+    }
+
+    // The record at `path`, opened once nonblocking and without following a link and judged by its descriptor, as the Python does;
+    // null for a name that vanished, an exception for anything but a readable regular file.
+    private JsonDocument? ReadRecord(string path)
+    {
+        Access("open", path);
+        int descriptor, error;
+        do
         {
-            return null;
+            descriptor = Open(path, OpenFlags);
+            error = descriptor < 0 ? Marshal.GetLastPInvokeError() : 0;
+        }
+        while (descriptor < 0 && error == Interrupted);
+
+        if (descriptor < 0)
+        {
+            return error == NoSuchFile ? null : throw new IOException($"cannot open {path}: errno {error}");
         }
 
-        if (attributes.HasFlag(FileAttributes.Directory) || attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Device))
+        using var handle = new SafeFileHandle(descriptor, ownsHandle: true);
+        var status = new byte[512];
+        if (FStat(handle, status) != 0 || TypeOf(status) != RegularFile)
         {
             throw new IOException($"not a regular file: {path}");
         }
 
-        return JsonDocument.Parse(File.ReadAllBytes(path), new JsonDocumentOptions { AllowDuplicateProperties = false });
+        using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
+        return JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
+    }
+
+    // Whether a missing path is plain absence: no part above it is a file (a kernel's ENOTDIR, which is not ENOENT).
+    private static bool Absent(string path)
+    {
+        for (var part = path; part is { Length: > 0 }; part = Path.GetDirectoryName(part))
+        {
+            if (File.Exists(part))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one or a file throws.
-    private static List<string> JsonFiles(string directory)
+    private List<string> JsonFiles(string directory)
     {
+        Access("scandir", directory);
         try
         {
             return
@@ -351,7 +402,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
                     .Select(name => Path.Combine(directory, name)),
             ];
         }
-        catch (DirectoryNotFoundException) when (!File.Exists(directory))
+        catch (DirectoryNotFoundException) when (Absent(directory))
         {
             return [];
         }
@@ -373,14 +424,15 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         return directories;
     }
 
-    private static List<string> ProfileSessions(string profiles)
+    private List<string> ProfileSessions(string profiles)
     {
+        Access("scandir", profiles);
         List<string> names;
         try
         {
             names = [.. Directory.EnumerateFileSystemEntries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
         }
-        catch (DirectoryNotFoundException) when (!File.Exists(profiles))
+        catch (DirectoryNotFoundException) when (Absent(profiles))
         {
             return [];
         }
@@ -391,6 +443,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
             var path = Path.Combine(profiles, name, "sessions");
             try
             {
+                Access("stat", path);
                 File.GetAttributes(path);
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)

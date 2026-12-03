@@ -21,6 +21,10 @@ public sealed record HostSystem
 
     public string MachineId { get; init; } = "/etc/machine-id";
 
+    /// <summary>Whether the registry operation (<c>scandir</c>, <c>stat</c> or <c>open</c>) on the path is refused; the answer is
+    /// false everywhere but in a test, which denies a path that no file mode can deny a privileged process.</summary>
+    public Func<string, string, bool> Denied { get; init; } = (_, _) => false;
+
     /// <summary>Probes a process id; throws for an answer that proves neither.</summary>
     public Func<int, ProcessState> Probe { get; init; } = Probing;
 
