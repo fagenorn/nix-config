@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -659,3 +660,63 @@ class ReconcileTest(Base):
         self.labelled(comment(30, box_body(ticks=ANSWERED)), comment(31, box_body(round_no=2)))
         self.assertEqual(foa.reconcile(SLUG)[0]["state"], "open")
         self.assertEqual(self.world.issue()["labels"], ["owner-action"])
+
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "owner-action-prompts.json"
+
+
+def marker_of(fields, body, kind="owner-action"):
+    return fm.Marker(1, kind, dict(fields), body, datetime(2026, 11, 6, tzinfo=timezone.utc))
+
+
+class PromptFixtureTest(unittest.TestCase):
+    """tests/fixtures/owner-action-prompts.json is the prompt format both languages hold; the .NET
+    OwnerActionPrompt reads the same file, so an edit to it is re-judged by both."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = json.loads(FIXTURE.read_text("utf-8"))
+
+    def test_every_fixture_case_holds(self):
+        self.assertEqual(foa.SENTENCES, self.cases["sentences"])
+        self.assertEqual(list(foa.TRUSTED), self.cases["trusted"])
+        ids = []
+        for section, check in (("render", self.check_render), ("digest", self.check_digest),
+                               ("read", self.check_read), ("verify", self.check_verify),
+                               ("recommended", self.check_recommended), ("tick", self.check_tick),
+                               ("round", self.check_round)):
+            self.assertTrue(self.cases[section], section)
+            for case in self.cases[section]:
+                ids.append(case["id"])
+                with self.subTest(case["id"]):
+                    check(case)
+        self.assertEqual(len(ids), len(set(ids)), "case ids are unique")
+
+    def check_render(self, case):
+        self.assertEqual(foa.render_questions(case["questions"]), case["text"])
+
+    def check_digest(self, case):
+        self.assertEqual(foa.options_digest(case["questions"]), case["digest"])
+
+    def check_read(self, case):
+        self.assertEqual(foa.read_questions(case["body"]), case["questions"])
+
+    def check_verify(self, case):
+        marker = marker_of(case["fields"], case["body"], case.get("kind", "owner-action"))
+        self.assertEqual(foa.verified_questions(marker), case["verified"])
+        self.assertEqual(foa.answered(marker), case["answered"])
+
+    def check_recommended(self, case):
+        self.assertEqual(foa.recommended(marker_of(case["fields"], case["body"])), case["recommended"])
+
+    def check_tick(self, case):
+        if case.get("refused"):
+            with self.assertRaises(ValueError):
+                foa.tick_body(case["body"], case["choices"])
+        else:
+            self.assertEqual(foa.tick_body(case["body"], case["choices"]), case["ticked"])
+
+    def check_round(self, case):
+        markers = [marker_of(fields, "") for fields in case["markers"]]
+        # the formula `_post_decision` posts under: one above the highest round ever posted
+        self.assertEqual(1 + max((foa._round(m) for m in markers), default=0), case["next"])
