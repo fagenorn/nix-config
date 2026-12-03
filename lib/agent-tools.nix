@@ -131,6 +131,7 @@ let
     "skipped-test-lint" = "delivery.skipped_test_lint";
     "sprint" = "console.sprint";
     "standards-lint" = "delivery.standards_lint";
+    "test-upkeep" = "delivery.test_upkeep";
     "verified-tree" = "verification.verified_tree";
     "verify-pending" = "verification.verify_pending";
     "verify-rounds" = "delivery.verify_rounds";
