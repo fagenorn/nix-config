@@ -9,7 +9,9 @@ by the name each binds (an import alias, an assignment target, a def, a class).
 `str`) the file must be measured whole. `cases` names the test classes that `touched_cases` measures by line: they
 are left out of the comparison. Every reason is a fallback to the whole file:
 
-- a base name that is edited, removed or rebound, or an added name bound twice or bound inside another statement;
+- a base name that is edited, removed or rebound, a base statement moved past another (the order of the base's
+  statements is kept: a constant moved across the rebinding of a name it loads is a changed fixture), or an added name
+  bound twice or bound inside another statement;
 - a changed statement that binds no name (a docstring, an `if`, a call, a `__future__` import);
 - a star import;
 - an added or changed `setUpModule`, `tearDownModule` or `part_finished`;
@@ -34,7 +36,8 @@ added members of each class beside the module-level names. Every reason is a fal
 
 - an edit or removal of a member that existed at the base, a changed header, decorator or class-level statement that binds
   no name, an added member bound twice;
-- an added member that `unittest.TestCase` names (`setUp`, `tearDown`, `setUpClass`, `run` and the like) or a dunder;
+- an added member that `unittest.TestCase` or `IsolatedAsyncioTestCase` names (`setUp`, `tearDown`, `setUpClass`,
+  `asyncSetUp`, `run` and the like) or a dunder: the framework calls it with no reference in a test body;
 - an added member whose name a base of the class in the file defines, or that the base text reaches already through
   `self`, `cls`, `super()` or a class-level statement.
 
@@ -53,7 +56,7 @@ MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
 HOOKS = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
 DEFINITIONS = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-TESTCASE_NAMES = frozenset(dir(unittest.TestCase("run")))
+TESTCASE_NAMES = frozenset(dir(unittest.TestCase("run"))) | frozenset(dir(unittest.IsolatedAsyncioTestCase)) | frozenset(HOOKS)
 
 
 def _stores(node: ast.AST) -> list[str]:
@@ -95,6 +98,7 @@ class Survey:
         self.named: dict[str, list[str]] = {}
         self.nodes: dict[str, ast.stmt] = {}
         self.plain: list[str] = []
+        self.order: list[tuple[str, str]] = []
         self.hidden: set[str] = set()
         self.star = False
         for node in tree.body:
@@ -103,7 +107,9 @@ class Survey:
             units = bound_units(node)
             if not units:
                 self.plain.append(ast.dump(node))
+                self.order.append(("", ast.dump(node)))
                 self.hidden |= _hidden(node)
+            self.order.extend(units)
             for name, text in units:
                 self.named.setdefault(name, []).append(text)
                 self.nodes.setdefault(name, node)
@@ -138,6 +144,8 @@ def added_names(base_text: str, work_text: str, cases: Collection[str]) -> froze
             return f"the base name `{name}` is edited, removed or rebound"
     if _globals(base_tree) != _globals(work_tree):
         return "a global rebinding"
+    if [unit for unit in work.order if not unit[0] or unit[0] in base.named] != base.order:
+        return "the order of the base statements is changed"
     added = frozenset(work.named) - frozenset(base.named)
     loaded = _loads(base_tree)
     for name in sorted(added):
