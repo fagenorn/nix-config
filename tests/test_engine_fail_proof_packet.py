@@ -31,7 +31,7 @@ STEPS = StepCoverage(PROCEDURES, ("direct",), only=())  # judges no step: the st
 
 REVIEWS = {"direct-review.md", "direct-review-lite.md", "direct-rereview-full.md", "direct-rereview-lite.md",
            "direct-rereview-escalated.md"}
-PROVED_MEMBERS = ["prove.tests", "prove.measured", "prove.reason"]
+PROVED_MEMBERS = ["tests", "measured", "reason"]
 NEW_TEST = "checks/check_farewell.py"
 BUILT = {**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [NEW_TEST]},
          "commit_again": {"path": NEW_TEST, "text": "def check_farewell():\n    return True\n"}}
@@ -49,6 +49,11 @@ def tearDownModule() -> None:
 
 def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], (Landing,))
+
+
+def proof_step(step: dict) -> str:
+    """The step whose result a review step reads: the build's `prove`, and for a re-review the `<tier>-reprove` that proved the fix."""
+    return step["id"].removesuffix("rereview") + "reprove" if step["id"].endswith("-rereview") else "prove"
 
 
 def review_steps(name: str) -> list[dict]:
@@ -90,9 +95,11 @@ class FailProofPacketTests(Landing):
             self.assertEqual(len(steps), 6, name)
             for step in steps:
                 with self.subTest(procedure=name, step=step["id"]):
-                    self.assertEqual([word for word in step["in"] if word.startswith("prove.")], PROVED_MEMBERS)
+                    source = proof_step(step)
+                    proved = [f"{source}.{member}" for member in PROVED_MEMBERS]
+                    self.assertEqual([word for word in step["in"] if word.split(".")[0] == source], proved)
                     text = (PROCEDURES / step["prompt"]).read_text(encoding="utf-8")
-                    args = [(word, {"prove.tests": [ROW], "prove.measured": True, "prove.reason": ""}.get(word, "x"))
+                    args = [(word, {proved[0]: [ROW], proved[1]: True, proved[2]: ""}.get(word, "x"))
                             for word in step["in"]]
                     rendered = engine_session.render_prompt(text, args)
                     self.assertEqual(len(re.findall("The proof of the tests", rendered)), 1)

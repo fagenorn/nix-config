@@ -323,13 +323,16 @@ class MigrateTest(unittest.TestCase):
             platform_revision="revision", host="host", inputs=INPUTS,
             now=datetime(2026, 11, 29, tzinfo=timezone.utc), token="abcd", root=self.base / "runs")
         (run / "results").mkdir(exist_ok=True)
-        planned = {"issue_text": "t", "plan": "p", "worktree_path": "/w", "branch": "b", "integration_branch": "main"}
+        planned = {"issue_text": "t", "plan": "p", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
+                   "fail_proof": "builder"}
         implemented = {"ineligible": False, "status": "done", "start_head": "h", "commit": "c",
                        "acceptance": [{"id": "AC1", "kind": "code", "text": "x"}],
                        "sensitive": False, "tests": []}
+        unmeasured = {"verdict": "unmeasured", "tests": [], "measured": False, "reason": "no tests declaration"}
         for step, stage, outcome, to, result in (
                 ("preflight", "building", "clear", "implement", planned),
-                ("implement", "building", "done", "implemented", implemented),  # `implemented` is the core's
+                ("implement", "building", "done", "prove", implemented),
+                ("prove", "building", "unmeasured", "implemented", unmeasured),  # `implemented` is the core's
                 ("lite-publish", "final review", "done", "lite-group", {"items": [{"end": "done"}]})):
             (run / "results" / f"{step}.1.json").write_text(json.dumps(result), encoding="utf-8")
             for event in ({"event": "step_entered", "step": step, "visit": 1, "stage": stage},
