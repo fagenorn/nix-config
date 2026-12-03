@@ -12,8 +12,8 @@ import unittest
 from agent_tools.delivery import engine_session, issue_setup
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import NO_CARRIES, OUTLINE, TWO_CRITERIA_BODY, UNMAPPED, UNPROVEN, UNTESTED
-from tests.engine_outline_scenario import OutlineScenario, procedure_document
-from tests.engine_plan_fixtures import REFUSED_REPLIES
+from tests.engine_outline_scenario import STANDARD, OutlineScenario, procedure_document
+from tests.engine_plan_fixtures import REFUSED_REPLIES, UNTESTED_PLAN_ENTRY
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
@@ -112,6 +112,14 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn(("fix-tested", "tested"), mended.transitions(mended.runs()[0]))
         self.assertEqual(len(self.launched(mended, "design-review")), 1)
+
+    def test_a_blueprint_task_missing_a_plan_field_is_refused_before_plan_review(self):
+        run = self.stubbed(body=STANDARD, replies={**REFUSED_REPLIES, "plan": UNTESTED_PLAN_ENTRY})
+
+        self.stopped(run, run.deliver(plan="blueprint"), "plan-refused", "owner-decision")
+
+        self.assertIn(("plan-tested", "untested"), run.transitions(run.runs()[0]))
+        self.assertEqual(self.launched(run, "plan-review"), [])
 
     def test_an_issue_with_plain_ac_lines_stops_at_setup_on_the_outline_routes_before_any_session_and_passes_on_the_blueprint_route(self):
         for route, plan in (("outline", "outline"), ("default", None)):
