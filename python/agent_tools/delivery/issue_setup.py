@@ -433,7 +433,10 @@ def stack_landed(args: argparse.Namespace) -> dict:
         return {"verdict": "free", "detail": "the run is not stacked"}
     path = args.worktree_path
     integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
-    _git(path, "fetch", "origin")
+    try:  # beside the blocker's own landing, which fetches the same repository: a lost race is run once more
+        issue_branch.fetch_origin(path)
+    except issue_branch.BranchRefusal as refusal:
+        raise _refusal(refusal) from None
     try:
         reading = stacked_branch.blocker_state(stack, Path(path), integration)
     except stacked_branch.StackError as error:
