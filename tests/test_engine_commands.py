@@ -501,6 +501,7 @@ class SpawnSiteTest(unittest.TestCase):
         expected = [("cut_save.py", "_git", "subprocess.run"),
                     ("engine.py", "_reload", "os.execv"),
                     ("engine_batch.py", "_spawn", "subprocess.Popen"),
+                    ("engine_batch.py", "_ask", "subprocess.run"),
                     ("engine_batch.py", "_post_owner_action", "subprocess.run"),
                     ("engine_check.py", "verdict", "subprocess.run"),
                     ("engine_commands.py", "run", "subprocess.Popen"),
