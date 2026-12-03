@@ -273,11 +273,11 @@ class ProofCases(unittest.TestCase):
            "    def test_inherited(self):\n        pass\n\n\nclass Child(Parent):\n    def test_own(self):\n        pass\n\n\n"
            "class Opaque(Foreign):\n    def test_x(self):\n        pass\n")
 
-    def repo(self, scratch: str) -> Path:
+    def repo(self, scratch: str, base_text: str | None = None) -> Path:
         root = Path(scratch)
         (root / "tests").mkdir()
         (root / "python/agent_tools/delivery").mkdir(parents=True)
-        (root / "tests/test_old.py").write_text(self.BASE, encoding="utf-8")
+        (root / "tests/test_old.py").write_text(self.BASE if base_text is None else base_text, encoding="utf-8")
         (root / "src.py").write_text("VALUE = 1\n", encoding="utf-8")
         (root / "justfile").write_text(
             "agent-workflow-tests *args:\n  python3 -m agent_tools.delivery.suite_runner {{args}} \\\n"
@@ -315,6 +315,25 @@ class ProofCases(unittest.TestCase):
         self.assertEqual(targets, ["tests/test_old.py::Old.test_b"])
 
     def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
+        mixin_call = self.BASE.replace("def test_shared(self):\n        pass", "def test_shared(self):\n        len([])")
+        rows = [
+            ("a statement that binds no name", self.BASE, self.BASE + "\n\nif True:\n    pass\n"),
+            ("a star import", self.BASE, self.BASE.replace("import unittest\n", "import unittest\nfrom os import *\n")),
+            ("an added setUpModule", self.BASE, self.BASE + "\n\ndef setUpModule():\n    pass\n"),
+            ("an edit of the base's Mixin class", self.BASE,
+             self.BASE.replace("import unittest\n", "import unittest\nimport os\n")
+             .replace("def test_shared(self):\n        pass", "def test_shared(self):\n        self.assertTrue(1)")),
+            ("a global rebinding", self.BASE, self.BASE + "\n\ndef bump():\n    global Old\n    Old = None\n"),
+            ("an added binding of a builtin the base text loads", mixin_call, mixin_call + "\n\nlen = max\n"),
+        ]
+        for label, base_text, work_text in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo(scratch, base_text)
+                (root / "tests/test_old.py").write_text(work_text, encoding="utf-8")
+
+                targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
+
+                self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
         with tempfile.TemporaryDirectory() as scratch:
             root = self.repo(scratch)
             (root / "tests/test_old.py").write_text(self.BASE.replace("import unittest\n", "import unittest\nimport os\n"),
@@ -323,4 +342,4 @@ class ProofCases(unittest.TestCase):
 
             targets = proof_cases(root, "HEAD", ["tests/test_old.py", "tests/test-shell.sh"])
 
-        self.assertEqual(targets, ["tests/test-shell.sh", "tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
+        self.assertEqual(targets, ["tests/test-shell.sh"])

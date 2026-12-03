@@ -1,0 +1,203 @@
+"""The fail proof over a fixture repository measures the tests a change adds, edits or reaches (issue 2232).
+
+`fail_proof.main` runs with the resolver stood in, as `tests/test_fail_proof.py` does, over a git repository whose declared
+run command is this repository's suite runner called with `--proof-base` and `--results`, as the `test-proof` recipe
+does. The fixture writes the justfile recipe that `touched_cases.proof_cases` reads.
+"""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from agent_tools.delivery import fail_proof
+
+TIER = "integration"  # builds a git repository and runs the real suite runner over two checkouts
+
+PYTHON = Path(__file__).resolve().parents[1] / "python"
+GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+           "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+RECIPE = "agent-workflow-tests *args:\n  python3 -m agent_tools.delivery.suite_runner {{args}} \\\n    'tests/test_*.py'\n"
+RUN = ('base="$1"; shift; python3 -m agent_tools.delivery.suite_runner --proof-base "$base" '
+       '--results .test-proof/results.json -- "$@"')
+
+FEATURE_BASE = "def old():\n    return 0\n"
+FEATURE_WORK = FEATURE_BASE + "\n\ndef feature():\n    return 2\n"
+
+A_BASE = '''import unittest
+
+import feature
+
+
+class A(unittest.TestCase):
+    def test_one(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_two(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_three(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_edited(self):
+        self.assertEqual(feature.old(), 0)
+'''
+A_WORK = A_BASE.replace("""    def test_edited(self):
+        self.assertEqual(feature.old(), 0)
+""", """    def test_edited(self):
+        self.assertEqual(feature.feature(), 2)
+
+    def test_added(self):
+        self.assertEqual(feature.feature() + feature.old(), 2)
+""")
+
+B_BASE = '''import unittest
+
+import feature
+
+
+class Prepared(unittest.TestCase):
+    def setUp(self):
+        self.value = feature.old()
+
+    def test_first(self):
+        self.assertIsInstance(self.value, int)
+
+    def test_second(self):
+        self.assertIsNotNone(self.value)
+
+
+class Other(unittest.TestCase):
+    def test_third(self):
+        self.assertEqual(feature.old(), 0)
+
+    def test_fourth(self):
+        self.assertEqual(feature.old(), 0)
+'''
+B_WORK = B_BASE.replace("self.value = feature.old()", "self.value = feature.feature()")
+
+C_WORK = '''import unittest
+
+from feature import feature
+
+
+class Fresh(unittest.TestCase):
+    def test_one(self):
+        self.assertEqual(feature(), 2)
+
+    def test_two(self):
+        self.assertEqual(feature() * 2, 4)
+
+    def test_three(self):
+        self.assertEqual(feature() - 2, 0)
+'''
+
+D_BASE = '''import unittest
+
+import feature
+from feature import old
+
+
+class Existing(unittest.TestCase):
+    def test_untouched_one(self):
+        self.assertEqual(old(), 0)
+
+    def test_untouched_two(self):
+        self.assertEqual(old(), 0)
+
+    def test_untouched_three(self):
+        self.assertEqual(old(), 0)
+'''
+D_WORK = D_BASE.replace("from feature import old\n", '''from feature import old, old as origin
+
+EXPECTED = 2
+
+
+class Probe:
+    def seen(self):
+        return feature.feature()
+''') + '''
+    def test_added_alias_and_constant(self):
+        self.assertEqual(feature.feature() + origin(), EXPECTED)
+
+    def test_added_helper_class_and_constant(self):
+        self.assertEqual(Probe().seen(), EXPECTED)
+'''
+
+
+def git(root, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_ENV)
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                          timeout=60, check=True, env=env).stdout.strip()
+
+
+def snapshot(root):
+    run = {"argv": ["sh", "-c", RUN, "proof"], "cwd": str(root), "env": ["PYTHONPATH", "WORKFLOW_POLICY_SURFACE"]}
+    declared = {"paths": ["tests/*"], "run": "prove", "results": {"file": ".test-proof/results.json"}}
+    return {"project": {"root": str(root), "id": "example/fixture"},
+            "bindings": {"commands": {"prove": run}, "workflow": {"tests": declared}}}
+
+
+class FailProofCasesTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "project"
+        self.root.mkdir()
+        self.run_dir = Path(tmp.name).resolve() / "run"
+        git(self.root, "init", "-q", "-b", "main")
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-q", "-m", message)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def prove(self, expect=0):
+        out = io.StringIO()
+        environment = {"PYTHONPATH": os.pathsep.join([str(PYTHON), "src"]), "WORKFLOW_POLICY_SURFACE": "source"}
+        with mock.patch.object(fail_proof.resolve_project, "resolve", return_value=snapshot(self.root)), \
+                mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(out):
+            code = fail_proof.main(["prove", "--repo-root", str(self.root), "--integration-branch", "main",
+                                    "--head", self.head, "--run-dir", str(self.run_dir)])
+        self.assertEqual(code, expect, out.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_only_the_tests_a_change_adds_edits_or_reaches_are_measured_and_the_change_is_proved(self):
+        self.write("justfile", RECIPE)
+        self.write("src/feature.py", FEATURE_BASE)
+        for name, base in (("a", A_BASE), ("b", B_BASE), ("d", D_BASE)):
+            self.write(f"tests/test_{name}.py", base)
+        self.commit("tip")
+        git(self.root, "checkout", "-q", "-b", "issue")
+        self.write("src/feature.py", FEATURE_WORK)
+        for name, work in (("a", A_WORK), ("b", B_WORK), ("c", C_WORK), ("d", D_WORK)):
+            self.write(f"tests/test_{name}.py", work)
+        self.head = self.commit("change")
+
+        result = self.prove()
+
+        measured = sorted(row["name"] for row in result["tests"])
+        self.assertEqual(measured, sorted([
+            "tests/test_a.py::A.test_added", "tests/test_a.py::A.test_edited",
+            "tests/test_b.py::Prepared.test_first", "tests/test_b.py::Prepared.test_second",
+            "tests/test_c.py::Fresh.test_one", "tests/test_c.py::Fresh.test_two", "tests/test_c.py::Fresh.test_three",
+            "tests/test_d.py::Existing.test_added_alias_and_constant",
+            "tests/test_d.py::Existing.test_added_helper_class_and_constant"]), result)
+        self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
+        self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
+
+
+if __name__ == "__main__":
+    unittest.main()
