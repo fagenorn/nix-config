@@ -978,6 +978,24 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(report["digest"], "d")
         self.assertIn("fixture/one.txt", report["diff"])
 
+    def test_outline_slice_of_a_stacked_run_reads_only_the_work_beyond_what_it_holds_of_its_blocker(self):
+        self.store_note()
+        blocker_head = self.world.git(self.worktree, "rev-parse", "HEAD").strip()  # the `one` commit stands for the blocker's
+        self.world.git(self.root, "branch", "issue-41-blocker", blocker_head)
+        stacked_branch.write(self.run_dir, stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-blocker", blocker_head))
+        (self.worktree / "fixture" / "two.txt").write_text("two\n", encoding="utf-8")
+        self.world.git(self.worktree, "add", "fixture/two.txt")
+        self.world.git(self.worktree, "commit", "--quiet", "-m", "two")
+
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "2")
+
+        self.assertEqual((code, report["verdict"]), (0, "read"), report)
+        self.assertIn("fixture/two.txt", report["diff"])
+        self.assertNotIn("fixture/one.txt", report["diff"], "the blocker's change is not the slice's")
+        self.assertEqual([commit["subject"] for commit in report["commits"]], ["two"])
+        code, preflight = self.command("outline-preflight", *self.holder_issue())
+        self.assertEqual((code, preflight["base"]), (0, blocker_head), preflight)
+
     def test_outline_slice_of_a_staged_procedure_without_repo_root_reads_the_project_the_command_runs_in(self):
         self.store_note()
 
@@ -1304,7 +1322,7 @@ class OutlineCommandsTest(unittest.TestCase):
 
         self.assertEqual((code, report), (0, {"verdict": "clear", "worktree_path": str(self.worktree),
                                               "branch": OUTLINE_BRANCH, "integration_branch": "main",
-                                              "slices": [1, 2], "digest": "d"}))
+                                              "base": "origin/main", "slices": [1, 2], "digest": "d"}))
 
     def test_outline_slice_of_a_slice_already_built_is_built_and_an_unknown_one_is_refused(self):
         self.store_note()

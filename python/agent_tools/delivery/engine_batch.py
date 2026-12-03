@@ -32,10 +32,12 @@ and has an `ended` event with no run. A blocker that ends open (exit 4) is no fa
 ends open too (`end` null, no `ended` event), so a continued batch admits it once the blocker is done.
 
 A stacked admission (#2176, ADR-delivery-040) starts an issue before its blocker is done. `_drive` takes the `built`
-seam (`run` wires `stacked_branch.built` over the engine runs root and the project root): an issue is admitted, within the
+seam, `built(blocker, issue)` (`run` wires `stacked_branch.built` over the engine runs root and the project root, then
+`stackable`): an issue is admitted, within the
 same `len(running) < limit` count as any other, when every blocker it has inside the batch has ended `done` but one that
 is still running and reads built (the blocker's newest run stored a `verification` `done` and its branch tip has the
-verified tree). A chain of stacked issues works the same way; an issue with two unmerged blockers still waits, and so
+verified tree), and the issue has no open run that lacks a `stack.json` of that blocker: a run the child would continue
+copies no record, so its landing gate would read it free, and such an issue waits for its blocker like any other. A chain of stacked issues works the same way; an issue with two unmerged blockers still waits, and so
 does one parked at `blocker-unlanded`, which is run again only once its blockers are done. The `admitted` event carries
 `stacked` `{issue, run, branch, head}` (the blocker's number, run, branch and the head the issue starts from), and before
 the spawn `stacks/<issue>.json` is written atomically, or read when a cut batch left it. That file is never invalidated:
@@ -121,8 +123,8 @@ from urllib.parse import quote
 
 from agent_tools.console import sprints
 from agent_tools.delivery import (
-    engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_shell,
-    issue_reads, stacked_branch)
+    engine_batch_intake, engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_needs, engine_runs,
+    engine_shell, issue_reads, stacked_branch)
 from agent_tools.delivery.engine_batch_intake import Blocker, IssueFacts
 from agent_tools.delivery.engine_needs import Entry
 from agent_tools.delivery.engine_runs import Refused
@@ -304,6 +306,21 @@ def _spawn(issue: int, directory: Path) -> Child:
     process = subprocess.Popen([*sibling_argv("delivery.engine"), "deliver", str(issue), "--batch", str(directory)],
                                stdin=subprocess.DEVNULL, stdout=out, stderr=err)
     return Child(process, out, err)
+
+
+def stackable(runs_root: Path, project: str, issue: int, stack: stacked_branch.Stack | None) -> stacked_branch.Stack | None:
+    """`stack` when `issue` may start on it, else None: an open run of the issue is continued by its child, which copies
+    no record into it, so it must already carry one of the same blocker (a record that cannot be read refuses too)."""
+    if stack is None:
+        return None
+    try:
+        for run_dir in engine_runs.open_runs(engine_ledger.find_runs(Path(runs_root), issue, project)):
+            held = stacked_branch.read(run_dir)
+            if held is None or held.blocker != stack.blocker:
+                return None
+    except (engine_ledger.LedgerError, stacked_branch.StackError, OSError):
+        return None
+    return stack
 
 
 def _stack_record(directory: Path, issue: int, stack: stacked_branch.Stack) -> dict:
@@ -571,7 +588,7 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
            slug: str, unattended: bool,
            post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action,
            spawn: Callable[[int, Path], Child] = _spawn,
-           built: Callable[[int], stacked_branch.Stack | None] | None = None) -> None:
+           built: Callable[[int, int], stacked_branch.Stack | None] | None = None) -> None:
     """Run again the children of `resume`, then admit the `pending` issues in order and wait for every child; `rows`
     gains each issue's final row. `died` is the child whose death already ended admission, when one did. `built` reads
     whether a running blocker has a verified branch (see the module docstring); with none, no issue is admitted stacked."""
@@ -620,7 +637,7 @@ def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dic
                 pending.remove(issue)
             elif len(running) < limit and built is not None and issue not in parked:
                 unmerged = [b for b in blockers if b not in rows]
-                stack = built(unmerged[0]) if len(unmerged) == 1 and unmerged[0] in running else None
+                stack = built(unmerged[0], issue) if len(unmerged) == 1 and unmerged[0] in running else None
                 if stack is not None:
                     ledger.append("admitted", issue=issue, stacked=_stack_record(directory, issue, stack))
                     running[issue] = spawn(issue, directory)
@@ -647,7 +664,9 @@ def run(issues: list[int] | None, label: str | None, unattended: bool,
     facts = None if _open_batch(project, issues) is not None else read_facts(slug, issues)
     root = Path(snapshot["project"]["root"])
     return _batch(project, slug, issues, min(slots, parallel), unattended, facts, label=label, needs=needs,
-                  built=lambda issue: stacked_branch.built(engine_ledger.runs_root(), issue, project, root))
+                  built=lambda blocker, issue: stackable(
+                      engine_ledger.runs_root(), project, issue,
+                      stacked_branch.built(engine_ledger.runs_root(), blocker, project, root)))
 
 
 def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: bool,
@@ -655,7 +674,7 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
            post: Callable[[str, int, str, str, list[str]], str | None] = _post_owner_action,
            label: str | None = None, needs: Sequence[Entry] = (),
            ask: Callable[[dict], tuple[int | None, str | None]] = _ask,
-           built: Callable[[int], stacked_branch.Stack | None] | None = None) -> tuple[int, dict]:
+           built: Callable[[int, int], stacked_branch.Stack | None] | None = None) -> tuple[int, dict]:
     """The batch of `issues`: the open batch of the project and issue set continued (`facts` is None, nothing is read,
     nothing is asked), else a new one from `facts`, the issues' facts already read; a new batch asks the start needs
     (those of the issue bodies in `facts` and `needs`) once, before its first admission."""

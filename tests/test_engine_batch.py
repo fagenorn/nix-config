@@ -26,12 +26,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell
+from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell, stacked_branch
 from agent_tools.system.siblings import sibling_argv
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_stubbed_batch import BatchIssue, StubbedBatch
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.outline_runs import RunTree
 
 TIER = "integration"  # every case builds a repository and runs the engine as child processes
 
@@ -117,6 +118,11 @@ class EngineBatchTest(unittest.TestCase):
         self.assertEqual((stacked["run"], stacked["branch"], stacked["head"]),
                          (record["run"], record["branch"], record["head"]))
         self.assertEqual((record["blocker"], record["branch"]), (41, batch.branch_of(issues[0])))
+        started = [json.loads(path.read_text("utf-8")) for child in batch.children(run)
+                   for path in (child / "results").glob("worktree.1.json")]
+        self.assertEqual(len(started), 1, started)
+        self.assertEqual(started[0]["head"], stacked["head"], "the dependent's worktree starts on the blocker's verified head")
+        self.assertEqual(started[0]["base_sha"], stacked["head"])
         self.assertEqual(json.loads((directory / "stacks" / "43.json").read_text("utf-8")), record)
         merges = [line["payload"]["tool_input"]["command"] for line in payloads(batch.guard_log)
                   if " pr merge " in line["payload"]["tool_input"]["command"]]
@@ -128,6 +134,46 @@ class EngineBatchTest(unittest.TestCase):
         self.assertLess(merged.index(rows[41]["pr"]), merged.index(rows[43]["pr"]), "the blocker's pull request merges first")
         self.assertEqual(sorted(pull["state"] for pull in batch.pulls()), ["MERGED", "MERGED"])
         self.assertLessEqual(batch.live_peak(), SLOTS)
+
+
+class StackableTest(unittest.TestCase):
+    """`engine_batch.stackable`: an issue starts stacked only when no open run of it would be continued without a record."""
+
+    def setUp(self) -> None:
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.tree = RunTree(self, Path(root.name))
+        self.stack = stacked_branch.Stack(41, "41-20261127T120000Z-0001", "issue-41-blocker", "a" * 40)
+
+    def stackable(self) -> stacked_branch.Stack | None:
+        return engine_batch.stackable(self.tree.root, "example/project", 43, self.stack)
+
+    def new_run(self) -> Path:
+        return self.tree.run("default", [{"id": "start", "kind": "command"}], issue=43, inputs={})
+
+    def test_an_open_run_of_the_issue_without_a_record_of_this_blocker_is_never_admitted_stacked(self) -> None:
+        self.assertEqual(self.stackable(), self.stack, "no run of the issue yet")
+        self.assertIsNone(engine_batch.stackable(self.tree.root, "example/project", 43, None))
+
+        unstacked = self.new_run()  # the child would continue it and copy no record: its landing gate would read it free
+        self.assertIsNone(self.stackable())
+
+        self.tree.done(unstacked)
+        self.assertEqual(self.stackable(), self.stack, "a finished run is not continued")
+
+        other = self.new_run()
+        stacked_branch.write(other, stacked_branch.Stack(7, "7-run", "issue-7-b", "b" * 40))
+        self.assertIsNone(self.stackable(), "an open run stacked on another blocker")
+        self.tree.done(other)
+
+        matching = self.new_run()
+        stacked_branch.write(matching, self.stack)
+        self.assertEqual(self.stackable(), self.stack, "an open run that already carries this blocker's record")
+        self.tree.done(matching)
+
+        broken = self.new_run()
+        (broken / stacked_branch.STACK_FILE).mkdir()
+        self.assertIsNone(self.stackable(), "a record that cannot be read refuses")
 
 
 class Cut(Exception):
@@ -430,6 +476,34 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertEqual(spawner.started, [41, 43])
         self.assertEqual((rows[41]["end"], rows[43]["end"]), ("failed", "blocked"))
         self.assertEqual(rows[43]["detail"], "blocked by #41, which ended failed")
+
+    def test_a_stacked_admission_asks_for_the_blocker_and_the_issue_and_records_the_stack_before_the_spawn(self) -> None:
+        directory, ledger, intake = self.batch("20260101T000003Z-stacked", waits={43: 41})
+        spawner = FakeSpawner(slow={41: 3})
+        stack = stacked_branch.Stack(41, "41-first-run", "issue-41-b", "a" * 40)
+        asked: list[tuple[int, int]] = []
+
+        def built(blocker: int, issue: int) -> stacked_branch.Stack | None:
+            asked.append((blocker, issue))
+            return stack
+
+        rows: dict[int, dict] = {}
+        engine_batch._drive(directory, ledger, [43], {43: [41]}, rows, 3, [41], None, "example/fixture", False,
+                            FakePost(), spawner, built)
+
+        self.assertEqual((asked[0], spawner.started), ((41, 43), [41, 43]))
+        admitted = [e for e in engine_batch._events(directory) if e["event"] == "admitted" and e["issue"] == 43]
+        self.assertEqual(admitted[0]["stacked"], {"issue": 41, "run": "41-first-run", "branch": "issue-41-b", "head": "a" * 40})
+        self.assertEqual(json.loads((directory / "stacks" / "43.json").read_text("utf-8"))["head"], "a" * 40)
+
+        # a seam that answers none (the issue has an open run that carries no record) leaves it waiting for its blocker
+        directory, ledger, intake = self.batch("20260101T000004Z-unstacked", waits={43: 41})
+        spawner = FakeSpawner(slow={41: 3})
+        engine_batch._drive(directory, ledger, [43], {43: [41]}, {}, 3, [41], None, "example/fixture", False,
+                            FakePost(), spawner, lambda blocker, issue: None)
+        events = [(e["event"], e["issue"], e.get("stacked") is not None) for e in engine_batch._events(directory)
+                  if e["event"] != "intake"]
+        self.assertEqual(events, [("admitted", 41, False), ("ended", 41, False), ("admitted", 43, False), ("ended", 43, False)])
 
     def test_a_label_run_after_a_cut_continues_the_batch_though_its_finished_issues_left_the_open_label_list(
             self) -> None:

@@ -77,8 +77,8 @@ SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_ro
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
 BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "rounds": [], "answers": []}
 SHA = "a" * 40
-BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": BODY,
-                   "plan": "", "slices": [1]}
+BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "base": "origin/main",
+                   "issue_text": BODY, "plan": "", "slices": [1]}
 GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
 FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
 BUILT = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [], "ineligible": False,
@@ -106,9 +106,9 @@ def called(step: str, end: str) -> list[dict]:
     return reported(step, end, {"items": [{"end": end}]})
 
 
-def synced() -> list[dict]:
-    """The sync before the verification, of a run that is not stacked."""
-    return reported("stack-sync-verify", "free", {"verdict": "free"})
+def synced(step: str = "stack-sync-verify") -> list[dict]:
+    """The sync before the verification (or before the build), of a run that is not stacked."""
+    return reported(step, "free", {"verdict": "free"})
 
 
 def planned(outline: dict) -> list[dict]:
@@ -209,9 +209,13 @@ class OutlineRouteTest(Replayed):
 
         self.assertEqual(self.edges(replay)[-3:], [("design-rereview", "pass"), ("design-regraded", "clean"),
                                                    ("outline-revised-note", "posted")])
-        self.assertEqual(replay.action.step, "build")
-        self.assertIsInstance(replay.action, RunCall)
-        self.assertEqual(replay.action.procedure, "outline-build")
+        self.assertEqual(replay.action.step, "stack-sync-build", "the blocker is synced in before the build starts")
+        built = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),
+                            revised(OUTLINE), rereviewed(DESIGN_PASS), reported("outline-revised-note", "posted"),
+                            synced("stack-sync-build"))
+        self.assertEqual(built.action.step, "build")
+        self.assertIsInstance(built.action, RunCall)
+        self.assertEqual(built.action.procedure, "outline-build")
 
     def test_a_design_review_flagging_a_slice_that_persists_state_with_empty_carries_goes_to_the_revise_and_rereview(
             self):
@@ -225,7 +229,7 @@ class OutlineRouteTest(Replayed):
                          [("design-graded", "findings"), ("open-findings", "read"), ("outline-revise", "planned"),
                           ("revise-mapped", "mapped")])
         self.assertIn(("design-rereview", "pass"), edges)
-        self.assertEqual(replay.action.step, "build")
+        self.assertEqual(replay.action.step, "stack-sync-build")
 
     def entries(self, edges: list[tuple[str, str]], step: str) -> int:
         return sum(1 for name, _ in edges if name == step)
@@ -519,8 +523,8 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
                   + reported("plan-preflight", "clear", preflight) + planned(free)
                   + reported("outline-read", "read", FIRST_READ))
 
-        replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), called("build", "done"),
-                             synced(), called("verification", "done"), called("land-gate", "free"), called("landing", "done"),
+        replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), synced("stack-sync-build"),
+                             called("build", "done"), synced(), called("verification", "done"), called("land-gate", "free"), called("landing", "done"),
                              called("closing", "hold"))
 
         self.assertEqual(self.edges(replay)[-7:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),

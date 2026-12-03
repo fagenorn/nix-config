@@ -1291,7 +1291,7 @@ SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": "", **extra},)
-       for pre, extra in (("preflight", {"fail_proof": "builder"}), ("plan-preflight", {}))},
+       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main"}), ("plan-preflight", {}))},
     "plan": ({"evidence": "p", "task_numbers": [1], "tasks": [PLAN_TASK]},
              {"evidence": "p", "task_numbers": [1], "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
@@ -1344,7 +1344,8 @@ CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reveri
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted")),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
+                ("stack-sync-build", "exhausted")),
     "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),

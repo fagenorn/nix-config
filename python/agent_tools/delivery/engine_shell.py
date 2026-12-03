@@ -25,8 +25,10 @@ inputs, each only to a procedure that declares it: `issue` (the issue number), `
 `repo_root` (the project root) and `holder` (`<host>/<run id>` of the root run, which a child run inherits); a declared one with no value in the project is refused.
 
 A new root run of a `--batch` child copies the batch's `stacks/<issue>.json`, when the file exists, into its directory as
-`stack.json` (issue 2176; ADR-delivery-040), refusing a file that is not a stack record; a continued run keeps the copy it has, whichever
-entry continues it, and a run created without the file is unstacked.
+`stack.json` (issue 2176; ADR-delivery-040) through `stacked_branch.write` (synced before the run is published), refusing a
+path that exists and is not a stack record file (only an absent one means unstacked); a continued run keeps the copy it has,
+whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
+with a sentence naming the run's blocker.
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
@@ -465,10 +467,9 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                                                 "state": reading.state, "digest": reading.digest})
         held.append(_take_run_lock(staged, holder["started"]))
         stacked = None if batch is None else Path(batch) / "stacks" / f"{issue}.json"
-        if stacked is not None and stacked.is_file():  # a new root run of a stacked issue records its blocker (issue 2176)
-            shutil.copyfile(stacked, staged / stacked_branch.STACK_FILE)
-            try:
-                stacked_branch.read(staged)
+        if stacked is not None and os.path.lexists(stacked):  # only an absent file means unstacked (issue 2176)
+            try:  # a new root run of a stacked issue records its blocker, durably, through the one writer
+                stacked_branch.write(staged, stacked_branch.read_file(stacked))
             except stacked_branch.StackError as error:
                 raise Refused(f"{stacked}: {error}") from error
         if replaced is not None:
@@ -865,7 +866,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
-                         + engine_rounds.named_sentence(named), stop, named, look)
+                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look)
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
@@ -963,6 +964,21 @@ def _record_core_transitions(run_dir: Path, ledger: list[dict], walk: engine_cor
                 "visit": transition.visit, "outcome": transition.outcome, "to": transition.target,
                 **({"dropped": list(transition.dropped)} if transition.dropped else {}),
                 **({"named": list(transition.named)} if transition.named else {})})
+
+
+def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
+    """The sentence a `blocker-dropped` stop closes its detail with, naming the blocker of the run's `stack.json` so a
+    batch row identifies it; empty at any other stop and for a run with no readable record (issue 2176)."""
+    if stop_name != "blocker-dropped":
+        return ""
+    try:
+        stack = stacked_branch.read(run_dir)
+    except stacked_branch.StackError:
+        return ""
+    if stack is None:
+        return ""
+    return (f" Blocker #{stack.blocker} was dropped: its branch {stack.branch} is gone or was reset, so the head "
+            f"{stack.head[:12]} this issue started from is not on it.")
 
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,

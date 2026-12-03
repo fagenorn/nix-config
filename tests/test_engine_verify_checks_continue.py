@@ -38,11 +38,11 @@ PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integrat
 SYNCED = ("stack-sync-verify", "free", {"verdict": "free"})  # a run that is not stacked
 PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                        ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
-                       ("direct-lane", "done", ended("done")), SYNCED]}
+                       ("stack-sync-build", "free", {"verdict": "free"}), ("direct-lane", "done", ended("done")), SYNCED]}
 OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d"}),
             ("design-review", "pass", DESIGN_PASS), ("outline-note", "posted")]
 BUILT = [("build", "done", ended("done")), SYNCED]
-PLANNED |= {"default": [*OUTLINED, ("stack-sync-route", "free", {"verdict": "free"}), *BUILT], "outline": [*OUTLINED, *BUILT]}
+PLANNED |= {"default": [*OUTLINED, ("stack-sync-route", "free", {"verdict": "free"}), *BUILT], "outline": [*OUTLINED, ("stack-sync-build", "free", {"verdict": "free"}), *BUILT]}
 
 
 def tearDownModule() -> None:

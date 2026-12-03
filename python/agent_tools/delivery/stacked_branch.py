@@ -17,10 +17,15 @@ tip is past the verified tree (a fix in progress) reads not built, so a dependen
 head.
 
 `blocker_state(stack, repo_root, integration)` recomputes one `Reading(state, tip, detail)` from git on each call:
-`landed` when the recorded head is an ancestor of `origin/<integration>`; else `dropped` when the blocker branch is
-absent locally and on origin, or the recorded head is not an ancestor of its tip (the branch was reset), with a
-detail that names `#<blocker>` and the reason; else `live` with the branch's current tip (the local branch, else
-origin's). `tip` is None unless the state is `live`."""
+`landed` when the recorded head is an ancestor of `origin/<integration>`, with `tip` that integration commit (it holds
+all the blocker's work, so it is what a dependent takes in); else `dropped` when the blocker branch is absent locally and
+on origin (origin is asked, never its cached remote-tracking ref, which a deleted branch leaves behind), or the recorded
+head is not an ancestor of its tip (the branch was reset), with a detail that names `#<blocker>` and the reason; else
+`live` with the branch's current tip (the local branch, else origin's). `tip` is None when the state is `dropped`.
+
+`own_base(stack, repo_root, integration, worktree)` is the revision a stacked run's own work is measured from: the
+newest commit holding the blocker's work that the worktree's HEAD holds (a `Reading`'s `tip`), else the recorded head, so
+a diff from it never shows the blocker's change as the dependent's."""
 
 from __future__ import annotations
 
@@ -102,12 +107,17 @@ def write(run_dir: Path, stack: Stack) -> None:
 
 
 def read(run_dir: Path) -> Stack | None:
-    """The run's `stack.json` record, None when it has none."""
+    """The run's `stack.json` record, None when it has none (a path that is not a record file is a `StackError`)."""
     path = Path(run_dir) / STACK_FILE
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    if not os.path.lexists(path):
         return None
+    return read_file(path)
+
+
+def read_file(path: Path) -> Stack:
+    """The stack record in the file `path`; one that is absent, unreadable or not a record is a `StackError`."""
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise StackError(f"{STACK_FILE} is not readable: {error}") from None
     if (not isinstance(document, dict) or set(document) != set(STACK_MEMBERS)
@@ -152,8 +162,8 @@ def built(runs_root: Path, issue: int, project: str, repo_root: Path) -> Stack |
                                               for key in ("branch", "worktree_path")):
         return None
     branch = start["branch"]
-    head = _rev(Path(repo_root), f"refs/heads/{branch}")
-    tree = _rev(Path(repo_root), f"refs/heads/{branch}^{{tree}}")
+    head = _rev(Path(repo_root), f"refs/heads/{branch}")  # read once: the tree is that commit's, whatever moves the branch
+    tree = _rev(Path(repo_root), f"{head}^{{tree}}") if head is not None else None
     if head is None or tree is None or not HEAD_RE.fullmatch(head):
         return None
     try:
@@ -165,13 +175,42 @@ def built(runs_root: Path, issue: int, project: str, repo_root: Path) -> Stack |
     return Stack(issue, run_dir.name, branch, head)
 
 
+def _remote_tip(root: Path, branch: str) -> str | None:
+    """The commit origin's branch `branch` is at now, None when origin has no such branch.
+
+    Origin is asked: the remote-tracking ref a fetch without pruning leaves behind is no proof that the branch exists. A
+    tip this repository does not hold yet is fetched; an origin that cannot be asked is a `StackError`."""
+    done = _git(root, "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}")
+    if done.returncode == 2:
+        return None
+    first = done.stdout.split()
+    if done.returncode != 0 or not first or not HEAD_RE.fullmatch(first[0]):
+        raise StackError(f"git ls-remote failed: {done.stderr.strip()}")
+    if _rev(root, f"{first[0]}^{{commit}}") is None:
+        fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
+        if fetched.returncode != 0:
+            raise StackError(f"git fetch failed: {fetched.stderr.strip()}")
+    return first[0]
+
+
+def own_base(stack: Stack, repo_root: Path, integration: str, worktree: Path | None = None) -> str:
+    """The revision the stacked run's own work is measured from (see the module docstring)."""
+    try:
+        tip = blocker_state(stack, repo_root, integration).tip
+        if tip is not None and worktree is not None and Path(worktree).is_dir() and _is_ancestor(Path(worktree), tip, "HEAD"):
+            return tip
+    except StackError:
+        pass
+    return stack.head
+
+
 def blocker_state(stack: Stack, repo_root: Path, integration: str) -> Reading:
     """`landed`, `dropped` or `live` for the blocker of `stack`, read from git."""
     root = Path(repo_root)
     target = _rev(root, f"refs/remotes/origin/{integration}")
     if target is not None and _is_ancestor(root, stack.head, target):
-        return Reading("landed", None, f"#{stack.blocker} landed: its head is on origin/{integration}")
-    tip = _rev(root, f"refs/heads/{stack.branch}") or _rev(root, f"refs/remotes/origin/{stack.branch}")
+        return Reading("landed", target, f"#{stack.blocker} landed: its head is on origin/{integration}")
+    tip = _rev(root, f"refs/heads/{stack.branch}") or _remote_tip(root, stack.branch)
     if tip is None:
         return Reading("dropped", None, f"#{stack.blocker} was dropped: branch {stack.branch} is absent locally and on origin")
     if not _is_ancestor(root, stack.head, tip):

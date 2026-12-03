@@ -59,7 +59,8 @@ def designed(marked: bool) -> list[dict]:
     return (reported("criteria", "clear", CRITERIA) + reported("start", "done", START)
             + reported("issue", "read", {"marked": marked}) + reported("plan-preflight", "clear", PREFLIGHT)
             + reported("outline", "planned", OUTLINE) + reported("outline-read", "read", FIRST_READ)
-            + reported("design-review", "pass", DESIGN_PASS) + reported("outline-note", "posted"))
+            + reported("design-review", "pass", DESIGN_PASS) + reported("outline-note", "posted")
+            + reported("stack-sync-build", "free", {"verdict": "free"}))
 
 
 def slice_read(slice_: dict, diff: str = "") -> dict:

@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -75,6 +76,117 @@ class StackStepsTest(unittest.TestCase):
             code = issue_setup.main(["stack-landed", "--holder", self.holder, "--issue", str(DEPENDENT),
                                      "--worktree-path", str(self.worktree)])
         return code, json.loads(out.getvalue())
+
+    def command(self, *argv: str) -> tuple[int, dict]:
+        """`issue-setup <argv>`, run in this process: (exit status, the document it printed)."""
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.world.env, clear=True), contextlib.redirect_stdout(out):
+            code = issue_setup.main(list(argv))
+        return code, json.loads(out.getvalue())
+
+    def land_blocker(self, *, own: str, upstream: str) -> str:
+        """The dependent commits `own` to `shared.txt`; the blocker lands (a merge commit on origin/main) and origin/main then
+        gains one more commit that writes `upstream` to `shared.txt`: the tip of origin/main."""
+        (self.worktree / "shared.txt").write_text(own, encoding="utf-8")
+        self.git("-C", str(self.worktree), "add", "shared.txt")
+        self.git("-C", str(self.worktree), "commit", "-m", "the dependent's own change")
+        merged = self.git("commit-tree", f"{self.head}^{{tree}}", "-p", self.base, "-p", self.head, "-m", "merge the blocker")
+        other = Path(self.world.home) / "main-clone"
+        self.git("worktree", "add", "--detach", str(other), merged)
+        (other / "shared.txt").write_text(upstream, encoding="utf-8")
+        self.git("-C", str(other), "add", "shared.txt")
+        self.git("-C", str(other), "commit", "-m", "another change on main")
+        tip = self.git("-C", str(other), "rev-parse", "HEAD")
+        self.git("-C", str(other), "push", "origin", "HEAD:refs/heads/main")
+        return tip
+
+    def test_a_conflict_with_the_integration_branch_after_the_blocker_landed_is_given_to_the_resolver_and_resolves(self):
+        tip = self.land_blocker(own="dependent\n", upstream="main\n")
+
+        code, gate = self.gate()
+        self.assertEqual((code, gate["verdict"], gate["files"]), (0, "conflict", ["shared.txt"]), gate)
+        code, sync = self.sync()  # what the restack run's own sync answers for the same conflict
+        self.assertEqual((code, sync["verdict"], sync["tip"], sync["files"]), (0, "conflict", tip, ["shared.txt"]), sync)
+        self.assertEqual(self.git("-C", str(self.worktree), "status", "--porcelain"), "", "the merge was aborted")
+
+        facts = {"verdict": "clear", "worktree_path": str(self.worktree), "branch": BRANCH, "integration_branch": "main"}
+        replay = engine_core.replay(load(PROCEDURES, "restack"), CLOSE_OUT_INPUTS,  # the restack the landing gate calls
+                                    reported("preflight", "clear", facts) + reported("sync", "conflict", sync))
+        self.assertEqual(replay.action.step, "restack-resolve", "the resolver is given the integration commit to merge")
+        self.git("-C", str(self.worktree), "merge", "--no-ff", "-X", "ours", "-m", "resolved", sync["tip"])  # the resolver's merge
+        code, resynced = self.sync()
+        self.assertEqual((code, resynced["verdict"]), (0, "current"), resynced)
+        code, landed = self.gate()
+        self.assertEqual((code, landed["verdict"]), (0, "landed"), landed)
+
+    def test_a_blocker_commit_that_landed_before_the_build_reaches_the_dependent_at_its_sync(self):
+        tip = self.land_blocker(own="dependent\n", upstream="main\n")
+        self.git("-C", str(self.worktree), "rm", "-q", "-f", "shared.txt")
+        self.git("-C", str(self.worktree), "commit", "-m", "the dependent drops its own change")
+
+        code, sync = self.sync()
+
+        self.assertEqual((code, sync["verdict"], sync["tip"]), (0, "merged", tip), sync)
+        self.assertEqual(self.git("-C", str(self.worktree), "merge-base", "--is-ancestor", tip, "HEAD"), "")
+        self.assertIn("Merge origin/main into", self.git("-C", str(self.worktree), "log", "-1", "--format=%s"))
+
+    def test_a_merge_in_progress_in_the_worktree_is_left_as_it_is_and_reads_as_an_error(self):
+        self.land_blocker(own="dependent\n", upstream="main\n")
+        # the conflicted merge a resolver began and left half resolved
+        merging = subprocess.run(["git", "-C", str(self.worktree), "merge", "--no-ff", "origin/main"],
+                                 capture_output=True, text=True, env={**self.world.env}, check=False)
+        self.assertNotEqual(merging.returncode, 0, merging.stdout)
+        (self.worktree / "shared.txt").write_text("half resolved\n", encoding="utf-8")
+
+        for command in (self.sync, self.gate):
+            code, answer = command()
+            self.assertEqual((code, answer["verdict"]), (1, "error"), answer)
+            self.assertIn("merge is already in progress", json.dumps(answer))
+            self.git("-C", str(self.worktree), "rev-parse", "-q", "--verify", "MERGE_HEAD")
+            self.assertEqual((self.worktree / "shared.txt").read_text(encoding="utf-8"), "half resolved\n")
+
+    def test_an_existing_branch_that_does_not_hold_the_recorded_head_is_not_adopted_by_the_worktree_step(self):
+        flags = ("--repo-root", str(self.root), "--holder", self.holder)
+        behind = Path(self.world.home) / "behind"
+        self.git("branch", "issue-43-behind", self.base)
+        code, answer = self.command("worktree", *flags, "--branch", "issue-43-behind", "--worktree-path", str(behind))
+        self.assertEqual((code, answer["verdict"]), (0, "mismatch"), answer)
+        self.assertIn(f"#{BLOCKER}", answer["detail"])
+        self.assertIn(self.head[:12], answer["detail"])
+
+        holding = Path(self.world.home) / "holding"
+        self.git("branch", "issue-43-holding", self.head)
+        code, answer = self.command("worktree", *flags, "--branch", "issue-43-holding", "--worktree-path", str(holding))
+        self.assertEqual((code, answer["verdict"]), (0, "adopted"), answer)
+
+        fresh = Path(self.world.home) / "fresh"
+        code, answer = self.command("worktree", *flags, "--branch", "issue-43-fresh", "--worktree-path", str(fresh))
+        self.assertEqual((code, answer["verdict"], answer["base_sha"]), (0, "made", self.head), answer)
+
+    def test_the_own_base_of_a_stacked_run_is_what_it_holds_of_its_blocker_and_that_of_any_other_is_the_integration_branch(self):
+        base = issue_setup.own_base(self.holder, str(self.root), "main", str(self.worktree))
+        self.assertEqual(base, self.head)
+        (self.worktree / "own.txt").write_text("own\n", encoding="utf-8")
+        self.git("-C", str(self.worktree), "add", "own.txt")
+        self.git("-C", str(self.worktree), "commit", "-m", "own work")
+        self.assertEqual(self.git("-C", str(self.worktree), "diff", "--name-only", f"{base}...HEAD"), "own.txt")
+        with mock.patch.dict(os.environ, self.world.env, clear=True):
+            self.assertEqual(issue_setup.own_base("host-a/41-none", str(self.root), "main", str(self.worktree)), "origin/main")
+            self.assertEqual(issue_setup.own_base(None, str(self.root), "main", str(self.worktree)), "origin/main")
+
+    def test_a_review_reads_the_run_s_own_diff_and_the_applicability_reviewer_the_code_the_run_starts_from(self):
+        for name in ("direct-review.md", "direct-review-lite.md"):
+            text = (PROCEDURES / name).read_text(encoding="utf-8")
+            self.assertIn("git diff {{preflight.base}}...{{preflight.branch}}", text, name)
+            self.assertNotIn("origin/{{preflight.integration_branch}}", text, name)
+        self.assertIn("{{preflight.base}}", (PROCEDURES / "setup-applies.md").read_text(encoding="utf-8"))
+        for name in ("direct", "outline-build"):
+            for step in load(PROCEDURES, name)["steps"]:
+                if step.get("prompt") in ("direct-review.md", "direct-review-lite.md") or step.get("command") == "independent-review":
+                    self.assertIn("preflight.base", step["in"], f"{name}.{step['id']}")
+        setup = {step["id"]: step for step in load(PROCEDURES, "setup")["steps"]}
+        self.assertIn("run.holder", setup["preflight"]["in"])
+        self.assertIn("preflight.base", setup["applies"]["in"])
 
     def test_landing_waits_for_the_blocker_then_lands_on_the_integration_branch_that_holds_it(self):
         for name in sorted(path.stem for path in PROCEDURES.glob("*.json")):  # every entry that calls `land` is gated

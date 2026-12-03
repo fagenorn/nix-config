@@ -6,7 +6,10 @@ detail}`, `error` the closed code, `transient` true for a failure worth retrying
 error is exit 2 with `error` `usage`.
 
 `preflight --repo-root <path> --issue <n> [--holder <h>]` prints `{verdict, branch, worktree_path,
-integration_branch, issue_text, plan, pr, detail}`. The branch is `issue-branch`'s (it fetches
+integration_branch, base, issue_text, plan, pr, detail}`. `base` is the revision the issue's own work is measured from
+(`git diff <base>...HEAD` is that work): `origin/<integration>`, or, for a run whose `stack.json` the holder names, the
+newest commit holding its blocker that the worktree holds, else the recorded blocker head (`stacked_branch.own_base`),
+so no review reads the blocker's change as the issue's. The branch is `issue-branch`'s (it fetches
 origin). The verdict is the first gate that refuses, in this order: `closed` (the issue is
 not open), `parked` (it carries the label `needs-verification` or `parked`), `duplicate` (a
 merged pull request whose closing references list the issue; one that only mentions it does
@@ -34,18 +37,21 @@ branch, head, base_sha, status, detail}` after `git fetch origin`. It makes or a
 worktree: an existing worktree on the branch is adopted; else the local branch is added at
 `<p>`; else the remote branch; else the branch is made from the integration branch
 (`made`); a run whose `stack.json` the holder names makes the branch at the recorded blocker head instead: `made` with
-`base_sha` that head, `stacked` the blocker's issue number and a detail that says so. `dirty` reports a worktree on the branch with changes (`status` holds the first 40
+`base_sha` that head, `stacked` the blocker's issue number and a detail that says so; an existing branch of such a run
+that does not hold that head is `mismatch`, never adopted. `dirty` reports a worktree on the branch with changes (`status` holds the first 40
 lines of `git status --porcelain`); `mismatch` is `<p>` on another branch, the branch
 checked out at another path, or a detached HEAD that is not at the branch tip with a clean
 tree. A clean detached HEAD at the branch tip is switched back to the branch (`adopted`).
 It never resets, cleans, restores, stashes or deletes.
 
 `stack-sync --holder <h> --issue <n> --worktree-path <p>` brings a stacked run's blocker up to date in the worktree
-(ADR-delivery-040), at a stage boundary. The run `<h>` names has no `stack.json`, or its blocker has landed
-(`stacked_branch.blocker_state`; the landing gate brings the integration branch in): `free`. HEAD already holds the
-blocker branch's tip: `current`. Else `git merge --no-ff <tip>` with the message `Merge #<blocker> head into <branch>`:
-`merged` with `head`; a conflict aborts the merge and is `conflict` with the unmerged `files`. Every answer but `free`
-names the `blocker`, its `branch` and the `tip`. Which tip the run last took in is read from git ancestry each time, never
+(ADR-delivery-040), at a stage boundary. The run `<h>` names has no `stack.json`: `free`. The tip is the blocker
+branch's, or, once the blocker has landed (`stacked_branch.blocker_state`), `origin/<integration>`'s commit, which holds
+all its work. HEAD already holds the tip: `current`. Else `git merge --no-ff <tip>` with the message `Merge #<blocker> head
+into <branch>` (`Merge origin/<integration> into <branch>` once landed): `merged` with `head`; a conflict aborts the merge
+and is `conflict` with the unmerged `files`, so a resolver is given the tip to merge in either state. A merge already in
+progress in the worktree is never aborted: it is `error`. Every answer but `free` names the `blocker`, its `branch` and
+the `tip`. Which tip the run last took in is read from git ancestry each time, never
 stored, so a run cut between the merge and its result answers `current` on its next visit. A blocker branch that is
 gone, or reset so that it no longer holds the recorded head, while the blocker is unlanded is `dropped`, with the `blocker`,
 its `branch` and a detail that names `#<blocker>` and the reason (`stacked_branch.blocker_state`'s text); a merge git
@@ -101,8 +107,8 @@ It writes nothing in the worktree. `outline-note-check` takes the same arguments
 record when the run's own comment of this outline exists, else `{verdict: "absent"}` (the check of the mutating
 `outline-note` step: the claim is renewed before the comment is published).
 
-`outline-preflight --holder <h> --issue <n>` prints `{verdict: "clear", worktree_path, branch, integration_branch,
-slices, digest}`, `slices` the approved slices' numbers in order and `digest` the approved outline's. The location is the
+`outline-preflight --holder <h> --issue <n>` prints `{verdict: "clear", worktree_path, branch, integration_branch, base,
+slices, digest}` (`base` as `preflight`'s), `slices` the approved slices' numbers in order and `digest` the approved outline's. The location is the
 approved record's, never derived again.
 
 `outline-lanes --holder <h> --issue <n>` splits the approved slices into lanes (`outline_lanes.lanes`). One lane is
@@ -147,8 +153,9 @@ slices not yet in HEAD and removes them.
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
 `{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
-route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff origin/<integration>...HEAD` in
-the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that merge base); a `k` the approved outline lacks is `error` `slice_unknown`.
+route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff <base>...HEAD` in
+the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that base, `<base>` being
+`origin/<integration>` or a stacked run's `base` as `preflight` gives it); a `k` the approved outline lacks is `error` `slice_unknown`.
 With several lanes `worktree_path` and `branch` are those of slice `k`'s lane and `commits` are the lane's own non-merge
 commits that are in neither the issue branch nor origin/<integration>: the lane's earlier slices only. `diff` is taken in
 the lane worktree against a base tree, the merge (`git merge-tree --write-tree`) of the merge bases of HEAD and the
@@ -337,7 +344,9 @@ def preflight(args: argparse.Namespace) -> dict:
         derived = issue_branch.derive(args.repo_root, args.issue)
     except issue_branch.BranchRefusal as refusal:
         raise _refusal(refusal) from None
-    return _judged(args, snapshot, derived)
+    out = _judged(args, snapshot, derived)
+    out["base"] = own_base(args.holder, args.repo_root, out["integration_branch"], out["worktree_path"])
+    return out
 
 
 def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> dict:
@@ -387,20 +396,24 @@ def stack_sync(args: argparse.Namespace) -> dict:
         reading = stacked_branch.blocker_state(stack, Path(path), integration)
     except stacked_branch.StackError as error:
         raise Failure("git_failed", str(error)) from None
-    if reading.state == "landed":
-        return {"verdict": "free", "blocker": stack.blocker, "detail": reading.detail}
     if reading.state == "dropped":
         return {"verdict": "dropped", "blocker": stack.blocker, "branch": stack.branch, "detail": reading.detail}
     tip = reading.tip
+    landed = reading.state == "landed"  # the integration commit holds the blocker's work: it is what the run takes in
+    what = f"origin/{integration} {tip[:12]}, which holds #{stack.blocker}" if landed else f"the head {tip[:12]} of #{stack.blocker}"
     out = {"blocker": stack.blocker, "branch": stack.branch, "tip": tip}
     if _git(path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
-        return {**out, "verdict": "current", "detail": f"HEAD holds the head {tip[:12]} of #{stack.blocker}"}
-    return {**out, **_merge_in(path, tip, f"Merge #{stack.blocker} head into {{here}}", f"the head {tip[:12]} of #{stack.blocker}")}
+        return {**out, "verdict": "current", "detail": f"HEAD holds {what}"}
+    message = f"Merge origin/{integration} into {{here}}" if landed else f"Merge #{stack.blocker} head into {{here}}"
+    return {**out, **_merge_in(path, tip, message, what)}
 
 
 def _merge_in(path: str, ref: str, message: str, what: str) -> dict:
     """`git merge --no-ff ref` in `path` (`{here}` in `message` is its branch): the `merged` answer with the new `head`, or
     the `conflict` answer with the unmerged `files` once the merge is aborted; a merge git refuses otherwise is a Failure."""
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0:
+        # a merge already in progress holds work (a resolution begun) that an abort would discard: it is left as it is
+        raise Failure("git_failed", f"a merge is already in progress in {path}; conclude or abort it before {what} is merged")
     here = _git(path, "branch", "--show-current").stdout.strip() or "HEAD"
     done = _git(path, "merge", "--no-ff", "-m", message.format(here=here), ref, check=False)
     if done.returncode == 0:
@@ -435,6 +448,15 @@ def stack_landed(args: argparse.Namespace) -> dict:
     if _git(path, "merge-base", "--is-ancestor", target, "HEAD", check=False).returncode == 0:
         return {**out, "verdict": "landed", "detail": f"#{stack.blocker} landed and HEAD holds {target}"}
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
+
+
+def own_base(holder: str | None, repo_root: str, integration: str, worktree: str | None) -> str:
+    """The revision the run's own work is measured from: `origin/<integration>`, or for a stacked run the newest commit
+    holding its blocker that the worktree holds (`stacked_branch.own_base`), so no review shows the blocker's change."""
+    stack = run_stack(holder)
+    if stack is None:
+        return f"origin/{integration}"
+    return stacked_branch.own_base(stack, Path(repo_root), integration, Path(worktree) if worktree else None)
 
 
 def _commit_list(path: str, *span: str) -> list[dict] | None:
@@ -475,9 +497,9 @@ def plan_preflight(args: argparse.Namespace) -> dict:
     out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
     del out["merged_refs"], out["fail_proof"]
     out["routed"] = None
-    stack = run_stack(args.holder)
+    out["base"] = own_base(args.holder, args.repo_root, out["integration_branch"], out["worktree_path"])
     out["adopted"] = adopted_work(out["worktree_path"], args.branch, out["integration_branch"],
-                                  stack.head if stack else None)
+                                  out["base"] if run_stack(args.holder) else None)
     worktree = Path(out["worktree_path"])
     paths = planning_paths(out["issue_text"])
     if not paths:
@@ -843,6 +865,7 @@ def outline_preflight(args: argparse.Namespace) -> dict:
     record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
     return {"verdict": "clear", "worktree_path": record["worktree_path"], "branch": record["branch"],
             "integration_branch": record["integration_branch"],
+            "base": own_base(args.holder, record["worktree_path"], record["integration_branch"], record["worktree_path"]),
             "slices": [s["n"] for s in record["outline"]["slices"]], "digest": record["digest"]}
 
 
@@ -1015,8 +1038,9 @@ def outline_slice(args: argparse.Namespace) -> dict:
         path, branch = _lane_names(record, _lane_of(lanes, args.item))
         diff, commits = _lane_view(path, record["branch"], f"origin/{integration}")
     else:
-        diff = _git(path, "diff", f"origin/{integration}...HEAD").stdout
-        commits = _branch_commits(path, integration)[1]
+        base = own_base(args.holder, path, integration, path)  # a stacked run's blocker change is not this slice's
+        diff = _git(path, "diff", f"{base}...HEAD").stdout
+        commits = _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
             "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
@@ -1277,6 +1301,12 @@ def _worktree(args: argparse.Namespace) -> dict:
     elif verdict == "detached":
         _git(args.worktree_path, "switch", args.branch)
         verdict = "adopted"
+    stack = run_stack(args.holder) if verdict == "adopted" else None
+    if stack is not None and _git(args.worktree_path, "merge-base", "--is-ancestor", stack.head, "HEAD",
+                                  check=False).returncode != 0:
+        # an adopted branch of a stacked run must start on the blocker's verified head, or the run never holds it
+        return _report(args, "mismatch", f"the branch {args.branch} does not hold the head {stack.head[:12]} of the verified "
+                       f"branch {stack.branch} of its blocker #{stack.blocker}", integration)
     return _report(args, verdict, detail, integration)
 
 

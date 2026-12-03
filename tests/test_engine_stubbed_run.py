@@ -155,7 +155,7 @@ class ProcessRefusalTest(Scenario):
 
 SETUP_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
 SETUP_CLEAR = {"issue_text": "t", "branch": "issue-41-add-a-greeting", "worktree_path": "/w",
-               "integration_branch": "main"}
+               "integration_branch": "main", "base": "origin/main"}
 OTHER_HOLDER = "other-host/41-20261101T000000Z-abcd"
 
 

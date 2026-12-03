@@ -20,8 +20,8 @@ STANDARD = ("Add a greet() function to the fixture module, next to `secrets/x.ya
 BLOCKED_BUILD = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes": "n", "acceptance": [],
                  "sensitive": False, "ineligible": False, "tests": [], "holds": SHA}
 
-ROOT_ORDER = ["start", "plan-preflight", "outline", "outline-read", "design-review", "outline-note", "build",
-              "stack-sync-verify", "verification", "land-gate", "landing", "closing"]
+ROOT_ORDER = ["start", "plan-preflight", "outline", "outline-read", "design-review", "outline-note", "stack-sync-build",
+              "build", "stack-sync-verify", "verification", "land-gate", "landing", "closing"]
 
 
 def building(path: str, text: str) -> dict:

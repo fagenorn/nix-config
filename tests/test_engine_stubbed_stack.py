@@ -32,8 +32,9 @@ FIXTURES = AdoptedFixtures()
 
 JUDGED = ("default.stack-sync-plan", "default.resync-plan", "default.stack-sync-route", "default.resync-route",
           "default.stack-sync-verify", "default.resync-verify", "default.land-gate", "default.resync-land",
-          "deliver.stack-sync-verify", "deliver.resync-verify", "deliver.resync-land",
-          "outline.stack-sync-verify", "outline.resync-verify", "outline.resync-land",
+          "deliver.stack-sync-build", "deliver.resync-build", "deliver.stack-sync-verify", "deliver.resync-verify",
+          "deliver.resync-land", "outline.stack-sync-build", "outline.resync-build", "outline.stack-sync-verify",
+          "outline.resync-verify", "outline.resync-land",
           "restack.preflight", "restack.sync", "restack.restack-resolve", "restack.resynced")
 STEPS = StepCoverage(PROCEDURES, ("default", "deliver", "outline", "restack"), only=JUDGED)
 
@@ -72,6 +73,29 @@ class EngineStubbedStackTest(OutlineScenario):
     def ancestor(self, run, commit: str, of: str) -> bool:
         done = subprocess.run([REAL_GIT, "-C", str(run.fixture.root), "merge-base", "--is-ancestor", commit, of])
         return done.returncode == 0
+
+    def test_a_dropped_blocker_ends_the_dependent_at_blocker_dropped_and_its_result_line_names_the_blocker(self):
+        run = self.stacked({})
+        run.world.git(run.fixture.root, "update-ref", "-d", f"refs/heads/{run.blocker_branch}")  # gone locally, never on origin
+
+        done = run.deliver(plan=None)
+
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        line = run.line(done)
+        self.assertEqual(line["end"], "blocker-dropped")
+        self.assertIn(f"#{BLOCKER}", line["detail"], "the batch row's detail identifies the blocker")
+        self.assertIn(run.blocker_branch, line["detail"])
+
+    def test_a_stack_record_path_that_is_not_a_file_refuses_the_run_instead_of_starting_it_unstacked(self):
+        run = self.stacked({})
+        record = run.batch / "stacks" / f"{DEPENDENT}.json"
+        record.unlink()
+        record.mkdir()
+
+        done = run.deliver(plan=None)
+
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.runs(), [], "no run was published")
 
     def test_a_later_blocker_commit_reaches_the_dependent_before_its_next_stage_and_a_conflict_is_resolved_by_the_dependent_run(self):
         # a blocker commit made during the dependent's planning is in its history when `implement` starts
@@ -121,18 +145,23 @@ class StackSyncStepsTest(Replayed):
         """(procedure, inputs, events up to the sync, sync step, restack call, step after, stop)."""
         standard, direct = read_issue(STANDARD), read_issue(DEFAULT_BODY)
         built = reported("stack-sync-route", "free", FREE) + reported("direct-lane", "done", self.ended("done"))
+        outlined = to_the_design_review(OUTLINE) + reviewed(DESIGN_PASS) + reported("outline-note", "posted")
         return (
             ("default", INPUTS, standard, "stack-sync-plan", "resync-plan", "plan-preflight", "restack-plan"),
             ("default", INPUTS, direct, "stack-sync-route", "resync-route", "direct-lane", "restack-route"),
             ("default", INPUTS, direct + built, "stack-sync-verify", "resync-verify", "verification", "restack-verify"),
+            ("deliver", CLOSE_OUT_INPUTS, self.events_to_direct_lane(synced=False), "stack-sync-build", "resync-build",
+             "direct-lane", "restack-build"),
             ("deliver", CLOSE_OUT_INPUTS, self.events_to_direct_lane() + reported("direct-lane", "done", self.ended("done")),
              "stack-sync-verify", "resync-verify", "verification", "restack"),
-            ("outline", INPUTS, to_the_design_review(OUTLINE) + reviewed(DESIGN_PASS) + reported("outline-note", "posted")
+            ("outline", INPUTS, outlined, "stack-sync-build", "resync-build", "build", "restack-build"),
+            ("outline", INPUTS, outlined + reported("stack-sync-build", "free", FREE)
              + reported("build", "done", self.ended("done")), "stack-sync-verify", "resync-verify", "verification", "restack"))
 
     def test_a_sync_goes_on_when_clean_calls_restack_on_a_conflict_and_stops_when_restack_does_not_resolve_it(self):
         for procedure, inputs, events, sync, call, after, stop in self.boundaries():
             with self.subTest(procedure=procedure, sync=sync):
+                self.assertEqual(self.replay(procedure, inputs, events).action.step, sync, "nothing starts before the sync")
                 for verdict in ("free", "current", "merged"):
                     clean = self.replay(procedure, inputs, events, reported(sync, verdict, {"verdict": verdict}))
                     self.assertEqual(clean.action.step, after, verdict)
@@ -153,7 +182,9 @@ class StackSyncStepsTest(Replayed):
                 self.assertEqual(broken.action, Stop(stop, "owner-decision", sync))
 
     def test_a_conflict_at_the_landing_gate_calls_restack_and_goes_back_to_the_verification_when_it_is_resolved(self):
-        for procedure, inputs, events, sync, *_ in self.boundaries()[2:]:  # the entries whose verification the gate follows
+        for procedure, inputs, events, sync, *_ in self.boundaries():
+            if sync != "stack-sync-verify":  # the entries whose verification the gate follows
+                continue
             with self.subTest(procedure=procedure):
                 gated = events + reported(sync, "free", FREE) + reported("verification", "done", self.ended("done"))
                 conflict = self.replay(procedure, inputs, gated, reported("land-gate", "conflict", CONFLICT))

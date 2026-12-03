@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import stacked_branch
 from agent_tools.verification import verified_tree
@@ -122,6 +123,69 @@ class StackedBranchTest(unittest.TestCase):
         with self.assertRaises(stacked_branch.StackError):
             stacked_branch.write(dependent, other)
         self.assertEqual(stacked_branch.read(dependent), stack, "a record is written once and never rewritten")
+
+
+    def test_the_blocker_branch_is_resolved_once_so_a_head_is_never_paired_with_the_tree_of_another(self):
+        run = self.blocker_run()
+        verified = self.commit(self.worktree, "feature.txt", "feature")
+        self.verify_tip(run)
+        self.commit(self.worktree, "fix.txt", "a fix past the verified tree")  # the branch is at an unverified commit
+        real = stacked_branch._rev
+
+        def moving(root: Path, revision: str) -> str | None:
+            found = real(root, revision)
+            if revision == f"refs/heads/{BRANCH}":
+                git(self.repo, "update-ref", f"refs/heads/{BRANCH}", verified)  # reset to the verified commit between reads
+            return found
+
+        with mock.patch.object(stacked_branch, "_rev", moving):
+            self.assertIsNone(self.built(), "the unverified head read first is not admitted with the verified tree")
+
+    def test_a_blocker_deleted_on_origin_reads_dropped_though_its_cached_remote_ref_stays(self):
+        head = self.commit(self.worktree, "other.txt", "other")
+        git(self.repo, "branch", "issue-41-gone", head)
+        git(self.repo, "push", "origin", "issue-41-gone")
+        git(self.repo, "fetch", "origin")  # the remote-tracking ref is cached, and a fetch without --prune keeps it
+        stack = stacked_branch.Stack(BLOCKER, "41-20261127T120000Z-0001", "issue-41-gone", head)
+        git(self.repo, "branch", "-D", "issue-41-gone")
+        self.assertEqual(self.state(stack).state, "live", "origin still has the branch")
+        self.assertEqual(self.state(stack).tip, head)
+
+        git(self.origin, "update-ref", "-d", "refs/heads/issue-41-gone")  # deleted on origin; this clone never pruned
+        git(self.repo, "rev-parse", "--verify", "refs/remotes/origin/issue-41-gone")  # still cached
+        reading = self.state(stack)
+        self.assertEqual(reading.state, "dropped")
+        self.assertIn("#41", reading.detail)
+        self.assertIn("absent", reading.detail)
+
+    def test_a_landed_blocker_reads_the_integration_commit_as_its_tip_and_a_run_measures_its_own_work_from_what_it_holds(self):
+        run = self.blocker_run()
+        verified = self.commit(self.worktree, "feature.txt", "feature")
+        self.verify_tip(run)
+        stack = self.built()
+        dependent = self.scratch / "wt-43"
+        git(self.repo, "worktree", "add", "-b", "issue-43-dependent", str(dependent), verified)
+        self.commit(dependent, "own.txt", "the dependent's own work")
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main", dependent), verified)
+
+        later = self.commit(self.worktree, "later.txt", "a later blocker commit")
+        git(dependent, "merge", "--no-ff", "-m", "sync", later)
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main", dependent), later,
+                         "the blocker commit the run took in is not the run's own work")
+        self.assertEqual(git(dependent, "diff", "--name-only", f"{later}...HEAD"), "own.txt")
+
+        git(self.repo, "push", "origin", f"{later}:refs/heads/main")
+        landed = self.state(stack)
+        self.assertEqual((landed.state, landed.tip), ("landed", later))
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main", dependent), later)
+
+    def test_a_stack_file_is_read_only_from_a_regular_record_and_never_taken_for_absent_when_it_exists(self):
+        run = self.tree.run("default", [{"id": "start", "kind": "command"}], issue=43, inputs={})
+        (run / stacked_branch.STACK_FILE).mkdir()
+        with self.assertRaises(stacked_branch.StackError):
+            stacked_branch.read(run)
+        with self.assertRaises(stacked_branch.StackError):
+            stacked_branch.read_file(run / "absent.json")
 
 
 if __name__ == "__main__":
