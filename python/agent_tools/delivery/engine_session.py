@@ -808,6 +808,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
                 stdout, stderr = engine_stop.communicate(
                     process, prompt.encode("utf-8"), stop=stop, timeout=remaining,
                     drain=DRAIN_SECONDS)
+                ended.extend(engine_stop.end_tree(process.pid))  # a leader that ended by itself leaves its tree
             except subprocess.TimeoutExpired:
                 timed_out = True
                 stdout, stderr, late = _end_overrun(process)

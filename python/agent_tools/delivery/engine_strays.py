@@ -10,6 +10,9 @@ real path or below it. The engine's own pid, its ancestors and its live descenda
 table cannot be read nothing is, since what to keep out cannot be known. Processes with a controlling tty (a person's shell,
 a terminal Claude session) are kept out.
 
+`end_in_worktree(path)` ends each of them through `engine_stop.end_tree` (a process an earlier tree took is not signalled
+again) and returns the sorted pids signalled.
+
 `strays(run_dir)` is `in_worktree` over every worktree the run's ledger recorded, each process once, answered only when the
 run's lock has no live holder (a held lock, even a shared probe that would block, answers none) and a ledger that cannot be
 read answers none. A run recorded without any `cwd` has no worktree to scan.
@@ -24,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, engine_stop
 
 LSOF_SECONDS = 20
 SYSTEM_LSOF = "/usr/sbin/lsof"  # where macOS keeps it, for a PATH that omits it
@@ -124,6 +127,15 @@ def in_worktree(path: str | Path) -> list[dict]:
                 and (cwd == base or cwd.startswith(base.rstrip(os.sep) + os.sep))):
             found.append({"pid": pid, "cwd": cwd})
     return found
+
+
+def end_in_worktree(path: str | Path) -> tuple[int, ...]:
+    """End the tree (`engine_stop.end_tree`) of every `in_worktree(path)` process; the sorted pids signalled."""
+    ended: set[int] = set()
+    for stray in in_worktree(path):
+        if stray["pid"] not in ended:  # an earlier tree may have taken it
+            ended.update(engine_stop.end_tree(stray["pid"]))
+    return tuple(sorted(ended))
 
 
 def _held(run_dir: Path) -> bool:

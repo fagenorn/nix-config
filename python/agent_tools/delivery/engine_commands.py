@@ -417,6 +417,7 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
     except BaseException as error:  # an interrupt, a SIGTERM or a stop must not leave the group alive
         error.ended = tuple(sorted({*ended, *engine_stop.end_group(process)}))
         raise
+    ended.extend(engine_stop.end_tree(process.pid))  # a leader that ended by itself leaves its tree
     outcome, result = grade(stdout, process.returncode)
     return Ran(outcome, result, process.returncode, time.monotonic() - started,
-               stdout, stderr or b"")
+               stdout, stderr or b"", ended=tuple(sorted(set(ended))))

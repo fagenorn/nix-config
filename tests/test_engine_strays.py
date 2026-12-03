@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from tests.test_engine_deliver import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
 )
-from tests.test_engine_stop import pid_in, reap, reap_recorded, until
+from tests.test_engine_stop import TrappingCommandProject, gone, pid_in, reap, reap_recorded, until
 
 TIER = "integration"  # the cases start engine and stand-in processes
 
@@ -50,11 +51,12 @@ def sleeper(test: unittest.TestCase, cwd: Path) -> int:
     return process.pid
 
 
-class StrayStatusTest(unittest.TestCase):
-    def stopped_run(self) -> tuple[WorktreeProject, Path]:
-        """A run of an implementer step in a worktree, stopped by request while its session hangs."""
+class WorktreeRunTest(unittest.TestCase):
+    def started_run(self, **env: str) -> tuple[WorktreeProject, subprocess.Popen, Path]:
+        """A run of an implementer step in a worktree, its stub session started and holding (`env` goes to the stub)."""
         project = WorktreeProject(self)
         project.env.pop("CLAUDE_ACCOUNT", None)
+        project.env.update(env)
         copy_roles(project, "implementer")
         hold = project.tmp / "hold.pids"
         install_stub(project, RESULT_NORMAL, hold=hold)
@@ -77,6 +79,13 @@ class StrayStatusTest(unittest.TestCase):
         self.addCleanup(running.kill)
         until(self, lambda: any(e["event"] == "process_started" and e["step"] == "draft"
                                 for run in project.runs() for e in project.events(run)) and pid_in(hold))
+        return project, running, hold
+
+
+class StrayStatusTest(WorktreeRunTest):
+    def stopped_run(self) -> tuple[WorktreeProject, Path]:
+        """A run of an implementer step in a worktree, stopped by request while its session hangs."""
+        project, running, _ = self.started_run()
         argv, options = project.command("stop", "2224")
         stopped = subprocess.run(argv, capture_output=True, timeout=60, **options)
         self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
@@ -108,6 +117,58 @@ class StrayStatusTest(unittest.TestCase):
                 os.close(held)
             self.assertEqual(self.strays(project), [{"cwd": worktree, "pid": stray}])
         os.kill(stray, signal.SIGKILL)
+
+
+class SessionEndedFromOutsideTest(WorktreeRunTest):
+    def agent_step_leader_ended(self) -> None:
+        project, running, hold = self.started_run(CLAUDE_STUB_ORPHANS="own-group,new-session")
+        leader, in_group, in_session = (int(word) for word in hold.read_text(encoding="utf-8").split())
+        for pid in (leader, in_group, in_session):
+            self.addCleanup(reap, pid)
+        self.assertNotEqual(os.getpgid(in_group), leader)  # neither child is in the leader's group
+        self.assertNotEqual(os.getsid(in_session), os.getsid(leader))
+        os.kill(leader, signal.SIGTERM)  # as the memory floor does: the leader only
+        out, err = running.communicate(timeout=60)
+        self.assertIn("exit -15", err, out + err)
+        for pid in (leader, in_group, in_session):
+            gone(self, pid)
+        (run,) = project.runs()
+        (stopped,) = [e for e in project.events(run) if e["event"] == "process_stopped"]
+        self.assertEqual((stopped["step"], stopped["visit"], stopped["cause"]), ("draft", 1, "exit"))
+        self.assertLessEqual({in_group, in_session}, set(stopped["ended"]))
+
+    def command_step_leader_ended(self) -> None:
+        project = TrappingCommandProject(self)
+        project.env.update(CLAUDE_STUB_TRAP="1", CLAUDE_STUB_ORPHANS="group")
+        procedures = project.procedures([step("a", "standin-trap", "done", on={
+            "ok": "done", "failed": "done", "out-of-bounds": "done"})])
+        argv, options = project.command("deliver", "2224", "--procedures", str(procedures), "--plan", "blueprint",
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        running = subprocess.Popen(argv, **options)
+        self.addCleanup(running.communicate)
+        self.addCleanup(running.kill)
+        until(self, lambda: pid_in(project.trap_hold) and len(project.trap_hold.read_text().split()) == 3)
+        leader, in_session, in_group = (int(word) for word in project.trap_hold.read_text().split())
+        for pid in (leader, in_session, in_group):
+            self.addCleanup(reap, pid)
+        os.kill(leader, signal.SIGTERM)  # the trap-mode leader ignores the first one
+        time.sleep(1)
+        os.kill(leader, signal.SIGTERM)
+        out, err = running.communicate(timeout=60)
+        self.assertEqual(running.returncode, 0, out + err)
+        for pid in (leader, in_group):
+            gone(self, pid)
+        (run,) = project.runs()
+        (stopped,) = [e for e in project.events(run) if e["event"] == "process_stopped"]
+        self.assertEqual((stopped["step"], stopped["visit"], stopped["cause"]), ("a", 1, "exit"))
+        self.assertIn(in_group, stopped["ended"])
+        # a child in a session of its own has no link left to a dead command's tree: only a worktree finds it (an agent step's)
+
+    def test_a_session_ended_from_outside_leaves_no_group_member_or_worktree_process_alive(self):
+        with self.subTest(step="agent"):
+            self.agent_step_leader_ended()
+        with self.subTest(step="command"):
+            self.command_step_leader_ended()
 
 
 if __name__ == "__main__":

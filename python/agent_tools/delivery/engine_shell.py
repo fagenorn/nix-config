@@ -167,6 +167,13 @@ tree is ended, naming the pids `engine_stop.end_tree` signalled: cause `request`
 the result is stored, `signal` while a SIGTERM's `SystemExit` unwinds (re-raised after the append) and, for a group member
 `engine_session.reaping` ended, from the member's own visit.
 
+A step that ends by itself (its leader exits, as when the memory floor or another outside signal ends it: exit -15) still
+leaves its tree ended: `engine_session.launch` and `engine_commands.run` run `engine_stop.end_tree` over the dead
+leader's group and descendants, and a step that names a worktree also ends, through `engine_stop.end_tree`, every process
+`engine_strays.in_worktree` returns for it (the engine, its ancestors and its live descendants are never among them, so no
+other step is touched). `process_stopped` with cause `exit` names every pid ended, and is appended only when there is at
+least one (an agent step before its result is read, a command step before it is graded).
+
 A stop that declares `round` is continued by the engine itself, in the same walk: `engine_rounds` records the round and
 rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
 from the run's ledger (never written to `run.json`, never given to a child).
@@ -226,7 +233,7 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
+    engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -1114,10 +1121,11 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
                                              "step": name, "visit": visit, "pid": pid,
                                              "started": _now()})
 
-    def record_bound(ran: engine_commands.Ran) -> None:
-        if ran.timed_out or ran.ended:  # the command's or the guard's timeout ended a tree
+    def record_ended(ran: engine_commands.Ran) -> None:
+        if ran.ended or ran.timed_out:  # a timeout (the command's or the guard's) is a bound, else the leader ended by itself
+            cause = "bound" if ran.timed_out or ran.outcome == "refused" else "exit"
             engine_ledger.append_event(run_dir, {"event": "process_stopped", "at": _now(), "step": name,
-                                                 "visit": visit, "cause": "bound", "ended": list(ran.ended)})
+                                                 "visit": visit, "cause": cause, "ended": list(ran.ended)})
 
     def run(command: str, subcommand: str | None, timeout: float) -> engine_commands.Ran:
         try:
@@ -1130,7 +1138,7 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
                               "cause": "request" if isinstance(error, engine_stop.Stopped) else "signal",
                               "ended": list(error.ended)})
             raise
-        record_bound(ran)
+        record_ended(ran)
         return ran
 
     before = read_head(table.root) if step["holds"] == "head" else None
@@ -1566,8 +1574,13 @@ def _launch_until_answered(
                 raise
             if launched.timed_out:
                 event("process_stopped", step=name, visit=visit, cause="bound", ended=list(launched.ended))
-            elif launched.ended and engine_session.ending():  # `reaping` ended a group member
-                event("process_stopped", step=name, visit=visit, cause="signal", ended=list(launched.ended))
+            elif engine_session.ending():  # `reaping` ended a group member
+                if launched.ended:
+                    event("process_stopped", step=name, visit=visit, cause="signal", ended=list(launched.ended))
+            else:  # the leader ended by itself: what it left in its group, then in the worktree, is ended
+                left = sorted({*launched.ended, *(engine_strays.end_in_worktree(root) if worktree else ())})
+                if left:
+                    event("process_stopped", step=name, visit=visit, cause="exit", ended=left)
             answer = engine_session.read_answer(answer_path)
         reading = engine_session.read_result(launched.stdout)
         if answer.all_out and launched.exit_code == engine_session.ALL_OUT_EXIT:

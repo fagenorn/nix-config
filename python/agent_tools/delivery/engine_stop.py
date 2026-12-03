@@ -32,7 +32,8 @@ in, every member of `root`'s group and their descendants, so a root that has alr
 ended. Each gets SIGTERM and then SIGCONT, so a frozen process runs its handler. The grace is counted in polls, not
 seconds: `GRACE_POLLS` polls `POLL_SECONDS` apart, each walking the table again from every pid already known and
 adding any new one (a child reparented to init, one forked during the grace), which gets the same two signals. A walk
-that times out or fails is a poll that found nothing new. The grace ends early once no known pid is alive. Every
+that times out or fails is a poll that found nothing new. A first walk that finds nothing alive (a root already
+reaped with no group member left) returns at once with no pid. The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
 poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
 caller's end of a child it owns: `end_tree`, then the leader's reap and the pipes' close, returning the ended pids.
@@ -270,6 +271,8 @@ def end_tree(root: int) -> tuple[int, ...]:
         return fresh
 
     grow(_walk())
+    if not known:  # nothing of the tree is left: a step that ended by itself without a trace
+        return ()
     for signum in (signal.SIGTERM, signal.SIGCONT):
         _send(known, signum)
     for _ in range(GRACE_POLLS):
