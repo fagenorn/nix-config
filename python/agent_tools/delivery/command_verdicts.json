@@ -102,6 +102,7 @@
       "criteria-form": [
         "clear",
         "plain",
+        "undeclared",
         "error"
       ],
       "note": [
@@ -123,6 +124,7 @@
       "outline-lanes": [
         "one",
         "several",
+        "conflict",
         "error"
       ],
       "outline-merge": [

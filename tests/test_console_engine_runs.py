@@ -202,6 +202,14 @@ class ReadingTest(unittest.TestCase):
             "other/app": [engine_runs.engine_entry(states[2], None)]})
 
 
+class EngineRunsTest(unittest.TestCase):
+    def test_a_slice_conflict_stop_reads_as_work_overlapping_other_work_or_main(self):
+        state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
+                           last_event=LAST_AT)
+        self.assertEqual(engine_runs.line_text(state),
+                         "stopped at work that overlaps other work or main, needs your decision")
+
+
 class SprintEngineTest(unittest.TestCase):
     def read(self, fixture, probe, project="acme/app", issues=(41, 42), now_ms=None):
         return engine_runs.sprint_engine([poll_state(fixture, probe)], project, set(issues), now_ms)

@@ -67,6 +67,8 @@ only from the observed oid. `cas_lies=n` makes the next n applied swaps answer f
 spike's observed lie. `refuse_to=[oid, ...]` makes every swap that would move a ref to one of
 those oids answer failure with a reason (`REFUSED`), changing nothing, and `refuse_create=True` does so for every ref create; `refusal` replaces the reason (issue 1132). Schedule entries are the bare op names `get`, `create` and `cas`, with
 the comment store's semantics. `refs()` reads the store, `set_ref(ref, sha)` moves a ref.
+`changes=[{"ref": r, "after": n, "value": sha_or_None}]` scripts the store by read count: after the
+n-th single-ref read of `r` it takes `sha`, and None deletes it, so a waiter sees a lock freed on a chosen poll.
 `prefix=...` leaves the read of a ref outside that prefix to the registered responses, which is
 how `land_lock_ready` serves the land lock beside a release's own branch and tag reads (issue 875).
 
@@ -208,14 +210,23 @@ if tool == "gh" and (state / "refs.json").exists():
                                                  for name in sorted(refs) if name.startswith(arg)]))
                     sys.exit(0)
                 if kind == "get":
+                    seen = refs.get(arg)
+                    reads = store.setdefault("reads", {})
+                    reads[arg] = reads.get(arg, 0) + 1
+                    for change in store.get("changes", []):  # after this read, the ref takes the value
+                        if change["ref"] == arg and change["after"] == reads[arg]:
+                            if change["value"] is None:
+                                refs.pop(arg, None)
+                            else:
+                                refs[arg] = change["value"]
                     if lose:
                         lost_reply()
                     save_refs(store)
-                    if arg not in refs:
+                    if seen is None:
                         sys.stderr.write("gh: Not Found (HTTP 404)\\n")
                         sys.exit(1)
                     sys.stdout.write(json.dumps({"ref": arg, "node_id": "REF_x",
-                                                 "object": {"sha": refs[arg], "type": "commit"}}))
+                                                 "object": {"sha": seen, "type": "commit"}}))
                     sys.exit(0)
                 if kind == "create":
                     name, sha = arg
@@ -663,14 +674,17 @@ class ForgeWorld:
 
     def ref_store(self, slug: str, refs: dict[str, str] | None = None, *, node_id: str = "R_kgDOtest",
                   schedule=(), cas_lies: int = 0, lose_reply=(), prefix: str = "", refuse_to=(),
-                  refuse_create: bool = False, refusal: str = "") -> None:
+                  refuse_create: bool = False, refusal: str = "", changes=()) -> None:
         """Serve one repository's git refs from shared state (see REF_HANDLER); with `prefix`,
-        a read of a ref outside it is left to the registered responses."""
+        a read of a ref outside it is left to the registered responses. `changes` (dicts `ref`,
+        `after`, `value`) script the store: after the `after`-th read of `ref` it takes `value`,
+        and None deletes it."""
         (self.state / "refs.json").write_text(json.dumps({
             "slug": slug, "refs": dict(refs or {}), "node_id": node_id, "prefix": prefix,
             "schedule": list(schedule), "cursor": 0, "cas_lies": cas_lies,
             "refuse_to": list(refuse_to), "refuse_create": refuse_create, "refusal": refusal,
-            "lose_reply": list(lose_reply)}), encoding="utf-8")
+            "lose_reply": list(lose_reply), "changes": [dict(c) for c in changes], "reads": {}}),
+            encoding="utf-8")
 
     def refs(self) -> dict[str, str]:
         """The ref store's refs now: full name to sha."""

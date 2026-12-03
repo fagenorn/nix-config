@@ -42,7 +42,8 @@ def copy_solution(source_root, destination):
         ignore=shutil.ignore_patterns("bin", "obj"),
     )
     for read in (Path("docs/guides/architecture.md"),
-                 Path("tests/fixtures/forge-issue-dependencies.json")):
+                 Path("tests/fixtures/forge-issue-dependencies.json"),
+                 Path("tests/fixtures/forge-markers-grammar.json")):
         (destination / read).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_root / read, destination / read)
 
@@ -54,6 +55,7 @@ class CopySolutionTest(unittest.TestCase):
             for name in ("dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
                          "docs/guides/architecture.md",
                          "tests/fixtures/forge-issue-dependencies.json",
+                         "tests/fixtures/forge-markers-grammar.json",
                          "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
                          "dotnet/obj/project.assets.json"):
                 (source / name).parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +67,8 @@ class CopySolutionTest(unittest.TestCase):
             )
             self.assertEqual(
                 ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
-                 "tests/fixtures/forge-issue-dependencies.json"],
+                 "tests/fixtures/forge-issue-dependencies.json",
+                 "tests/fixtures/forge-markers-grammar.json"],
                 found,
             )
 

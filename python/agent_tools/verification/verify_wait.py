@@ -9,7 +9,10 @@ writes nothing to the tracker or to disk.
 Which checks wait. Only an owner check: `verify_exec.gate(check, ()).reason` is one of
 `verify_run.OWNER_GATES`. A check the runner may run unattended, or one stopped at
 `command_not_verification`, never yields a `Wait`: the unattended rule of
-ADR-verification-003 is reused, not restated. A check with a live result yields nothing.
+ADR-verification-003 is reused, not restated. `command_not_verification` is deliberately not in
+`OWNER_GATES`: this module calls `gate(check, ())` with an empty verification list, so every command
+check would read it and become an owner wait, and the console cannot tell which are outside the list.
+The runner asks for it through its own `verify_run.ASKED_GATES` (issue 2183, ADR-verification-011). A check with a live result yields nothing.
 A live or paid check with a `command` run is assumed approvable: whether the command is a verification
 command is a fact of the project contract, which the console never reads, so a due one reads `due_command`
 (the runner may still refuse it with `command_not_verification`, which only the runner can say).

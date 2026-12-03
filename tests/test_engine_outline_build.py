@@ -205,6 +205,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
         self.assertEqual(stopped.action.step, "build")
         self.assertEqual(load(PROCEDURES, "outline-slice")["stops"]["task"]["reenter"], "slice")
         self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["task"]["reenter"], "lanes")
+        self.assertEqual(load(PROCEDURES, "outline-build")["stops"]["slice-conflict"]["reenter"], "lanes")
 
     def test_a_slice_reply_with_no_commit_or_no_holding_commit_is_not_built_and_stops_at_task(self):
         for blank in ({"commit": ""}, {"holds": ""}, {"start_head": ""}):
