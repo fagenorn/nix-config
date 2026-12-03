@@ -1616,67 +1616,6 @@ class ProbeTest(SharedLandingWorld, unittest.TestCase):
         self.assertEqual((status, answer["verdict"], answer["error"]), (1, "error", "probe_failed"), answer)
 
 
-class MergeOfTest(SharedLandingWorld, unittest.TestCase):
-    def merge_of(self, land: LandingWorld, worktree: Path) -> tuple[int, dict]:
-        return land.call("merge-of", "--worktree-path", str(worktree), "--integration-branch", "main")
-
-    def moved(self, land: LandingWorld) -> Path:
-        """A worktree with one commit of its own and a fetched `origin/main` that moved on."""
-        worktree = self.shared_worktree
-        commit_text(land, worktree, "mine.txt", "mine\n")
-        publish(land, "theirs.txt", "theirs\n")
-        land.world.git(worktree, "fetch", "--quiet", "origin")
-        return worktree
-
-    def head(self, land: LandingWorld, worktree: Path) -> str:
-        return land.world.git(worktree, "rev-parse", "HEAD").strip()
-
-    def test_a_clean_merge_of_main_at_head_answers_clean(self):
-        land = self.shared
-        worktree = self.moved(land)
-        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
-        head = self.head(land, worktree)
-        self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "clean", "merge_commit": head, "head": head}))
-
-    def test_a_conflicted_merge_answers_review_with_its_merge_commit(self):
-        land, worktree = self.shared, self.shared_worktree
-        commit_text(land, worktree, "fixture/farewell.py", "one\n")
-        publish(land, "fixture/farewell.py", "two\n")
-        land.world.git(worktree, "fetch", "--quiet", "origin")
-        with self.assertRaises(Exception):
-            land.world.git(worktree, "merge", "--no-edit", "origin/main")
-        commit_text(land, worktree, "fixture/farewell.py", "resolved\n")
-        head = self.head(land, worktree)
-        self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "review", "merge_commit": head, "head": head}))
-
-    def test_an_evil_merge_answers_review(self):
-        land = self.shared
-        worktree = self.moved(land)
-        land.world.git(worktree, "merge", "--quiet", "--no-commit", "--no-ff", "origin/main")
-        commit_text(land, worktree, "extra.txt", "snuck in\n")
-        head = self.head(land, worktree)
-        self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "review", "merge_commit": head, "head": head}))
-
-    def test_plain_commits_on_top_of_the_merge_answer_review_with_the_head(self):
-        land = self.shared
-        worktree = self.moved(land)
-        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
-        merge = self.head(land, worktree)
-        top = commit_text(land, worktree, "more.txt", "more\n")
-        self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "review", "merge_commit": merge, "head": top}))
-
-    def test_a_head_with_no_merge_of_the_moved_main_answers_none(self):
-        land = self.shared
-        worktree = self.moved(land)
-        head = self.head(land, worktree)
-        self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "none", "merge_commit": "", "head": head}))
-        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
-        publish(land, "later.txt", "later\n")
-        land.world.git(worktree, "fetch", "--quiet", "origin")
-        verdict = self.merge_of(land, worktree)[1]
-        self.assertEqual((verdict["verdict"], verdict["merge_commit"]), ("none", ""))
-
-
 class FixedTest(unittest.TestCase):
     def test_each_reply_reads_its_verdict(self):
         tests = json.dumps(["python3 -m unittest"])

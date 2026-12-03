@@ -21,6 +21,10 @@ The commits the branch already holds, each with its sha and subject: {{slice.com
 The diff so far, that of the lane's earlier slices (the slices built before this one in this worktree; for a lane worktree, its diff from the issue branch):
 {{slice.diff}}
 
+Give the change evidence that fails without it, at the cheapest level the project's testing standard offers: an assertion added to an existing test counts, and a test may be replaced when the replacement is named with the fault it catches.
+
+Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion. Never weaken, skip or disable a check to make it pass.
+
 Test first:
 - When the slice's change already exists on the branch, run its proving test on the branch without red-first (the commits listed above and the diff show what exists): do not write the change again and do not remove it to see the test fail; if it passes, return status done with commit equal to start_head and `holds` set to the commit that holds the change (its full sha), and commit nothing. If it fails, or the change exists only in part, build the rest as below and set `holds` to the commit that holds the change, or to your own commit when you made it.
 - Otherwise write the slice's proving test, run it and see it fail, then implement the slice.

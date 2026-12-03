@@ -30,6 +30,7 @@ from agent_tools.delivery import landing, look_marker
 from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
 from tests.engine_look_support import ASKED, HOLDER, PLACED, WORKTREE, Replayed, edges_of, ended, step_argv
+from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -172,7 +173,7 @@ class LookLandTest(LedgerMaker, Replayed):
                     ("issue", "read", {"body": MARKED, "marked": True, "lane_paths": {}}),
                     ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": "b",
                                                  "integration_branch": "main", "routed": [], "route_detail": ""}),
-                    ("plan", "planned", {"task_numbers": [1]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+                    ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                     ("plan-review", "pass", {"verdict": "pass", "findings": []}),
                     ("plan-note", "posted"), ("direct-lane", "done", ended("done")),
                     ("verification", "done", ended("done")), ("looking", "done", ended("done")),

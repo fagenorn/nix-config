@@ -24,7 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import (
-    engine, engine_ledger, engine_session, engine_shell, procedure_check,
+    brief_evidence, engine, engine_ledger, engine_session, engine_shell, procedure_check,
 )
 from agent_tools.delivery.engine_session import (
     NOT_STARTED, ROLE_BOUNDS, Answer, Bounds, Reading, Role, RoleError, diagnostic, launch,
@@ -648,6 +648,14 @@ REVIEW_REPLY = {"type": "object",
 ROLE_NAMES = ("planner", "implementer", "reviewer", "reviewer-lite")
 
 
+def standards_suffix(project: EngineProject) -> str:
+    """What the engine appends to a prompt of a role that writes or reviews tests: the section naming the contract's
+    standards paths, each resolved under the project's real root."""
+    paths = json.loads((project.root / ".agents/project.json").read_text("utf-8"))["bindings"]["paths"]["standards"]
+    root = os.path.realpath(project.root)
+    return "\n\n" + brief_evidence.standards_section([os.path.join(root, path) for path in paths])
+
+
 def install_stub(project: EngineProject, canned: Path | bytes, exit: int | str = 0,
                  diagnostic: str | None = None, resumed: Path | bytes | None = None,
                  hold: Path | None = None) -> Path:
@@ -788,7 +796,7 @@ class DeliverSessionTest(unittest.TestCase):
             self.assertEqual(line["host_settings"], "required")
             self.assertIn("--strict-mcp-config", argv)
             self.assertEqual(line["cwd"], os.path.realpath(project.root))
-            self.assertEqual(line["stdin"], "Draft issue 1514.\n")
+            self.assertEqual(line["stdin"], "Draft issue 1514.\n" + standards_suffix(project))
             self.assertEqual(after(argv, "--model"), frontmatter(text, "model"))
             self.assertEqual(after(argv, "--effort"), frontmatter(text, "effort"))
             tools = frontmatter(text, "tools")
