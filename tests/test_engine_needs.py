@@ -142,7 +142,11 @@ class EngineNeedsTest(unittest.TestCase):
                 ("ordered", "  1. credential: the DNS API token\n", "the DNS API token"),
                 ("ordered paren, four spaces", "    2) credential: the DNS API token\n", "the DNS API token"),
                 ("tab grandchild", "\t- for the site\n\t\t- credential: the DNS API token\n",
-                 "for the site the DNS API token")):
+                 "for the site the DNS API token"),
+                ("empty marker", "  -\n    credential: the DNS API token\n", "the DNS API token"),
+                ("empty ordered marker", "  1.\n     credential: the DNS API token\n", "the DNS API token"),
+                ("empty marker, trailing space", "  - \n    credential: the DNS API token\n", "the DNS API token"),
+                ("empty tab marker", "\t-\n\t\tcredential: the DNS API token\n", "the DNS API token")):
             with self.subTest(name):
                 entries = engine_needs.parse(head + children + "- Decide the cut\n", 12)
                 self.assertEqual([(e.credential, e.text) for e in entries],

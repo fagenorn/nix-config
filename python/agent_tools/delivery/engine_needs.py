@@ -2,7 +2,9 @@
 
 `parse(body, issue)` returns the `Entry` of each bullet (its marker indented by at most three spaces, as Markdown
 reads a list) under a `## Needs from a person` heading of an issue
-body, up to the next heading, outside fenced code (the fence reading of `issue_body.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text, and so does a nested list item (a bullet or an ordered `1.`/`1)` item, at any indent at or past the column where the parent's text starts, a tab counting to the next multiple of four, as Markdown nests a list), whose text joins the parent's, so the parent's `credential:` tag covers it. A
+body, up to the next heading, outside fenced code (the fence reading of `issue_body.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text, and so does a nested list item (a bullet or an ordered `1.`/`1)` item, at any indent at or past the column where the parent's text starts, a tab counting to the next multiple of four, as Markdown nests a list), whose text joins the parent's, so the parent's `credential:` tag covers it. A nested item may leave its marker line empty
+and start its text on the next non-blank line, indented to the item's content column (the marker's indent plus its width plus one);
+a blank line, another item or a heading in between leaves the marker empty, and a line indented less continues the parent's text. A
 leading `credential:` tag (any case), the bullet's own or a nested bullet's, sets `credential` and is stripped from the text; a bullet with no text left
 is no entry. A body without the heading gives no entry. `issue` is the number the entries are for.
 
@@ -38,6 +40,7 @@ HEADING = re.compile(r"#{2}\s+needs from a person\s*#*\s*$", re.IGNORECASE)
 ANY_HEADING = re.compile(r"#{1,6}(\s|$)")
 BULLET = re.compile(r"( {0,3})[-*+](\s+)(?:\[[ xX]\]\s+)?(\S.*)$")
 ITEM = re.compile(r"( *)(?:[-*+]|\d{1,9}[.)])(\s+)(?:\[[ xX]\]\s+)?(\S.*)$")
+EMPTY_ITEM = re.compile(r"( *)([-*+]|\d{1,9}[.)])\s*$")
 TAG = re.compile(r"credential:\s*", re.IGNORECASE)
 PNG = re.compile(r"\.png\b", re.IGNORECASE)
 SCREENSHOT = re.compile(r"\bscreen ?shot(s?)\b", re.IGNORECASE)
@@ -77,7 +80,9 @@ def parse(body: str, issue: int = 0) -> list[Entry]:
     tagged: set[int] = set()
     under = False
     content = 0
+    opened = None
     for line in issue_body.body_lines(body):
+        child_column, opened = opened, None
         if line.fenced:
             continue
         if ANY_HEADING.match(line.text):
@@ -88,6 +93,7 @@ def parse(body: str, issue: int = 0) -> list[Entry]:
         text = line.text.expandtabs(4)
         bullet = BULLET.match(text)
         nested = ITEM.match(text)
+        empty = EMPTY_ITEM.match(text)
         if bullet and not (texts and len(bullet.group(1)) >= content):
             texts.append(bullet.group(3))
             content = len(bullet.group(1)) + 1 + len(bullet.group(2))
@@ -98,8 +104,15 @@ def parse(body: str, issue: int = 0) -> list[Entry]:
                 tagged.add(len(texts) - 1)
                 child = child[tag.end():]
             texts[-1] += " " + child
+        elif texts and empty and len(empty.group(1)) >= content:
+            opened = len(empty.group(1)) + len(empty.group(2)) + 1
         elif texts and text[:1] == " " and text.strip():
-            texts[-1] += " " + text.strip()
+            child = text.strip()
+            tag = TAG.match(child)
+            if tag and child_column is not None and len(text) - len(text.lstrip(" ")) >= child_column:
+                tagged.add(len(texts) - 1)
+                child = child[tag.end():]
+            texts[-1] += " " + child
     entries = (_entry(issue, text, n in tagged) for n, text in enumerate(texts))
     return [e for e in entries if e is not None]
 
