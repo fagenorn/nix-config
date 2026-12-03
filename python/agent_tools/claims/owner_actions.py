@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_tools.project_contract import agent_platform
-from agent_tools.claims import forge_claim
+from agent_tools.claims import forge_owner_action
 from agent_tools.system import forge_api, siblings
 from agent_tools.system.github_remote import github_slug
 
@@ -560,7 +560,7 @@ def refresh(slug: str) -> dict:
         if time is not None and (oldest is None or _instant(time) < _instant(oldest)):
             oldest = time
     if label_missing:
-        forge_api.ensure_label(slug, *forge_claim.OWNER_ACTION)
+        forge_api.ensure_label(slug, *forge_owner_action.LABEL)
     write_entry(slug, count, oldest, answered)
     return {"schema_version": SCHEMA_VERSION, "repo": slug, "count": count, "oldest": oldest,
             "answered": answered}
