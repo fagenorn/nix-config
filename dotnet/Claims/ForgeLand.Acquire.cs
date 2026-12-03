@@ -26,7 +26,9 @@ public sealed partial class ForgeLand
                     Extras: new Dictionary<string, object?>
                     {
                         ["error"] = "no_open_pr",
-                        ["detail"] = $"no open pull request on {request.Branch} has head {request.Sha}",
+                        ["detail"] = request.Release
+                            ? $"no open release pull request from {request.Branch} has head {request.Sha}"
+                            : $"no open pull request on {request.Branch} has head {request.Sha}",
                     }),
                 ForgeClaimExit.Usage);
         }
@@ -49,13 +51,27 @@ public sealed partial class ForgeLand
     }
 
     // D6: an open pull request on the branch headed at --sha, from the commit lookup, else (a head on the default branch,
-    // issue 905, which the commit lookup never lists) from the open listing of the branch.
+    // issue 905, which the commit lookup never lists) from the open listing of the branch. With --release (ADR-claims-009) it is
+    // the open pull request headed by the branch itself at --sha in this repository and based on the default branch, read once.
     private async Task<IReadOnlyList<Pull>> EligibleAsync(LandRequest request, CancellationToken cancellationToken)
     {
-        var mine = (await ForgeMarkers.CommitPullsAsync(forge, request.Repo, request.Sha, cancellationToken))
-            .Where(pull => pull.State == "open" && pull.BaseRef == request.Branch && pull.HeadSha == request.Sha)
+        var opened = (await ForgeMarkers.CommitPullsAsync(forge, request.Repo, request.Sha, cancellationToken))
+            .Where(pull => pull.State == "open")
             .ToList();
-        return mine.Count > 0 ? mine : await ForgeMarkers.OpenPullsHeadedAsync(forge, request.Repo, request.Branch, request.Sha, cancellationToken);
+        if (!request.Release)
+        {
+            var mine = opened.Where(pull => pull.BaseRef == request.Branch && pull.HeadSha == request.Sha).ToList();
+            return mine.Count > 0 ? mine : await ForgeMarkers.OpenPullsHeadedAsync(forge, request.Repo, request.Branch, request.Sha, cancellationToken);
+        }
+
+        var releases = opened.Where(pull => pull.SameRepo && pull.HeadRef == request.Branch && pull.HeadSha == request.Sha).ToList();
+        if (releases.Count == 0)
+        {
+            return releases;
+        }
+
+        var defaultBranch = await ForgeMarkers.DefaultBranchAsync(forge, request.Repo, cancellationToken);
+        return [.. releases.Where(pull => pull.BaseRef == defaultBranch)];
     }
 
     /// <summary>One acquire attempt (D1, D2, D3, D5) for the pull requests <paramref name="mine"/>: it creates a free lock, answers

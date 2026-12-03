@@ -6,7 +6,7 @@ namespace AgentTools.Claims;
 public sealed record LandOutcome(LandResult Result, int Exit);
 
 /// <summary>The cross-host land lock of <c>agent_tools.claims.forge_land_lock</c>. It answers <c>status</c>, the one-shot
-/// <c>acquire</c> and the two usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
+/// <c>acquire</c> (with <c>--release</c>, ADR-claims-009) and the two usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
 /// land-shaped usage line. A <see cref="ForgeError"/> is the caller's to answer.</summary>
 public sealed partial class ForgeLand(Forge forge, Func<TimeSpan, CancellationToken, Task>? sleep = null)
 {
@@ -53,13 +53,13 @@ public sealed partial class ForgeLand(Forge forge, Func<TimeSpan, CancellationTo
             return await StatusAsync(request, cancellationToken);
         }
 
-        if (request.Action == "acquire" && !request.Wait && !request.Release && !request.Lease)
+        if (request.Action == "acquire" && !request.Wait && !request.Lease)
         {
             return await AcquireAsync(request, attempts, cancellationToken);
         }
 
         var what = request.Action == "acquire"
-            ? $"forge-claim land acquire {(request.Wait ? "--wait" : request.Release ? "--release" : "--lease")}"
+            ? $"forge-claim land acquire {(request.Wait ? "--wait" : "--lease")}"
             : $"forge-claim land {request.Action}";
         return Usage(request, $"{what} is not available here");
     }
