@@ -118,6 +118,15 @@ class EngineNeedsTest(unittest.TestCase):
         (question,) = sprints.checked_round(engine_needs.start_round(entries[:1]).round)["questions"]
         self.assertEqual((question["options"], "needs_words" in question), ([engine_needs.IN_PLACE], False))
 
+        child_tag = ("## Needs from a person\n\n- Set up Cloudflare for the site\n  - credential: the DNS API token\n"
+                     "- Decide the cut\n  - the wording\n")
+        entries = engine_needs.parse(child_tag, 12)
+        self.assertEqual([(e.credential, e.text) for e in entries],
+                         [(True, "Set up Cloudflare for the site the DNS API token"),
+                          (False, "Decide the cut the wording")])
+        (question,) = sprints.checked_round(engine_needs.start_round(entries[:1]).round)["questions"]
+        self.assertEqual((question["options"], "needs_words" in question), ([engine_needs.IN_PLACE], False))
+
         long = engine_needs.Entry(12, "word " * 200, True)
         (question,) = sprints.checked_round(engine_needs.start_round([long]).round)["questions"]
         self.assertLessEqual(len(question["question"]), sprints.MAX_ASK_CHARS)

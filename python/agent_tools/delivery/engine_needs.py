@@ -3,7 +3,7 @@
 `parse(body, issue)` returns the `Entry` of each bullet (its marker indented by at most three spaces, as Markdown
 reads a list) under a `## Needs from a person` heading of an issue
 body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text, and so does a nested bullet (its marker at or past the column where the parent's text starts, as Markdown nests a list), whose text joins the parent's, so the parent's `credential:` tag covers it. A
-leading `credential:` tag (any case) sets `credential` and is stripped from the text; a bullet with no text left
+leading `credential:` tag (any case), the bullet's own or a nested bullet's, sets `credential` and is stripped from the text; a bullet with no text left
 is no entry. A body without the heading gives no entry. `issue` is the number the entries are for.
 
 `read_needs_file(path, issues)` reads the manager's `--needs-file`: a JSON list of `{issue, text}` objects and
@@ -63,16 +63,17 @@ class Start:
     overflow: list[Entry]
 
 
-def _entry(issue: int, text: str) -> Entry | None:
+def _entry(issue: int, text: str, credential: bool = False) -> Entry | None:
     text = " ".join(text.split())
     tag = TAG.match(text)
     if tag:
         text = text[tag.end():]
-    return Entry(issue, text, tag is not None) if text else None
+    return Entry(issue, text, credential or tag is not None) if text else None
 
 
 def parse(body: str, issue: int = 0) -> list[Entry]:
     texts: list[str] = []
+    tagged: set[int] = set()
     under = False
     content = 0
     for line in acceptance_criteria.body_lines(body):
@@ -88,10 +89,16 @@ def parse(body: str, issue: int = 0) -> list[Entry]:
             texts.append(bullet.group(3))
             content = len(bullet.group(1)) + 1 + len(bullet.group(2))
         elif bullet:
-            texts[-1] += " " + bullet.group(3)
+            child = bullet.group(3)
+            tag = TAG.match(child)
+            if tag:
+                tagged.add(len(texts) - 1)
+                child = child[tag.end():]
+            texts[-1] += " " + child
         elif texts and line.text[:1] in (" ", "\t") and line.text.strip():
             texts[-1] += " " + line.text.strip()
-    return [e for e in (_entry(issue, text) for text in texts) if e is not None]
+    entries = (_entry(issue, text, n in tagged) for n, text in enumerate(texts))
+    return [e for e in entries if e is not None]
 
 
 def read_needs_file(path: Path, issues: set[int] | frozenset[int]) -> list[Entry]:
