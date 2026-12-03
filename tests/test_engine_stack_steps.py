@@ -58,13 +58,22 @@ class StackStepsTest(unittest.TestCase):
         stacked_branch.write(run, stacked_branch.Stack(BLOCKER, "41-20261127T120000Z-0001", BLOCKER_BRANCH, self.head))
         self.holder = f"host-a/{run.name}"
 
+    @property
+    def env(self) -> dict[str, str]:
+        """The world's environment with no guessed git identity: a host with no identity configured (a CI runner) must
+        still merge, so the steps are run with the identity this environment names and never one git derives."""
+        return {**self.world.env, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly",
+                "GIT_CONFIG_VALUE_0": "true",
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
     def git(self, *args: str) -> str:
         return self.world.git(self.root, *args).strip()
 
     def sync(self) -> tuple[int, dict]:
         """`issue-setup stack-sync` for the dependent, run in this process: (exit status, the document it printed)."""
         out = io.StringIO()
-        with mock.patch.dict(os.environ, self.world.env, clear=True), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out):
             code = issue_setup.main(["stack-sync", "--holder", self.holder, "--issue", str(DEPENDENT),
                                      "--worktree-path", str(self.worktree)])
         return code, json.loads(out.getvalue())
@@ -72,7 +81,7 @@ class StackStepsTest(unittest.TestCase):
     def gate(self) -> tuple[int, dict]:
         """`issue-setup stack-landed` for the dependent, run in this process: (exit status, the document it printed)."""
         out = io.StringIO()
-        with mock.patch.dict(os.environ, self.world.env, clear=True), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out):
             code = issue_setup.main(["stack-landed", "--holder", self.holder, "--issue", str(DEPENDENT),
                                      "--worktree-path", str(self.worktree)])
         return code, json.loads(out.getvalue())
@@ -80,7 +89,7 @@ class StackStepsTest(unittest.TestCase):
     def command(self, *argv: str) -> tuple[int, dict]:
         """`issue-setup <argv>`, run in this process: (exit status, the document it printed)."""
         out = io.StringIO()
-        with mock.patch.dict(os.environ, self.world.env, clear=True), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out):
             code = issue_setup.main(list(argv))
         return code, json.loads(out.getvalue())
 
@@ -134,7 +143,7 @@ class StackStepsTest(unittest.TestCase):
         self.land_blocker(own="dependent\n", upstream="main\n")
         # the conflicted merge a resolver began and left half resolved
         merging = subprocess.run(["git", "-C", str(self.worktree), "merge", "--no-ff", "origin/main"],
-                                 capture_output=True, text=True, env={**self.world.env}, check=False)
+                                 capture_output=True, text=True, env=self.env, check=False)
         self.assertNotEqual(merging.returncode, 0, merging.stdout)
         (self.worktree / "shared.txt").write_text("half resolved\n", encoding="utf-8")
 
@@ -170,7 +179,7 @@ class StackStepsTest(unittest.TestCase):
         self.git("-C", str(self.worktree), "add", "own.txt")
         self.git("-C", str(self.worktree), "commit", "-m", "own work")
         self.assertEqual(self.git("-C", str(self.worktree), "diff", "--name-only", f"{base}...HEAD"), "own.txt")
-        with mock.patch.dict(os.environ, self.world.env, clear=True):
+        with mock.patch.dict(os.environ, self.env, clear=True):
             self.assertEqual(issue_setup.own_base("host-a/41-none", str(self.root), "main"), "origin/main")
             self.assertEqual(issue_setup.own_base(None, str(self.root), "main"), "origin/main")
 
