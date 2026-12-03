@@ -47,6 +47,9 @@ Rules, each with the program line it ports:
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
 - `main_waits(run_dir)` and `main_budget(run_dir)` (issue 1999): the `main-wait` visits of one land attempt that answered
   `again`, and whether another poll of a red `main` fits `MAIN_WAITS`. A new attempt counts from zero.
+- `main_moves(run_dir)` (issue 2219): the `(merge-of, moved)` transitions of one land attempt, the times the integration
+  branch moved past a merge of it during this landing; `MAIN_MOVES` of them are the most a landing syncs again for. A new
+  attempt counts from zero.
 - `first_since(holder)` (issue 1999, ADR-claims-013): the `since` of the first stored result of a `LOCK_WAIT_STEPS`
   step, across the delivery's attempt runs in order, whose `lock` answer carries an integer one: the place the delivery
   first took in the land lock's queue, which a later attempt or a continue keeps. A landing that frees the lock to sync
@@ -114,6 +117,10 @@ COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
                      for step, outcome in (("ci-review", "pass"), ("owner-graded", "clear"),
                                            ("merge-review", "pass"), ("merge-rereview", "pass")))
+# a `moved` merge-of may leave a resolved conflict no review passed (a flag of its own); a `clean` one grades every
+# merge since the published head, so it settles that flag and no other, and a review pass settles the merge it covers
+MOVES = frozenset((proc, "merge-of", "moved") for proc in COUNTING)
+MOVES_SETTLED = REVIEWED | frozenset((proc, "merge-of", "clean") for proc in COUNTING)
 VERIFY_COMMITS = frozenset((VERIFY, "fixed", outcome) for outcome in ("done", "unrelated"))
 VERIFY_REVIEWED = frozenset({(VERIFY, "round", "passed"), (VERIFY, "retested", "done")})
 STALE = "stale"
@@ -123,6 +130,8 @@ FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
 MAIN_WAITS = 20  # issue 1999: a landing waits at most this many polls of a red `main` before it stops `main-red`
+MOVED = "moved"
+MAIN_MOVES = 3  # issue 2219: a landing syncs again at most this many times for a main that moved past its merge
 LAND_WAIT_RETRIES = 3
 LAND_WAIT_MAX_S = 6 * 3600
 LAND_WAIT_CALL_S = 3000
@@ -350,6 +359,12 @@ def main_budget(run_dir: Path) -> bool:
     return main_waits(run_dir) < MAIN_WAITS
 
 
+def main_moves(run_dir: Path) -> int:
+    """The times the integration branch moved past the attempt `run_dir`'s merge of it: its `merge-of` visits answered
+    `moved`. A new attempt counts from zero."""
+    return sum(1 for step, outcome in transitions(run_dir) if (step, outcome) == (MERGE_OF, MOVED))
+
+
 def lock_budget(runs: Sequence[Sequence[Mapping]]) -> bool:
     """Whether another lock wait fits the budget (`waitBudget` of the program)."""
     total = sum(max(_waited(lock), LAND_WAIT_CALL_S) for run in runs for lock in run if lock)
@@ -383,16 +398,17 @@ def held_shas(holder: str, root: Path | None = None) -> set[str]:
 def unreviewed(holder: str, root: Path | None = None) -> bool:
     """Whether a run may have left a local commit that no review passed and no push published.
 
-    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix and a verify
-    fix are two kinds, so a passing verify never clears a CI fix its review rejected."""
-    flags: dict[str, bool] = {"review": False, "verify": False}
+    A `COMMITS` outcome raises its kind's flag and a `REVIEWED` one lowers it; a check or merge fix, a verify fix and
+    a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
+    CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
+    flags: dict[str, bool] = {"review": False, "verify": False, "move": False}
     for run in delivery_runs(holder, root):
         procedure = _procedure(run)
         for step, outcome in transitions(run):
-            for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS)):
+            for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS), ("move", MOVES)):
                 if (procedure, step, outcome) in table:
                     flags[kind] = True
-            for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED)):
+            for kind, table in (("review", REVIEWED), ("verify", VERIFY_REVIEWED), ("move", MOVES_SETTLED)):
                 if (procedure, step, outcome) in table:
                     flags[kind] = False
     return any(flags.values())
