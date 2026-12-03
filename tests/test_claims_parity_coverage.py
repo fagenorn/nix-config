@@ -1,4 +1,4 @@
-"""Every `forge-claim` (except `land`) and `owner-actions` call form has a recorded case.
+"""Every `forge-claim` and `owner-actions` call form has a recorded case.
 
 The extractor reads the call sites fresh from the tree on every run, so a caller that adds a form the
 parity corpus (`tests/fixtures/claims-parity/*.json`) has no case for fails this test, with the form
@@ -28,7 +28,8 @@ A command template's conditional tail, `${x ? ' --flag' : ''}` or ``${x ? ` --fl
 independently both with and without its flag, so a template with n such tails yields 2^n forms (`LAND_ACQUIRE`'s
 `--wait` and `--lease` tails give four forms, `LEASE_HOLD`'s `--seconds` tail two). A tail outside the template
 text, such as `${LEASE_HOLD(sha)} --detach`, is not read. The resume form `acquire --release --wait` of
-`ship-release` is written only as prose ("resume form drops `--follow-head`"), so no extractor reads it.
+`ship-release` is written only as prose ("resume form drops `--follow-head`"), so no extractor reads it: the
+test names it (`RESUME_FORM`) and requires a recorded case for it.
 """
 import ast
 import json
@@ -57,6 +58,9 @@ LANDING = REPO / "python" / "agent_tools" / "delivery" / "landing.py"
 RELEASE_LOCK = REPO / "python" / "agent_tools" / "release" / "release_lock.py"
 SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "landing.py", "release_lock.py",
            "skills", "standards", "nix")
+
+# ship-release's resume form, spelled only as prose, so no extractor reads it: it is named here.
+RESUME_FORM = ("forge-claim", "land acquire --branch --release --repo --sha --wait")
 
 # Any verb is read, so a verb the corpus has no case for is reported rather than dropped.
 FORGE_CLAIM = re.compile(r"forge-claim\s+((?:owner-action\s+|land\s+)?[a-z][a-z-]*)\b((?:(?!forge-claim)[^\n])*)")
@@ -229,10 +233,10 @@ def recorded_forms(directory: Path = claims_parity.CORPUS) -> set[tuple[str, str
 
 
 def uncovered(sites: list[Site], recorded: set[tuple[str, str]]) -> dict[tuple[str, str], list[str]]:
-    """The forms no case records (`land` dropped), each with the places that call it."""
+    """The forms no case records, each with the places that call it."""
     missing: dict[tuple[str, str], list[str]] = {}
     for one in sites:
-        if not one.land and (one.command, one.form) not in recorded:
+        if (one.command, one.form) not in recorded:
             missing.setdefault((one.command, one.form), []).append(f"{one.source}:{one.where}")
     return missing
 
@@ -249,6 +253,7 @@ class CallFormCoverageTest(unittest.TestCase):
         self.assertTrue(any(one.command == "owner-actions" for one in sites))
         self.assertTrue(any(one.land for one in sites), "no land call found: the extractor reads too little")
         self.assertTrue(recorded_forms(), "the corpus holds no case")
+        self.assertIn(RESUME_FORM, recorded_forms(), "ship-release's resume form has no recorded case")
         missing = uncovered(sites, recorded_forms())
         self.assertEqual(missing, {}, "call forms with no recorded case in tests/fixtures/claims-parity:\n" + report(missing))
 

@@ -772,7 +772,7 @@ def owner_actions_cases() -> list[tuple[str, dict]]:
 
 
 BRANCH, DEFAULT = "main", "stable"  # the locked integration branch and the repository's default branch
-A, B = "a" * 40, "b" * 40
+A, B, C = "a" * 40, "b" * 40, "c" * 40
 LOCK, LEASES, RETURNS = (f"refs/agent-locks/{kind}/{BRANCH}" for kind in ("land", "land-lease", "land-return"))
 FORGE_NOW = 1793959200  # SERVER_DATE in seconds: the forge's clock, which a lease and a registration are named by
 # The closing-issues query forge-claim asks, byte for byte: a changed query is a changed call.
@@ -865,6 +865,23 @@ def land_cases() -> list[tuple[str, dict]]:
         land_case("hold/not-held", at("hold"), {LOCK: B}, holding, noted),
         land_case("usage/lease-with-release", at("acquire", A, "--lease", "--release")),
         land_case("usage/follow-head-without-wait", at("acquire", A, "--follow-head")),
+    ]
+    release_moved = pull(21, C, release=True)
+    waiting = [commit_lookup(A, mine), commit_lookup(B, theirs), closing(9, ISSUE)]  # B holds, then the lock is freed
+    cases += [
+        land_case("acquire-wait/freed-on-a-later-poll", at("acquire", A, "--wait"), {LOCK: B}, waiting, noted,
+                  [{"ref": LOCK, "after": 3, "value": None}]),
+        land_case("acquire-wait/contended-until-the-bound", at("acquire", A, "--wait"),
+                  {LOCK: B, f"{LEASES}/{ago(500)}-9-{ago(100)}": B}, waiting, noted),
+        land_case("acquire-wait/lease-freed-on-a-later-poll", at("acquire", A, "--lease", "--wait"), {LOCK: B},
+                  [*waiting, now_reply()], noted, [{"ref": LOCK, "after": 3, "value": None}]),
+        land_case("acquire-wait/release-follows-a-moved-head", at("acquire", A, "--release", "--wait", "--follow-head"),
+                  {LOCK: B}, [listed(["api", f"repos/{SLUG}/pulls?state=open&head=octo:{BRANCH}&per_page=100"],
+                                     [release_moved]), default, commit_lookup(B, theirs), closing(9, ISSUE)], noted,
+                  [{"ref": LOCK, "after": 3, "value": None}]),
+        land_case("acquire-wait/release-resumes-at-its-head", at("acquire", A, "--release", "--wait"), {LOCK: B},
+                  [commit_lookup(A, release), default, commit_lookup(B, theirs), closing(9, ISSUE)], noted,
+                  [{"ref": LOCK, "after": 3, "value": None}]),
     ]
     helps = [("land", ["-h"]), *((action, [action, "-h"]) for action in ("acquire", "release", "status", "refresh", "hold"))]
     return cases + [land_case(f"help/{name}", argv) for name, argv in helps]
