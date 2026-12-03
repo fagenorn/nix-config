@@ -445,6 +445,9 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .quietfold summary b { font-weight: 600; color: var(--sub0); }
 .quietfold ul { margin-top: 4px; padding: 0 0 0 22px; }
 .line .untouched { font-size: .8125rem; }
+.line.project > .suite-time { flex: none; display: inline-flex; align-items: center; gap: 8px; font-size: .8125rem; color: var(--ov2); }
+.spark { width: 96px; height: 20px; fill: none; stroke: var(--lav); stroke-width: 1.5; stroke-linejoin: round; }
+.suite-figs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; padding: 0; list-style: none; }
 .outside { font-size: .8125rem; margin-top: 4px; }
 .outside h3 { font-size: .8125rem; font-weight: 600; color: var(--sub0); }
 .outside ul { margin-top: 2px; padding: 0 0 0 16px; }
@@ -596,6 +599,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <template id="stop-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect class="f" x="3.5" y="3.5" width="9" height="9" rx="2"/></svg></template>
 <template id="tick-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.6l3.2 3.1L13 4.4"/></svg></template>
 <template id="lines-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg></template>
+<template id="suite-icon"><svg class="spark" viewBox="0 0 96 20" aria-hidden="true"><polyline/></svg></template>
 <template id="label-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h5.2l5.8 5.8-4.2 4.2-6.8-6.8z"/><circle cx="5.4" cy="6.2" r=".9"/></svg></template>
 <script>
 "use strict";
@@ -2203,6 +2207,23 @@ function signinCard(item) {
   card.appendChild(signinAct(item));
   return card;
 }
+// The project's suite time (issue 2140): the week's change in words, a line of its weekly seconds, and the figures as text for a screen reader.
+function suiteTime(reading) {
+  if (reading === undefined || reading === null || !Array.isArray(reading.weeks) || reading.weeks.length === 0 || typeof reading.text !== "string") return null;
+  const weeks = reading.weeks;
+  const low = Math.min(...weeks);
+  const high = Math.max(...weeks);
+  const block = el("span", "suite-time");
+  block.appendChild(el("span", "", reading.text));
+  const spark = icon("suite-icon");
+  const point = (week, i) => (weeks.length < 2 ? 48 : 2 + i * 92 / (weeks.length - 1)).toFixed(1) + "," + (high === low ? 10 : 18 - (week - low) / (high - low) * 16).toFixed(1);
+  spark.firstElementChild.setAttribute("points", weeks.map(point).join(" "));
+  block.appendChild(spark);
+  const figures = el("ul", "suite-figs");
+  for (const week of weeks) figures.appendChild(el("li", "suite-fig", Math.round(week) + " s"));
+  block.appendChild(figures);
+  return block;
+}
 function projectLine(entry) {
   const line = el("li", entry.quiet ? "line project quiet" : "line project");
   line.dataset.project = entry.project_id;
@@ -2231,6 +2252,8 @@ function projectLine(entry) {
     acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(entry.project_id)));
     buttons += 1;
   }
+  const suite = suiteTime(entry.suite_time);
+  if (suite !== null) line.appendChild(suite);
   if (buttons > 0) line.appendChild(acts);
   return line;
 }
@@ -5878,7 +5901,7 @@ function drawProjects(view) {
       list.appendChild(item);
     } else {
       const waits = Array.isArray(entry.waits) ? entry.waits : [];
-      const drawn = entry.quiet === true || entry.outside_sprints.sessions.length > 0 || waits.length > 0 || (entry.engine_runs || []).length > 0;
+      const drawn = entry.quiet === true || entry.outside_sprints.sessions.length > 0 || waits.length > 0 || (entry.engine_runs || []).length > 0 || entry.suite_time !== undefined;
       if (drawn) list.appendChild(projectLine(entry));
       for (const wait of waits) list.appendChild(waitLine(wait, "li"));
       const notices = noticeFold(entry, drawn);

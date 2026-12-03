@@ -4182,6 +4182,34 @@ class PageRowTest(unittest.TestCase):
         self.assertTrue([n for n in nodes(rows[2]) if has_class(n, "ans-passed")])
 
 
+class ProjectSuiteTimeTest(unittest.TestCase):
+    """A project's `suite_time` reading (issue 2140) is drawn on its row: the week's change in words and one figure per week."""
+
+    SENTENCE = "Suite time 20 min 40 s, 35 s slower than a week ago"
+
+    def rows(self, *projects: dict) -> list:
+        (snap,) = render([START, {"frame": view(list(projects))}, {"snapshot": True}])
+        return [n for n in nodes(snap["projects"]) if n["tag"] == "li" and has_class(n, "project")]
+
+    def test_a_project_row_shows_its_suite_seconds_over_time_and_the_weeks_change(self) -> None:
+        reading = {"weeks": [1000.0, 1205.0, 1240.0], "text": self.SENTENCE}
+        rows = self.rows(
+            {**project(0, [], quiet=True), "suite_time": reading},
+            {**project(1, []), "suite_time": reading},
+            project(2, [], quiet=True))
+        self.assertEqual(len(rows), 3)
+        shown, drawn_alone, bare = rows
+        for row in (shown, drawn_alone):
+            (block,) = nodes_of_class(row, "suite-time")
+            self.assertIn(self.SENTENCE, full(block))
+            self.assertEqual([full(n) for n in nodes_of_class(block, "suite-fig")],
+                             ["1000 s", "1205 s", "1240 s"])
+            (line,) = [n for n in nodes(block) if n["tag"] == "polyline"]
+            self.assertEqual(line["points"], "2.0,18.0 48.0,4.3 94.0,2.0")
+        self.assertEqual(nodes_of_class(bare, "suite-time") + nodes_of_class(bare, "suite-fig"), [])
+        self.assertNotIn("Suite time", full(bare))
+
+
 class PageOptionTest(unittest.TestCase):
     @staticmethod
     def three(chosen=None) -> dict:
