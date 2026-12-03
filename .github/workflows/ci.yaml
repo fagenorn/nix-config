@@ -109,6 +109,17 @@ jobs:
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
           HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$RUNNER_TEMP/commands.txt"
           grep -qx commands "$RUNNER_TEMP/commands.txt"
+      # The recorded forge-claim corpus replays against the executable just built (the package path is already
+      # in the store): a differing case, or a missing forge-claim row, exits 1 and fails the job, and a replay that does not
+      # end on exactly the 73 recorded cases (a case removed from the corpus) fails it too.
+      - name: Replay the claims parity corpus
+        run: |
+          exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          code=0
+          python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help --forge-claim "$exe forge-claim" > "$RUNNER_TEMP/parity.txt" || code=$?
+          cat "$RUNNER_TEMP/parity.txt"
+          test "$code" = 0
+          test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 73 cases, 0 differ"
       # Each save starts from the entry it restored, so the cache step collects the store down to
       # 4G first; these roots keep the outputs and every input of the builds through that collection.
       - name: Root the build outputs and inputs
