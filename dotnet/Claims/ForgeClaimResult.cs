@@ -33,3 +33,18 @@ public static class ForgeClaimExit
     public const int Usage = 2;
     public const int Contended = 3;
 }
+
+/// <summary>The keys of one <c>owner-action</c> answer: the seven every answer carries (its own, not the claim verbs'),
+/// <paramref name="Holder"/> on a <c>post</c> that was read, and a usage refusal's <paramref name="Error"/> and <paramref name="Detail"/>.</summary>
+public sealed record OwnerActionResult(
+    string Action,
+    string Repo,
+    BigInteger Issue,
+    string Reason,
+    string Verdict,
+    BigInteger? CommentId,
+    string? Holder = null,
+    string? Error = null,
+    string? Detail = null);
+
+public sealed record OwnerActionOutcome(OwnerActionResult Result, int Exit);

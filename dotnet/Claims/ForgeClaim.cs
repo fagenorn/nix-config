@@ -42,6 +42,10 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         _ => throw new ArgumentException($"unknown forge-claim request {request.GetType().Name}", nameof(request)),
     };
 
+    /// <summary>One <c>owner-action</c> verb (<see cref="OwnerAction"/>): the decision, conflict and needs-label markers a batch posts for the owner.</summary>
+    public Task<OwnerActionOutcome> RunOwnerActionAsync(OwnerActionRequest request, CancellationToken cancellationToken) =>
+        new OwnerAction(forge).RunAsync(request, cancellationToken);
+
     /// <summary>Ends the live <c>owner-action</c> markers naming <paramref name="claimId"/> (every one naming a claim when
     /// null, only those in <paramref name="only"/> when given) with <paramref name="reason"/> (D10). A marker with no
     /// <c>claim</c> field is never ended here. When none is live but those ended, the <c>owner-action</c> label goes, and with

@@ -32,8 +32,10 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 return ForgeClaimExit.Usage;
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
+            case OwnerActionParsed { Request.Action: "post" } post:
+                return await RunOwnerActionAsync(post.Request, output, cancellationToken);
             case OwnerActionParsed owner:
-                // The grammar is read; the verbs run from slice 4 on. Until then a parsed request is a usage refusal.
+                // The grammar of end and status is read; they run from a later slice on. Until then they are a usage refusal.
                 await output.WriteAsync(UsageLine(argv, $"forge-claim owner-action {owner.Request.Action} is not available here"));
                 return ForgeClaimExit.Usage;
             default:
@@ -62,6 +64,22 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 logger.LogWarning("forge-claim {Command} try {Attempt} failed with {Code}; retrying", request.Command, attempt + 1, error.Code);
                 await pause(Backoff[attempt], cancellationToken);
             }
+        }
+    }
+
+    // owner-action runs once here: only `status` is retried whole, and it is not built yet. A forge error is its error line, exit 1.
+    private async Task<int> RunOwnerActionAsync(OwnerActionRequest request, TextWriter output, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var outcome = await claim.RunOwnerActionAsync(request, cancellationToken);
+            await output.WriteAsync(OwnerActionLine(outcome.Result));
+            return outcome.Exit;
+        }
+        catch (ForgeError error)
+        {
+            await output.WriteAsync(OwnerActionErrorLine(request, error));
+            return ForgeClaimExit.ForgeError;
         }
     }
 
@@ -135,6 +153,45 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         }
 
         return Join(members).TrimEnd('\n');
+    }
+
+    private static List<KeyValuePair<string, string>> OwnerActionBase(string action, string repo, BigInteger issue, string reason, string verdict, BigInteger? commentId) =>
+    [
+        KeyValuePair.Create("command", Text("owner-action")),
+        KeyValuePair.Create("action", Text(action)),
+        KeyValuePair.Create("repo", Text(repo)),
+        KeyValuePair.Create("issue", Number(issue)),
+        KeyValuePair.Create("reason", Text(reason)),
+        KeyValuePair.Create("verdict", Text(verdict)),
+        KeyValuePair.Create("comment_id", Number(commentId)),
+    ];
+
+    // owner-action's own line: no `by`, and `holder` only on a post that carries one.
+    private static string OwnerActionLine(OwnerActionResult result)
+    {
+        var members = OwnerActionBase(result.Action, result.Repo, result.Issue, result.Reason, result.Verdict, result.CommentId);
+        if (result.Holder is not null)
+        {
+            members.Add(KeyValuePair.Create("holder", Text(result.Holder)));
+        }
+
+        if (result.Error is not null)
+        {
+            members.Add(KeyValuePair.Create("error", Text(result.Error)));
+            members.Add(KeyValuePair.Create("detail", Text(result.Detail)));
+        }
+
+        return Join(members);
+    }
+
+    // The error line of a forge error carries no holder, even on a post: the code, the detail and `transient`.
+    private static string OwnerActionErrorLine(OwnerActionRequest request, ForgeError error)
+    {
+        var members = OwnerActionBase(request.Action, request.Repo, request.Issue, request.Reason, "error", null);
+        members.Add(KeyValuePair.Create("error", Text(error.Code)));
+        members.Add(KeyValuePair.Create("detail", Text(error.Detail)));
+        members.Add(KeyValuePair.Create("transient", Flag(error.Transient)));
+        return Join(members);
     }
 
     // Exit 1 (D8): the ForgeError's code and detail, and `transient` true when the tries ran out on a transport error.

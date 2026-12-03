@@ -78,6 +78,9 @@ public static partial class ForgeMarkers
             $"Ends marker comment {of.ToString(CultureInfo.InvariantCulture)} ({reason}).");
     }
 
+    /// <summary>Whether <paramref name="value"/> is a marker field value (D1), as <c>re.fullmatch(fm.VALUE, value)</c>.</summary>
+    public static bool IsValue(string value) => ValueOnly().IsMatch(value);
+
     /// <summary>The marker a REST comment object carries, or null for any other comment.</summary>
     public static Marker? Parse(JsonElement comment)
     {
