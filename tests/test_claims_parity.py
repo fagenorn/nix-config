@@ -5,6 +5,7 @@ its command line, by default the Python source entries. A stand-in that prints a
 reported `differs (stdout)` and the replay exits 1, so a difference cannot pass unseen.
 """
 import contextlib
+import functools
 import importlib.util
 import io
 import json
@@ -94,11 +95,17 @@ def replay(*args: str) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
+@functools.cache
+def full_replay() -> tuple[int, str]:
+    """The replay of the whole corpus, run once: the tests that read one family of it read this output."""
+    return replay()
+
+
 class ClaimsParityTest(unittest.TestCase):
     def test_forge_claim_verbs_replay_same_on_python(self):
         self.assertTrue((CORPUS / "forge-claim.json").is_file(), "the recorded corpus is missing")
         self.assertTrue(HARNESS.is_file(), "the replay harness is missing")
-        code, out = replay()
+        code, out = full_replay()
         lines = out.splitlines()
         summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
         self.assertIsNotNone(summary, out)
@@ -157,20 +164,19 @@ class ClaimsParityTest(unittest.TestCase):
             self.assertGreaterEqual(took, REAL_SLEEP)
 
     def test_land_replays_same_on_python(self):
-        code, out = replay("--only", "land/")
-        lines = out.splitlines()
-        summary = re.fullmatch(r"parity: (\d+) cases, 0 differ", lines[-1]) if lines else None
-        self.assertIsNotNone(summary, out)
-        count = int(summary.group(1))
-        self.assertGreater(count, 0, "the corpus holds no land case")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(lines) - 1, count)
-        self.assertEqual([line for line in lines[:-1] if line.endswith(": same")], lines[:-1])
-        for part in ("acquire", "release", "status", "refresh", "hold", "usage", "help"):
-            self.assertTrue(any(line.startswith(f"land/{part}/") for line in lines), f"no land/{part}/ case in {out}")
+        code, whole = full_replay()  # the first replay's output: the land cases are not run a second time
+        self.assertEqual(code, 0, whole)
         recorded = json.loads((CORPUS / "forge-claim.json").read_text(encoding="utf-8"))["cases"]
-        self.assertIn("land acquire --branch --lease --repo --sha",
-                      [case["form"] for case in recorded if case["name"].startswith("land/")])
+        land = [case for case in recorded if case["name"].startswith("land/")]
+        lines = [line for line in whole.splitlines() if line.startswith("land/")]
+        self.assertGreater(len(lines), 0, "the corpus holds no land case")
+        self.assertEqual(lines, [f"{case['name']}: same" for case in land])
+        for part in ("acquire", "acquire-wait", "release", "status", "refresh", "hold", "usage", "help"):
+            self.assertTrue(any(line.startswith(f"land/{part}/") for line in lines), f"no land/{part}/ case in {whole}")
+        self.assertIn("land acquire --branch --lease --repo --sha", [case["form"] for case in land])
+        self.assertIn("land hold --branch --detach --repo --sha", [case["form"] for case in land])
+        self.assertEqual(sorted(argv[1] for case in land for argv in case["result"].get("spawned", [])),
+                         ["hold", "hold", "keep", "keep"])
 
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")

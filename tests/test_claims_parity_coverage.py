@@ -13,6 +13,9 @@ normalization the recorder stores); values never count. The sources it reads:
 - `landing.py`: the `_land_lock` and `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
   is `--wait`, a `since=` is `--keep-place --since`), each the CLI form with `--repo --branch --sha`;
 - `release_lock.py`: its `ACTIONS`, each the CLI form with `--repo --branch --sha`, `acquire` also with `--release`;
+- `forge_land_lock.py`: the background processes it starts, `spawn_beater`'s `land hold` and `spawn_keeper`'s
+  `land keep`, each read both with and without the `--owner --owner-start` pair `_spawn` appends; a case records the
+  argv of a process it would start (`spawned` in its result), so these forms need a recorded case as the others do;
 - `skills` and `standards`: the `SKILL.md` files and the agent-skills standards;
 - `nix`: `claude-code/default.nix` and `verify-pending`.
 
@@ -27,7 +30,7 @@ unless that word is another `--flag`: then it takes none (`--release --wait --fo
 A command template's conditional tail, `${x ? ' --flag' : ''}` or ``${x ? ` --flag ${v}` : ''}``, is read
 independently both with and without its flag, so a template with n such tails yields 2^n forms (`LAND_ACQUIRE`'s
 `--wait` and `--lease` tails give four forms, `LEASE_HOLD`'s `--seconds` tail two). A tail outside the template
-text, such as `${LEASE_HOLD(sha)} --detach`, is not read. The resume form `acquire --release --wait` of
+text, `${LEASE_HOLD(sha)} --detach`, is read as the composed form `land hold --detach` (`DETACHED`). The resume form `acquire --release --wait` of
 `ship-release` is written only as prose ("resume form drops `--follow-head`"), so no extractor reads it: the
 test names it (`RESUME_FORM`) and requires a recorded case for it.
 """
@@ -55,9 +58,10 @@ STANDARD_FILES = ("home/common/agent-skills/standards/*.md",)
 NIX_FILES = ("home/common/claude-code/default.nix", "home/common/verify-pending/*.nix",
              "home/common/verify-pending/*.sh")
 LANDING = REPO / "python" / "agent_tools" / "delivery" / "landing.py"
+LAND_LOCK = REPO / "python" / "agent_tools" / "claims" / "forge_land_lock.py"
 RELEASE_LOCK = REPO / "python" / "agent_tools" / "release" / "release_lock.py"
 SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "landing.py", "release_lock.py",
-           "skills", "standards", "nix")
+           "forge_land_lock.py", "skills", "standards", "nix")
 
 # ship-release's resume form, spelled only as prose, so no extractor reads it: it is named here.
 RESUME_FORM = ("forge-claim", "land acquire --branch --release --repo --sha --wait")
@@ -73,6 +77,8 @@ FLAG = re.compile(r"`?(--[a-z][a-z-]*)[`,.;:)\"']*")
 # A conditional tail of a command template: `${x ? ' --flag' : ''}` or `${x ? ` --flag ${v}` : ''}`.
 CONDITIONAL = re.compile(r"\$\{\w+ \? (?:' (--[a-z][a-z-]*)'|` (--[a-z][a-z-]*)(?: \$\{\w+\})?`) : ''\}")
 OPTIONAL = "?"  # prefixes a flag `flags_of` read from a conditional tail
+# `${LEASE_HOLD(sha)} --detach`: the one-argument template call with a flag after the template's own text.
+DETACHED = re.compile(r"\$\{LEASE_HOLD\([^(),]*\)\} (--[a-z][a-z-]*)")
 WORD = re.compile(r"(?:<[^>\n]*>|\$\{[^}\n]*\}|\S)+")  # a placeholder with spaces in it is one word
 
 
@@ -203,13 +209,39 @@ def release_lock_sites(path: Path) -> list[Site]:
     return sites
 
 
+def spawn_sites(path: Path) -> list[Site]:
+    """The `land` processes `spawn_beater` and `spawn_keeper` start: the constant words of their argv list, each
+    form read with and without the owner flags `_spawn` appends."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+    def constants(node) -> list[str]:
+        return [item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+
+    owner = [word for node in ast.walk(functions["_spawn"]) if isinstance(node, ast.AugAssign)
+             for word in constants(node.value) if word.startswith("--")]
+    sites = []
+    for name in sorted(functions):
+        if not name.startswith("spawn_"):
+            continue
+        for node in ast.walk(functions[name]):
+            words = constants(node) if isinstance(node, ast.List) else []
+            if "land" in words:
+                verb, flags = words[words.index("land") + 1], [word for word in words if word.startswith("--")]
+                sites += [site("forge-claim", ["land", verb], [*flags, *tail], path.name, f"{path.name}:{name}")
+                          for tail in ([], owner)]
+    return sites
+
+
 def files(patterns: tuple[str, ...], root: Path) -> list[Path]:
     return sorted(path for pattern in patterns for path in root.glob(pattern))
 
 
 def all_text_sites(text: str, source: str, where: str) -> list[Site]:
     """The calls of both commands in one text source."""
-    return (text_sites(text, source, where, FORGE_CLAIM, "forge-claim")
+    detached = [site("forge-claim", ["land", "hold"], [*LAND_ARGS, found.group(1)], source, where)
+                for found in DETACHED.finditer(text)]
+    return (detached + text_sites(text, source, where, FORGE_CLAIM, "forge-claim")
             + text_sites(text, source, where, OWNER_LAUNCHED, "owner-actions")
             + text_sites(text, source, where, OWNER_PLAIN, "owner-actions"))
 
@@ -218,6 +250,7 @@ def repository_sites(root: Path = REPO) -> list[Site]:
     """Every call site of the repository, `land` included."""
     sites = procedure_sites(root / PROCEDURES.relative_to(REPO)) + engine_runs_sites(root / ENGINE_RUNS.relative_to(REPO))
     sites += landing_sites(root / LANDING.relative_to(REPO)) + release_lock_sites(root / RELEASE_LOCK.relative_to(REPO))
+    sites += spawn_sites(root / LAND_LOCK.relative_to(REPO))
     for name in ("deliver-standard.js", "deliver-batch.js"):
         path = root / PROGRAMS.relative_to(REPO) / name
         sites += all_text_sites(path.read_text(encoding="utf-8"), name, name)
@@ -228,8 +261,11 @@ def repository_sites(root: Path = REPO) -> list[Site]:
 
 
 def recorded_forms(directory: Path = claims_parity.CORPUS) -> set[tuple[str, str]]:
-    return {("owner-actions" if command == "owner-actions" else "forge-claim", claims_parity.form_of(case["argv"]))
-            for command, case in claims_parity.load_corpus(directory)}
+    """The forms of the cases' own argv and of the processes a case recorded as started (`spawned`)."""
+    cases = claims_parity.load_corpus(directory)
+    return ({("owner-actions" if command == "owner-actions" else "forge-claim", claims_parity.form_of(case["argv"]))
+             for command, case in cases}
+            | {("forge-claim", claims_parity.form_of(argv)) for _, case in cases for argv in case["result"].get("spawned", [])})
 
 
 def uncovered(sites: list[Site], recorded: set[tuple[str, str]]) -> dict[tuple[str, str], list[str]]:
@@ -267,7 +303,8 @@ class CallFormCoverageTest(unittest.TestCase):
             ("acquire", ""), ("acquire", "--wait"), ("acquire", "--lease"), ("acquire", "--lease --wait"),
             ("acquire", "--release"), ("acquire", "--follow-head --release --wait"),
             ("release", ""), ("release", "--keep-place --since"), ("status", ""), ("refresh", ""),
-            ("hold", ""), ("hold", "--seconds"))}
+            ("hold", ""), ("hold", "--seconds"), ("hold", "--detach"), ("hold", "--owner --owner-start --seconds"),
+            ("keep", "--pr --seconds --since"), ("keep", "--owner --owner-start --pr --seconds --since"))}
         self.assertEqual(set(found), expected)
         for form in ("land acquire --branch --lease --repo --sha", "land acquire --branch --lease --repo --sha --wait"):
             self.assertTrue({"deliver-standard.js", "deliver-batch.js"} <= found[form], form)
@@ -275,6 +312,10 @@ class CallFormCoverageTest(unittest.TestCase):
         self.assertIn("landing.py", found["land status --branch --repo --sha"])
         self.assertIn("release_lock.py", found["land acquire --branch --release --repo --sha"])
         self.assertIn("release_lock.py", found["land release --branch --repo --sha"])
+        self.assertEqual(found["land hold --branch --detach --repo --sha"], {"deliver-standard.js", "deliver-batch.js"})
+        self.assertEqual(found["land keep --branch --owner --owner-start --pr --repo --seconds --sha --since"],
+                         {"forge_land_lock.py"})
+        self.assertIn("forge_land_lock.py", found["land hold --branch --repo --seconds --sha"])
 
     def test_a_synthetic_uncovered_form_is_reported_by_name(self):
         recorded = recorded_forms()

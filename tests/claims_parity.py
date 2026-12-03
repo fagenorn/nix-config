@@ -38,6 +38,12 @@ when the case runs, so no absolute time is stored and a fresh entry never spawns
 A case that sets `record_cache` also records the bytes of every cache entry the run left.
 The search query `gh` is asked is the harness's own `QUERY`, shown as `<QUERY>` in the corpus.
 
+A background process an implementation would start (a `hold --detach`'s beater, a kept place's keeper) is not
+started under replay: the environment carries `CLAIMS_PARITY_SPAWNED`, a file the implementation appends one JSON
+line to for each, its argv from the verb `land` on, and it answers the pid 4242; the harness records the lines as
+`spawned` in a result that has any, and a difference there is a difference of the run. `CLAIMS_PARITY_OWNER` (a
+case's `env`) is the owner process, `<pid> <start time>`, the implementation names to it; unset, it has none.
+
 A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s), so the corpus holds
 non-transient errors only; the retry path stays with the unit tests.
 """
@@ -53,6 +59,7 @@ import sys
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -227,11 +234,15 @@ def run_case(case: dict, prefix: list[str]) -> dict:
         env = {"PATH": str(world.bin), "FORGE_WORLD": str(world.state), "HOME": f"{root}/home",
                "COLUMNS": "80", "LC_ALL": "C.UTF-8", "TZ": "UTC", "GITHUB_TOKEN": TOKEN,
                "PYTHONPATH": str(SOURCE_ROOT), "PYTHONDONTWRITEBYTECODE": "1", "CLAIMS_PARITY_CLOCK": CLOCK_START,
+               "CLAIMS_PARITY_SPAWNED": f"{root}/spawned.jsonl",
                **{key: value.replace(ROOT, root) for key, value in case.get("env", {}).items()}}
         argv = [arg.replace(ROOT, root) for arg in case["argv"]]
         done = _run([*prefix, *argv], (case.get("stdin") or "").replace(ROOT, root), env, world.checkout)
         calls = [{"tool": c["tool"], "argv": c["argv"], "stdin": c["stdin"]} for c in world.calls()]
         result = {"exit": done.returncode, "stdout": done.stdout, "gh": calls}
+        spawned = world.state.parent / "spawned.jsonl"
+        if spawned.exists():
+            result["spawned"] = [json.loads(line) for line in spawned.read_text(encoding="utf-8").splitlines()]
         if case["arrange"].get("record_cache"):
             result["cache"] = _cache_bytes(world.state.parent)
         return _normalized(result, root)
@@ -250,7 +261,7 @@ def _argparse_neutral(stdout):
 
 
 def differences(recorded: dict, got: dict) -> list[str]:
-    parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"))
+    parts = (("exit", "exit"), ("stdout", "stdout"), ("gh calls", "gh"), ("cache", "cache"), ("spawned", "spawned"))
     return [name for name, key in parts
             if (_argparse_neutral(recorded.get(key)) != _argparse_neutral(got.get(key)) if key == "stdout"
                 else recorded.get(key) != got.get(key))]
@@ -774,7 +785,7 @@ def owner_actions_cases() -> list[tuple[str, dict]]:
 BRANCH, DEFAULT = "main", "stable"  # the locked integration branch and the repository's default branch
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 LOCK, LEASES, RETURNS = (f"refs/agent-locks/{kind}/{BRANCH}" for kind in ("land", "land-lease", "land-return"))
-FORGE_NOW = 1793959200  # SERVER_DATE in seconds: the forge's clock, which a lease and a registration are named by
+FORGE_NOW = int(parsedate_to_datetime(SERVER_DATE).timestamp())  # SERVER_DATE in seconds: the forge's clock, which a lease and a registration are named by
 # The closing-issues query forge-claim asks, byte for byte: a changed query is a changed call.
 CLOSING = ("query($owner: String!, $name: String!, $number: Int!) { "
            "repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
@@ -812,12 +823,12 @@ def closing(number: int, *issues: int) -> dict:
                       "nodes": [{"number": i} for i in issues]}}}}})
 
 
-def land_case(name: str, argv: list[str], refs=None, gh=(), comments=(), changes=()) -> tuple[str, dict]:
+def land_case(name: str, argv: list[str], refs=None, gh=(), comments=(), changes=(), env=None) -> tuple[str, dict]:
     """One land case: the forge's git refs, the registered `gh` replies and, for a holder's `by`, the
-    comments of the closing issue."""
+    comments of the closing issue; `env` is the case's environment (`CLAIMS_PARITY_OWNER`)."""
     arrange = {"repo": SLUG, "issue": ISSUE, "store": bool(comments), "comments": list(comments), "next_id": 40,
                "clock": CLOCK, "labels": False, "gh": list(gh), "refs": {"refs": refs or {}, "changes": list(changes)}}
-    return "forge-claim", {"name": f"land/{name}", "argv": ["land", *argv], "stdin": None, "env": {},
+    return "forge-claim", {"name": f"land/{name}", "argv": ["land", *argv], "stdin": None, "env": env or {},
                            "arrange": arrange}
 
 
@@ -834,6 +845,8 @@ def land_cases() -> list[tuple[str, dict]]:
     release = pull(21, A, release=True)
     default = {"argv": ["api", f"repos/{SLUG}", "--jq", ".default_branch"], "stdout": f"{DEFAULT}\n"}
     ago = lambda seconds: FORGE_NOW - seconds  # noqa: E731
+    owner = {"CLAIMS_PARITY_OWNER": "4321 Mon Nov  2 10:00:00 2026"}  # the process a started beater or keeper follows
+    leased = {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A}
     cases = [
         land_case("acquire/free-lock", at("acquire"), gh=ahead),
         land_case("acquire/at-its-own-sha", at("acquire"), {LOCK: A}, ahead),
@@ -854,6 +867,10 @@ def land_cases() -> list[tuple[str, dict]]:
         land_case("release/not-held", at("release"), {LOCK: B}, holding, noted),
         land_case("release/keep-place-repeated-over-a-return-registration", at("release", A, "--keep-place", "--since", str(ago(300))),
                   {f"{RETURNS}/{ago(300)}-11-{ago(60)}": A, f"{RETURNS}/freed-11-{ago(200)}": A}, [*ahead, now_reply()]),
+        land_case("release/keep-place-starts-a-keeper-owned-by-its-session",
+                  at("release", A, "--keep-place", "--since", str(ago(300))), {LOCK: A}, [*ahead, now_reply()], env=owner),
+        land_case("release/keep-place-starts-a-keeper-without-an-owner",
+                  at("release", A, "--keep-place", "--since", str(ago(300))), {LOCK: A}, [*ahead, now_reply()]),
         land_case("status/free", at("status")),
         land_case("status/held-by", at("status"), {LOCK: B, f"{LEASES}/{ago(500)}-9-{ago(100)}": B}, holding, noted),
         land_case("status/stale", at("status"), {LOCK: B}, gone(pull(9, B, "closed", merged=True)), noted),
@@ -863,24 +880,32 @@ def land_cases() -> list[tuple[str, dict]]:
         land_case("hold/held", at("hold", A, "--seconds", "120"), {LOCK: A, f"{LEASES}/{ago(500)}-11-{ago(100)}": A},
                   [now_reply()]),
         land_case("hold/not-held", at("hold"), {LOCK: B}, holding, noted),
+        land_case("hold/detach-starts-a-beater-owned-by-its-session", at("hold", A, "--detach"), leased, [now_reply()],
+                  env=owner),
+        land_case("hold/detach-for-a-bound-without-an-owner", at("hold", A, "--detach", "--seconds", "120"), leased,
+                  [now_reply()]),
         land_case("usage/lease-with-release", at("acquire", A, "--lease", "--release")),
         land_case("usage/follow-head-without-wait", at("acquire", A, "--follow-head")),
     ]
     release_moved = pull(21, C, release=True)
     waiting = [commit_lookup(A, mine), commit_lookup(B, theirs), closing(9, ISSUE)]  # B holds, then the lock is freed
     cases += [
-        land_case("acquire-wait/freed-on-a-later-poll", at("acquire", A, "--wait"), {LOCK: B}, waiting, noted,
+        land_case("acquire-wait/freed-on-a-later-poll", at("acquire", A, "--wait"), {LOCK: B}, [*waiting, now_reply()], noted,
                   [{"ref": LOCK, "after": 3, "value": None}]),
-        land_case("acquire-wait/contended-until-the-bound", at("acquire", A, "--wait"),
+        # No clock reply: the queue read fails (the fake exits 64), so the poll goes unordered (D12) and the wait
+        # records that fall-back to the bound on purpose; with the queue readable the first in line reads the lock
+        # every FAST_POLL, which is 150 reads and over 400 fake `gh` calls for a case that adds no behaviour.
+        land_case("acquire-wait/contended-until-the-bound-with-the-queue-unreadable", at("acquire", A, "--wait"),
                   {LOCK: B, f"{LEASES}/{ago(500)}-9-{ago(100)}": B}, waiting, noted),
         land_case("acquire-wait/lease-freed-on-a-later-poll", at("acquire", A, "--lease", "--wait"), {LOCK: B},
                   [*waiting, now_reply()], noted, [{"ref": LOCK, "after": 3, "value": None}]),
         land_case("acquire-wait/release-follows-a-moved-head", at("acquire", A, "--release", "--wait", "--follow-head"),
                   {LOCK: B}, [listed(["api", f"repos/{SLUG}/pulls?state=open&head=octo:{BRANCH}&per_page=100"],
-                                     [release_moved]), default, commit_lookup(B, theirs), closing(9, ISSUE)], noted,
+                                     [release_moved]), default, commit_lookup(B, theirs), closing(9, ISSUE), now_reply()],
+                  noted,
                   [{"ref": LOCK, "after": 3, "value": None}]),
         land_case("acquire-wait/release-resumes-at-its-head", at("acquire", A, "--release", "--wait"), {LOCK: B},
-                  [commit_lookup(A, release), default, commit_lookup(B, theirs), closing(9, ISSUE)], noted,
+                  [commit_lookup(A, release), default, commit_lookup(B, theirs), closing(9, ISSUE), now_reply()], noted,
                   [{"ref": LOCK, "after": 3, "value": None}]),
     ]
     helps = [("land", ["-h"]), *((action, [action, "-h"]) for action in ("acquire", "release", "status", "refresh", "hold"))]
