@@ -116,15 +116,32 @@ class TableTest(unittest.TestCase):
         self.assertEqual(built.project, commands)
         self.assertEqual(built.platform, PLATFORM_MODULES)
 
-    def test_the_platform_modules_mirror_the_command_table_rows_of_every_declared_id(self):
-        rows = dict(re.findall(r'^\s+"([a-z0-9-]+)" = "([a-z_.]+)";$',
-                               (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8"), re.M))
+    def assert_platform_mirrors(self, rows_text: str, platform) -> None:
+        rows = dict(re.findall(r'^\s+"([a-z0-9-]+)" = "([a-z_.]+)";$', rows_text, re.M))
         declared = {name for name, declaration in load_commands().items()
                     if declaration is not None}
-        self.assertEqual(set(PLATFORM_MODULES) | set(LIFECYCLE_ARGV), declared)
-        self.assertTrue(set(PLATFORM_MODULES).isdisjoint(LIFECYCLE_ARGV))
-        for name in PLATFORM_MODULES:
-            self.assertEqual(PLATFORM_MODULES[name], rows[name])
+        self.assertEqual(set(platform) | set(LIFECYCLE_ARGV), declared)
+        self.assertTrue(set(platform).isdisjoint(LIFECYCLE_ARGV))
+        for name in platform:
+            self.assertEqual(platform[name], rows[name])
+
+    def test_the_platform_modules_mirror_the_command_table_rows_of_every_declared_id(self):
+        self.assert_platform_mirrors(
+            (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8"), PLATFORM_MODULES)
+
+    def test_a_dotnet_forge_claim_row_runs_the_dotnet_tool_with_its_name(self):
+        dotnet = {**PLATFORM_MODULES, "forge-claim": "dotnet"}
+        rows_text = (REPO_ROOT / "lib/agent-tools.nix").read_text("utf-8").replace(
+            '"forge-claim" = "claims.forge_claim";', '"forge-claim" = "dotnet";')
+        self.assertIn('"forge-claim" = "dotnet";', rows_text)
+        environ = {key: value for key, value in os.environ.items() if key != "AGENT_PLATFORM_ROOT"}
+        environ["AGENT_TOOLS_DOTNET"] = "/x/agent-tools"
+        with mock.patch.dict(os.environ, environ, clear=True):
+            invocation = CommandTable(dotnet, {}, "/root").invocation(
+                "forge-claim", "acquire", (("run.repo", "o/r"), ("run.issue", 7)))
+        self.assertEqual(invocation, Invocation(
+            ("/x/agent-tools", "forge-claim", "acquire", "--repo", "o/r", "--issue", "7"), "/root"))
+        self.assert_platform_mirrors(rows_text, dotnet)
 
 
 class LifecycleTest(unittest.TestCase):

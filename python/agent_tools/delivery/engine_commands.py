@@ -1,12 +1,13 @@
 """Finding, running and grading one command step of an engine procedure (#1512).
 
 A `command` step names an id, looked up in the platform table (`PLATFORM_MODULES`) first, then in the snapshot's project
-commands; an id in neither is an `UnknownCommand` that starts no process. A platform id runs as its packaged sibling
-module (`siblings.sibling_argv`, agent-helpers rule 3) in the snapshot's project root, with its subcommand then its
+commands; an id in neither is an `UnknownCommand` that starts no process. A platform id runs from its command row
+(`siblings.platform_argv`, agent-helpers rule 3): the installed package's launcher, the .NET tool for a `dotnet` row,
+else its packaged sibling module, in the snapshot's project root, with its subcommand then its
 arguments, each as the flag its member names (`run.repo_root` is `--repo-root`) except an id in `POSITIONAL`, whose
 arguments are bare words; a project id runs its snapshot argv then its arguments, in the entry's own cwd, with no
-subcommand. `PLATFORM_MODULES` mirrors the `lib/agent-tools.nix` rows of the commands that have a declaration in
-`command_verdicts.json`; tests/test_engine_commands.py pins the mirror.
+subcommand. `PLATFORM_MODULES` mirrors the `lib/agent-tools.nix` rows (a Python module or `dotnet`) of the commands that have a
+declaration in `command_verdicts.json`; tests/test_engine_commands.py pins the mirror.
 
 Grading: stdout is parsed strictly as one JSON document; the outcome is its `verdict` when that is a non-empty string,
 else `ok` for exit 0 and `failed` otherwise. A document that is not an object is no result (`{}`).
@@ -71,7 +72,7 @@ from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_guard, engine_stop, procedure_terms
-from agent_tools.system.siblings import sibling_argv
+from agent_tools.system.siblings import platform_argv
 
 PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "closing": "delivery.closing",
@@ -220,7 +221,7 @@ class CommandTable:
                     words += ("--stdin-args",)
                     stdin = json.dumps(pairs, separators=(",", ":")).encode("utf-8")
             return Invocation(
-                (*sibling_argv(self.platform[command]),
+                (*platform_argv(command, self.platform[command]),
                  *([subcommand] if subcommand else []), *words),
                 self.root, stdin)
         if command in LIFECYCLE_ARGV:
