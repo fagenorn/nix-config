@@ -2,7 +2,7 @@
 
 `parse(body, issue)` returns the `Entry` of each bullet (its marker indented by at most three spaces, as Markdown
 reads a list) under a `## Needs from a person` heading of an issue
-body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text, and so does a nested list item (a bullet or an ordered `1.`/`1)` item, at any indent at or past the column where the parent's text starts, a tab counting to the next multiple of four, as Markdown nests a list), whose text joins the parent's, so the parent's `credential:` tag covers it. A
+body, up to the next heading, outside fenced code (the fence reading of `issue_body.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text, and so does a nested list item (a bullet or an ordered `1.`/`1)` item, at any indent at or past the column where the parent's text starts, a tab counting to the next multiple of four, as Markdown nests a list), whose text joins the parent's, so the parent's `credential:` tag covers it. A
 leading `credential:` tag (any case), the bullet's own or a nested bullet's, sets `credential` and is stripped from the text; a bullet with no text left
 is no entry. A body without the heading gives no entry. `issue` is the number the entries are for.
 
@@ -29,9 +29,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_tools.claims import issue_body
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import sprints
-from agent_tools.delivery import acceptance_criteria
 from agent_tools.delivery.engine_runs import Refused
 
 HEADING = re.compile(r"#{2}\s+needs from a person\s*#*\s*$", re.IGNORECASE)
@@ -77,7 +77,7 @@ def parse(body: str, issue: int = 0) -> list[Entry]:
     tagged: set[int] = set()
     under = False
     content = 0
-    for line in acceptance_criteria.body_lines(body):
+    for line in issue_body.body_lines(body):
         if line.fenced:
             continue
         if ANY_HEADING.match(line.text):
