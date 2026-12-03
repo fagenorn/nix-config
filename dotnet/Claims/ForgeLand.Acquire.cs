@@ -39,8 +39,14 @@ public sealed partial class ForgeLand
         var outcome = await AcquireOnceAsync(request.Repo, request.Branch, request.Sha, mine, Node, attempts, cancellationToken);
         if (outcome.Verdict is "acquired" or "already_held" or "moved")
         {
+            Dictionary<string, object?>? extras = null;
+            if (request.Lease)
+            {
+                extras = new() { ["lease"] = await LeaseAsync(request, Node, outcome.Verdict, outcome.LockSha!, outcome.Pr!.Value, cancellationToken) };
+            }
+
             return new(
-                new LandResult(request.Action, request.Repo, request.Branch, request.Sha, outcome.Verdict, outcome.LockSha, outcome.Pr, TookOver: outcome.TookOver),
+                new LandResult(request.Action, request.Repo, request.Branch, request.Sha, outcome.Verdict, outcome.LockSha, outcome.Pr, TookOver: outcome.TookOver, Extras: extras),
                 ForgeClaimExit.Ok);
         }
 
