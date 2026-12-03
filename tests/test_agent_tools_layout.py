@@ -128,8 +128,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.console.service",  # console_absent_check
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check
         "agent_tools.claims.forge_markers",  # landing_reading, verify_facts, verify_issues, verify_owner, verify_run
-        "agent_tools.claims.forge_claim",  # verify_owner
-        "agent_tools.claims.forge_owner_action",  # verify_run
+        "agent_tools.claims.forge_owner_action",  # verify_owner, verify_run
         "agent_tools.claims.owner_actions",  # verify_pending
         "agent_tools.guard.guard_policy",  # verify_exec
         "agent_tools.project_contract.adopt_inspection",  # verify_exec
@@ -406,6 +405,26 @@ class LayoutRuleTest(unittest.TestCase):
             area_packages(AREAS_DIR),
             frozenset({"claims", "console", "delivery", "guard", "hosts", "project_contract",
                        "release", "system", "verification"}))
+
+
+class LayoutTest(unittest.TestCase):
+    def test_no_module_outside_claims_imports_the_forge_claim_command(self):
+        reaching = []
+        for source in sorted(PACKAGE.rglob("*.py")):
+            relative = source.relative_to(PACKAGE)
+            if relative.parts[0] == "claims":
+                continue
+            for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8"))):
+                if not level and "agent_tools.claims.forge_claim" in _targets(PACKAGE, module, names):
+                    reaching.append(".".join(("agent_tools", *relative.with_suffix("").parts)))
+                    break
+        self.assertEqual(reaching, [])
+
+    def test_the_owner_actions_cache_does_not_import_the_forge_claim_command(self):
+        source = PACKAGE / "claims" / "owner_actions.py"
+        reaching = [module for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8")))
+                    if not level and "agent_tools.claims.forge_claim" in _targets(PACKAGE, module, names)]
+        self.assertEqual(reaching, [])
 
 
 class LightLaneRetirementTest(unittest.TestCase):

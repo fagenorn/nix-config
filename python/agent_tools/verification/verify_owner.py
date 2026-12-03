@@ -34,11 +34,11 @@ from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.verification import verify_issues
-from agent_tools.claims import forge_claim, forge_markers
+from agent_tools.claims import forge_markers, forge_owner_action
 from agent_tools.claims.forge_markers import Marker
 
-KIND = forge_claim.OWNER_ACTION_KIND
-LABEL = forge_claim.OWNER_ACTION
+KIND = forge_owner_action.KIND
+LABEL = forge_owner_action.LABEL
 # Every reason carries the `verify-` prefix so it never names an `owner-action` reason of another writer
 # (`forge_owner_action.REASONS`, issue 636, posts `decision` markers with no `block` or `check`).
 ASK, APPROVE, ACT = "verify-ask", "verify-approve", "verify-act"
