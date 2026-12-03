@@ -35,7 +35,7 @@ public static class SolutionTree
                 // `.devenv` holds tool state, not solution files.
                 if (child.Name is not ("bin" or "obj" or ".devenv") && !child.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
-                    pending.Push(child.FullName);
+                    pending.Push(Path.Combine(directory, child.Name));
                 }
             }
         }
