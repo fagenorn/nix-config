@@ -146,13 +146,32 @@ class EngineNeedsTest(unittest.TestCase):
                 ("empty marker", "  -\n    credential: the DNS API token\n", "the DNS API token"),
                 ("empty ordered marker", "  1.\n     credential: the DNS API token\n", "the DNS API token"),
                 ("empty marker, trailing space", "  - \n    credential: the DNS API token\n", "the DNS API token"),
-                ("empty tab marker", "\t-\n\t\tcredential: the DNS API token\n", "the DNS API token")):
+                ("empty tab marker", "\t-\n\t\tcredential: the DNS API token\n", "the DNS API token"),
+                ("checkbox on the continuation line", "  -\n    [ ] credential: the DNS API token\n",
+                 "the DNS API token"),
+                ("checked box on the continuation line", "  -\n    [x] credential: the DNS API token\n",
+                 "the DNS API token"),
+                ("empty grandchild on the marker line", "  - -\n      credential: the DNS API token\n",
+                 "the DNS API token"),
+                ("empty ordered grandchild", "  - 1.\n       credential: the DNS API token\n", "the DNS API token")):
             with self.subTest(name):
                 entries = engine_needs.parse(head + children + "- Decide the cut\n", 12)
                 self.assertEqual([(e.credential, e.text) for e in entries],
                                  [(True, "Set up Cloudflare for the site " + text), (False, "Decide the cut")])
                 (question,) = sprints.checked_round(engine_needs.start_round(entries[:1]).round)["questions"]
                 self.assertEqual((question["options"], "needs_words" in question), ([engine_needs.IN_PLACE], False))
+
+    def test_a_credential_tag_off_the_content_column_or_past_a_blank_line_stays_literal_text(self) -> None:
+        head = "## Needs from a person\n\n- Set up Cloudflare for the site\n"
+        for name, children in (
+                ("one column short", "  -\n   credential: the DNS API token\n"),
+                ("blank line between", "  -\n\n    credential: the DNS API token\n"),
+                ("grandchild one column short", "  - -\n     credential: the DNS API token\n")):
+            with self.subTest(name):
+                entries = engine_needs.parse(head + children + "- Decide the cut\n", 12)
+                self.assertEqual([(e.credential, e.text) for e in entries],
+                                 [(False, "Set up Cloudflare for the site credential: the DNS API token"),
+                                  (False, "Decide the cut")])
 
     def test_an_entry_naming_a_picture_file_or_screenshots_still_makes_a_card_the_console_accepts(self) -> None:
         entries = [engine_needs.Entry(12, "Supply logo.png", False),
