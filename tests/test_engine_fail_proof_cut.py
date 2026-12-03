@@ -6,8 +6,9 @@ One whole stubbed `engine deliver` on the fixture project (`tests/engine_stubbed
 run without the change is its second call. That call blocks, once, until the engine is killed; the adapter and the
 test meet through marker files in a directory outside the project. The engine is cut there, between the removal of the
 change from the throwaway checkout and the second run, and continued. The issue worktree is compared by its tracked
-file bytes, `git status --porcelain --ignored=no`, its index tree and its HEAD, read when the first run began, after the
-cut and after the continue. The module judges no step (`only=()`): the steps are `tests/test_engine_fail_proof.py`'s."""
+file bytes, those of its untracked and ignored files, `git status --porcelain --ignored=no`, its index tree and its HEAD,
+read once the build's commit is in and before the first run is let begin (the adapter waits for the test at its start),
+after the cut and after the continue; each reading is also clean (an empty status, an index equal to HEAD's tree). The module judges no step (`only=()`): the steps are `tests/test_engine_fail_proof.py`'s."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ STEPS = StepCoverage(PROCEDURES, ("direct",), only=())
 NEW_TEST = "checks/check_farewell.py"
 BUILT = {**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [NEW_TEST]},
          "commit_again": {"path": NEW_TEST, "text": "def check_farewell():\n    return True\n"}}
+# Run one waits for `begin` at its start, once, so that the test reads the issue worktree before any run.
 # Run one (the change present) says `first` and waits for `go`, once; run two (the change removed) says `second` and,
 # the first time only, waits for the engine to be killed. A test passes while the change's file exists, and in every run two
 # after the first: the continued proof then ends at the stop `test-passes`, which leaves the issue worktree to be read
@@ -44,6 +46,8 @@ def wait(until):
     deadline = time.time() + 600
     while not (marks / until).exists() and time.time() < deadline:
         time.sleep(0.02)
+if not (marks / 'begin').exists():
+    wait('begin')
 alive = pathlib.Path('fixture/farewell.py').exists()
 passed = alive or (marks / 'second').exists()
 pathlib.Path('out').mkdir(exist_ok=True)
@@ -89,9 +93,18 @@ class FailProofCutTests(Scenario):
         tree = run.worktree_path
         git = run.world.git
         tracked = git(tree, "ls-files", "-z").split("\0")[:-1]
+        extra = {path for flags in (("--others",), ("--others", "--ignored", "--exclude-standard"))
+                 for path in git(tree, "ls-files", "-z", *flags).split("\0")[:-1]}
         return {"files": {path: (tree / path).read_bytes() for path in tracked},
+                "others": {path: (tree / path).read_bytes() for path in sorted(extra) if (tree / path).is_file()},
                 "status": git(tree, "status", "--porcelain", "--ignored=no"),
-                "index": git(tree, "write-tree"), "head": git(tree, "rev-parse", "HEAD")}
+                "index": git(tree, "write-tree"), "head": git(tree, "rev-parse", "HEAD"),
+                "tree": git(tree, "rev-parse", "HEAD^{tree}")}
+
+    def assert_untouched(self, run: StubbedRun, state: dict) -> None:
+        now = self.worktree_state(run)
+        self.assertEqual(now, state)
+        self.assertEqual((now["status"], now["index"]), ("", now["tree"]))  # what the build committed, nothing else
 
     def leftovers(self, run: StubbedRun) -> dict:
         """The throwaway checkouts of every run directory and the worktrees the project's repository registers."""
@@ -105,8 +118,13 @@ class FailProofCutTests(Scenario):
         before: list[dict] = []
 
         def cut() -> bool:
-            if (self.marks / "first").exists() and not before:
-                before.append(self.worktree_state(run))  # the proof is under way, held before its first run ends
+            built = run.worktree_path.is_dir() and NEW_TEST in run.world.git(
+                run.worktree_path, "ls-tree", "-r", "--name-only", "HEAD").split()
+            if built and not before:
+                before.append(self.worktree_state(run))  # the build's commit is in; no run has begun
+                self.assertFalse((self.marks / "first").exists())
+                (self.marks / "begin").touch()
+            if (self.marks / "first").exists():
                 (self.marks / "go").touch()
             return (self.marks / "second").exists()
 
@@ -114,7 +132,7 @@ class FailProofCutTests(Scenario):
 
         self.assertTrue((self.marks / "second").exists())
         (state,) = before
-        self.assertEqual(self.worktree_state(run), state)
+        self.assert_untouched(run, state)
         left = self.leftovers(run)
         self.assertEqual(len(left["checkouts"]), 1, left)  # the cut left the checkout and its registration
         self.assertEqual(len(left["registered"]), 1, left)
@@ -124,7 +142,7 @@ class FailProofCutTests(Scenario):
         self.assertEqual(self.leftovers(run), {"checkouts": [], "registered": []})
         self.assertIn(NEW_TEST, line["detail"])
         self.assertEqual(self.stored(self.child(run, "direct"), "prove", 2)["verdict"], "passing")  # the re-entered visit ran in full
-        self.assertEqual(self.worktree_state(run), state)
+        self.assert_untouched(run, state)
 
 
 if __name__ == "__main__":
