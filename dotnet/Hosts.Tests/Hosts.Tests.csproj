@@ -12,6 +12,7 @@
     <ProjectReference Include="../Hosts/Hosts.csproj" />
     <ProjectReference Include="../Claims/Claims.csproj" />
     <ProjectReference Include="../Console/Console.csproj" />
+    <ProjectReference Include="../ProjectContract/ProjectContract.csproj" />
     <ProjectReference Include="../System/System.csproj" />
   </ItemGroup>
 </Project>
