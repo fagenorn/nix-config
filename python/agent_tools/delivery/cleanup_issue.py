@@ -162,7 +162,7 @@ DEFERRAL_NOTICE = ("rule {rule} needs a fix change; the verify-pending pass open
                    "whose pull requests start checks")
 # The wire form of the cleanup marker, kept for reference; `forge_markers.body_markers` parses it.
 MARKER = re.compile(r"<!-- agent:cleanup v1 rule=(?P<rule>[A-Za-z0-9._:/@+-]+) -->")
-B17_GUIDANCE = ("Split each listed file so that no file is over 1,500 lines, without changing "
+B17_GUIDANCE = ("Split each listed source file so that no file is over 1,500 lines, without changing "
                 "behaviour. Move code with its history (B9) and keep every test. A console page "
                 "listed for its gzip bytes is cut to at most its cap in compressed bytes.")
 

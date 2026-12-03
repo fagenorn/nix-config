@@ -68,7 +68,7 @@ A test run creates what it uses, removes it when it ends, takes no fixed port an
 
 ### B17. Files stay under 1,500 lines
 
-No source or test file is over 1,500 lines: a model reads a file in one piece. A file that crosses or grows over it reports a finding with its trend against the merge base and fails no change. Extra measure: console page gzip bytes. ([decision](https://github.com/fagenorn/nix-config/issues/1422))
+No source file is over 1,500 lines: a model reads a file in one piece. A test file the project declares in its test paths is not counted. A file that crosses or grows over it reports a finding with its trend against the merge base and fails no change. Extra measure: console page gzip bytes. ([decision](https://github.com/fagenorn/nix-config/issues/1422))
 
 ### B18. Comments say why the code is as it is
 

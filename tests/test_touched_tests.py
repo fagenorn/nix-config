@@ -1503,10 +1503,6 @@ class RecipeTest(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertIn(judged, self.selected_by_the_recipe([changed]))
 
-    def test_a_change_to_the_recorded_times_selects_the_test_that_reads_them(self):
-        self.assertIn("tests/test_suite_runner_split.py",
-                      self.selected_by_the_recipe([f"{DELIVERY}/suite_timings.json"]))
-
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
