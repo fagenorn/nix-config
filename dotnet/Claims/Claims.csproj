@@ -3,6 +3,7 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../ProjectContract/ProjectContract.csproj" />
     <ProjectReference Include="../System/System.csproj" />
   </ItemGroup>
 </Project>
