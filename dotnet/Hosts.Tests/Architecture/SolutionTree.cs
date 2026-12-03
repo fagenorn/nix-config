@@ -29,12 +29,13 @@ public static class SolutionTree
         {
             var directory = pending.Pop();
             files.AddRange(Directory.EnumerateFiles(directory));
-            foreach (var child in Directory.EnumerateDirectories(directory))
+            foreach (var child in new DirectoryInfo(directory).EnumerateDirectories())
             {
-                var name = Path.GetFileName(child);
-                if (name is not ("bin" or "obj"))
+                // A folder link can leave the tree or loop back into it, so it is never entered.
+                // `.devenv` holds tool state, not solution files.
+                if (child.Name is not ("bin" or "obj" or ".devenv") && !child.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
-                    pending.Push(child);
+                    pending.Push(Path.Combine(directory, child.Name));
                 }
             }
         }
