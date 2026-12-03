@@ -122,7 +122,7 @@
       "python/agent_tools/delivery/procedure_check.py",
       "python/agent_tools/delivery/procedure_terms.py",
       "python/agent_tools/delivery/lane_rule.py",
-      "python/agent_tools/delivery/acceptance_criteria.py",
+      "python/agent_tools/claims/issue_body.py",
       "python/agent_tools/delivery/rule_reader.py",
       "python/agent_tools/delivery/procedures/*",
       "tests/engine_*.py",

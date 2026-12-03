@@ -164,9 +164,9 @@ naming the refusal. A plan-refused stop re-enters this step.
 
 `criteria-form --repo-root <path> --repo <owner/name> --issue <n>` reads the issue body from the forge and prints
 `{verdict, detail}`: `plain` when the `Acceptance criteria` sections, outside fences, hold plain `AC<n>` lines
-(`acceptance_criteria.plain_ids`) and no checkbox criterion, whose `detail` names the form the outline route reads
+(`issue_body.plain_ids`) and no checkbox criterion, whose `detail` names the form the outline route reads
 (`- [ ] [code|evidence|human|note] ... — measured: ...`); `undeclared` when an `[evidence]` criterion's
-`command:` (`acceptance_criteria.command_clause`) is an id the contract at `--repo-root` does not declare, whose `detail`
+`command:` (`issue_body.command_clause`) is an id the contract at `--repo-root` does not declare, whose `detail`
 names each criterion and id and says to fix the id, name a declared command, or write the check in prose for a person
 (a prose command is `clear`: the hold asks for it later, issue 2183); a refused contract is `refused` or `error`;
 otherwise `clear`.
@@ -215,7 +215,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import (acceptance_criteria, engine_graders, engine_ledger, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
+from agent_tools.claims import issue_body
+from agent_tools.delivery import (engine_graders, engine_ledger, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, router, stacked_branch, stdin_args)
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
@@ -535,8 +536,8 @@ def criteria_form(args: argparse.Namespace) -> dict:
         body = _issue(args.repo, args.issue).get("body") or ""
     except forge_api.ForgeError as error:
         raise _forge_failure(error) from None
-    plain = acceptance_criteria.plain_ids(body)
-    if not plain or acceptance_criteria.acceptance_criteria(body) or lane_rule.criteria(body):
+    plain = issue_body.plain_ids(body)
+    if not plain or issue_body.acceptance_criteria(body) or lane_rule.criteria(body):
         undeclared = _undeclared_commands(args.repo_root, body)
         if undeclared:
             named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)
@@ -553,9 +554,9 @@ def _undeclared_commands(repo_root: str, body: str) -> list[tuple[str, str]]:
     """The (criterion id, command id) of each `[evidence]` criterion whose `command:` is an id the contract does not declare.
 
     The contract is resolved only when some criterion names an id, and a resolver refusal is raised, never read as clear."""
-    named = [(acceptance_criteria.ac_id(item), found.command)
-             for item in acceptance_criteria.acceptance_criteria(body) if item.kind == "evidence"
-             and (found := acceptance_criteria.command_clause(item.text)) is not None and found.shape == "id"]
+    named = [(issue_body.ac_id(item), found.command)
+             for item in issue_body.acceptance_criteria(body) if item.kind == "evidence"
+             and (found := issue_body.command_clause(item.text)) is not None and found.shape == "id"]
     if not named:
         return []
     declared = _resolve(repo_root)["bindings"]["commands"]

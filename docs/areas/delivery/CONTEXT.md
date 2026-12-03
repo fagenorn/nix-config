@@ -9,6 +9,9 @@ Delivery turns one tracker issue into a merged change through the agent skills, 
 
 ## Language
 
+**Alone catch**:
+A recorded fault whose failing names all map to one timings row, which then has an alone catch: a name maps to a row when it equals the row or starts with the row and the case separator, and belongs to the longest row it maps to, so a fault that two rows fail together credits neither (issue 2140, ADR-delivery-038).
+
 **Attempt**:
 One try at delivering an issue, from the claim that starts it to the end of that claim. A delivered attempt ended with its change merged into the integration branch, and its duration runs from the claim's creation to that merge, both read on the tracker; an attempt that stopped or still runs is not delivered. A schema-3 project's attempt budget is 1.5 times the 90th percentile of its last 20 delivered attempts' durations, or 240 minutes until it has 20 (ADR-project-contract-016).
 _Avoid_: run (a run is the engine's)
@@ -32,7 +35,7 @@ A test or lint that fails when a standard is broken (issue 1412).
 _Avoid_: check (a check is the Verification area's)
 
 **Fail proof**:
-The run of a project's declared tests with the change's non-test part removed, by the `fail-proof prove` command in a throwaway checkout, never the issue worktree (issue 2139, ADR-delivery-037). A project declares it as `workflow.tests` (`{paths, run, results}`); the run gives each changed test's seconds and whether it fails without the change, and a project without the declaration is recorded as not measured. A test that still passes without the change stops the run at `test-passes`; the implementer's `prove-answer` step then fixes it or documents the existing behaviour it covers, and a documented test goes on to the review with that behaviour.
+The run of a project's declared tests with the change's non-test part removed, by the `fail-proof prove` command in a throwaway checkout, never the issue worktree (issue 2139, ADR-delivery-037). A project declares it as `workflow.tests` (`{paths, run, results}`); the run gives each changed test's seconds and whether it fails without the change, and a project without the declaration is recorded as not measured. A test that still passes without the change stops the run at `test-passes`; the implementer's `prove-answer` step then fixes it or documents the existing behaviour it covers, and a documented test goes on to the review with that behaviour. The repository's adapter measures a changed test file's added or edited tests and, for an added module-level name (an import alias, a constant, a helper class), only the tests that reach it, never the file whole (issue 2232, ADR-delivery-039); a test that reaches an added name only dynamically is not measured. A run in which no test ran is never a failing proof: a results row marked `"ran": false` (the runner's `.py` member that found no test) and an empty result are each an error that names the target or the test paths (issue 2232, ADR-delivery-039).
 
 **Fix change**:
 A pull request the `cleanup-issue` command opens on the integration branch for the picked rule when its enforcer's autofix changes files: only what the autofix wrote to the listed files, the marker `<!-- agent:cleanup-fix v1 rule=<id> -->`, the count before and after; it takes the one cleanup slot (ADR-delivery-021).
@@ -102,3 +105,9 @@ _Avoid_: test target
 
 **Suppression**:
 The marker that names a rule id and a reason and leaves its line's finding out of that rule's count; without either it is itself a violation (ADR-project-contract-019).
+
+**Test upkeep**:
+The weekly `suite-upkeep file` run of the eleven-m5 host: every timings row with no alone catch is listed, slowest first, and the top 5 are filed as one marked issue asking each to earn its place or be removed or moved to nightly; none is filed for an empty list or while a marked issue is open (issue 2140, ADR-delivery-038).
+
+**Timings record**:
+A project's two committed files declared as `workflow.tests.record`: the seconds of each test and the faults its fail proofs recorded. A passed checks run rewrites both in its own commit (issue 2140, ADR-delivery-038).

@@ -43,11 +43,12 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.claims.forge_land_lock",  # movement, lock_wait_check
         "agent_tools.claims.forge_owner_action",  # answer, inbox
         "agent_tools.delivery.look_marker",  # inbox, look_check, look_kept_check
-        "agent_tools.delivery.acceptance_criteria",  # inbox
+        "agent_tools.claims.issue_body",  # inbox
         "agent_tools.delivery.engine_ledger",  # console, engine_runs
         "agent_tools.release.release_profile",  # release_card
         "agent_tools.release.transaction_history",  # movement
         "agent_tools.release.transaction_storage",  # movement
+        "agent_tools.verification.suite_record",  # suite_time
         "agent_tools.verification.verify_checks",  # live_fault_check
         "agent_tools.verification.verify_answer",  # answer, inbox, service
         "agent_tools.verification.verify_owner",  # view
@@ -58,7 +59,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     }),
     "delivery": frozenset({
         "agent_tools.claims.forge_land_lock",  # landing
-        "agent_tools.console.inbox",  # look_approval
+        "agent_tools.claims.issue_body",  # holding, look_marker, closing, landing, engine_graders, issue_setup
         "agent_tools.console.pictures",  # look_shoot
         "agent_tools.console.sprints",  # engine_batch, engine_needs
         "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue
@@ -68,8 +69,10 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.derived_values",  # verify_slot
         "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell, fail_proof
         "agent_tools.project_contract.size_findings",  # landing
+        "agent_tools.verification.suite_record",  # fail_proof, landing, suite_upkeep
         "agent_tools.verification.verified_tree",  # landing
-        "agent_tools.verification.verify_block",  # holding
+        "agent_tools.verification.verify_block",  # holding, suite_upkeep
+        "agent_tools.verification.verify_exec",  # suite_upkeep
         "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding

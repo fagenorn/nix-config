@@ -380,6 +380,7 @@ class CandidatesTest(unittest.TestCase):
             "a/b_test.py",
             "run.sh",
             "home/x/tests/activate-test.sh",
+            "python/pkg/tests/test_example.py",
         ]
         self.assertEqual(
             candidates(paths, text),
@@ -388,6 +389,7 @@ class CandidatesTest(unittest.TestCase):
                 "extra/check.sh",
                 "home/x/tests/activate-test.sh",
                 "n/test_n.py",
+                "python/pkg/tests/test_example.py",
                 "tests/test-example.sh",
             ],
         )

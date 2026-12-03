@@ -60,7 +60,10 @@ inserted. It is `{paths, run, results}`: `paths` a non-empty list of contract gl
 (`contract.workflow.tests_paths`), `run` one `bindings.commands` id
 (`contract.workflow.unknown_command_id`), and `results` exactly one of `{file}` (a
 repository-relative path) or `{command}` (a commands id), else
-`contract.workflow.tests_results`. All are returned as authored.
+`contract.workflow.tests_results`. All are returned as authored. It may also carry
+`record` (issue 2140), `{timings, catches}`, each a safe repository-relative path, with an
+optional non-empty string `case_separator`; any other shape is refused
+`contract.workflow.tests_record`, and it is returned as authored.
 
 `bindings.vcs.commit` may carry `environment`, the id of one `bindings.commands`
 entry through which `adopt-project apply` runs its commit (ADR-project-contract-008);
@@ -365,6 +368,9 @@ SCHEMA_THREE_WORKFLOW_OPTIONAL_MEMBERS = (
     "tests")
 SCREENSHOT_MEMBERS = ("command", "output")
 TESTS_MEMBERS = ("paths", "run", "results")
+TESTS_OPTIONAL_MEMBERS = ("record",)
+TESTS_RECORD_MEMBERS = ("timings", "catches")
+TESTS_RECORD_OPTIONAL_MEMBERS = ("case_separator",)
 TESTS_RESULTS_MEMBERS = ("file", "command")
 # #310: the one orchestration member an author may leave out; never defaulted.
 ORCHESTRATION_OPTIONAL_MEMBERS = ("stall_minutes",)
@@ -1148,7 +1154,10 @@ def validate_tests(workflow: dict, commands: dict | None, violations: list[dict]
     value = workflow.get("tests")
     if value is None or not check_object(value, pointer, "workflow", violations):
         return
-    check_exact_members(value, pointer, TESTS_MEMBERS, "workflow", violations)
+    check_exact_members(value, pointer, TESTS_MEMBERS, "workflow", violations,
+                        optional=TESTS_OPTIONAL_MEMBERS)
+    if "record" in value:
+        validate_tests_record(value["record"], f"{pointer}/record", violations)
     paths_pointer = f"{pointer}/paths"
     if "paths" in value and check_list(value["paths"], paths_pointer, "workflow", violations):
         if not value["paths"]:
@@ -1180,6 +1189,30 @@ def validate_tests(workflow: dict, commands: dict | None, violations: list[dict]
         violations.append(violation(
             f"{results_pointer}/file", "must be a repository-relative path",
             "contract.workflow.tests_results"))
+
+
+def validate_tests_record(record: object, pointer: str, violations: list[dict]) -> None:
+    """Issue 2140: `bindings.workflow.tests.record` is `{timings, catches}` plus an optional
+    non-empty string `case_separator`; every refusal is `contract.workflow.tests_record`."""
+    repair = "contract.workflow.tests_record"
+    if not isinstance(record, dict):
+        violations.append(violation(pointer, "must be an object", repair))
+        return
+    for name in TESTS_RECORD_MEMBERS:
+        if name not in record:
+            violations.append(violation(
+                f"{pointer}/{name}", "required member is absent", repair))
+        elif not isinstance(record[name], str) or not is_safe_relative_path(record[name]):
+            violations.append(violation(
+                f"{pointer}/{name}", "must be a safe repository-relative path", repair))
+    separator = record.get("case_separator")
+    if "case_separator" in record and (not isinstance(separator, str) or not separator):
+        violations.append(violation(
+            f"{pointer}/case_separator", "must be a non-empty string", repair))
+    for name in sorted(record):
+        if name not in TESTS_RECORD_MEMBERS + TESTS_RECORD_OPTIONAL_MEMBERS:
+            violations.append(violation(
+                f"{pointer}/{name}", "member is not part of this schema", repair))
 
 
 def validate_screenshot(workflow: dict, commands: dict | None,

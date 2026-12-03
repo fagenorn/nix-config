@@ -217,7 +217,7 @@ class BuildTriggerTest(unittest.TestCase):
         self.assertIsNone(build_trigger(["docs/a.md"], ["*.nix", "data/*"]))
 
 
-class TouchedTestsTest(unittest.TestCase):
+class FixtureRepoCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -276,6 +276,8 @@ class TouchedTestsTest(unittest.TestCase):
                         capture=capture or self.capturing())
         return code, out.getvalue(), err.getvalue()
 
+
+class TouchedTestsTest(FixtureRepoCase):
     def test_the_cli_runs_the_selected_members_through_the_suite_runner(self):
         code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
                                    execute=self.stub({"runner": 3}))
@@ -659,6 +661,50 @@ class TouchedTestsTest(unittest.TestCase):
     def test_the_default_capture_returns_the_exit_code_and_stdout(self):
         code, out = default_capture([sys.executable, "-c", "print('A=1')"], self.root)
         self.assertEqual((code, out), (0, "A=1\n"))
+
+
+class ResultsTest(FixtureRepoCase):
+    ENV_FLAGS = ("--source-root", "python", "--build-command", "just build",
+                 "--env-from", "tests/test_alpha.py=just env", "--build-when", "*.nix")
+
+    def writing(self, failing):
+        def execute(argv, cwd, env=None):
+            self.calls.append((argv, cwd))
+            if argv[:3] != RUNNER:
+                return 0
+            members = [word for word in argv[3:] if word.endswith(".py")]
+            path = Path(argv[argv.index("--results") + 1])
+            path.write_text(json.dumps({"tests": [
+                {"name": member, "passed": member != failing, "seconds": 2.5 if member == failing else 1.25}
+                for member in members]}), encoding="utf-8")
+            return 3 if failing in members else 0
+        return execute
+
+    def test_the_results_of_every_run_of_a_selection_are_merged_into_one_common_form(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                   execute=self.writing("tests/test_beta.py"),
+                                   capture=self.capturing("TOOL=/store/tool\n"))
+        merged = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual(code, 3)
+        self.assertEqual(len([argv for argv, _ in self.calls if argv[:3] == RUNNER]), 2)
+        self.assertEqual(sorted(merged["tests"], key=lambda row: row["name"]),
+                         [{"name": "tests/test_alpha.py", "passed": True, "seconds": 1.25},
+                          {"name": "tests/test_beta.py", "passed": False, "seconds": 2.5}])
+        self.assertEqual(list(merged), ["tests"])
+
+    def test_a_selection_that_runs_nothing_writes_an_empty_results_form(self):
+        self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+
+    def test_a_results_file_that_cannot_be_written_is_named_and_leaves_the_exit_status_alone(self):
+        (self.root / "out").write_text("a file, so out/results.json cannot be made", encoding="utf-8")
+        code, _, err = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                     execute=self.writing(None), capture=self.capturing("TOOL=/store/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
+        code, _, err = self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
 
 
 class DotnetSelectionTest(unittest.TestCase):
@@ -1502,10 +1548,6 @@ class RecipeTest(unittest.TestCase):
                         f"{DELIVERY}/procedures/land-attempt.json"):
             with self.subTest(changed=changed):
                 self.assertIn(judged, self.selected_by_the_recipe([changed]))
-
-    def test_a_change_to_the_recorded_times_selects_the_test_that_reads_them(self):
-        self.assertIn("tests/test_suite_runner_split.py",
-                      self.selected_by_the_recipe([f"{DELIVERY}/suite_timings.json"]))
 
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
