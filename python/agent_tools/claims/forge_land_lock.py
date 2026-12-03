@@ -770,6 +770,7 @@ def wait_acquire(args: Any, node: Callable[[], str],
     fails a poll.
     """
     start = monotonic()
+    bound = BOUND if getattr(args, "bound", None) is None else args.bound  # the hidden `--bound` replaces BOUND
     watch: list[Any] = [object(), None]  # [oid or None, first seen]; the sentinel matches nothing
     unread = object()
     beat: list[Any] = [unread]  # D11: the beat as last read, by a poll that found the lock held
@@ -933,10 +934,10 @@ def wait_acquire(args: Any, node: Callable[[], str],
                     last = outcome
                 if outcome.pr is not None:
                     waited_on.add(outcome.pr)
-            if monotonic() - start >= BOUND:
+            if monotonic() - start >= bound:
                 keep = True
                 return contended()
-            until = min(monotonic() + (min(POLL, poll[3]) if poll[3] else POLL), start + BOUND)
+            until = min(monotonic() + (min(POLL, poll[3]) if poll[3] else POLL), start + bound)
             while True:  # D12: the first in line reads the lock ref between two polls
                 # A deadline that passed since the check above leaves nothing to sleep, and no poll starts
                 # after it: the poll at exactly the bound is the last one.
@@ -961,7 +962,7 @@ def wait_acquire(args: Any, node: Callable[[], str],
                     if failures:
                         continue  # after a failed poll the polls keep their 120-second rate (D8)
                     break  # the poll that follows counts the failure
-            if monotonic() - start > BOUND:
+            if monotonic() - start > bound:
                 keep = True
                 return contended()
     finally:
@@ -996,6 +997,10 @@ def _acquire(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str
         return 2, result(args, "error", error="usage", detail="--follow-head needs --release and --wait")
     if _leases(args) and args.release:
         return 2, result(args, "error", error="usage", detail="--lease cannot be used with --release")
+    if getattr(args, "bound", None) is not None and not args.wait:
+        return 2, result(args, "error", error="usage", detail="--bound needs --wait")
+    if getattr(args, "tries", None) is not None and args.wait:
+        return 2, result(args, "error", error="usage", detail="--tries cannot be used with --wait")
     default: list[str] = []
 
     def eligible() -> list[fm.Pull]:

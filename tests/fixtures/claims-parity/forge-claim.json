@@ -7795,6 +7795,548 @@
    }
   },
   {
+   "name": "land/usage/bound-without-wait",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--bound",
+    "5"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --bound --branch --repo --sha",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"--bound needs --wait\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/usage/tries-with-wait",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--wait",
+    "--tries",
+    "1"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha --tries --wait",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"--tries cannot be used with --wait\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/usage/bound-above-its-range",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--wait",
+    "--bound",
+    "3001"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --bound --branch --repo --sha --wait",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": null, \"by\": null, \"command\": \"land\", \"detail\": \"argument --bound: bound '3001' is not an integer from 0 to 3000\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": null, \"sha\": null, \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/usage/acquire-tries-below-its-range",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--tries",
+    "0"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha --tries",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": null, \"by\": null, \"command\": \"land\", \"detail\": \"argument --tries: tries '0' is not an integer from 1 to 3\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": null, \"sha\": null, \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/usage/acquire-tries-above-its-range",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--tries",
+    "4"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha --tries",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"acquire\", \"branch\": null, \"by\": null, \"command\": \"land\", \"detail\": \"argument --tries: tries '4' is not an integer from 1 to 3\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": null, \"sha\": null, \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/usage/release-tries-above-its-range",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--tries",
+    "4"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land release --branch --repo --sha --tries",
+   "result": {
+    "exit": 2,
+    "stdout": "{\"action\": \"release\", \"branch\": null, \"by\": null, \"command\": \"land\", \"detail\": \"argument --tries: tries '4' is not an integer from 1 to 3\", \"error\": \"usage\", \"lock_sha\": null, \"pr\": null, \"repo\": null, \"sha\": null, \"took_over\": null, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": []
+   }
+  },
+  {
+   "name": "land/acquire-wait/zero-bound-contends-without-sleeping",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--wait",
+    "--bound",
+    "0"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": true,
+    "comments": [
+     {
+      "id": 5,
+      "body": "<!-- agent:claim v1 issue=7 holder=host-b/session-b -->\nClaimed by host-b/session-b.",
+      "updated_at": "2026-11-06T09:00:00Z"
+     }
+    ],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 11, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-11-x\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdout": "[{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"octo/widgets\"}}, \"head\": {\"ref\": \"issue-9-x\", \"sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"repo\": {\"full_name\": \"octo/widgets\"}}}]"
+     },
+     {
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdout": "{\"data\": {\"repository\": {\"pullRequest\": {\"closingIssuesReferences\": {\"nodes\": [{\"number\": 7}]}}}}}"
+     }
+    ],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land acquire --bound --branch --repo --sha --wait",
+   "result": {
+    "exit": 3,
+    "stdout": "{\"action\": \"acquire\", \"ahead\": [], \"branch\": \"main\", \"by\": \"host-b/session-b\", \"command\": \"land\", \"lock_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"position\": null, \"pr\": 9, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"verdict\": \"land-contended\", \"waited_on\": [9], \"waited_s\": 0}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/ref/agent-locks/land-beat/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--include",
+       "rate_limit"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }",
+       "-f",
+       "owner=octo",
+       "-f",
+       "name=widgets",
+       "-F",
+       "number=9"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "--paginate",
+       "--slurp",
+       "repos/octo/widgets/issues/7/comments?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/one-try-of-a-transient-error",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--tries",
+    "1"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Server Error (HTTP 502)"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --repo --sha --tries",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"gh: Server Error (HTTP 502)\", \"error\": \"gh_failed\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"transient\": true, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/acquire/release-two-tries-of-a-transient-error",
+   "argv": [
+    "land",
+    "acquire",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--release",
+    "--tries",
+    "2"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "exit": 1,
+      "stderr": "gh: Server Error (HTTP 502)"
+     }
+    ],
+    "refs": {
+     "refs": {},
+     "changes": []
+    }
+   },
+   "form": "land acquire --branch --release --repo --sha --tries",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"acquire\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"gh: Server Error (HTTP 502)\", \"error\": \"gh_failed\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"transient\": true, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/pulls?per_page=100"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "land/release/one-try-of-a-transient-error",
+   "argv": [
+    "land",
+    "release",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--sha",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--tries",
+    "1"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [
+     {
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "exit": 1,
+      "stderr": "gh: Server Error (HTTP 502)"
+     }
+    ]
+   },
+   "form": "land release --branch --repo --sha --tries",
+   "result": {
+    "exit": 1,
+    "stdout": "{\"action\": \"release\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"detail\": \"gh: Server Error (HTTP 502)\", \"error\": \"gh_failed\", \"lock_sha\": null, \"pr\": null, \"repo\": \"octo/widgets\", \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"took_over\": null, \"transient\": true, \"verdict\": \"error\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
    "name": "land/acquire-wait/freed-on-a-later-poll",
    "argv": [
     "land",

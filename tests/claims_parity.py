@@ -46,8 +46,8 @@ line to for each, its argv from the verb `land` on, and it answers the pid 4242;
 `spawned` in a result that has any, and a difference there is a difference of the run. `CLAIMS_PARITY_OWNER` (a
 case's `env`) is the owner process, `<pid> <start time>`, the implementation names to it; unset, it has none.
 
-A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s), so the corpus holds
-non-transient errors only; the retry path stays with the unit tests.
+A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s) on the fake clock, so the corpus holds
+non-transient errors and the transient ones whose hidden `--tries` caps the retry at one or two tries.
 """
 import argparse
 import hashlib
@@ -107,6 +107,7 @@ QUERY = """query($owner: String!, $name: String!, $search: String!, $after: Stri
   }
 }"""
 FORBIDDEN = {"exit": 1, "stderr": "gh: Forbidden (HTTP 403)"}
+BAD_GATEWAY = {"exit": 1, "stderr": "gh: Server Error (HTTP 502)"}  # a transport error: forge-claim retries it
 LABEL_ROUTES = [
     ["api", "-X", "POST", f"repos/{SLUG}/labels", "-f", "name=in-progress", "-f", "color=FBCA04"],
     ["api", "-X", "POST", f"repos/{SLUG}/issues/{ISSUE}/labels", "-f", "labels[]=in-progress"],
@@ -844,6 +845,12 @@ def land_case(name: str, argv: list[str], refs=None, gh=(), comments=(), changes
                            "arrange": arrange}
 
 
+def no_refs(case: tuple[str, dict]) -> tuple[str, dict]:
+    """`case` with no ref store, so the registered replies alone answer its first calls (the node id read)."""
+    del case[1]["arrange"]["refs"]
+    return case
+
+
 def land_cases() -> list[tuple[str, dict]]:
     """The one-shot cases of `forge-claim land`: the verbs of the programs, each verdict, usage and help."""
     def at(action: str, sha: str = A, *flags: str) -> list[str]:
@@ -854,6 +861,7 @@ def land_cases() -> list[tuple[str, dict]]:
     holding = [commit_lookup(B, theirs), closing(9, ISSUE)]  # B is held by pull request 9, whose issue 7 is claimed
     gone = lambda *closed: [commit_lookup(B), *listings(closed_based=closed), closing(9, ISSUE)]  # noqa: E731
     noted = [claim(5, OTHER)]
+    waiting = [commit_lookup(A, mine), commit_lookup(B, theirs), closing(9, ISSUE)]  # B holds, then the lock is freed
     release = pull(21, A, release=True)
     default = {"argv": ["api", f"repos/{SLUG}", "--jq", ".default_branch"], "stdout": f"{DEFAULT}\n"}
     ago = lambda seconds: FORGE_NOW - seconds  # noqa: E731
@@ -902,9 +910,24 @@ def land_cases() -> list[tuple[str, dict]]:
                   [now_reply()]),
         land_case("usage/lease-with-release", at("acquire", A, "--lease", "--release")),
         land_case("usage/follow-head-without-wait", at("acquire", A, "--follow-head")),
+        land_case("usage/bound-without-wait", at("acquire", A, "--bound", "5")),
+        land_case("usage/tries-with-wait", at("acquire", A, "--wait", "--tries", "1")),
+        land_case("usage/bound-above-its-range", at("acquire", A, "--wait", "--bound", "3001")),
+        land_case("usage/acquire-tries-below-its-range", at("acquire", A, "--tries", "0")),
+        land_case("usage/acquire-tries-above-its-range", at("acquire", A, "--tries", "4")),
+        land_case("usage/release-tries-above-its-range", at("release", A, "--tries", "4")),
+        # The hidden options: a zero bound contends at once (no sleep), and `--tries` caps the whole-verb retry
+        # of a transient forge error (D11); the 20 s first backoff stays, so two tries are two gh calls.
+        land_case("acquire-wait/zero-bound-contends-without-sleeping", at("acquire", A, "--wait", "--bound", "0"),
+                  {LOCK: B}, waiting, noted),
+        land_case("acquire/one-try-of-a-transient-error", at("acquire", A, "--tries", "1"),
+                  gh=[{"argv": ahead[0]["argv"], **BAD_GATEWAY}]),
+        land_case("acquire/release-two-tries-of-a-transient-error", at("acquire", A, "--release", "--tries", "2"),
+                  gh=[{"argv": commit_lookup(A, release)["argv"], **BAD_GATEWAY}]),
+        no_refs(land_case("release/one-try-of-a-transient-error", at("release", A, "--tries", "1"),
+                          gh=[{"argv": ["api", f"repos/{SLUG}", "--jq", ".node_id"], **BAD_GATEWAY}])),
     ]
     release_moved = pull(21, C, release=True)
-    waiting = [commit_lookup(A, mine), commit_lookup(B, theirs), closing(9, ISSUE)]  # B holds, then the lock is freed
     cases += [
         land_case("acquire-wait/freed-on-a-later-poll", at("acquire", A, "--wait"), {LOCK: B}, [*waiting, now_reply()], noted,
                   [{"ref": LOCK, "after": 3, "value": None}]),

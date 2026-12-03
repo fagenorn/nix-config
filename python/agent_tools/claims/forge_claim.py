@@ -158,7 +158,10 @@ programs give 20 minutes). `land acquire --wait` keeps its own D8 bound and is n
 again within minutes) and `land hold` run once. Every exit-1 line carries
 `transient`: true when the error was a transport error (the tries ran out). A retried `land
 acquire` that raised after it sent a create or a swap reports `acquired`, not `already_held`, for
-a lock then found at its sha: the programs recheck the base on `acquired`. A retried `renew`
+a lock then found at its sha: the programs recheck the base on `acquired`. The hidden `--tries <1..3>` of
+`land acquire` (a usage error with `--wait`) and `land release` caps the tries of that retry, the backoff
+unchanged; the hidden `--bound <0..3000>` of `land acquire --wait` (a usage error without `--wait`) replaces
+the D8 bound of the wait. A retried `renew`
 also sheds the `owner-action` label its lost-reply retirement left behind.
 """
 import argparse
@@ -167,7 +170,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -228,6 +231,14 @@ def _seconds(value: str) -> int:
     return int(value)
 
 
+def _ranged(low: int, high: int, what: str) -> Callable[[str], int]:
+    def parse(value: str) -> int:
+        if not re.fullmatch(r"[0-9]+", value) or not low <= int(value) <= high:
+            raise argparse.ArgumentTypeError(f"{what} {value!r} is not an integer from {low} to {high}")
+        return int(value)
+    return parse
+
+
 def _hold_seconds(value: str) -> int:
     if not re.fullmatch(r"[0-9]+", value) or int(value) > forge_land_lock.HOLD_MAX:
         raise argparse.ArgumentTypeError(f"seconds {value!r} is not an integer from 0 to {forge_land_lock.HOLD_MAX}")
@@ -270,7 +281,11 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--release", action="store_true")
             sub.add_argument("--follow-head", action="store_true")
             sub.add_argument("--lease", action="store_true")
+            sub.add_argument("--bound", type=_ranged(0, forge_land_lock.BOUND, "bound"), default=None,
+                             help=argparse.SUPPRESS)
+            sub.add_argument("--tries", type=_ranged(1, TRIES, "tries"), default=None, help=argparse.SUPPRESS)
         elif name == "release":
+            sub.add_argument("--tries", type=_ranged(1, TRIES, "tries"), default=None, help=argparse.SUPPRESS)
             sub.add_argument("--keep-place", action="store_true")
             sub.add_argument("--since", type=_seconds, default=None)
         elif name == "hold":
@@ -886,7 +901,7 @@ def _error_result(args: argparse.Namespace, error: ForgeError) -> dict[str, Any]
 
 def run_verb(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     """Run the parsed verb once, or up to `TRIES` times when `retried` and the failure is transient."""
-    tries = TRIES if retried(args) else 1
+    tries = min(TRIES, getattr(args, "tries", None) or TRIES) if retried(args) else 1
     attempts = forge_land_lock.Attempts()
     for attempt in range(tries):
         try:
