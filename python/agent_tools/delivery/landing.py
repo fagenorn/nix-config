@@ -154,7 +154,10 @@ judges nothing). `green` when each judged run concluded `success`, `neutral` or 
 `--head` contains `commit` and every declared check has a completed passing run at `--head`, so the head is the fix and
 may land; `error` when the commits or the runs cannot be read. `main-wait --holder <h>` sleeps one `MAIN_POLL_SECONDS`
 poll (none when `LANDING_BOUND_SECONDS` bounds the waits to 0) and answers `again` or `spent` by the attempt's
-`land_tally.main_budget`, `waits` the visits counted; it is `error` when the ledger cannot be counted.
+`land_tally.main_budget`, `waits` the visits counted; it is `error` when the ledger cannot be counted. `move-budget
+--holder <h>` answers `again` while the attempt's `merge-of` has answered `moved` fewer than `land_tally.MAIN_MOVES`
+times (`land_tally.main_moves`, `moves` the count), else `spent` with `moves` and a `report` naming how many times the
+integration branch moved during this landing; it is `error` when the ledger cannot be counted.
 
 `free --repo <owner/name> --integration-branch <i> --holder <h>` frees the land lock of `<i>` when it is at a sha
 a lock step of any attempt of the delivery held (`land_tally.held_shas`, so a continue's new attempt still frees
@@ -170,9 +173,17 @@ worktree's `HEAD`. `probe --worktree-path <w> --integration-branch <i>` fetches 
 `HEAD`), `behind` (exit 0, not an ancestor) or `conflicted` (exit 1 whose first line is a 40 hex tree id; `files`
 the remaining non-empty lines); any other exit or output is `error` `probe_failed`, for exit 1 alone proves no
 conflict. It changes nothing in the worktree or its index. `merge-of --worktree-path <w> --integration-branch <i>`
-runs no fetch and reads M, the newest first-parent merge commit of `HEAD`: `none` (no M, or `origin/<i>` is not an
-ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
-`review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
+fetches `origin` first (main may have moved since the resolver's own fetch) and reads M, the newest first-parent
+merge commit of `HEAD`: `none` (no M, or `origin/<i>` is not an ancestor of `HEAD` and no merge made by this landing
+merged it, `merge_commit` empty), `moved` (a merge of the integration branch made by this landing, M's second parent
+being an ancestor of `origin/<i>`, but `origin/<i>` is not an ancestor of `HEAD`; `merge_commit` is that merge, the
+newest in `<since>..HEAD` with `--since`, else M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree)
+or `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
+`--since <sha>` (also spelled `--head`, the flag the procedure's `expect.head` input makes) limits `moved` to merges
+in `<sha>..HEAD`, so a merge the branch inherited is no move, and widens `clean` and `review` to every first-parent
+commit there: `clean` only when `HEAD` is a merge and each commit there is a merge a fresh merge of its parents
+reproduces, else `review` with `merge_commit` the oldest merge in that range (a range with no merge, or no `--since`,
+grades the newest merge alone).
 
 `fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
 is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
@@ -1008,6 +1019,15 @@ def main_wait(args: argparse.Namespace) -> dict:
     return {"verdict": "again" if again else "spent", "waits": _tally(land_tally.main_waits, attempt)}
 
 
+def move_budget(args: argparse.Namespace) -> dict:
+    moves = _tally(land_tally.main_moves, _tally(land_tally.current, args.holder))
+    if moves < land_tally.MAIN_MOVES:
+        return {"verdict": "again", "moves": moves}
+    return {"verdict": "spent", "moves": moves,
+            "report": f"The integration branch moved {moves} times during this landing, each after the branch had merged it, "
+                      f"so the landing stopped syncing."}
+
+
 def required(args: argparse.Namespace) -> dict:
     """`_required_reading`, repeated every `CHECK_POLL_SECONDS` while pending, for at most `CHECK_BOUND_SECONDS`."""
     started = monotonic()
@@ -1124,14 +1144,37 @@ def forced_wait(args: argparse.Namespace) -> dict:
 
 def merge_of(args: argparse.Namespace) -> dict:
     path = args.worktree_path
+    _git(path, "fetch", "origin")  # main may have moved since the resolver's own fetch
     sha = _git(path, "rev-parse", "HEAD").strip()
     merge = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1", "HEAD").strip()
-    if not merge or not _is_ancestor(path, args.integration_branch):
+    if not merge:
         return {"verdict": "none", "merge_commit": "", "head": sha}
+    if not _is_ancestor(path, args.integration_branch):
+        made = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1",
+                    f"{args.since}..HEAD" if args.since else "HEAD").strip()  # a merge the landing itself made
+        if made:
+            status, detail = _git_exit(path, "merge-base", "--is-ancestor", f"{made}^2",
+                                       f"origin/{args.integration_branch}")
+            if status not in (0, 1):
+                raise Failure("git_failed", detail)
+            if status == 0:
+                return {"verdict": "moved", "merge_commit": made, "head": sha}
+        return {"verdict": "none", "merge_commit": "", "head": sha}
+    if args.since:
+        commits = _git(path, "rev-list", "--first-parent", f"{args.since}..HEAD").split()
+        merges = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse", f"{args.since}..HEAD").split()
+        if merges:
+            clean = len(merges) == len(commits) and all(_reproduces(path, one) for one in merges)
+            return {"verdict": "clean" if clean else "review", "merge_commit": merges[0], "head": sha}
+    clean = sha == merge and _reproduces(path, merge)
+    return {"verdict": "clean" if clean else "review", "merge_commit": merge, "head": sha}
+
+
+def _reproduces(path: str, merge: str) -> bool:
+    """Whether a fresh merge of `merge`'s parents has `merge`'s tree: no conflict was resolved and nothing was added."""
     status, out = _git_exit(path, "merge-tree", "--write-tree", f"{merge}^1", f"{merge}^2")
     tree = _git(path, "rev-parse", f"{merge}^{{tree}}").strip()
-    clean = sha == merge and status == 0 and out.splitlines()[:1] == [tree]
-    return {"verdict": "clean" if clean else "review", "merge_commit": merge, "head": sha}
+    return status == 0 and out.splitlines()[:1] == [tree]
 
 
 def _one_commit(worktree: str, commit: str, head: str) -> bool:
@@ -1310,8 +1353,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--integration-branch", required=True)
     sub.add_argument("--head", required=True)
-    sub = commands.add_parser("main-wait")
-    sub.add_argument("--holder", required=True)
+    for name in ("main-wait", "move-budget"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--holder", required=True)
     for name in ("free", "unlock"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", required=True)
@@ -1333,6 +1377,8 @@ def build_parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name)
         sub.add_argument("--worktree-path", required=True)
         sub.add_argument("--integration-branch", required=True)
+        if name == "merge-of":
+            sub.add_argument("--since", "--head")  # the procedure's `expect.head` input arrives as `--head`
     sub = commands.add_parser("fresh")
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--integration-branch", required=True)
@@ -1382,7 +1428,7 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "unrelated": unrelated, "free": free, "unlock": free, "release": release,
-            "main": main_red, "main-wait": main_wait,
+            "main": main_red, "main-wait": main_wait, "move-budget": move_budget,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head, "body": body, "ready": ready}
