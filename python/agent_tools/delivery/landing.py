@@ -171,7 +171,8 @@ worktree's `HEAD`. `probe --worktree-path <w> --integration-branch <i>` fetches 
 the remaining non-empty lines); any other exit or output is `error` `probe_failed`, for exit 1 alone proves no
 conflict. It changes nothing in the worktree or its index. `merge-of --worktree-path <w> --integration-branch <i>`
 runs no fetch and reads M, the newest first-parent merge commit of `HEAD`: `none` (no M, or `origin/<i>` is not an
-ancestor of `HEAD`, `merge_commit` empty), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
+ancestor of `HEAD` and M did not merge it, `merge_commit` empty), `moved` (M merged the integration branch, M's second
+parent being an ancestor of `origin/<i>`, but `origin/<i>` has since moved past `HEAD`; `merge_commit` is M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
 `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
 
 `fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
@@ -1126,7 +1127,14 @@ def merge_of(args: argparse.Namespace) -> dict:
     path = args.worktree_path
     sha = _git(path, "rev-parse", "HEAD").strip()
     merge = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--max-count=1", "HEAD").strip()
-    if not merge or not _is_ancestor(path, args.integration_branch):
+    if not merge:
+        return {"verdict": "none", "merge_commit": "", "head": sha}
+    if not _is_ancestor(path, args.integration_branch):
+        status, detail = _git_exit(path, "merge-base", "--is-ancestor", f"{merge}^2", f"origin/{args.integration_branch}")
+        if status not in (0, 1):
+            raise Failure("git_failed", detail)
+        if status == 0:
+            return {"verdict": "moved", "merge_commit": merge, "head": sha}
         return {"verdict": "none", "merge_commit": "", "head": sha}
     status, out = _git_exit(path, "merge-tree", "--write-tree", f"{merge}^1", f"{merge}^2")
     tree = _git(path, "rev-parse", f"{merge}^{{tree}}").strip()

@@ -1670,11 +1670,15 @@ class MergeOfTest(SharedLandingWorld, unittest.TestCase):
         worktree = self.moved(land)
         head = self.head(land, worktree)
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "none", "merge_commit": "", "head": head}))
+
+    def test_a_merge_of_main_that_main_moved_past_answers_moved(self):
+        land = self.shared
+        worktree = self.moved(land)
         land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
+        merge = self.head(land, worktree)
         publish(land, "later.txt", "later\n")
         land.world.git(worktree, "fetch", "--quiet", "origin")
-        verdict = self.merge_of(land, worktree)[1]
-        self.assertEqual((verdict["verdict"], verdict["merge_commit"]), ("none", ""))
+        self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "moved", "merge_commit": merge, "head": merge}))
 
 
 class FixedTest(unittest.TestCase):
