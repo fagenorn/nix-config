@@ -322,7 +322,7 @@ HOLD_BOUND = 2400
 LEASE_BEAT = 60  # D13: `hold` rewrites the beat of its lease this often
 LEASE_LAPSE = 180  # D13: a lease whose beat is this far behind the forge's clock has lapsed
 HOLD_MAX = BOUND  # D13: the largest `hold --seconds`
-ACTIONS = ("acquire", "release", "status", "refresh", "hold", "keep")
+ACTIONS = ("acquire", "release", "status", "refresh", "hold", "keep", "forget")
 
 monotonic = time.monotonic
 sleep = time.sleep
@@ -744,7 +744,7 @@ def result(args: Any, verdict: str, *, lock_sha: str | None = None, pr: int | No
            by: str | None = None, took_over: str | None = None, waited_s: int | None = None,
            **extra: Any) -> dict[str, Any]:
     return {"command": "land", "action": args.action, "repo": args.repo, "branch": args.branch,
-            "sha": args.sha, "verdict": verdict, "lock_sha": lock_sha, "pr": pr, "by": by,
+            "sha": getattr(args, "sha", None), "verdict": verdict, "lock_sha": lock_sha, "pr": pr, "by": by,
             "took_over": took_over, "waited_s": waited_s, **extra}
 
 
@@ -1230,12 +1230,25 @@ def _keep_place(args: Any, node_id: str) -> tuple[dict[str, int] | None, bool]:
         return None, False
 
 
+def _drop_place(args: Any, node_id: str, pr: int) -> list[Waiter]:
+    """Delete every return registration and free time of `pr` by compare-and-swap; answers those left."""
+    regs, freed = read_returns(args.repo, args.branch)
+    return drop_leases(args.repo, lambda: node_id, [w for w in regs + freed if w.pr == pr])
+
+
 def _forget_place(args: Any, node_id: str, pr: int) -> None:
     try:
-        regs, freed = read_returns(args.repo, args.branch)
-        drop_leases(args.repo, lambda: node_id, [w for w in regs + freed if w.pr == pr])
+        _drop_place(args, node_id, pr)
     except forge_api.ForgeError:
         pass
+
+
+def _forget(args: Any) -> tuple[int, dict[str, Any]]:
+    """Delete the return registrations and free times of `--pr` and nothing else; not retried."""
+    left = _drop_place(args, fm.repo_node_id(args.repo), args.pr)
+    if left:
+        raise forge_api.ForgeError("gh_failed", f"{left[0].ref} was not deleted")
+    return 0, result(args, "forgotten", pr=args.pr)
 
 
 def _start_keeper(args: Any, place: dict[str, int]) -> int | None:
@@ -1368,4 +1381,4 @@ def run(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str, Any
     if args.action == "acquire":
         return _acquire(args, attempts)
     return {"release": _release, "status": _status, "refresh": _refresh, "hold": _hold,
-            "keep": _keep}[args.action](args)
+            "keep": _keep, "forget": _forget}[args.action](args)

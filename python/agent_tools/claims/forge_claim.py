@@ -133,7 +133,8 @@ A claim not marked `stopped`, or another host's or sprint's, is `held_by` as eve
 
 The `land` subcommand (`land acquire|release|status|refresh|hold`, issue 629; `land release --keep-place
 --since <forge seconds>` keeps the caller's place in the queue, issue 1999, and starts the hidden `land keep`
-beater) is the cross-host land lock
+beater; `land forget --repo --branch --pr <n>` deletes the return registrations and free times of that pull
+request and nothing else, once, never retried) is the cross-host land lock
 of `agent_tools.claims.forge_land_lock`: `main` routes it there and reports its usage errors in its
 own one-line shape. `land acquire --release` (issue 875) acquires it for a release pull request,
 and with `--wait --follow-head` at that pull request's current head (issue 901).
@@ -262,7 +263,8 @@ def build_parser() -> argparse.ArgumentParser:
         sub = actions.add_parser(name)
         sub.add_argument("--repo", required=True, type=REPO)
         sub.add_argument("--branch", required=True, type=BRANCH)
-        sub.add_argument("--sha", required=True, type=SHA)
+        if name != "forget":
+            sub.add_argument("--sha", required=True, type=SHA)
         if name == "acquire":
             sub.add_argument("--wait", action="store_true")
             sub.add_argument("--release", action="store_true")
@@ -276,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--detach", action="store_true")
             sub.add_argument("--owner", type=int, default=None, help=argparse.SUPPRESS)
             sub.add_argument("--owner-start", default=None, help=argparse.SUPPRESS)
+        elif name == "forget":
+            sub.add_argument("--pr", required=True, type=_issue)
         elif name == "keep":
             sub.add_argument("--pr", required=True, type=_issue)
             sub.add_argument("--since", required=True, type=_seconds)

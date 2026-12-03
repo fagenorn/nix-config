@@ -6497,6 +6497,103 @@
    }
   },
   {
+   "name": "land/forget/drops-only-its-registrations",
+   "argv": [
+    "land",
+    "forget",
+    "--repo",
+    "octo/widgets",
+    "--branch",
+    "main",
+    "--pr",
+    "7"
+   ],
+   "stdin": null,
+   "env": {},
+   "arrange": {
+    "repo": "octo/widgets",
+    "issue": 7,
+    "store": false,
+    "comments": [],
+    "next_id": 40,
+    "clock": "2026-11-06T10:00:00Z",
+    "labels": false,
+    "gh": [],
+    "refs": {
+     "refs": {
+      "refs/agent-locks/land/main": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-lease/main/1793958700-7-1793959100": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-return/main/1793958900-7-1793959140": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-return/main/freed-7-1793959000": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refs/agent-locks/land-return/main/1793958950-8-1793959150": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs/agent-locks/land-return/main/freed-8-1793959050": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "changes": []
+    }
+   },
+   "form": "land forget --branch --pr --repo",
+   "result": {
+    "exit": 0,
+    "stdout": "{\"action\": \"forget\", \"branch\": \"main\", \"by\": null, \"command\": \"land\", \"lock_sha\": null, \"pr\": 7, \"repo\": \"octo/widgets\", \"sha\": null, \"took_over\": null, \"verdict\": \"forgotten\", \"waited_s\": null}\n",
+    "gh": [
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets",
+       "--jq",
+       ".node_id"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "repos/octo/widgets/git/matching-refs/agent-locks/land-return/main"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-return/main/1793958900-7-1793959140",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     },
+     {
+      "tool": "gh",
+      "argv": [
+       "api",
+       "graphql",
+       "-f",
+       "query=mutation($repositoryId: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $before, afterOid: $after, force: true}]}) { clientMutationId } }",
+       "-f",
+       "repositoryId=R_kgDOtest",
+       "-f",
+       "name=refs/agent-locks/land-return/main/freed-7-1793959000",
+       "-f",
+       "before=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "-f",
+       "after=0000000000000000000000000000000000000000"
+      ],
+      "stdin": ""
+     }
+    ]
+   }
+  },
+  {
    "name": "land/status/free",
    "argv": [
     "land",
@@ -10135,7 +10232,7 @@
    "form": "land -h",
    "result": {
     "exit": 0,
-    "stdout": "usage: forge-claim land [-h] {acquire,release,status,refresh,hold,keep} ...\n\npositional arguments:\n  {acquire,release,status,refresh,hold,keep}\n\noptions:\n  -h, --help            show this help message and exit\n",
+    "stdout": "usage: forge-claim land [-h]\n                        {acquire,release,status,refresh,hold,keep,forget} ...\n\npositional arguments:\n  {acquire,release,status,refresh,hold,keep,forget}\n\noptions:\n  -h, --help            show this help message and exit\n",
     "gh": []
    }
   },
