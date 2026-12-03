@@ -98,7 +98,7 @@ class StdinArgsTest(unittest.TestCase):
                 self.assertEqual([f"body={word}"], posted)
 
     def test_every_module_the_engine_hands_stdin_args_expands_it(self):
-        self.assertEqual({"closing", "independent-review", "issue-setup", "landing"}, set(STDIN_ARGS))
+        self.assertEqual({"closing", "fail-proof", "independent-review", "issue-setup", "landing"}, set(STDIN_ARGS))
         for name in sorted(STDIN_ARGS):
             with self.subTest(command=name):
                 module = importlib.import_module(f"agent_tools.{PLATFORM_MODULES[name]}")

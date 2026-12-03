@@ -454,6 +454,7 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .run .stage { color: var(--sub0); }
 .outside li.engine .stage { flex: 1 1 0; min-width: 0; }
 .run .moved { color: var(--ov2); }
+.run .tests-note { color: var(--ov2); font-size: .8125rem; }
 .sp-spend { flex: 1 0 100%; margin: 0; font-size: .8125rem; color: var(--ov2); }
 a.spend { color: var(--ov2); text-decoration: none; display: inline-flex; align-items: center; min-height: 24px; }
 a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
@@ -723,6 +724,9 @@ function spendLine(kind, id) {
 function engineUntil(run) {
   return typeof run.wait_until === "string" ? [" until ", timeEl("weekday", run.wait_until, "now-until")] : [];
 }
+function testsNote(run) {
+  return run.tests_measured === false ? [el("span", "tests-note", "tests not measured: " + (run.tests_reason || ""))] : [];
+}
 function lineFold(key, nameNode, words, outside, root, engineRuns) {
   const fold = el("details");
   fold.dataset.key = key;
@@ -735,7 +739,7 @@ function lineFold(key, nameNode, words, outside, root, engineRuns) {
   fold.appendChild(el("span", "root", root));
   if (engineRuns.length > 0) {
     const engineList = el("ul");
-    for (const run of engineRuns) engineList.appendChild(phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage", run.text, ...engineUntil(run)), spendFigure("run", run.run_id, run.spend || null)));
+    for (const run of engineRuns) engineList.appendChild(phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage", run.text, ...engineUntil(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null)));
     fold.appendChild(phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList));
   }
   if (outside.sessions.length === 0) return fold;

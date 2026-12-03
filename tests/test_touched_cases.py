@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery.touched_cases import cases
+from agent_tools.delivery.touched_cases import cases, proof_cases
 
 TIER = "fast"
 
@@ -262,3 +262,65 @@ class UntrackedFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProofCases(unittest.TestCase):
+    """`proof_cases`: the one target per test case of the named test paths, for the fail proof's two runs (issue 2139)."""
+
+    BASE = ("import unittest\n\n\nclass Mixin:\n    def test_shared(self):\n        pass\n\n\n"
+            "class Old(unittest.TestCase):\n    def test_a(self):\n        pass\n\n    def test_b(self):\n        pass\n")
+    NEW = ("import unittest\n\nfrom elsewhere import Foreign\n\n\nclass Parent(unittest.TestCase):\n"
+           "    def test_inherited(self):\n        pass\n\n\nclass Child(Parent):\n    def test_own(self):\n        pass\n\n\n"
+           "class Opaque(Foreign):\n    def test_x(self):\n        pass\n")
+
+    def repo(self, scratch: str) -> Path:
+        root = Path(scratch)
+        (root / "tests").mkdir()
+        (root / "python/agent_tools/delivery").mkdir(parents=True)
+        (root / "tests/test_old.py").write_text(self.BASE, encoding="utf-8")
+        (root / "src.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (root / "justfile").write_text(
+            "agent-workflow-tests *args:\n  python3 -m agent_tools.delivery.suite_runner {{args}} \\\n"
+            "    'tests/test_*.py'\n", encoding="utf-8")
+        (root / STEP_MAP).write_text(
+            '{"steps": {"s": {"sources": ["src.py"], "members": ["tests/test_old.py"]}}, "catch_all": {"sources": []}}',
+            encoding="utf-8")
+        git(root, "init", "--quiet")
+        git(root, "add", ".")
+        git(root, "commit", "--quiet", "-m", "base")
+        return root
+
+    def test_a_new_file_is_one_target_per_test_case_and_a_class_of_unknown_bases_stays_one_target(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch)
+            (root / "tests/test_new.py").write_text(self.NEW, encoding="utf-8")
+
+            targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
+
+        self.assertEqual(targets, [
+            "tests/test_new.py::Parent.test_inherited", "tests/test_new.py::Child.test_inherited",
+            "tests/test_new.py::Child.test_own", "tests/test_new.py::Opaque"])
+
+    def test_a_changed_non_test_path_and_an_unchanged_judge_add_nothing_to_the_named_paths(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch)
+            (root / "src.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (root / "tests/test_old.py").write_text(self.BASE.replace("def test_b(self):\n        pass",
+                                                                      "def test_b(self):\n        self.assertTrue(1)"),
+                                                    encoding="utf-8")
+            (root / "tests/test_new.py").write_text(self.NEW, encoding="utf-8")
+
+            targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
+
+        self.assertEqual(targets, ["tests/test_old.py::Old.test_b"])
+
+    def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch)
+            (root / "tests/test_old.py").write_text(self.BASE.replace("import unittest\n", "import unittest\nimport os\n"),
+                                                    encoding="utf-8")
+            (root / "tests/test-shell.sh").write_text("true\n", encoding="utf-8")
+
+            targets = proof_cases(root, "HEAD", ["tests/test_old.py", "tests/test-shell.sh"])
+
+        self.assertEqual(targets, ["tests/test-shell.sh", "tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])

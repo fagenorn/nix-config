@@ -38,7 +38,7 @@ in
   });
   tests = pkgs.buildDotnetModule (common // {
     pname = "agent-tools-dotnet-tests";
-    src = fs.toSource { root = ../.; fileset = fs.unions [ solution ../docs/guides/architecture.md ../tests/fixtures/forge-issue-dependencies.json ../tests/fixtures/forge-markers-grammar.json ]; };
+    src = fs.toSource { root = ../.; fileset = fs.unions [ solution ../docs/guides/architecture.md ../tests/fixtures/forge-issue-dependencies.json ../tests/fixtures/forge-markers-grammar.json ../tests/fixtures/fleet-registry-cases.json ]; };
     projectFile = projectFiles "dotnet/" productionNames;
     testProjectFile = projectFiles "dotnet/" testNames;
     doCheck = true;

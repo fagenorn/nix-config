@@ -77,7 +77,7 @@ class BuilderRunsOnlyItsOwnTests(unittest.TestCase):
         for name in ("direct-implement", "outline-slice"):
             text = read(name)
             with self.subTest(procedure=name):
-                self.assertRegex(text, r"(?i)apart from the red run and the removal runs above, run only the test cases you wrote",
+                self.assertRegex(text, r"(?i)apart from the red run and the removal runs above( \(builder only\))?, run only the test cases you wrote",
                                  "the run-once rule does not except the red run and the removal runs")
                 self.assertNotRegex(text, r"(?i)run the targeted tests", "a second 'run once' rule survives beside the own-test-files rule")
 
