@@ -3,9 +3,10 @@
 This module is the home of `SENTENCES`, the plain sentences a brief states about
 tests. Each brief under `procedures/` carries a verbatim copy of the sentences it
 needs, each on a line of its own, the same way `review_findings.KINDS` is copied
-into the reply schemas; no engine module imports this module, so the engine reads
-the briefs alone, and the brief tests read the briefs from disk and compare each
-copy with the sentence here. The sentences name no project, language or test tool:
+into the reply schemas; the engine reads the briefs alone, and the brief tests read
+the briefs from disk and compare each copy with the sentence here. Only
+`standards_section` is called by the engine, which appends it to the prompt of a
+planner, implementer or reviewer step. The sentences name no project, language or test tool:
 the project's own testing standard decides what the cheapest level is.
 
 It imports nothing but the standard library.
