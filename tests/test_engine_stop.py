@@ -35,7 +35,7 @@ from tests.test_engine_commands import project, table
 from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
 from tests.test_engine_session import (
-    LAUNCHER_STANDIN, RESULT_API_ERROR, RESULT_MISSING, RESULT_NORMAL, after, copy_roles,
+    LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, after, copy_roles,
     install_answers, install_stub, one_step,
 )
 
@@ -444,6 +444,18 @@ class EndTreeTest(unittest.TestCase):
             gone(self, child_pid)
 
 
+class TrappingCommandProject(EngineProject):
+    """A project whose command `standin-trap` is the trap-mode stub: it ignores the first SIGTERM and detaches a child."""
+
+    def add_standins(self, contract: dict) -> None:
+        super().add_standins(contract)
+        self.trap_hold = self.tmp / "trap.pids"
+        contract["bindings"]["commands"]["standin-trap"] = {
+            "argv": [sys.executable, str(STUB), str(self.tmp / "trap.log"), str(RESULT_NORMAL), "-", "0", "-",
+                     str(self.trap_hold)],
+            "cwd": ".", "env": []}
+
+
 class EngineStopTest(unittest.TestCase):
     stop_began: float | None = None
 
@@ -491,7 +503,7 @@ class EngineStopTest(unittest.TestCase):
         install_stub(project_, RESULT_NORMAL, hold=hold)
         return project_, one_step(project_), hold
 
-    def assert_stopped_by(self, project_: EngineProject, hold: Path, cause: str) -> None:
+    def assert_stopped_by(self, project_: EngineProject, hold: Path, cause: str, name: str = "draft") -> None:
         pids = [int(word) for word in hold.read_text(encoding="utf-8").split()]
         self.assertEqual(len(pids), 2)
         for pid in pids:
@@ -500,7 +512,7 @@ class EngineStopTest(unittest.TestCase):
         (run,) = project_.runs()
         events = project_.events(run)
         (stopped,) = [e for e in events if e["event"] == "process_stopped"]
-        self.assertEqual((stopped["step"], stopped["visit"], stopped["cause"]), ("draft", 1, cause))
+        self.assertEqual((stopped["step"], stopped["visit"], stopped["cause"]), (name, 1, cause))
         self.assertTrue(all(isinstance(pid, int) for pid in stopped["ended"]))
         self.assertLessEqual(set(pids), set(stopped["ended"]))
         names = [e["event"] for e in events]
@@ -531,6 +543,25 @@ class EngineStopTest(unittest.TestCase):
             running.send_signal(signal.SIGTERM)
             running.wait(60)
             self.assert_stopped_by(project_, hold, "signal")
+
+    def test_a_command_step_ended_by_request_or_bound_leaves_neither_process_alive_and_names_both(self):
+        for cause in ("request", "bound"):
+            with self.subTest(cause=cause):
+                project_ = TrappingCommandProject(self)
+                project_.env["CLAUDE_STUB_TRAP"] = "1"
+                procedures = project_.procedures([step("a", "standin-trap", "done", on={"ok": "done", "failed": "done", "out-of-bounds": "done"})])
+                hold = project_.trap_hold
+                if cause == "request":
+                    running = self.start(project_, procedures, 2224)
+                    until(self, lambda: self.started(project_, "a") and pid_in(hold))
+                    stopped = self.stop(project_, 2224)
+                    self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                    self.assertEqual(running.wait(60), 3)
+                else:
+                    with project_.inside(), mock.patch.dict(os.environ, {"CLAUDE_STUB_TRAP": "1"}), \
+                            mock.patch.object(engine_commands, "PROJECT_WALL_SECONDS", 1):
+                        engine_shell.deliver(2224, procedures)
+                self.assert_stopped_by(project_, hold, cause, "a")
 
     def test_engine_stop_ends_a_hanging_agent_step_with_the_stop_code(self):
         project_ = EngineProject(self)

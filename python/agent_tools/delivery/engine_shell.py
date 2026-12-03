@@ -153,6 +153,10 @@ process group of the run's last `process_started` whose visit stored no result i
 when its pid is alive with the recorded start time (`same_process`), before any visit is graded and before anything is
 appended, so no session of the interrupted engine runs beside the new one. A process that does not match is left alone.
 
+A command step ended by the engine records it the same way: cause `request` (`Stopped`), `bound` (the command's timeout, or the
+lifecycle guard's, which refuses the step) or `signal` (a SIGTERM's `SystemExit`), naming the pids `engine_stop.end_tree`
+signalled of the command or of the guard it was judged by.
+
 An agent step's session ended by the engine appends `process_stopped {step, visit, cause, ended}` (`engine_ledger`) once its
 tree is ended, naming the pids `engine_stop.end_tree` signalled: cause `request` before the stop is recorded, `bound` before
 the result is stored, `signal` while a SIGTERM's `SystemExit` unwinds (re-raised after the append) and, for a group member
@@ -1105,19 +1109,34 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
                                              "step": name, "visit": visit, "pid": pid,
                                              "started": _now()})
 
+    def record_bound(ran: engine_commands.Ran) -> None:
+        if ran.timed_out or ran.ended:  # the command's or the guard's timeout ended a tree
+            engine_ledger.append_event(run_dir, {"event": "process_stopped", "at": _now(), "step": name,
+                                                 "visit": visit, "cause": "bound", "ended": list(ran.ended)})
+
+    def run(command: str, subcommand: str | None, timeout: float) -> engine_commands.Ran:
+        try:
+            ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(),
+                                      on_start=started, model=action.model, timeout=timeout, stop=stop)
+        except (engine_stop.Stopped, SystemExit) as error:  # the tree is ended: record it, then go on unwinding
+            if hasattr(error, "ended"):
+                engine_ledger.append_event(
+                    run_dir, {"event": "process_stopped", "at": _now(), "step": name, "visit": visit,
+                              "cause": "request" if isinstance(error, engine_stop.Stopped) else "signal",
+                              "ended": list(error.ended)})
+            raise
+        record_bound(ran)
+        return ran
+
     before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
     if action.recheck:
         check = step["check"]
-        ran = engine_commands.run(table, check["command"], check.get("subcommand"), action.args,
-                                  guard=_guard(), on_start=started, model=action.model,
-                                  timeout=table.wall_seconds(check["command"]), stop=stop)
+        ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
         if ran.outcome == ABSENT and not ran.timed_out:
             ran = None
     if ran is None:
-        ran = engine_commands.run(table, action.command, action.subcommand, action.args,
-                                  guard=_guard(), on_start=started, model=action.model,
-                                  timeout=table.wall_seconds(action.command), stop=stop)
+        ran = run(action.command, action.subcommand, table.wall_seconds(action.command))
     if wait:
         engine_ledger.append_event(run_dir, {"event": "wait_ended", "at": _now(), "wait": wait})
     after = read_head(table.root) if step["holds"] == "head" else None

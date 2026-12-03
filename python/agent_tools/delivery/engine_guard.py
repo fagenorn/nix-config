@@ -61,6 +61,7 @@ class Unavailable:
 class Verdict:
     allowed: bool
     reason: str | None
+    ended: tuple[int, ...] = ()
 
 
 def settings_path(environ: Mapping[str, str]) -> Path | Unavailable:
@@ -201,12 +202,12 @@ def judge(guard: Hook | Unavailable, text: str, directory: str,
             _, stderr = engine_stop.communicate(process, payload(text, directory), stop=stop,
                                                 timeout=guard.timeout)
         except subprocess.TimeoutExpired:
-            _reap(process)
+            ended = _reap(process)
             return Verdict(False, f"The lifecycle guard {guard.command} did not answer within "
-                                  f"{guard.timeout:g} seconds.")
-        except BaseException:  # a stop raises `engine_stop.Stopped` once the guard is reaped
+                                  f"{guard.timeout:g} seconds.", ended)
+        except BaseException as error:  # a stop raises `engine_stop.Stopped` once the guard is reaped
             if process.returncode is None:  # a guard already waited for has no group to reap
-                _reap(process)
+                error.ended = _reap(process)
             raise
     finally:
         if previous is not None:
