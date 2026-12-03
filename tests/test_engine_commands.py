@@ -543,6 +543,7 @@ class SpawnSiteTest(unittest.TestCase):
                     ("engine_session.py", "launch", "subprocess.Popen"),
                     ("engine_shell.py", "read_head", "subprocess.run"),
                     ("engine_stop.py", "process_started_at", "subprocess.run"),
+                    ("issue_branch.py", "_git", "subprocess.run"),  # stacked_branch imports it (#2239)
                     ("stacked_branch.py", "_git", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)
         self.assertEqual(unguarded_in(sources), {})
