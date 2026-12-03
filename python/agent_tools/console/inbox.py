@@ -235,14 +235,13 @@ from typing import Any
 
 from agent_tools.claims import forge_markers as fm
 from agent_tools.claims import forge_owner_action as foa
-from agent_tools.claims import owner_actions
 from agent_tools.canonical import telemetry_digest
 from agent_tools.delivery import look_marker
 from agent_tools.delivery.acceptance_criteria import Criterion, ac_id, acceptance_criteria, body_lines
 from agent_tools.console import pictures, sprints
 from agent_tools.console.sprints import (
     MAX_ASK_CHARS, MAX_PICTURE_LINE_CHARS, MAX_PICTURES, NOW_WAIT_TEXT, SprintState, cut, ended_at, sprint_title)
-from agent_tools.system import forge_api
+from agent_tools.system import forge_api, github_remote
 from agent_tools.verification import verify_answer, verify_wait
 
 MAX_CALLS = 4
@@ -1145,7 +1144,7 @@ def attach_pictures(item: dict, roots: Sequence[Path], pictures_dir: Path, *,
 
 def local_activity(root: str) -> float | None:
     """The newest git write of the checkout at `root` and its linked worktrees, or None."""
-    common = owner_actions.git_common_dir(root)
+    common = github_remote.git_common_dir(root)
     if common is None:
         return None
     try:

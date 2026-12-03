@@ -76,7 +76,6 @@ from agent_tools.project_contract import agent_platform
 from agent_tools.claims import forge_owner_action
 from agent_tools.system import forge_api, siblings
 from agent_tools.system.github_remote import SLUG_PATTERN, checkout_slug
-from agent_tools.system.github_remote import git_common_dir  # noqa: F401 - the Console still reads it here until it imports System
 
 COUNTED = ("owner-action", "agent:human-required")
 ANSWERED = "owner-answered"
