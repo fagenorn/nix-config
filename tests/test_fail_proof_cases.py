@@ -123,11 +123,17 @@ class Probe:
     def seen(self):
         return feature.feature()
 ''') + '''
+    def feature_value(self):
+        return Probe().seen()
+
+    def assert_total(self, value):
+        self.assertEqual(value + origin(), EXPECTED)
+
     def test_added_alias_and_constant(self):
-        self.assertEqual(feature.feature() + origin(), EXPECTED)
+        self.assert_total(feature.feature())
 
     def test_added_helper_class_and_constant(self):
-        self.assertEqual(Probe().seen(), EXPECTED)
+        self.assertEqual(self.feature_value(), EXPECTED)
 '''
 
 

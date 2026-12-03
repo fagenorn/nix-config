@@ -26,6 +26,18 @@ It follows each loaded name into the module-level statement that binds it and ea
 A class whose tests cannot be listed is one case, reached through any member of it. The closure over-approximates
 (a local variable that shadows a module name still counts), which only measures more tests.
 
+`added_members(base_text, work_text, owner)` does the same for the members of one test class that `touched_cases` would
+measure whole for a changed non-test member: it returns the `frozenset` of members the working text adds to the class,
+or the reason the whole class is measured. A non-test method or class attribute that is absent at the base is reached by
+a test through `self.<name>`, `cls.<name>`, `<Class>.<name>` or another member that reaches it, and `reach` takes those
+added members of each class beside the module-level names. Every reason is a fallback to the whole class:
+
+- an edit or removal of a member that existed at the base, a changed header, decorator or class-level statement that binds
+  no name, an added member bound twice;
+- an added member that `unittest.TestCase` names (`setUp`, `tearDown`, `setUpClass`, `run` and the like) or a dunder;
+- an added member whose name a base of the class in the file defines, or that the base text reaches already through
+  `self`, `cls`, `super()` or a class-level statement.
+
 Accepted gap (ADR-delivery-038): a test that reaches an added name only dynamically, through `getattr`, a
 `mock.patch` string target, `importlib` or a name that a decorator injects, is not measured.
 """
@@ -33,12 +45,15 @@ Accepted gap (ADR-delivery-038): a test that reaches an added name only dynamica
 from __future__ import annotations
 
 import ast
+import unittest
 from collections.abc import Collection, Iterable, Mapping
+from typing import NamedTuple
 
 MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
 HOOKS = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
 DEFINITIONS = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+TESTCASE_NAMES = frozenset(dir(unittest.TestCase("run")))
 
 
 def _stores(node: ast.AST) -> list[str]:
@@ -149,12 +164,23 @@ def _header(node: FUNCTIONS) -> Iterable[ast.AST]:
             *filter(None, [node.returns, *(argument.annotation for argument in every)])]
 
 
-def _class_level(node: ast.ClassDef) -> list[ast.AST]:
+def _class_level_of(node: ast.ClassDef) -> list[ast.AST]:
     """What a class evaluates where it is defined: its bases, decorators, class-level statements and def headers."""
     found: list[ast.AST] = [*node.bases, *node.keywords, *node.decorator_list]
     for member in node.body:
         found += _header(member) if isinstance(member, FUNCTIONS) else [member]
     return found
+
+
+def _is_self(owner: ast.expr) -> bool:
+    """`self`, `cls`, `super()`, `type(self)` or `self.__class__`."""
+    if isinstance(owner, ast.Name):
+        return owner.id in ("self", "cls")
+    if isinstance(owner, ast.Attribute):
+        return owner.attr == "__class__" and isinstance(owner.value, ast.Name) and owner.value.id in ("self", "cls")
+    if isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name):
+        return owner.func.id == "super" or (owner.func.id == "type" and len(owner.args) == 1 and _is_self(owner.args[0]))
+    return False
 
 
 def _members(node: ast.ClassDef) -> dict[str, list[ast.AST]]:
@@ -181,75 +207,162 @@ class _Reads:
             if isinstance(owner, ast.Name) and owner.id in classes:
                 self.qualified.add((owner.id, inner.attr))
                 qualified_owners.add(id(owner))
-            elif (isinstance(owner, ast.Name) and owner.id in ("self", "cls")) or (
-                    isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name) and owner.func.id == "super"):
+            elif _is_self(owner):
                 self.attributes.add(inner.attr)
         self.names = {inner.id for inner in ast.walk(node)
                       if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and id(inner) not in qualified_owners}
 
 
-def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] | None]) -> list[str]:
-    """The cases `<Class>.<method>`, or `<Class>` for a class whose tests cannot be listed, whose reach holds an added name."""
+def _classes(tree: ast.Module) -> dict[str, ast.ClassDef]:
+    return {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+
+def _lineage(classes: Mapping[str, ast.ClassDef], name: str, seen: tuple[str, ...] = ()) -> list[ast.ClassDef]:
+    """The class and its bases of the module, the class first."""
+    found = [classes[name]]
+    for base in _base_names(classes[name]):
+        if base in classes and base not in seen:
+            found += [parent for parent in _lineage(classes, base, (*seen, name)) if parent not in found]
+    return found
+
+
+def _members_of(family: list[ast.ClassDef]) -> dict[str, list[ast.AST]]:
+    members: dict[str, list[ast.AST]] = {}
+    for node in family:
+        for name, nodes in _members(node).items():
+            members.setdefault(name, []).extend(nodes)
+    return members
+
+
+def _class_level(family: list[ast.ClassDef]) -> list[ast.AST]:
+    return [inner for node in family for inner in _class_level_of(node)]
+
+
+class _Closure(NamedTuple):
+    names: set[str]
+    attributes: set[str]
+    qualified: set[tuple[str, str]]
+
+
+def _hit(found: _Closure, owner: str, added: set[str], members: set[str]) -> bool:
+    return bool(found.names & added or found.attributes & members
+                or any((owner, attribute) in found.qualified for attribute in members))
+
+
+def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] | None],
+          members: Mapping[str, Collection[str]] | None = None) -> list[str]:
+    """The cases `<Class>.<method>`, or `<Class>` for a class whose tests cannot be listed, whose reach holds an added
+    name, or an added member of its class (`members` maps a class to the members `added_members` found)."""
     tree = ast.parse(work_text)
     statements: dict[str, list[ast.stmt]] = {}
-    classes: dict[str, ast.ClassDef] = {}
+    classes = _classes(tree)
     for node in tree.body:
         for name, _text in bound_units(node):
             statements.setdefault(name, []).append(node)
-        if isinstance(node, ast.ClassDef):
-            classes[node.name] = node
     fixtures = [node for name in MODULE_FIXTURES for node in statements.get(name, [])]
+    wanted = members or {}
 
-    def lineage(name: str, seen: tuple[str, ...] = ()) -> list[ast.ClassDef]:
-        found = [classes[name]]
-        for base in _base_names(classes[name]):
-            if base in classes and base not in seen:
-                found += [parent for parent in lineage(base, (*seen, name)) if parent not in found]
-        return found
-
-    def members_of(family: list[ast.ClassDef]) -> dict[str, list[ast.AST]]:
-        members: dict[str, list[ast.AST]] = {}
-        for node in family:
-            for name, nodes in _members(node).items():
-                members.setdefault(name, []).extend(nodes)
-        return members
-
-    def class_level(family: list[ast.ClassDef]) -> list[ast.AST]:
-        return [inner for node in family for inner in _class_level(node)]
-
-    def closure(roots: list[ast.AST], members: Mapping[str, list[ast.AST]]) -> set[str]:
-        names: set[str] = set()
-        attributes: set[str] = set()
-        qualified: set[tuple[str, str]] = set()
+    def closure(roots: list[ast.AST], reachable: Mapping[str, list[ast.AST]]) -> _Closure:
+        found = _Closure(set(), set(), set())
         queue = list(roots)
         while queue:
             reads = _Reads(queue.pop(), classes)
-            for name in reads.names - names:
-                names.add(name)
+            for name in reads.names - found.names:
+                found.names.add(name)
                 queue += statements.get(name, [])
-            for attribute in reads.attributes - attributes:
-                attributes.add(attribute)
-                queue += members.get(attribute, [])
-            for owner, attribute in reads.qualified - qualified:
-                qualified.add((owner, attribute))
-                if owner not in names:
-                    names.add(owner)
-                    queue += class_level(lineage(owner))
-                queue += members_of(lineage(owner)).get(attribute, [])
-        return names
+            for attribute in reads.attributes - found.attributes:
+                found.attributes.add(attribute)
+                queue += reachable.get(attribute, [])
+            for owner, attribute in reads.qualified - found.qualified:
+                found.qualified.add((owner, attribute))
+                if owner not in found.names:
+                    found.names.add(owner)
+                    queue += _class_level(_lineage(classes, owner))
+                queue += _members_of(_lineage(classes, owner)).get(attribute, [])
+        return found
 
-    found: list[str] = []
+    reached: list[str] = []
     for owner, listed in tests.items():
         if owner not in classes:
             continue
-        family = lineage(owner)
-        members = members_of(family)
-        shared = [*fixtures, *(hook for name in HOOKS for hook in members.get(name, [])), *class_level(family)]
+        family = _lineage(classes, owner)
+        reachable = _members_of(family)
+        shared = [*fixtures, *(hook for name in HOOKS for hook in reachable.get(name, [])), *_class_level(family)]
+        mine = set(wanted.get(owner, ()))
         if listed is None:
-            if closure([*shared, *family], members) & set(added):
-                found.append(owner)
+            if _hit(closure([*shared, *family], reachable), owner, set(added), mine):
+                reached.append(owner)
             continue
         for test in listed:
-            if closure([*shared, *members.get(test, [])], members) & set(added):
-                found.append(f"{owner}.{test}")
-    return found
+            if _hit(closure([*shared, *reachable.get(test, [])], reachable), owner, set(added), mine):
+                reached.append(f"{owner}.{test}")
+    return reached
+
+
+def _is_test_method(node: ast.stmt) -> bool:
+    return isinstance(node, FUNCTIONS) and node.name.startswith("test")
+
+
+def _member_units(node: ast.ClassDef) -> tuple[dict[str, list[str]], list[str]]:
+    """The non-test members of a class by name (def, class, assignment target) with each one's text, and the texts of the
+    class-level statements that bind no name. A test method is left out: `touched_cases` measures it by line."""
+    named: dict[str, list[str]] = {}
+    plain: list[str] = []
+    for member in node.body:
+        if _is_test_method(member):
+            continue
+        if isinstance(member, DEFINITIONS):
+            names = [member.name]
+        elif isinstance(member, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            names = _stores(member)
+        else:
+            names = []
+        for name in names:
+            named.setdefault(name, []).append(ast.dump(member))
+        if not names:
+            plain.append(ast.dump(member))
+    return named, plain
+
+
+def _header_text(node: ast.ClassDef) -> list[str]:
+    return [ast.dump(inner) for inner in (*node.bases, *node.keywords, *node.decorator_list)]
+
+
+def added_members(base_text: str, work_text: str, owner: str) -> frozenset[str] | str:
+    """The non-test members `work_text` adds to the class `owner`, or the reason the whole class is measured."""
+    try:
+        base_tree, work_tree = ast.parse(base_text), ast.parse(work_text)
+    except SyntaxError as error:
+        return f"does not parse: {error.msg}"
+    base_classes, work_classes = _classes(base_tree), _classes(work_tree)
+    if owner not in base_classes or owner not in work_classes:
+        return f"the class `{owner}` is new or removed"
+    base_class, work_class = base_classes[owner], work_classes[owner]
+    if _header_text(base_class) != _header_text(work_class):
+        return f"the header of `{owner}` is changed"
+    base, base_plain = _member_units(base_class)
+    work, work_plain = _member_units(work_class)
+    if base_plain != work_plain:
+        return f"a class-level statement of `{owner}` that binds no name is changed"
+    for name, texts in base.items():
+        if work.get(name) != texts:
+            return f"the member `{name}` of `{owner}` is edited, removed or rebound"
+    added = frozenset(work) - frozenset(base)
+    base_family, work_family = _lineage(base_classes, owner), _lineage(work_classes, owner)
+    inherited = {name for parent in work_family[1:] for name in _members(parent)}
+    read: set[str] = set()
+    for node in base_family:
+        reads = _Reads(node, base_classes)
+        read |= reads.attributes | {attribute for _owner, attribute in reads.qualified}
+        read |= {inner.id for statement in _class_level_of(node) for inner in ast.walk(statement)
+                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)}
+    for name in sorted(added):
+        if (name.startswith("__") and name.endswith("__")) or name in TESTCASE_NAMES:
+            return f"the member `{name}` that unittest.TestCase names or a dunder is added"
+        if len(work[name]) > 1:
+            return f"the added member `{name}` is bound twice"
+        if name in inherited:
+            return f"the added member `{name}` is defined by a base of `{owner}` in the file"
+        if name in read:
+            return f"the added member `{name}` is reached by the base text"
+    return added

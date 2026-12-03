@@ -314,6 +314,36 @@ class ProofCases(unittest.TestCase):
 
         self.assertEqual(targets, ["tests/test_old.py::Old.test_b"])
 
+    CLASSES = ("import unittest\n\n\nclass Base:\n    def shared(self):\n        return 1\n\n\n"
+               "class Old(Base, unittest.TestCase):\n    def helper(self):\n        return 2\n\n"
+               "    def test_a(self):\n        self.assertEqual(self.shared(), 1)\n\n"
+               "    def test_b(self):\n        self.assertEqual(self.shared(), 1)\n\n\n"
+               "class Other(unittest.TestCase):\n    def test_c(self):\n        pass\n")
+
+    def test_a_class_member_change_that_is_not_a_plain_added_member_is_every_test_of_the_class(self):
+        def old_gains(member: str, text: str | None = None) -> str:
+            return (self.CLASSES if text is None else text).replace("\n\n\nclass Other", f"\n\n{member}\n\n\nclass Other")
+
+        reached = self.CLASSES.replace("def test_b(self):\n        self.assertEqual(self.shared(), 1)",
+                                       "def test_b(self):\n        self.later()")
+        rows = [
+            ("an added setUp", self.CLASSES, old_gains("    def setUp(self):\n        pass")),
+            ("an added __init__", self.CLASSES, old_gains("    def __init__(self, *args):\n        super().__init__(*args)")),
+            ("an edit of an existing helper method", self.CLASSES, self.CLASSES.replace("return 2", "return 3")),
+            ("an added member that an in-file base defines", self.CLASSES,
+             old_gains("    def shared(self):\n        return 5")),
+            ("an added member that an unchanged method reaches through self", reached,
+             old_gains("    def later(self):\n        pass", reached)),
+        ]
+        for label, base_text, work_text in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo(scratch, base_text)
+                (root / "tests/test_old.py").write_text(work_text, encoding="utf-8")
+
+                targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
+
+                self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
+
     def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
         mixin_call = self.BASE.replace("def test_shared(self):\n        pass", "def test_shared(self):\n        len([])")
         rows = [

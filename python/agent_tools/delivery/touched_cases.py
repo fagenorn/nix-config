@@ -57,7 +57,7 @@ from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from agent_tools.delivery.added_names import MODULE_FIXTURES, added_names, reach
+from agent_tools.delivery.added_names import MODULE_FIXTURES, added_members, added_names, reach
 from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES, added_since, adds_test_file, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import suite_members
@@ -102,13 +102,16 @@ class Mapped(NamedTuple):
     names: list[str]
     reasons: list[str]
     narrowable: bool
+    touched: tuple[str, ...] = ()
 
 
 class Narrowable(NamedTuple):
-    """A file whose only whole-file reasons are module-level statements and helper classes: its texts and line-based names."""
+    """A changed file that `added_names` or `added_members` may still narrow: its texts, the names its lines touch before a
+    class that holds a touched name is dropped for its tests, and whether it is given whole for a module-level reason."""
     base_text: str
     work_text: str
-    names: list[str]
+    touched: tuple[str, ...]
+    module: bool
 
 
 class Selection(NamedTuple):
@@ -285,10 +288,16 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
         if narrow and reason is not None:
             narrowable.add(reason)
     names &= existing.keys()
+    touched = sorted(names, key=lambda name: existing[name].first)
+    return Mapped(drop_covered(touched), reasons, bool(reasons) and all(reason in narrowable for reason in reasons),
+                  tuple(touched))
+
+
+def drop_covered(names: Iterable[str]) -> list[str]:
+    """`names` without the methods of a class that `names` holds whole."""
+    names = list(names)
     classes = {name for name in names if "." not in name}
-    kept = [name for name in names if "." not in name or name.split(".")[0] not in classes]
-    return Mapped(sorted(kept, key=lambda name: existing[name].first), reasons,
-                  bool(reasons) and all(reason in narrowable for reason in reasons))
+    return [name for name in names if "." not in name or name.split(".")[0] not in classes]
 
 
 class _Refusing(argparse.ArgumentParser):
@@ -354,9 +363,11 @@ def select_cases(root: Path, base: str, only: Collection[str] | None = None) -> 
         if mapped.reasons:
             wholes.setdefault(path, []).extend(mapped.reasons)
             if mapped.narrowable and base_text is not None:
-                narrowable[path] = Narrowable(base_text, work_text, mapped.names)
+                narrowable[path] = Narrowable(base_text, work_text, mapped.touched, True)
         else:
             found[path] = mapped.names
+            if base_text is not None and any("." not in name for name in mapped.touched):
+                narrowable[path] = Narrowable(base_text, work_text, mapped.touched, False)
     list_path = root / NEW_TEST_JUDGES
     new_files = sorted({*added_since(root, base), *untracked}) if list_path.is_file() and only is None else []
     listed = parse_judges(_Refusing(), str(list_path)) if new_files else []
@@ -421,16 +432,28 @@ def line_measured(base_tree: ast.Module, work_tree: ast.Module) -> set[str]:
 
 
 def narrowed(path: str, narrowable: Narrowable, tests: dict[str, list[str] | None]) -> list[str] | None:
-    """The cases of a file given whole only for module-level statements and helper classes: its line-based case names and
-    the tests that reach a name it adds. None when `added_names` gives a reason, and the file stays whole."""
+    """The cases of a changed file read by name: its line-based case names, with each class that `added_members` finds only
+    added members in (and whose tests can be listed) replaced by its tests that reach them, and, for a file given whole
+    for module-level statements and helper classes, the tests that reach a name it adds. None when `added_names` gives a
+    reason, and the file stays whole."""
     try:
-        base_tree = ast.parse(narrowable.base_text)
-        found = added_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, ast.parse(narrowable.work_text)))
+        base_tree, work_tree = ast.parse(narrowable.base_text), ast.parse(narrowable.work_text)
     except SyntaxError:
         return None
-    if isinstance(found, str):
-        return None
-    return [f"{path}::{name}" for name in [*narrowable.names, *reach(narrowable.work_text, found, tests)]]
+    added: frozenset[str] = frozenset()
+    if narrowable.module:
+        found = added_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, work_tree))
+        if isinstance(found, str):
+            return None
+        added = found
+    base_cases = class_tests(base_tree)
+    members: dict[str, frozenset[str]] = {}
+    for owner in (name for name in narrowable.touched if "." not in name):
+        found_members = added_members(narrowable.base_text, narrowable.work_text, owner)
+        if not isinstance(found_members, str) and base_cases.get(owner) is not None and tests.get(owner) is not None:
+            members[owner] = found_members
+    kept = drop_covered(name for name in narrowable.touched if name not in members)
+    return [f"{path}::{name}" for name in [*kept, *reach(narrowable.work_text, added, tests, members)]]
 
 
 def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
@@ -441,6 +464,12 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     Only `paths` are read: no other changed path and no judge adds a target, so the same paths give the same targets
     in the working tree before and after the change's non-test part is removed. `cases` names what changed in a
     file; a class or a whole file is expanded to its test methods, a file that does not parse stays whole.
+
+    A class of which only non-test members are added (a helper method, a class attribute) is read by name too: it is
+    measured as its added or edited tests plus the tests that reach an added member through `self`, `cls`, `<Class>` or
+    another member (`added_members`). An added member that `unittest.TestCase` names (`setUp` and the like) or a dunder,
+    an edit or removal of a member of the base, an added member that a base of the class in the file defines or that the
+    base text already reaches, and a class whose tests cannot be listed keep the whole class.
 
     A file that `cases` gives whole only for module-level statements, or for helper classes that hold no test, is read
     by name (issue 2232, ADR-delivery-038): when its changes only add names (an import alias, a constant, a def, a
