@@ -36,7 +36,8 @@ When the caller has authorized autonomous decisions within a stated scope, **the
 ## Guards
 
 - **Synthesize, never re-interview.** Everything the rounds and earlier phases settled enters the spec as a decision.
-- **Agree the test seams before writing the spec**: the public boundaries this work is tested at, preferring existing and higher seams, kept few.
+- **Agree the test seams before writing the spec**: the public boundaries this work is tested at, kept few.
+  Test at the cheapest level the project's testing standard offers, an existing seam before a new one.
 - **YAGNI**: strip unrequested configuration, abstraction and future-proofing.
 - **Scope check first**: a request spanning several independent subsystems is decomposed before detail; design the first piece and hand the rest to `to-issues`.
 

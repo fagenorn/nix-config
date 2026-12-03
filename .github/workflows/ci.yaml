@@ -140,6 +140,55 @@ jobs:
           test "$code" = 1
           grep -qx 'dotnet-format-lint: dotnet format would change files' "$RUNNER_TEMP/format.err"
 
+  # Not a required context. The one check that runs the suite's .NET-driven members, `tests/test_*_on_dotnet.py`,
+  # against the built `agent-tools` executable. It restores the `.NET Solution` job's Nix store (same key and
+  # prefix) and never saves it, builds or reuses agent-tools-dotnet, and puts the executable in AGENT_TOOLS_DOTNET.
+  # The shards restore nothing and set nothing: they pass the exception that leaves these members to this job.
+  agent-workflow-tests-dotnet:
+    name: Agent Workflow Tests .NET
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        # Full history, as in the shards: suite modules build fixtures from pinned ancestor commits.
+        with:
+          fetch-depth: 0
+      - name: Install Nix
+        uses: nixbuild/nix-quick-install-action@v36
+      - name: Restore the .NET job's Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-dotnet-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'lib/agent-tools.nix', 'lib/agent-tools-dotnet.nix', 'dotnet/**', 'docs/guides/architecture.md') }}
+          restore-prefixes-first-match: nix-dotnet-${{ runner.os }}-
+          save: false
+      - name: Build the .NET executable
+        run: |
+          exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
+          echo "AGENT_TOOLS_DOTNET=$exe" >> "$GITHUB_ENV"
+      - name: Print the executable's commands
+        run: |
+          mkdir "$RUNNER_TEMP/dotnet-home"
+          commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$AGENT_TOOLS_DOTNET" commands)"
+          printf '%s\n' "$commands"
+          printf '%s\n' "$commands" | grep -qx forge-issue
+      - name: Run the .NET-driven agent workflow tests
+        # The runner writes each member's time for the next step to upload, as the shards do (ADR-delivery-015).
+        env:
+          SUITE_RUNNER_JOBS: "4"
+          SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
+        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
+      # Its own artifact: the required check's join reads only the shards' (`suite-timing-shard-*`) and must not wait for this
+      # job. With no `tests/test_*_on_dotnet.py` member the recipe runs nothing and writes no report.
+      - name: Upload .NET timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-timing-dotnet-attempt-${{ github.run_attempt }}-${{ job.status }}
+          path: suite-timing/suite-timing.json
+          if-no-files-found: ignore
+
   # The suite's shards: each runs the members SUITE_RUNNER_SHARD assigns it from the committed timings.
   # The matrix list is the one place the shard count is declared, and the join reads it from here.
   # fail-fast is off so that every shard finishes and reports its times and failures.
@@ -170,7 +219,7 @@ jobs:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
           SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests
+        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests '!tests/test_*_on_dotnet.py'
       # The one step if: a suite job may carry (ADR-delivery-015 D8): a completed red suite still uploads its times.
       # The name carries the attempt, so a rerun's report supersedes the earlier one, and the job's status here.
       - name: Upload shard timing

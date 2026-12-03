@@ -9,16 +9,29 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_core, engine_reply, engine_session, issue_setup, procedure_check
+from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, engine_session, issue_setup, outline_record,
+                                  procedure_check)
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
 from tests.engine_route_walk import UNMEASURED
-from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, UNNAMED, load, save, step
+from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
 
 SHA = "a" * 40
+BRIEFS = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full", "direct-fix-escalated", "verify-fix",
+          "land-ci-fix", "land-sync-fix", "look-fix", "outline", "outline-fix", "outline-revise", "plan", "plan-revise",
+          "design-review", "design-rereview", "plan-review", "plan-rereview", "direct-review", "direct-review-lite",
+          "direct-rereview-lite", "direct-rereview-full", "direct-rereview-escalated", "land-ci-review",
+          "land-sync-review", "land-sync-rereview", "look-review", "verify-fix-review")
+NEW_WORDING = re.compile(r"costly-test|decided_in|extends|expensive_reason|cheapest level")
+# Project, language and test-tool names; a name that is also an ordinary English word is left out.
+LISTED_NAMES = re.compile(
+    r"\b(nix|nixos|nix-config|darwin|flake|home-manager|devenv|python|pytest|unittest|pyright|mypy|ruff|bash|zsh|"
+    r"javascript|typescript|jest|mocha|vitest|jasmine|cypress|playwright|selenium|npm|pnpm|yarn|java|junit|kotlin|"
+    r"ruby|rspec|php|phpunit|perl|rust|cargo|rustc|golang|dotnet|xunit|nunit|mstest|csharp|tox|nox|bats|"
+    r"claude|codex|github|fagenorn)\b|\.NET", re.I)
 NAMED = [{"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}]
 GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
 PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "", "fail_proof": "builder"}
@@ -176,6 +189,67 @@ class DirectProcedureTest(unittest.TestCase):
             "escalated-fix": "implementer", "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
             "escalated-rereview": "reviewer-lite", "full-rereview": "reviewer-lite",
             "full-review": "reviewer", "escalated": "reviewer"})
+
+    def test_every_builder_and_fix_brief_asks_for_failing_evidence_at_the_cheapest_level(self):
+        evidence, keep = brief_evidence.EVIDENCE, brief_evidence.KEEP
+        builders = ("direct-implement", "outline-slice")
+        fixes = ("direct-fix-lite", "direct-fix-full", "direct-fix-escalated", "verify-fix", "land-ci-fix",
+                 "land-sync-fix", "look-fix")
+        for name in builders + fixes:
+            with self.subTest(name):
+                text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
+                self.assertIn(evidence, text.splitlines())
+        for name in fixes:
+            with self.subTest(f"{name} keep"):
+                text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
+                self.assertIn(keep, text.splitlines())
+                self.assertIn("named replacement", keep)
+                self.assertIn("Never weaken, skip or disable a check to make it pass.", keep)
+                self.assertNotRegex(text, r"(?i)weaken, skip or delete a test or")
+        sync = (PROCEDURES / "land-sync-fix.md").read_text(encoding="utf-8")
+        self.assertIn("run its named replacement in place of the file that held it", sync)
+        for name in ("design-review", "design-rereview"):  # a duplicate with extends none is a finding, not a pass
+            with self.subTest(f"{name} rubric"):
+                text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
+                bullet = next(line for line in text.splitlines() if line.startswith("- a part whose `decided_in`"))
+                self.assertIn("a test that costs more than the fault needs", bullet)
+        skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
+        for path in [*PROCEDURES.glob("*.md"), skill]:
+            with self.subTest(path.name):
+                self.assertNotIn("higher seams", path.read_text(encoding="utf-8"))
+        self.assertTrue(any("cheapest level" in line for line in skill.read_text(encoding="utf-8").splitlines()))
+
+    def test_the_new_brief_wording_names_no_project_language_or_test_tool(self):
+        def named(lines):
+            return [line for line in lines if LISTED_NAMES.search(line)]
+
+        sentences = set(brief_evidence.SENTENCES)
+
+        def collect(lines):
+            return [line for line in lines if line in sentences or NEW_WORDING.search(line)]
+
+        skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
+        for name in BRIEFS:
+            with self.subTest(name):
+                lines = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8").splitlines()
+                self.assertTrue(collect(lines))
+                self.assertEqual(named(collect(lines)), [])
+        with self.subTest("design skill"):
+            lines = [line for line in skill.read_text(encoding="utf-8").splitlines() if NEW_WORDING.search(line)]
+            self.assertTrue(lines)
+            self.assertEqual(named(lines), [])
+        with self.subTest("standards section"):
+            path = "STANDARDS-PATH-MARKER"
+            section = brief_evidence.standards_section([path])
+            self.assertIn(path, section)
+            self.assertEqual(named(section.replace(path, "").splitlines()), [])
+            self.assertEqual(brief_evidence.standards_section([]), "")
+        with self.subTest("render labels"):
+            self.assertEqual(named([label for _, label in outline_record.PLAN_FIELD_LABELS]), [])
+        with self.subTest("positive control"):  # a brief line of the new wording that names a tool, collected as a real one is
+            planted = "Add the case at the cheapest level, to the existing pytest file."
+            lines = (PROCEDURES / "direct-implement.md").read_text(encoding="utf-8").splitlines() + [planted]
+            self.assertEqual(named(collect(lines)), [planted])
 
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {
