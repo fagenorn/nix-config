@@ -369,7 +369,7 @@ def hold_look(args: argparse.Namespace) -> dict:
         status = holding.look_status(repo=args.repo, issue=args.issue, pr=args.pr, head=args.pr_head,
                                      merge=args.merge_commit)
         if status.get("verdict") == "approved":
-            answered = holding.look_acs(body)
+            answered = look_marker.look_acs(body)
     entries = holding.stale(args.posted, answered, args.issue, holding.criteria(body))
     return {"verdict": "stale", "answered": answered, "stale": entries} if entries else {
         "verdict": "clear", "answered": answered}

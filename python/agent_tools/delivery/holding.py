@@ -37,7 +37,7 @@ ignoring case, as the program's `upId`.
 
 The reads and writes the `closing` hold subcommands make live below `split_body`: `posted_fences` (the issue's own
 selected fence and those of its split children for one merge), `blocking`, `pr_facts`, `verification`,
-`look_status` and `look_acs`, `lint_all` change nothing; `file_split`, `post_hold`, `deliver_close`,
+`look_status`, `lint_all` change nothing; `file_split`, `post_hold`, `deliver_close`,
 `label_hold` and `verify_run` write, each idempotent by itself (a second call with the same arguments posts,
 files, labels and closes nothing more) and each paired with a read the engine runs as its check. Every one
 raises `landing.Failure` for a forge or subprocess fault.
@@ -53,7 +53,7 @@ from collections.abc import Sequence
 
 from agent_tools.claims import forge_markers, issue_body
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import landing, look_marker
+from agent_tools.delivery import landing
 from agent_tools.delivery.landing import Failure
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
@@ -437,12 +437,6 @@ def verification(repo_root: str) -> list[str]:
     if not isinstance(found, list) or not all(isinstance(item, str) for item in found):
         raise Failure("payload_invalid", "the contract's verification is not a list of ids")
     return found
-
-
-def look_acs(body: str) -> list[str]:
-    """The ids of the look-marked criteria of a body, in body order."""
-    lines = look_marker.marker_lines(body)
-    return [issue_body.ac_id(item) for item in issue_body.acceptance_criteria(body) if item.line + 1 in lines]
 
 
 def look_status(*, repo: str, issue: int, pr: int, head: str, merge: str) -> dict:

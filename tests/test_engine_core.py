@@ -1107,7 +1107,9 @@ class PurityTest(unittest.TestCase):
         self.assertEqual(impure(graders, common | grading), [])
         self.assertEqual(impure(lane_rule, common | {"re"}), [])
         criteria = (delivery.parent / "claims/issue_body.py").read_text(encoding="utf-8")
-        self.assertEqual(impure(criteria, common | {"re"}), [])
+        parser_allowed = {"__future__", "dataclasses", "re"}
+        self.assertEqual(impure(criteria, parser_allowed), [])
+        self.assertNotEqual(impure(criteria + "\nimport typing\n", parser_allowed), [])
 
     def test_the_purity_check_refuses_an_impure_source(self) -> None:
         allowed = {"__future__", "dataclasses", "typing"}
