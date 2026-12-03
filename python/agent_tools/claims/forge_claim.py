@@ -180,8 +180,6 @@ from agent_tools.system.forge_api import ForgeError
 
 CLAIM_KIND = "claim"
 IN_PROGRESS = ("in-progress", "FBCA04")
-OWNER_ACTION = ("owner-action", "D93F0B")
-OWNER_ACTION_KIND = "owner-action"
 STALE_AFTER = timedelta(hours=24)
 RELEASE_BOX = "Release this claim"
 TAKEOVER_REASON = "holder-gone"
@@ -308,19 +306,19 @@ def retire_owner_actions(slug: str, issue: int, markers: list[Marker], claim_id:
     only those in `only` when given) with `reason` (D10). A marker with no `claim` field is never
     ended here (issue 636, D6). When none is live but those ended, the label is removed, and with
     `only` a new listing puts it back when a prompt posted meanwhile is live. Returns the ids ended."""
-    live = [m for m in markers if m.kind == OWNER_ACTION_KIND and fm.is_live(m, markers)]
+    live = [m for m in markers if m.kind == forge_owner_action.KIND and fm.is_live(m, markers)]
     named = sorted(m.comment_id for m in live if "claim" in m.fields
                    and (claim_id is None or m.fields["claim"] == str(claim_id))
                    and (only is None or m.comment_id in only))
     for comment_id in named:
         fm.end(slug, issue, comment_id, reason)
     if named and not any(m.comment_id not in named for m in live):
-        forge_api.remove_label(slug, issue, OWNER_ACTION[0])
+        forge_api.remove_label(slug, issue, forge_owner_action.LABEL[0])
         if only is not None:
             again = fm.list_markers(slug, issue)
-            if any(m.kind == OWNER_ACTION_KIND and fm.is_live(m, again) for m in again):
-                forge_api.ensure_label(slug, *OWNER_ACTION)
-                forge_api.add_label(slug, issue, OWNER_ACTION[0])
+            if any(m.kind == forge_owner_action.KIND and fm.is_live(m, again) for m in again):
+                forge_api.ensure_label(slug, *forge_owner_action.LABEL)
+                forge_api.add_label(slug, issue, forge_owner_action.LABEL[0])
     return named
 
 
@@ -348,7 +346,7 @@ def _ticked(marker: Marker) -> bool:
 
 
 def _live_owner_actions(markers: list[Marker]) -> list[Marker]:
-    return [m for m in markers if m.kind == OWNER_ACTION_KIND and fm.is_live(m, markers)]
+    return [m for m in markers if m.kind == forge_owner_action.KIND and fm.is_live(m, markers)]
 
 
 def _claim_named(markers: list[Marker], owner_action: Marker) -> Marker | None:
@@ -421,7 +419,7 @@ def honour_ticks(slug: str, issue: int, markers: list[Marker]) -> tuple[list[Mar
         # Like release: a claim acquired between `again` and the removal gets its label back.
         _, again = _settle_in_progress(slug, issue, again)
     if not _live_owner_actions(again):
-        forge_api.remove_label(slug, issue, OWNER_ACTION[0])
+        forge_api.remove_label(slug, issue, forge_owner_action.LABEL[0])
     return again, sorted(released)
 
 
@@ -442,7 +440,7 @@ def retire_obsolete(slug: str, issue: int, markers: list[Marker], keep: int | No
                          and fm.is_live(c, markers) for c in markers)
         fm.end(slug, issue, marker.comment_id, "renewed" if claim_live else "released")
     if obsolete and len(obsolete) == len(live):
-        forge_api.remove_label(slug, issue, OWNER_ACTION[0])
+        forge_api.remove_label(slug, issue, forge_owner_action.LABEL[0])
     return sorted(m.comment_id for m in obsolete)
 
 
@@ -653,7 +651,7 @@ def _own_takeover(args: argparse.Namespace, markers: list[Marker], winner: Marke
     fresh = held[0] if held else None
     if fresh is None or not _unchanged(fresh, winner) or not _qualifies(args, fresh, read):
         return fresh, None, fresh_markers
-    ids = [m.comment_id for m in fresh_markers if m.kind == OWNER_ACTION_KIND
+    ids = [m.comment_id for m in fresh_markers if m.kind == forge_owner_action.KIND
            and m.fields.get("claim") == str(fresh.comment_id) and fm.is_live(m, fresh_markers)]
     _kept(args, "takeover_reports")[fresh.comment_id] = report
     _kept(args, "handoff_prompts")[fresh.comment_id] = ids
@@ -771,9 +769,9 @@ def _last_release(markers: list[Marker], issue: int, holder: str, reason: str) -
 def _retired_owner_action_label(slug: str, issue: int, markers: list[Marker], claim_id: int) -> None:
     """Remove the `owner-action` label a retried release's retirement left behind: when the claim
     had an `owner-action` marker and none of the issue is live any more (D10)."""
-    named = any(m.kind == OWNER_ACTION_KIND and m.fields.get("claim") == str(claim_id) for m in markers)
+    named = any(m.kind == forge_owner_action.KIND and m.fields.get("claim") == str(claim_id) for m in markers)
     if named and not _live_owner_actions(markers):
-        forge_api.remove_label(slug, issue, OWNER_ACTION[0])
+        forge_api.remove_label(slug, issue, forge_owner_action.LABEL[0])
 
 
 def _settle_in_progress(slug: str, issue: int,
@@ -839,19 +837,19 @@ def status(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 0, _result(args, "held_by", *base, **report)
     retire_obsolete(args.repo, args.issue, markers, winner.comment_id)
     match = {"issue": str(args.issue), "reason": "stale-claim", "claim": str(winner.comment_id)}
-    existing = fm.contest(markers, OWNER_ACTION_KIND, match)
+    existing = fm.contest(markers, forge_owner_action.KIND, match)
     if existing:
         report["owner_action_comment_id"] = existing[0].comment_id
     else:
         written = fm.write(
-            args.repo, args.issue, OWNER_ACTION_KIND, match,
+            args.repo, args.issue, forge_owner_action.KIND, match,
             f"The claim of {_holder_of(winner)} has had no renewal, push or pull request activity "
             "for 24 hours.", match, f"- [ ] {RELEASE_BOX}")
         report["owner_action_posted"] = written.won
         report["owner_action_comment_id"] = (written.own_id if written.won else
                                              written.winner.comment_id if written.winner else None)
-    forge_api.ensure_label(args.repo, *OWNER_ACTION)
-    forge_api.add_label(args.repo, args.issue, OWNER_ACTION[0])
+    forge_api.ensure_label(args.repo, *forge_owner_action.LABEL)
+    forge_api.add_label(args.repo, args.issue, forge_owner_action.LABEL[0])
     return 0, _result(args, "stale", *base, **report)
 
 

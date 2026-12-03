@@ -420,6 +420,12 @@ class LayoutTest(unittest.TestCase):
                     break
         self.assertEqual(reaching, [])
 
+    def test_the_owner_actions_cache_does_not_import_the_forge_claim_command(self):
+        source = PACKAGE / "claims" / "owner_actions.py"
+        reaching = [module for _line, level, module, names in _imports(ast.parse(source.read_text("utf-8")))
+                    if not level and "agent_tools.claims.forge_claim" in _targets(PACKAGE, module, names)]
+        self.assertEqual(reaching, [])
+
 
 class LightLaneRetirementTest(unittest.TestCase):
     def test_the_repository_contract_declares_no_light_lane(self):
