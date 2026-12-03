@@ -1,6 +1,7 @@
 using global::System.Diagnostics;
+using AgentTools.Claims;
 
-namespace AgentTools.Claims;
+namespace AgentTools.Console;
 
 /// <summary>Whether a process exists: a missing one is provably gone, any other answer may be running.</summary>
 public enum ProcessState

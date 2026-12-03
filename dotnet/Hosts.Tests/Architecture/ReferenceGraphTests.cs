@@ -346,6 +346,10 @@ public sealed class ReferenceGraphTests
         Assert.Contains("Hosts.Tests", names);
         Assert.Contains("ProjectContract", names);
         Assert.Contains("ProjectContract.Tests", names);
+        Assert.Contains("Console", names);
+        Assert.Contains("Console.Tests", names);
+        Assert.Contains("Claims", graph.Projects.Single(project => project.Name == "Console").References);
+        Assert.DoesNotContain(graph.Projects.Single(project => project.Name == "Claims").References, reference => reference.StartsWith("Console"));
         Assert.Contains("ProjectContract", graph.Projects.Single(project => project.Name == "Claims").References);
         Assert.Equal(new[] { "System" }, graph.Projects.Single(project => project.Name == "ProjectContract").References);
         Assert.Empty(graph.Violations(table));

@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text.Json;
 using AgentTools.Claims;
+using AgentTools.Console;
 using AgentTools.System;
 using Microsoft.Extensions.Logging;
 
