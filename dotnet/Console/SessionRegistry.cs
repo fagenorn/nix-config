@@ -336,7 +336,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         return JsonDocument.Parse(File.ReadAllBytes(path), new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
-    // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one throws.
+    // The `*.json` entries of `directory`, hidden ones left out; a missing directory holds none, an unreadable one or a file throws.
     private static List<string> JsonFiles(string directory)
     {
         try
@@ -351,7 +351,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
                     .Select(name => Path.Combine(directory, name)),
             ];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (!File.Exists(directory))
         {
             return [];
         }
@@ -380,7 +380,7 @@ public sealed partial class SessionRegistry(HostSystem system, Func<string, stri
         {
             names = [.. Directory.EnumerateFileSystemEntries(profiles).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (!File.Exists(profiles))
         {
             return [];
         }
