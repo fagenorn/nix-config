@@ -1680,6 +1680,25 @@ class MergeOfTest(SharedLandingWorld, unittest.TestCase):
         land.world.git(worktree, "fetch", "--quiet", "origin")
         self.assertEqual(self.merge_of(land, worktree), (0, {"verdict": "moved", "merge_commit": merge, "head": merge}))
 
+    def test_a_clean_merge_on_a_conflicted_merge_since_the_start_answers_review(self):
+        land, worktree = self.shared, self.shared_worktree
+        commit_text(land, worktree, "fixture/farewell.py", "one\n")
+        since = self.head(land, worktree)
+        publish(land, "fixture/farewell.py", "two\n")
+        land.world.git(worktree, "fetch", "--quiet", "origin")
+        with self.assertRaises(Exception):
+            land.world.git(worktree, "merge", "--no-edit", "origin/main")
+        commit_text(land, worktree, "fixture/farewell.py", "resolved\n")
+        conflicted = self.head(land, worktree)
+        publish(land, "later.txt", "later\n")
+        land.world.git(worktree, "fetch", "--quiet", "origin")
+        land.world.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
+        head = self.head(land, worktree)
+        self.assertEqual(self.merge_of(land, worktree)[1]["verdict"], "clean")
+        self.assertEqual(land.call("merge-of", "--worktree-path", str(worktree), "--integration-branch", "main",
+                                   "--since", since),
+                         (0, {"verdict": "review", "merge_commit": conflicted, "head": head}))
+
 
 class FixedTest(unittest.TestCase):
     def test_each_reply_reads_its_verdict(self):

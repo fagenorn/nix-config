@@ -174,6 +174,9 @@ runs no fetch and reads M, the newest first-parent merge commit of `HEAD`: `none
 ancestor of `HEAD` and M did not merge it, `merge_commit` empty), `moved` (M merged the integration branch, M's second
 parent being an ancestor of `origin/<i>`, but `origin/<i>` has since moved past `HEAD`; `merge_commit` is M), `clean` (`HEAD` is M and a fresh merge of M's parents has M's tree) or
 `review` (a conflicted merge, an evil merge, or commits on top of M); `merge_commit` is M and `head` is `HEAD`.
+`--since <sha>` (also spelled `--head`, the flag the procedure's `expect.head` input makes) widens `clean` and `review` to every first-parent commit in `<sha>..HEAD`: `clean` only when `HEAD` is a
+merge and each commit there is a merge a fresh merge of its parents reproduces, else `review` with `merge_commit` the
+oldest merge in that range (a range with no merge, or no `--since`, grades the newest merge alone).
 
 `fresh --worktree-path <w> --integration-branch <i> --repo <owner/name> --pr <n> --holder <h> [--repo-root <p> --head <sha>]`
 is `probe` for the lock-time reading, after one reading of `main` when `--repo-root` and `--head` are given (issue 1999: main
@@ -1136,10 +1139,21 @@ def merge_of(args: argparse.Namespace) -> dict:
         if status == 0:
             return {"verdict": "moved", "merge_commit": merge, "head": sha}
         return {"verdict": "none", "merge_commit": "", "head": sha}
+    if args.since:
+        commits = _git(path, "rev-list", "--first-parent", f"{args.since}..HEAD").split()
+        merges = _git(path, "rev-list", "--first-parent", "--min-parents=2", "--reverse", f"{args.since}..HEAD").split()
+        if merges:
+            clean = len(merges) == len(commits) and all(_reproduces(path, one) for one in merges)
+            return {"verdict": "clean" if clean else "review", "merge_commit": merges[0], "head": sha}
+    clean = sha == merge and _reproduces(path, merge)
+    return {"verdict": "clean" if clean else "review", "merge_commit": merge, "head": sha}
+
+
+def _reproduces(path: str, merge: str) -> bool:
+    """Whether a fresh merge of `merge`'s parents has `merge`'s tree: no conflict was resolved and nothing was added."""
     status, out = _git_exit(path, "merge-tree", "--write-tree", f"{merge}^1", f"{merge}^2")
     tree = _git(path, "rev-parse", f"{merge}^{{tree}}").strip()
-    clean = sha == merge and status == 0 and out.splitlines()[:1] == [tree]
-    return {"verdict": "clean" if clean else "review", "merge_commit": merge, "head": sha}
+    return status == 0 and out.splitlines()[:1] == [tree]
 
 
 def _one_commit(worktree: str, commit: str, head: str) -> bool:
@@ -1341,6 +1355,8 @@ def build_parser() -> argparse.ArgumentParser:
         sub = commands.add_parser(name)
         sub.add_argument("--worktree-path", required=True)
         sub.add_argument("--integration-branch", required=True)
+        if name == "merge-of":
+            sub.add_argument("--since", "--head")  # the procedure's `expect.head` input arrives as `--head`
     sub = commands.add_parser("fresh")
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--integration-branch", required=True)
