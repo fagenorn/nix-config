@@ -25,6 +25,8 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import engine_ledger, engine_stop
@@ -174,3 +176,64 @@ def strays(run_dir: Path) -> list[dict]:
         for stray in in_worktree(worktree):
             found.setdefault(stray["pid"], stray)
     return [found[pid] for pid in sorted(found)]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _lock(run_dir: Path) -> int | None:
+    """The run's lock taken exclusively without blocking and without rewriting its holder document; None when held."""
+    try:
+        descriptor = os.open(Path(run_dir) / engine_ledger.HOLDER_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:  # held (BlockingIOError) or not lockable
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _sweep_run(run_dir: Path, now: Callable[[], str]) -> tuple[int, ...]:
+    if not worktrees(run_dir):
+        return ()
+    descriptor = _lock(run_dir)
+    if descriptor is None:
+        return ()
+    try:
+        found: dict[int, dict] = {}
+        for worktree in worktrees(run_dir):
+            for stray in in_worktree(worktree):
+                found.setdefault(stray["pid"], stray)
+        if not found:
+            return ()
+        ended: set[int] = set()
+        for pid in sorted(found):
+            if pid not in ended:  # an earlier tree may have taken it
+                ended.update(engine_stop.end_tree(pid))
+        last = [e for e in engine_ledger.replay(Path(run_dir) / "events.jsonl")
+                if e["event"] == "process_started" and "cwd" in e][-1]
+        engine_ledger.append_event(Path(run_dir), {
+            "event": "process_stopped", "at": now(), "step": last["step"], "visit": last["visit"],
+            "cause": "stray", "ended": sorted(ended)})
+        return tuple(sorted(ended))
+    finally:
+        os.close(descriptor)
+
+
+def sweep(runs_root: Path, now: Callable[[], str] = _now) -> tuple[int, ...]:
+    """End the strays of every run under `runs_root` whose lock is free and record each end; the sorted pids ended."""
+    try:
+        entries = sorted(Path(runs_root).iterdir())
+    except OSError:
+        return ()
+    ended: set[int] = set()
+    for entry in entries:
+        if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir():
+            try:
+                ended.update(_sweep_run(entry, now))
+            except (engine_ledger.LedgerError, OSError):  # a run that cannot be read or written is left as it is
+                continue
+    return tuple(sorted(ended))

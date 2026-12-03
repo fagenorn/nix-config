@@ -152,6 +152,10 @@ The leftover rule comes after the procedure rule and before every other rule, fo
 process group of the run's last `process_started` whose visit stored no result is ended (`engine_stop.end_leftover`)
 when its pid is alive with the recorded start time (`same_process`), before any visit is graded and before anything is
 appended, so no session of the interrupted engine runs beside the new one. A process that does not match is left alone.
+Next to it, at its start and before the walk, `engine deliver` sweeps the runs root (`engine_strays.sweep`): for each run
+that has strays (live processes with no controlling tty in a worktree it recorded) and whose lock it takes without
+blocking (a run whose lock is held is skipped), it ends each stray through `engine_stop.end_tree` and appends
+`process_stopped` with cause `stray` and the pids ended under that lock, so `engine status` then shows no strays for it.
 
 A command step ended by the engine records it the same way: cause `request` (`Stopped`), `bound` (the command's timeout, or the
 lifecycle guard's, which refuses the step) or `signal` (a SIGTERM's `SystemExit`), naming the pids `engine_stop.end_tree`
@@ -493,6 +497,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 os.close(old)
 
     checked = None
+    engine_strays.sweep(engine_ledger.runs_root(), _now)  # the strays of every run whose lock is free are ended
     try:
         root = engine_ledger.runs_root()
         if (not os.path.lexists(creation_lock_path(root, issue))

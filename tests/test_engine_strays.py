@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -46,7 +47,7 @@ def sleeper(test: unittest.TestCase, cwd: Path) -> int:
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=cwd,
                                start_new_session=True, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    test.addCleanup(process.wait)
+    threading.Thread(target=process.wait, daemon=True).start()  # reaped when it ends, so it is gone, not a zombie
     test.addCleanup(reap, process.pid)
     return process.pid
 
@@ -117,6 +118,24 @@ class StrayStatusTest(WorktreeRunTest):
                 os.close(held)
             self.assertEqual(self.strays(project), [{"cwd": worktree, "pid": stray}])
         os.kill(stray, signal.SIGKILL)
+
+    def test_an_engine_start_ends_a_stopped_runs_stray_and_reports_it(self):
+        project, run = self.stopped_run()
+        worktree = os.path.realpath(project.worktree)
+        stray = sleeper(self, project.worktree)
+        until(self, lambda: self.strays(project) != [])
+        self.assertEqual(self.strays(project), [{"cwd": worktree, "pid": stray}])
+        begun = len(project.events(run))
+        started = project.deliver(project.procedures([step("a", "standin-json", "done")]), issue=2225)
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        gone(self, stray)
+        (stopped,) = [e for e in project.events(run)[begun:] if e["event"] == "process_stopped"]
+        self.assertEqual((stopped["cause"], stopped["step"], stopped["visit"]), ("stray", "draft", 1))
+        self.assertIn(stray, stopped["ended"])
+        self.assertEqual(self.strays(project), [])
+        again = project.deliver(project.procedures([step("a", "standin-json", "done")]), issue=2226)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(len([e for e in project.events(run) if e["event"] == "process_stopped"]), 2)
 
 
 class SessionEndedFromOutsideTest(WorktreeRunTest):
