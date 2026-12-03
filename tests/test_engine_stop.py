@@ -481,6 +481,57 @@ class EngineStopTest(unittest.TestCase):
                                   "run": run.name})
         self.assertFalse((run / "stop-request").exists())
 
+    def trapping_project(self) -> tuple[EngineProject, Path, Path]:
+        """A project whose agent step runs the trap-mode stub: it ignores the first SIGTERM and detaches a child."""
+        project_ = EngineProject(self)
+        project_.env.pop("CLAUDE_ACCOUNT", None)
+        project_.env["CLAUDE_STUB_TRAP"] = "1"
+        copy_roles(project_, "implementer")
+        hold = project_.tmp / "hold.pids"
+        install_stub(project_, RESULT_NORMAL, hold=hold)
+        return project_, one_step(project_), hold
+
+    def assert_stopped_by(self, project_: EngineProject, hold: Path, cause: str) -> None:
+        pids = [int(word) for word in hold.read_text(encoding="utf-8").split()]
+        self.assertEqual(len(pids), 2)
+        for pid in pids:
+            self.addCleanup(reap, pid)
+            gone(self, pid)
+        (run,) = project_.runs()
+        events = project_.events(run)
+        (stopped,) = [e for e in events if e["event"] == "process_stopped"]
+        self.assertEqual((stopped["step"], stopped["visit"], stopped["cause"]), ("draft", 1, cause))
+        self.assertTrue(all(isinstance(pid, int) for pid in stopped["ended"]))
+        self.assertLessEqual(set(pids), set(stopped["ended"]))
+        names = [e["event"] for e in events]
+        later = {"request": "stop_reached", "bound": "result_stored"}.get(cause)
+        if later is not None:
+            self.assertLess(names.index("process_stopped"), names.index(later))
+
+    def test_each_stop_cause_ends_the_trapping_session_tree_and_names_its_pids(self):
+        with self.subTest(cause="request"):
+            project_, procedures, hold = self.trapping_project()
+            running = self.start(project_, procedures, 2224)
+            until(self, lambda: self.started(project_, "draft") and pid_in(hold))
+            stopped = self.stop(project_, 2224)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertEqual(running.wait(60), 3)
+            self.assert_stopped_by(project_, hold, "request")
+        with self.subTest(cause="bound"):
+            project_, procedures, hold = self.trapping_project()
+            bounds = {**engine_session.ROLE_BOUNDS, "implementer": engine_session.Bounds(3, 300, 20.0)}
+            with project_.inside(), mock.patch.object(engine_session, "ROLE_BOUNDS", bounds):
+                code, line = engine_shell.deliver(2224, procedures)
+            self.assertEqual(code, 3, line)
+            self.assert_stopped_by(project_, hold, "bound")
+        with self.subTest(cause="signal"):
+            project_, procedures, hold = self.trapping_project()
+            running = self.start(project_, procedures, 2224)
+            until(self, lambda: self.started(project_, "draft") and pid_in(hold))
+            running.send_signal(signal.SIGTERM)
+            running.wait(60)
+            self.assert_stopped_by(project_, hold, "signal")
+
     def test_engine_stop_ends_a_hanging_agent_step_with_the_stop_code(self):
         project_ = EngineProject(self)
         project_.env.pop("CLAUDE_ACCOUNT", None)

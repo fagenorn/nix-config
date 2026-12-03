@@ -153,6 +153,11 @@ process group of the run's last `process_started` whose visit stored no result i
 when its pid is alive with the recorded start time (`same_process`), before any visit is graded and before anything is
 appended, so no session of the interrupted engine runs beside the new one. A process that does not match is left alone.
 
+An agent step's session ended by the engine appends `process_stopped {step, visit, cause, ended}` (`engine_ledger`) once its
+tree is ended, naming the pids `engine_stop.end_tree` signalled: cause `request` before the stop is recorded, `bound` before
+the result is stored, `signal` while a SIGTERM's `SystemExit` unwinds (re-raised after the append) and, for a group member
+`engine_session.reaping` ended, from the member's own visit.
+
 A stop that declares `round` is continued by the engine itself, in the same walk: `engine_rounds` records the round and
 rewinds to the stop's `reenter` step, and the walk replays with the ledger inputs `answers` and `rounds` that it derives
 from the run's ledger (never written to `run.json`, never given to a child).
@@ -1520,12 +1525,22 @@ def _launch_until_answered(
             env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
             if released:
                 env.pop("CLAUDE_ACCOUNT", None)
-            launched = engine_session.launch(
-                engine_session.launch_argv(role, schema, session, system,
-                                      resume=attempt > 1 and (resumed is None or resumed.resume
-                                                              or attempt > resumed.attempt)),
-                root, text, on_start=on_start, env=env,
-                timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
+            try:
+                launched = engine_session.launch(
+                    engine_session.launch_argv(role, schema, session, system,
+                                          resume=attempt > 1 and (resumed is None or resumed.resume
+                                                                  or attempt > resumed.attempt)),
+                    root, text, on_start=on_start, env=env,
+                    timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
+            except (engine_stop.Stopped, SystemExit) as error:  # the tree is ended: record it, then go on unwinding
+                if hasattr(error, "ended"):
+                    event("process_stopped", step=name, visit=visit, ended=list(error.ended),
+                          cause="request" if isinstance(error, engine_stop.Stopped) else "signal")
+                raise
+            if launched.timed_out:
+                event("process_stopped", step=name, visit=visit, cause="bound", ended=list(launched.ended))
+            elif launched.ended and engine_session.ending():  # `reaping` ended a group member
+                event("process_stopped", step=name, visit=visit, cause="signal", ended=list(launched.ended))
             answer = engine_session.read_answer(answer_path)
         reading = engine_session.read_result(launched.stdout)
         if answer.all_out and launched.exit_code == engine_session.ALL_OUT_EXIT:

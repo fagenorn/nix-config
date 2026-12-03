@@ -62,7 +62,8 @@ is armed, as a `Watchdog` thread, before `on_start` runs, so a stalled `on_start
 past it is ended through `engine_stop.end_tree` (its group and every descendant, whatever session each runs in: SIGTERM, a
 grace counted in polls, then SIGKILL to each survivor); the call returns with `timed_out` set within `timeout +
 engine_stop.END_SECONDS + DRAIN_SECONDS`. `Launched.ended` holds the pids that ended, and the exception `launch` re-raises
-after it ended the session carries them as `ended`. A `stop` that is true before the launcher starts, or turns true
+after it ended the session carries them as `ended`. A session `reaping` ended off the main thread carries the pids `reaping`
+ended of it the same way: `launch` waits (bounded) for that end before it returns or re-raises. A `stop` that is true before the launcher starts, or turns true
 while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). A launcher that
 cannot start gives exit 127 and the `OSError` text as its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
 gives the last line of it for the engine's one fault line. A given `env` is the launcher's whole environment, without one it
@@ -582,7 +583,18 @@ def _terminate(signum: int, frame: object) -> None:
 
 
 _registry = threading.Lock()
-_live: set[int] = set()
+
+
+class _Registered:
+    """A registered session: what `_reap` ended of it, once `done` is set (`claimed` says `_reap` took it)."""
+
+    def __init__(self) -> None:
+        self.claimed = False
+        self.done = threading.Event()
+        self.ended: tuple[int, ...] = ()
+
+
+_live: dict[int, _Registered] = {}
 _closed = False
 _wakeup_read: int | None = None
 
@@ -619,8 +631,17 @@ def _reap() -> None:
     global _closed
     with _registry:
         _closed = True
-        live = list(_live)
-    threads = [threading.Thread(target=engine_stop.end_tree, args=(pid,)) for pid in live]
+        live = list(_live.items())
+        for _, entry in live:
+            entry.claimed = True
+
+    def end(pid: int, entry: _Registered) -> None:
+        try:
+            entry.ended = engine_stop.end_tree(pid)
+        finally:
+            entry.done.set()
+
+    threads = [threading.Thread(target=end, args=item) for item in live]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -697,6 +718,15 @@ def own_worktree(path: object, branch: object, root: str) -> str | None:
     return None
 
 
+def _reaped(entry: _Registered) -> tuple[int, ...]:
+    """The pids `_reap` ended of a session it took (waiting for its end, bounded), else none."""
+    with _registry:
+        claimed = entry.claimed
+    if claimed:
+        entry.done.wait(engine_stop.END_SECONDS + DRAIN_SECONDS)
+    return entry.ended
+
+
 def _signal_overrun(process: subprocess.Popen, ended: list[int]) -> None:
     """End a session past its wall bound, on the watchdog thread: the pids `end_tree` signalled go to `ended`."""
     ended.extend(engine_stop.end_tree(process.pid))
@@ -734,7 +764,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
         previous = signal.signal(signal.SIGTERM, lambda signum, frame: deferred.append(signum))
     except ValueError:  # not the main thread: no handler can be installed
         previous = None
-    process = None
+    process = registered = None
     timed_out = False
     ended: list[int] = []
     try:
@@ -756,7 +786,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
                     raise SystemExit(128 + deferred[0])
                 return Launched(NOT_STARTED, b"", f"{error}\n".encode("utf-8", "replace"),
                                 time.monotonic() - started)
-            _live.add(process.pid)
+            _live[process.pid] = registered = _Registered()
         if previous is not None:  # the deferred signals end here: from now on the group is owned
             signal.signal(signal.SIGTERM, _terminate)
             if deferred:
@@ -784,13 +814,13 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
                 ended.extend(late)
     except BaseException as error:
         if process is not None:
-            error.ended = engine_stop.end_group(process)
+            error.ended = tuple(sorted({*engine_stop.end_group(process), *_reaped(registered)}))
         raise
     finally:
         if process is not None:
             with _registry:
-                _live.discard(process.pid)
+                _live.pop(process.pid, None)
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
     return Launched(process.returncode, stdout, stderr, time.monotonic() - started, timed_out,
-                    tuple(sorted(set(ended))))
+                    tuple(sorted({*ended, *_reaped(registered)})))
