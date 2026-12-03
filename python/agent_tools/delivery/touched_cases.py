@@ -421,6 +421,33 @@ def class_tests(tree: ast.Module) -> dict[str, list[str] | None]:
             if name in case_class_names(tree) and (collected(name, frozenset()) or methods(name, frozenset()) is None)}
 
 
+def stood_for(tree: ast.Module, tests: dict[str, list[str] | None]) -> dict[str, list[str]]:
+    """The classes of `tree` that are never their own target (issue 2232, ADR-delivery-038), each with the in-file classes
+    that stand for it: a class whose tests cannot be listed, that holds no test method of its own and that another class
+    of the file subclasses. Run alone it would find no test; its subclasses run what it prepares, and the tests it
+    inherits. The stand-ins are its subclasses, direct or not, that are not themselves stood for, in file order."""
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+    children: dict[str, list[str]] = {name: [] for name in classes}
+    for name, node in classes.items():
+        for base in node.bases:
+            if _base_name(base) in classes and _base_name(base) != name:
+                children[_base_name(base)].append(name)
+    dropped = {name for name, listed in tests.items() if listed is None and children.get(name)
+               and not any(isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name.startswith("test")
+                           for member in classes[name].body)}
+
+    def below(name: str, seen: frozenset[str]) -> list[str]:
+        found: list[str] = []
+        for child in children[name]:
+            if child in seen:
+                continue
+            found += [child] if child not in dropped else below(child, seen | {name})
+        return [item for item in found if item in tests]
+
+    stands = {name: list(dict.fromkeys(below(name, frozenset({name})))) for name in dropped}
+    return {name: found for name, found in stands.items() if found}
+
+
 def line_measured(base_tree: ast.Module, work_tree: ast.Module) -> set[str]:
     """The classes that `cases` measures by line, `added_names` leaving them out: the case classes of both sides, a class
     that only one side has included, but never a class that is a case on one side alone."""
@@ -477,7 +504,12 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     the file's other tests are not run. When a changed statement binds no name, a base name is edited, removed or
     rebound, a star import, `setUpModule`, a `global` or a name that the base text already loads is involved, or an
     added class is subclassed or decorated, the file is measured whole as before. A test that reaches an added name only
-    dynamically (`getattr`, a `mock.patch` string, `importlib`) is not measured."""
+    dynamically (`getattr`, a `mock.patch` string, `importlib`) is not measured.
+
+    A base class is never its own target when its tests cannot be listed (an imported base that is neither `*TestCase`
+    nor `object`), it holds no test method of its own and another class of the file subclasses it: run alone it would
+    find no test and end the run as not passing. Its in-file subclasses stand for it, listed or as class targets
+    (`stood_for`), and still run the tests it inherits from a mixin. The file stays whole when such a class is touched."""
     targets: list[str] = []
     selection = select_cases(root, base, paths)
     entries = selection.entries
@@ -487,18 +519,23 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
             continue
         mine = [entry for entry in entries if (entry if isinstance(entry, str) else entry["target"]).partition("::")[0] == path]
         try:
-            tests = class_tests(ast.parse((root / path).read_text(encoding="utf-8")))
+            tree = ast.parse((root / path).read_text(encoding="utf-8"))
+            tests = class_tests(tree)
         except (OSError, ValueError, SyntaxError):
             targets += [path] if mine else []
             continue
         by_name = narrowed(path, selection.narrowable[path], tests) if path in selection.narrowable else None
         if by_name is not None:
             mine = by_name
+        stand_ins = stood_for(tree, tests)
         for entry in mine:
             target = entry if isinstance(entry, str) else entry["target"]
             _file, _, name = target.partition("::")
             wanted = [name] if name else list(tests)
             for item in wanted:
+                if item in stand_ins:
+                    targets += [f"{path}::{owner}" for owner in stand_ins[item]]
+                    continue
                 owner, _, method = item.partition(".")
                 listed = tests.get(owner)
                 if method:

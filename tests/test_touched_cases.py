@@ -291,15 +291,23 @@ class ProofCases(unittest.TestCase):
         return root
 
     def test_a_new_file_is_one_target_per_test_case_and_a_class_of_unknown_bases_stays_one_target(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            root = self.repo(scratch)
-            (root / "tests/test_new.py").write_text(self.NEW, encoding="utf-8")
+        stood_for = (self.NEW + "\n\nclass Base(Foreign, unittest.TestCase):\n    pass\n\n\n"
+                     "class Sub(Base):\n    def test_y(self):\n        pass\n")
+        parent_and_child = ["tests/test_new.py::Parent.test_inherited", "tests/test_new.py::Child.test_inherited",
+                            "tests/test_new.py::Child.test_own", "tests/test_new.py::Opaque"]
+        rows = [
+            ("a class of unknown bases stays one target", self.NEW, parent_and_child),
+            ("an unlistable base class with no test and a subclass is stood for by the subclass", stood_for,
+             [*parent_and_child, "tests/test_new.py::Sub"]),
+        ]
+        for label, text, expected in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo(scratch)
+                (root / "tests/test_new.py").write_text(text, encoding="utf-8")
 
-            targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
+                targets = proof_cases(root, "HEAD", ["tests/test_new.py"])
 
-        self.assertEqual(targets, [
-            "tests/test_new.py::Parent.test_inherited", "tests/test_new.py::Child.test_inherited",
-            "tests/test_new.py::Child.test_own", "tests/test_new.py::Opaque"])
+                self.assertEqual(targets, expected)
 
     def test_a_changed_non_test_path_and_an_unchanged_judge_add_nothing_to_the_named_paths(self):
         with tempfile.TemporaryDirectory() as scratch:

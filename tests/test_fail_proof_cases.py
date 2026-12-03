@@ -136,6 +136,36 @@ class Probe:
         self.assertEqual(self.feature_value(), EXPECTED)
 '''
 
+RECORDER = "class Recorder:\n    def record(self, value):\n        self.seen = value\n"
+
+E_BASE = '''import unittest
+
+import feature
+from recorder import Recorder
+
+
+class Walk(Recorder, unittest.TestCase):
+    def setUp(self):
+        self.record(feature.old())
+
+
+class Alpha(Walk):
+    def test_one(self):
+        self.assertIsInstance(self.seen, int)
+
+    def test_two(self):
+        self.assertIsNotNone(self.seen)
+
+
+class Beta(Walk):
+    def test_three(self):
+        self.assertIsInstance(self.seen, int)
+
+    def test_four(self):
+        self.assertIsNotNone(self.seen)
+'''
+E_WORK = E_BASE.replace("self.record(feature.old())", "self.record(feature.feature())")
+
 
 def git(root, *args):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -183,12 +213,13 @@ class FailProofCasesTests(unittest.TestCase):
     def test_only_the_tests_a_change_adds_edits_or_reaches_are_measured_and_the_change_is_proved(self):
         self.write("justfile", RECIPE)
         self.write("src/feature.py", FEATURE_BASE)
-        for name, base in (("a", A_BASE), ("b", B_BASE), ("d", D_BASE)):
+        self.write("src/recorder.py", RECORDER)
+        for name, base in (("a", A_BASE), ("b", B_BASE), ("d", D_BASE), ("e", E_BASE)):
             self.write(f"tests/test_{name}.py", base)
         self.commit("tip")
         git(self.root, "checkout", "-q", "-b", "issue")
         self.write("src/feature.py", FEATURE_WORK)
-        for name, work in (("a", A_WORK), ("b", B_WORK), ("c", C_WORK), ("d", D_WORK)):
+        for name, work in (("a", A_WORK), ("b", B_WORK), ("c", C_WORK), ("d", D_WORK), ("e", E_WORK)):
             self.write(f"tests/test_{name}.py", work)
         self.head = self.commit("change")
 
@@ -200,7 +231,8 @@ class FailProofCasesTests(unittest.TestCase):
             "tests/test_b.py::Prepared.test_first", "tests/test_b.py::Prepared.test_second",
             "tests/test_c.py::Fresh.test_one", "tests/test_c.py::Fresh.test_two", "tests/test_c.py::Fresh.test_three",
             "tests/test_d.py::Existing.test_added_alias_and_constant",
-            "tests/test_d.py::Existing.test_added_helper_class_and_constant"]), result)
+            "tests/test_d.py::Existing.test_added_helper_class_and_constant",
+            "tests/test_e.py::Alpha", "tests/test_e.py::Beta"]), result)
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
         self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
 
