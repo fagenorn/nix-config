@@ -184,10 +184,15 @@ reads the declared report (the file, or the stdout of the `results.command`), me
 file (`<git common dir>/agent-fail-proof/<percent-encoded branch>.json`, written by `fail-proof prove --branch`)
 when the proof's head is HEAD or an ancestor of it, writes both record files and, when their bytes changed,
 commits only those two paths with the subject `Record the suite timings of the checks run`. The `head` and `tree` of
-the stdout document, the record, the pass record and the last verification file then name that commit. A passed
+the stdout document, the record, the pass record and the last verification file then name that commit.
+A declared path on which a symbolic link lies (the results file, either record file) is never deleted, read or written:
+timing collection is given up for that run, with the reason, and the verdict stands. The commit is made only while HEAD
+is still the head the checks ran at and the tree is still clean, else nothing is committed and a run whose report
+command moved HEAD or dirtied the tree is `dirty`. A changed test path the report has no row of is dropped from the
+timings, being no longer run by the checks (a test moved to nightly keeps its path). A passed
 run's document carries `"timings"`: `{"path": <timings path or null>, "commit": <sha or null>}` plus `"reason"` when
 nothing was committed (no declaration, no report, an unreadable report or record, nothing changed, a failed commit,
-after which the two files are put back); the reason never changes the verdict. A failed, dirty or error run, and a
+after which the two files are put back); the reason never changes the verdict (but for the `dirty` one above). A failed, dirty or error run, and a
 sync skip, write nothing.
 
 A `passed` run writes the record below for the tree it ran, its `verification` the ids whose
@@ -1025,8 +1030,12 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                                    for item in ids]}
         commands = snapshot["bindings"]["commands"]
         tests = snapshot["bindings"]["workflow"].get("tests")
+        not_collected = None
         if tests is not None and "record" in tests and "file" in tests["results"]:
-            _remove(root / tests["results"]["file"])  # a stale report is never read as this run's
+            try:  # a stale report is never read as this run's
+                _remove(_declared(root, tests["results"]["file"]))
+            except VerifiedTreeError as error:
+                not_collected = str(error)  # the checks still run: only the timings are given up
         try:
             changed: list[str] | None = changed_paths(root, policy["integration_branch"], tree)
         except VerifiedTreeError:
@@ -1059,9 +1068,14 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                    else "dirty" if moved or not clean else "passed")
         timings = None
         if verdict == "passed":
-            commit, timings = _record_timings(root, tests, commands, head)
+            commit, timings = (
+                (None, {"path": tests["record"]["timings"], "commit": None, "reason": not_collected})
+                if not_collected is not None else _record_timings(root, tests, commands, head, changed))
             if commit is not None:
                 head, tree = commit, _git(["rev-parse", "HEAD^{tree}"], root)
+            else:  # a report command that moved HEAD or dirtied the tree leaves nothing verified
+                moved, clean = _git(["rev-parse", "HEAD"], root) != head, _clean(root)
+                verdict = "dirty" if moved or not clean else verdict
         passed = [entry["id"] for entry in results if entry["status"] == "pass"]
         if verdict == "passed" and passed:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
@@ -1096,12 +1110,22 @@ def _proof_of(root: Path, head: str) -> dict | None:
     return proof
 
 
+def _declared(root: Path, relative: str) -> Path:
+    """`root/relative`, refused when a symbolic link lies on its path, so no write or delete leaves the worktree."""
+    here = root
+    for part in Path(relative).parts:
+        here = here / part
+        if here.is_symlink():
+            raise VerifiedTreeError(f"{relative} goes through a symbolic link")
+    return here
+
+
 def _report_rows(root: Path, tests: Mapping, commands: Mapping) -> list[dict]:
     """The `tests` rows of the declared report; VerifiedTreeError with the reason when there is none to read."""
     results = tests["results"]
     try:
         if "file" in results:
-            raw = (root / results["file"]).read_bytes()
+            raw = _declared(root, results["file"]).read_bytes()
         else:
             command = commands[results["command"]]
             raw = subprocess.run(command["argv"], cwd=command["cwd"], stdin=subprocess.DEVNULL,
@@ -1133,8 +1157,12 @@ def _read_record_file(path: Path, empty: object, kind: type) -> object:
     return value
 
 
-def _commit_record(root: Path, files: Mapping[str, str]) -> str:
-    """Write `files` (path -> text) and commit exactly those paths; the new HEAD. On failure the files are put back."""
+def _commit_record(root: Path, files: Mapping[str, str], head: str) -> str:
+    """Write `files` (path -> text) and commit exactly those paths on `head`; the new HEAD. On failure the files are put back."""
+    for path in files:
+        _declared(root, path)
+    if _git(["rev-parse", "HEAD"], root) != head or not _clean(root):
+        raise VerifiedTreeError("the tree changed while the report was read")
     before = {path: ((root / path).read_bytes() if (root / path).exists() else None) for path in files}
     try:
         for path, text in files.items():
@@ -1154,7 +1182,8 @@ def _commit_record(root: Path, files: Mapping[str, str]) -> str:
         raise
 
 
-def _record_timings(root: Path, tests: Mapping | None, commands: Mapping, head: str) -> tuple[str | None, dict]:
+def _record_timings(root: Path, tests: Mapping | None, commands: Mapping, head: str,
+                    changed: Sequence[str] | None = None) -> tuple[str | None, dict]:
     """The checks run's record of the suite after a passed verdict: (the new HEAD or None, the `timings` member)."""
     record = None if tests is None else tests.get("record")
     if record is None:
@@ -1163,10 +1192,13 @@ def _record_timings(root: Path, tests: Mapping | None, commands: Mapping, head: 
     separator = record.get("case_separator")
     try:
         rows = _report_rows(root, tests, commands)
-        timings = _read_record_file(root / path, {}, dict)
-        faults = _read_record_file(root / record["catches"], [], list)
-        merged = test_record.merge_timings(timings, rows, lambda name: (root / name).exists(), separator,
-                                           tests["paths"])
+        timings = _read_record_file(_declared(root, path), {}, dict)
+        faults = _read_record_file(_declared(root, record["catches"]), [], list)
+        reported = {test_record.path_of(row["name"], separator) for row in rows}
+        edited = set(changed or ())  # a changed test file the run reported nothing of is no longer run by it
+        merged = test_record.merge_timings(
+            timings, rows, lambda name: (root / name).exists() and not (name in edited and name not in reported),
+            separator, tests["paths"])
         proof = _proof_of(root, head)
         if proof is not None:
             faults = test_record.record_fault(faults, proof["head"], proof["tests"])
@@ -1175,7 +1207,7 @@ def _record_timings(root: Path, tests: Mapping | None, commands: Mapping, head: 
                  if not (root / name).is_file() or (root / name).read_text(encoding="utf-8") != text}
         if not files:
             raise VerifiedTreeError("the record is unchanged")
-        commit = _commit_record(root, files)
+        commit = _commit_record(root, files, head)
         return commit, {"path": path, "commit": commit}
     except (VerifiedTreeError, OSError, KeyError, TypeError) as error:
         return None, {"path": path, "commit": None, "reason": str(error)}

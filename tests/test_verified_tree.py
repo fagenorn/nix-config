@@ -1340,21 +1340,27 @@ class RunTimingsTest(RunCase):
               "{'name':'tests/test_b.py','passed':False,'seconds':9.0},"
               "{'name':'tests/test_new.py','passed':True,'seconds':0.5}]}));")
 
-    def declare_record(self, check):
+    def declare_record(self, check, results=None, commands=None, timings_to=None):
+        """Declare the record; `results` replaces the report's declaration, `commands` adds declared commands and
+        `timings_to` makes the committed timings file a symbolic link to that path."""
         path = self.repo / ".agents" / "project.json"
         contract = json.loads(path.read_text(encoding="utf-8"))
         contract["bindings"]["workflow"]["tests"] = {
-            "paths": ["tests/test_*.py"], "run": "test", "results": {"file": self.REPORT},
+            "paths": ["tests/test_*.py"], "run": "test", "results": results or {"file": self.REPORT},
             "record": {"timings": self.TIMINGS, "catches": self.CATCHES, "case_separator": "::"}}
         path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
-        (self.repo / ".gitignore").write_text("__pycache__/\n*.pyc\ntasks.json\n.test-proof/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("__pycache__/\n*.pyc\ntasks.json\n.test-proof\n", encoding="utf-8")
         (self.repo / "tests").mkdir(exist_ok=True)
         for name in ("test_a", "test_b", "test_new"):
             (self.repo / "tests" / f"{name}.py").write_text("\n", encoding="utf-8")
-        (self.repo / self.TIMINGS).write_text('{"tests/test_a.py": 1.0, "tests/test_b.py": 4.0, '
-                                              '"tests/test_gone.py": 9.0}\n', encoding="utf-8")
+        recorded = '{"tests/test_a.py": 1.0, "tests/test_b.py": 4.0, "tests/test_gone.py": 9.0}\n'
+        if timings_to is None:
+            (self.repo / self.TIMINGS).write_text(recorded, encoding="utf-8")
+        else:
+            Path(timings_to).write_text(recorded, encoding="utf-8")
+            (self.repo / self.TIMINGS).symlink_to(timings_to)
         (self.repo / self.CATCHES).write_text("[]\n", encoding="utf-8")
-        self.declare({"lint": "", "test": check}, before=["lint", "test"])
+        self.declare({"lint": "", "test": check, **(commands or {})}, before=["lint", "test"])
 
     def keep_proof(self):
         """The hand-off file of branch `work`: tests a and b fail without the change, c does not."""
@@ -1409,6 +1415,64 @@ class RunTimingsTest(RunCase):
         self.assertEqual(answer["timings"]["commit"], None)
         self.assertEqual((answer["timings"]["path"], answer["timings"]["reason"]),
                          (self.TIMINGS, "the checks run wrote no report"))
+
+    def test_a_results_file_under_a_symbolic_link_is_never_deleted_and_the_verdict_stands(self):
+        self.declare_record("")
+        outside = self.scratch / "outside"
+        outside.mkdir()
+        (outside / "results.json").write_text("kept", encoding="utf-8")
+        (self.worktree / ".test-proof").symlink_to(outside)
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual((outside / "results.json").read_text(encoding="utf-8"), "kept")
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertIn("symbolic link", answer["timings"]["reason"])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+
+    def test_a_timings_file_that_is_a_symbolic_link_is_never_written_through(self):
+        outside = self.scratch / "outside.json"
+        self.declare_record(self.WRITES, timings_to=str(outside))
+        before = outside.read_text(encoding="utf-8")
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(outside.read_text(encoding="utf-8"), before)
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertIn("symbolic link", answer["timings"]["reason"])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+
+    def test_a_stale_report_that_cannot_be_removed_gives_up_the_timings_and_keeps_the_verdict(self):
+        self.declare_record("")
+        (self.worktree / self.REPORT).mkdir(parents=True)
+        (self.worktree / self.REPORT / "kept").write_text("x", encoding="utf-8")
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertIn("cannot remove", answer["timings"]["reason"])
+        self.assertEqual((answer["timings"]["path"], answer["timings"]["commit"]), (self.TIMINGS, None))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(len(self.logged()), 2)
+
+    def test_a_report_command_that_moves_head_leaves_the_run_dirty_and_commits_nothing(self):
+        report = ("import json,subprocess;subprocess.run(['git','commit','-q','--allow-empty','-m','moved'],check=True);"
+                  "print(json.dumps({'tests':[{'name':'tests/test_a.py','passed':True,'seconds':2.5}]}))")
+        self.declare_record("", results={"command": "report"}, commands={"report": report})
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "dirty")
+        self.assertNotEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), "moved")
+        self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8").count("2.5"), 0)
+        self.assertIsNone(self.recorded())
+
+    def test_a_changed_test_file_the_report_has_no_row_of_is_dropped_from_the_timings(self):
+        self.declare_record("import json,os;os.makedirs('.test-proof',exist_ok=True);open('.test-proof/results.json','w')"
+                            ".write(json.dumps({'tests':[{'name':'tests/test_a.py','passed':True,'seconds':2.5}]}));")
+        (self.worktree / "tests" / "test_b.py").write_text("TIER = 'nightly'\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "move test_b to nightly", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8"),
+                         '{\n"tests/test_a.py": 2.5\n}\n')
 
 
 class SlotSecondsTest(unittest.TestCase):
