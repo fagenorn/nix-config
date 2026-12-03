@@ -136,6 +136,10 @@ class Probe:
         self.assertEqual(self.feature_value(), EXPECTED)
 '''
 
+CHECKS_BASE = "class Checks:\n    pass\n"
+CHECKS_WORK = "class Checks:\n    def test_feature(self):\n        self.assertEqual(1, 1)\n"
+LONE = "import unittest\n\nfrom feature import Checks\n\n\nclass Lone(Checks, unittest.TestCase):\n    pass\n"
+
 RECORDER = "class Recorder:\n    def record(self, value):\n        self.seen = value\n"
 
 E_BASE = '''import unittest
@@ -235,6 +239,22 @@ class FailProofCasesTests(unittest.TestCase):
             "tests/test_e.py::Alpha", "tests/test_e.py::Beta"]), result)
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
         self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
+
+    def test_a_target_that_runs_no_tests_without_the_change_is_an_error_naming_it(self):
+        self.write("justfile", RECIPE)
+        self.write("src/feature.py", CHECKS_BASE)
+        self.write("README.md", "fixture\n")
+        self.commit("tip")
+        git(self.root, "checkout", "-q", "-b", "issue")
+        self.write("src/feature.py", CHECKS_WORK)
+        self.write("tests/test_lone.py", LONE)
+        self.head = self.commit("change")
+
+        result = self.prove(expect=1)
+
+        self.assertEqual((result["verdict"], result["measured"]), ("error", False), result)
+        self.assertIn("tests/test_lone.py::Lone", result["reason"])
+        self.assertIn("ran no tests", result["reason"])
 
 
 if __name__ == "__main__":

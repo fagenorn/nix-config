@@ -6,6 +6,8 @@ is read: a repository-relative file or another command, whose stdout is the one 
 
     {"tests": [{"name": str, "passed": bool, "seconds": number}]}
 
+where a row may also carry `"ran": false`, written only when false, for a target in which no test ran
+
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
 `passing` and `unmeasured`, 1 for `error`, 2 for usage.
 
@@ -35,8 +37,10 @@ step reported is model text, which never rides this command's line.
    `git checkout <base> -- <path>` for a path the base had, `git rm` for a path the change added.
    Run two is the same command on a second, clean checkout of the head, so nothing run one built or edited reaches it.
 5. A run whose results cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
-   whatever its exit status, a test that does not pass with the change, and a test of run one that run two does not
-   report, are an `error`: a command that fails to start, or a run cut short, can never read as a proof. A results
+   whatever its exit status, a run that reports no tests (the error names the test paths the run was given), a row
+   marked `"ran": false` (the error names its target), a test that does not pass with the change, and a test of run
+   one that run two does not report, are an `error`: a target in which no test ran is never read as failing without the
+   change; a command that fails to start, or a run cut short, can never read as a proof. A results
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
@@ -170,23 +174,26 @@ def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
     return done.stdout, done.returncode
 
 
-def read_form(raw: bytes, what: str, exit_code: int) -> dict[str, dict]:
-    """The tests of the common form by name; anything else is a `ProofError`."""
+def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> dict[str, dict]:
+    """The tests of the common form by name; anything else is a `ProofError`. `test_paths` are the paths the run was
+    given: an empty list of tests names them, and a row with `ran` false names its target."""
     try:
         form = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise ProofError(f"{what} wrote no readable results (exit {exit_code})") from None
     tests = form.get("tests") if isinstance(form, dict) else None
     if not isinstance(tests, list) or not tests:
-        raise ProofError(f"{what} reported no tests (exit {exit_code})")
+        raise ProofError(f"{what} reported no tests for {', '.join(test_paths)} (exit {exit_code})")
     found: dict[str, dict] = {}
     for entry in tests:
         seconds = entry.get("seconds") if isinstance(entry, dict) else None
         if not (isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]
                 and isinstance(entry.get("passed"), bool)
                 and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
-                and math.isfinite(seconds) and seconds >= 0):
+                and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)):
             raise ProofError(f"{what} reported a test that is not name, passed and seconds")
+        if entry.get("ran", True) is False:
+            raise ProofError(f"{what} ran no tests in {entry['name']} (exit {exit_code})")
         if entry["name"] in found:
             raise ProofError(f"{what} reported {entry['name']} twice")
         found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds}
@@ -205,13 +212,13 @@ def results_file(checkout: Path, declared: dict, what: str) -> Path:
 
 
 def results_of(checkout: Path, root: Path, snapshot: dict, declared: dict, what: str,
-               exit_code: int) -> dict[str, dict]:
+               exit_code: int, test_paths: list[str]) -> dict[str, dict]:
     commands = snapshot["bindings"]["commands"]
     results = declared["results"]
     if "command" in results:
         raw, code = run_command(checkout, root, commands[results["command"]], [],
                                 f"{what}'s results command")
-        return read_form(raw, f"{what}'s results command", code)
+        return read_form(raw, f"{what}'s results command", code, test_paths)
     here = results_file(checkout, declared, what)
     try:
         if here.stat().st_size > MAX_FORM_BYTES:
@@ -219,7 +226,7 @@ def results_of(checkout: Path, root: Path, snapshot: dict, declared: dict, what:
         raw = here.read_bytes()
     except OSError:
         raise ProofError(f"{what} wrote no results file {results['file']} (exit {exit_code})") from None
-    return read_form(raw, f"{what}'s results file", exit_code)
+    return read_form(raw, f"{what}'s results file", exit_code, test_paths)
 
 
 def clear_results_file(checkout: Path, declared: dict, what: str) -> None:
@@ -279,7 +286,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         clear_results_file(checkout, declared, "the run with the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
                                  "the run with the change")
-        with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code)
+        with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         failing = sorted(name for name, row in with_change.items() if not row["passed"])
         if failing:
             raise ProofError(f"{', '.join(failing)} does not pass with the change")
@@ -290,7 +297,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         clear_results_file(checkout, declared, "the run without the change")
         _out, code = run_command(checkout, root, entry, [base, *test_paths],
                                  "the run without the change")
-        without = results_of(checkout, root, snapshot, declared, "the run without the change", code)
+        without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
         unreported = sorted(set(with_change) - set(without))
         if unreported:
             raise ProofError(f"the run without the change did not report {', '.join(unreported)}")

@@ -172,6 +172,8 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 Results file (issue 2139). `--results <path>`, relative to the working directory, writes the common results
 form of the fail proof, `{"tests": [{"name", "passed", "seconds"}]}`, after the report: one entry per run member, its
 name the member as given (a case keeps its `::`), `passed` its verdict and `seconds` its full-precision wall time.
+A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof reads as an error
+naming the member, never as a failing test; it is written only when false, so every other entry keeps exactly those three.
 Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
 with nothing changed) writes `{"tests": []}`; an interrupted run writes none.
 
@@ -243,6 +245,7 @@ PART_ENV = "SUITE_RUNNER_PART"
 PART_DIR_ENV = "SUITE_RUNNER_PART_DIR"
 PART_MEMBER_ENV = "SUITE_RUNNER_PART_MEMBER"
 PART_SEPARATOR = "::"
+NO_TESTS_EXIT = 5
 SUITE_PART = "delivery.suite_part"
 CASE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 LISTED_CLASS = re.compile(r"^(\S+) ([1-9][0-9]*)$")
@@ -264,6 +267,11 @@ class MemberResult:
     @property
     def passed(self) -> bool:
         return self.returncode == 0
+
+    @property
+    def ran(self) -> bool:
+        """False for a `.py` member whose run found no test (exit 5); a `.sh` member that exits 5 simply failed."""
+        return not (self.returncode == NO_TESTS_EXIT and self.member.partition(PART_SEPARATOR)[0].endswith(".py"))
 
 
 @dataclass(frozen=True)
@@ -974,7 +982,8 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
 
 def results_form(results: Sequence[MemberResult]) -> dict:
     """The common results form of the fail proof (issue 2139): one entry per member, in member order."""
-    return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds}
+    return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
+                       **({} if result.ran else {"ran": False})}
                       for result in sorted(results, key=lambda result: result.index)]}
 
 
