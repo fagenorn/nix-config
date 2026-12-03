@@ -1981,11 +1981,11 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from agent_tools.claims import owner_actions
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
+from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
@@ -4552,7 +4552,7 @@ class ConsoleService(ActionPermit):
                  activation_reader: Callable[[Iterable[str]], activation.Activation | None] | None = None,
                  activation_seconds: float = ACTIVATION_SECONDS,
                  activator: activation_run.Activator | None = None,
-                 slug_of: Callable[[str], str | None] = owner_actions.checkout_slug,
+                 slug_of: Callable[[str], str | None] = github_remote.checkout_slug,
                  branch_pattern_of: Callable[[str], str | None] = deliveries.configured_branch_pattern,
                  permit_forge: permit.Forge = permit.FORGE,
                  merge_binding_of: Callable[[str], tuple[str | None, bool]] = permit.merge_binding,
@@ -9853,6 +9853,8 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
+            if text is not None and asked.need is not None and asked.need.get("credential") is True:
+                raise sprints.Refused(sprints.CREDENTIAL_ANSWER)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):
