@@ -2,17 +2,17 @@ using global::System.Text;
 
 namespace AgentTools.System;
 
-public sealed class ForgeError(string code, string detail = "", bool transient = false) : Exception
+public sealed class ForgeError(string code, string detail = "", bool? transient = null) : Exception
 {
     private const int DetailLimit = 240;
 
     public string Code { get; } = code;
 
+    /// <summary>Whether a retry could succeed: true for gh_timeout by default, or as the caller states.</summary>
+    public bool Transient { get; } = transient ?? code == "gh_timeout";
+
     /// <summary>The detail cut to its first 240 Unicode scalar values.</summary>
     public string Detail { get; } = Cut(detail);
-
-    /// <summary>Whether a retry may succeed: a <c>gh_timeout</c>, or a <c>gh_failed</c> whose stderr shows an HTTP 5xx or a connection failure.</summary>
-    public bool Transient { get; } = transient;
 
     public override string Message => Detail.Length == 0 ? Code : $"{Code}: {Detail}";
 

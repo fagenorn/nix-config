@@ -73,6 +73,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding
+        "agent_tools.verification.verify_run",  # holding
         "agent_tools.hosts.model_pricing",  # session_spend
     }),
     "guard": frozenset({
@@ -126,7 +127,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.console.permission",  # console_production_rerun
         "agent_tools.console.service",  # console_absent_check
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check
-        "agent_tools.claims.forge_markers",  # verify_facts, verify_issues, verify_owner, verify_run
+        "agent_tools.claims.forge_markers",  # landing_reading, verify_facts, verify_issues, verify_owner, verify_run
         "agent_tools.claims.forge_claim",  # verify_owner
         "agent_tools.claims.forge_owner_action",  # verify_run
         "agent_tools.claims.owner_actions",  # verify_pending

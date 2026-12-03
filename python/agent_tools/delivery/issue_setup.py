@@ -143,7 +143,11 @@ naming the refusal. A plan-refused stop re-enters this step.
 `criteria-form --repo-root <path> --repo <owner/name> --issue <n>` reads the issue body from the forge and prints
 `{verdict, detail}`: `plain` when the `Acceptance criteria` sections, outside fences, hold plain `AC<n>` lines
 (`acceptance_criteria.plain_ids`) and no checkbox criterion, whose `detail` names the form the outline route reads
-(`- [ ] [code|evidence|human|note] ... — measured: ...`); otherwise `clear`.
+(`- [ ] [code|evidence|human|note] ... — measured: ...`); `undeclared` when an `[evidence]` criterion's
+`command:` (`acceptance_criteria.command_clause`) is an id the contract at `--repo-root` does not declare, whose `detail`
+names each criterion and id and says to fix the id, name a declared command, or write the check in prose for a person
+(a prose command is `clear`: the hold asks for it later, issue 2183); a refused contract is `refused` or `error`;
+otherwise `clear`.
 
 `outline-built --holder <h> --issue <n>` prints the build result of all slices, `{verdict: "built", status: "done",
 start_head, commit, acceptance, sensitive, ineligible: false, notes, tests}`: the first slice's start, the head of the
@@ -426,10 +430,29 @@ def criteria_form(args: argparse.Namespace) -> dict:
         raise _forge_failure(error) from None
     plain = acceptance_criteria.plain_ids(body)
     if not plain or acceptance_criteria.acceptance_criteria(body) or lane_rule.criteria(body):
+        undeclared = _undeclared_commands(args.repo_root, body)
+        if undeclared:
+            named = "; ".join(f"{ac} names `{command}`" for ac, command in undeclared)
+            return {"verdict": "undeclared",
+                    "detail": f"the contract declares no command for an evidence criterion: {named}. Fix the id, name a "
+                              "command the contract declares, or write the check in prose for a person to perform"}
         return {"verdict": "clear", "detail": "the acceptance criteria are in the checkbox form or absent"}
     return {"verdict": "plain",
             "detail": f"the acceptance criteria {', '.join(plain)} are plain lines, which the outline route does not read; "
                       f"write each as a checkbox line of the form `{CRITERIA_FORM}`"}
+
+
+def _undeclared_commands(repo_root: str, body: str) -> list[tuple[str, str]]:
+    """The (criterion id, command id) of each `[evidence]` criterion whose `command:` is an id the contract does not declare.
+
+    The contract is resolved only when some criterion names an id, and a resolver refusal is raised, never read as clear."""
+    named = [(acceptance_criteria.ac_id(item), found.command)
+             for item in acceptance_criteria.acceptance_criteria(body) if item.kind == "evidence"
+             and (found := acceptance_criteria.command_clause(item.text)) is not None and found.shape == "id"]
+    if not named:
+        return []
+    declared = _resolve(repo_root)["bindings"]["commands"]
+    return [(ac, command) for ac, command in named if command not in declared]
 
 
 def lane(args: argparse.Namespace) -> dict:

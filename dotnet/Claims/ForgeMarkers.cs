@@ -327,9 +327,6 @@ public static partial class ForgeMarkers
         return newest.Count == 0 ? null : newest.Max();
     }
 
-    // urllib.parse.quote(branch, safe="/").
-    private static string Quoted(string branch) => Uri.EscapeDataString(branch).Replace("%2F", "/", StringComparison.Ordinal);
-
     private static string CommentsPath(string slug, BigInteger issue) =>
         string.Create(CultureInfo.InvariantCulture, $"repos/{slug}/issues/{issue}/comments");
 

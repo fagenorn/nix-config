@@ -16,7 +16,14 @@ with reason `host_retired` on every host, is never answered and is never execute
 ends a retired host's live prompts and due markers with reason `host_retired`, except an ask or act
 prompt a retired host posted for a check others can answer: that is renamed in place to the successor,
 its boxes kept; seen and stale follow the effective host, and a taken check
-goes stale only after its successor has reported on the block. A run of a check
+goes stale only after its successor has reported on the block. A due command check the unattended
+gate stops at `command_not_verification`, a declared command outside `workflow.verification` (a live or paid one
+too: the approval of its effects would never run it), is asked of the
+owner like an `ask` check (issue 2183, ADR-verification-011): one `verify-ask` prompt names the command and the
+fired trigger and says no host runs it unattended, an accept records `pass` and a reject `fail` with nothing
+run, and it waits and lapses like an `ask` check. The runner asks for `ASKED_GATES`, the `OWNER_GATES` and that
+reason; `OWNER_GATES` stays what `verify_wait` reads. A retired host's check stopped there is taken and asked
+by its successor, and an act's `then` outside the list is asked the same way after the act. A run of a check
 holds a lease (P8), a `verify-run` marker it wins and deletes when it is done, so no two runs of
 one check overlap whatever their host (a run that died leaves a claim `LEASE`, 30 minutes, ends:
 the next run ends it). The lease is a marker contest settled by the smallest live comment id, this
@@ -120,6 +127,9 @@ APPROVE_QUERY = (
 FINAL = ("pass", "hit", "miss", "expired", "rejected")
 PENDING_OUTCOMES = ("not_yet", "timeout", "exit_unexpected", "interrupted", "interrupted_twice")
 OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
+# The gate reasons this runner asks the owner about: `OWNER_GATES` plus a command no host runs unattended.
+# `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
+ASKED_GATES = (*OWNER_GATES, "command_not_verification")
 DEFAULT_EXPIRY_DAYS = 21
 LEASE = timedelta(minutes=30)
 TRUSTED = verify_issues.TRUSTED
@@ -445,7 +455,7 @@ class _Pass:
         if not (bound == self.host or bound == "any" or (isinstance(bound, list) and self.host in bound)):
             return self.line(index, ac, "pending", "not_this_host")
         gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
-        if not gate.runnable and (self.report or gate.reason not in OWNER_GATES):
+        if not gate.runnable and (self.report or gate.reason not in ASKED_GATES):
             return self.line(index, ac, "pending", gate.reason)
         merge = self.block["merge"]
         due = verify_facts.evaluate_when(check["when"], merge, self.ctx)
@@ -463,11 +473,13 @@ class _Pass:
         self.run_leased(index, check, ac, key, previous, prev, due)
 
     def takeable(self, check: Mapping) -> bool:
-        """Whether a successor may take `check` from a retired host: the unattended gate would run it and,
-        for a script, the script at the commit it runs at is readable and names nothing Linux-only."""
+        """Whether a successor may take `check` from a retired host: the unattended gate would run it, or
+        stops it only at `command_not_verification` (the successor asks it of the owner), and, for a
+        script, the script at the commit it runs at is readable and names nothing Linux-only."""
         gate = verify_exec.gate(check, self.project.bindings["workflow"]["verification"])
         run = check.get("run") or {}
-        return gate.runnable and ("script" not in run or self.portable(run) is True)
+        return (gate.runnable or gate.reason == "command_not_verification") \
+            and ("script" not in run or self.portable(run) is True)
 
     def unreadable(self, check: Mapping) -> bool:
         """Whether `check` is a script the unattended gate would run but this host cannot read at its commit:
@@ -801,21 +813,45 @@ class _Pass:
                    prev: str | None, due: verify_facts.Due, gate_reason: str) -> None:
         """What a due check only the owner can answer does this pass: ask once, then wait."""
         if "ask" in check["run"]:
-            asked = verify_owner.prompts(self.markers, verify_owner.ASK, self.block_key, index)
-            if asked:
-                waiting = verify_owner.live_prompts(self.markers, (verify_owner.ASK,), self.block_key, index)
-                if self.expire_waiting(index, check, ac, key, previous, waiting):  # an unanswered ask lapses like an approval
-                    return
-                return self.line(index, ac, "pending", "owner_waiting")
-            won = self.prompt(verify_owner.ASK, index, {"host": self.host}, verify_owner.ask_sentence(ac),
-                              f"{check['run']['ask']}\n\n{verify_owner.box(verify_owner.ACCEPT)}\n"
-                              f"{verify_owner.box(verify_owner.REJECT)}")
-            return self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
+            return self.ask(index, check, ac, key, previous, check["run"]["ask"])
         if "act" in check["run"]:
             return self.act(index, check, ac, key, previous, prev, due)
         if gate_reason in ("effects_live", "effects_paid"):
             return self.approve(index, check, ac, key, previous, prev, due)
+        if gate_reason == "command_not_verification":
+            return self.ask_command(index, check, ac, key, previous, check["run"])
         self.line(index, ac, "pending", gate_reason)
+
+    def ask(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
+            text: str) -> None:
+        """Ask the owner once, with `text` and the fired trigger above the boxes, then wait.
+
+        An unanswered ask lapses like an approval (`expire_waiting`) and `answer` settles it."""
+        asked = verify_owner.prompts(self.markers, verify_owner.ASK, self.block_key, index)
+        if asked:
+            waiting = verify_owner.live_prompts(self.markers, (verify_owner.ASK,), self.block_key, index)
+            if self.expire_waiting(index, check, ac, key, previous, waiting):
+                return
+            return self.line(index, ac, "pending", "owner_waiting")
+        trigger = f"Trigger fired: {verify_owner.trigger_words(check['when'])}."
+        won = self.prompt(verify_owner.ASK, index, {"host": self.host}, verify_owner.ask_sentence(ac),
+                          f"{text}\n\n{trigger}\n\n{verify_owner.box(verify_owner.ACCEPT)}\n"
+                          f"{verify_owner.box(verify_owner.REJECT)}")
+        self.line(index, ac, "pending", "owner_asked" if won else "owner_waiting")
+
+    def ask_command(self, index: int, check: Mapping, ac: str, key: Mapping[str, str], previous: Marker | None,
+                    run: Mapping) -> None:
+        """Ask the owner to perform by hand a due command outside `workflow.verification`.
+
+        No host runs it unattended (ADR-verification-003), so the prompt names the command and the
+        fired trigger and the owner's answer is recorded without anything running."""
+        cwd = self.command_identity(run)["cwd"]
+        expect = check.get("expect")
+        passes = "exit 0" + (f" and the output meets {json.dumps(expect)}" if expect else "")
+        text = (f"Command `{run['command']}`: {self.command_text(run)}\n\n"
+                f"Working directory: {'the contract root' if cwd == '.' else cwd}. It passes when it ends with {passes}.\n\n"
+                "No host runs this command unattended, so perform it by hand and answer below.")
+        self.ask(index, check, ac, key, previous, text)
 
     def decision_boxes(self) -> str:
         return f"{verify_owner.box(verify_owner.PASSED)}\n{verify_owner.box(verify_owner.NOT_VERIFIED)}"
@@ -842,6 +878,8 @@ class _Pass:
         gate = verify_exec.gate(then_check, self.project.bindings["workflow"]["verification"])
         if not gate.runnable and gate.reason in ("effects_live", "effects_paid"):
             return self.approve(index, then_check, ac, key, previous, prev, due)  # the `then` is approved like any live check
+        if not gate.runnable and gate.reason == "command_not_verification":
+            return self.ask_command(index, then_check, ac, key, previous, run["then"])  # asked after the act
         if not gate.runnable:
             return self.line(index, ac, "pending", gate.reason)
         self.run_leased(index, then_check, ac, key, previous, prev, due)
@@ -878,6 +916,8 @@ class _Pass:
         contract edited after the prompt needs a new prompt and a new tick. A tick is consumed
         by a `verify-run` marker its winner never deletes, under the check's lease."""
         rest = verify_exec.gate({**check, "effects": "none"}, self.project.bindings["workflow"]["verification"])
+        if rest.reason == "command_not_verification":
+            return self.ask_command(index, check, ac, key, previous, check["run"])  # no tick runs it: a person does
         if not rest.runnable:
             return self.line(index, ac, "pending", rest.reason)
         run = check["run"]

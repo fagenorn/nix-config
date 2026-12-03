@@ -226,6 +226,39 @@ class AskTest(OwnerBase):
         self.assertIn("owner-action", self.world.issue()["labels"])
 
 
+class CommandOutsideVerificationTest(OwnerBase):
+    """Issue 2183: a due command outside `workflow.verification` is asked of the owner, never run."""
+
+    def test_a_due_command_outside_verification_is_asked_once_naming_its_command_and_trigger_while_a_verification_command_runs_unasked(self):
+        self.hold(ok_check(), check(ac="AC2", run={"command": "nix-activate"},
+                                    when={"not_before": "2026-01-01T00:00:00+00:00"}))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pass", "changed"), line(1, "AC2", "pending", "owner_asked")])
+        asked, = self.prompts("verify-ask")
+        self.assertEqual(asked.fields["check"], "1")
+        self.assertEqual([p.fields["check"] for p in self.prompts()], ["1"])  # check 0 ran with no prompt
+        self.assertEqual(foa.marker_sentence(asked), "AC2: the owner's answer is needed.")
+        self.assertIn("nix-activate", asked.body)
+        self.assertIn("the time 2026-01-01T00:00:00+00:00 has passed", asked.body)
+        self.assertIn("- [ ] Accept", asked.body)
+        self.assertIn("- [ ] Reject", asked.body)
+        self.assertEqual(self.spawned("verify-ok"), 1)  # `nix-activate` is the same tool: only check 0 ran it
+        mark = len(self.world.argvs("gh"))
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pass", "resolved"), line(1, "AC2", "pending", "owner_waiting")])
+        self.assertEqual(self.prompt_posts(mark), [])
+        self.tick(asked.comment_id, "Accept")
+        self.assertEqual(self.run_pass()[1], line(1, "AC2", "pass", "owner_answered"))
+        self.assertEqual(self.spawned("verify-ok"), 1)  # an accept records `pass` without running the command
+        self.assertEqual(self.results(), ["pass", "pass"])
+        self.assertEqual(self.markers("verify-result")[1].fields["owner"], str(asked.comment_id))
+        self.assertEqual(self.live_prompts(), [])
+
+    def test_a_retired_hosts_command_outside_verification_is_taken_and_asked_by_its_successor(self):
+        self.hold(check(host="old-box", run={"command": "nix-activate"}))
+        self.assertEqual(self.run_pass("new-box", retired=RETIRED), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.run_pass("mbp", retired=RETIRED), [line(0, "AC1", "pending", "not_this_host")])
+        self.assertEqual((len(self.prompts("verify-ask")), self.spawned("verify-ok")), (1, 0))
+
+
 class ApproveConsumeTest(OwnerBase):
     """AC2: a ticked approve box is consumed exactly once and only by the named host."""
 
@@ -314,10 +347,37 @@ class ApproveConsumeTest(OwnerBase):
         vr.pass_issue(self.project, "mbp", old, Refs())
         self.assertEqual((self.spawned("verify-ok"), self.consumptions()), (0, []))
 
-    def test_an_approved_command_outside_verification_is_still_refused(self):
-        self.hold(check(effects="live", run={"command": "nix-activate"}))
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "command_not_verification")])
-        self.assertEqual(self.prompts(), [])
+    def test_a_live_or_paid_command_outside_verification_is_asked_never_approved_and_never_run(self):
+        for effects in ("live", "paid"):
+            with self.subTest(effects=effects):
+                self.hold(check(effects=effects, run={"command": "nix-activate"}))
+                self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+                self.assertEqual(self.prompts("verify-approve"), [])
+                asked, = self.prompts("verify-ask")
+                self.assertIn("nix-activate", asked.body)
+                self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_waiting")])
+                self.tick(asked.comment_id, "Accept")
+                self.assertEqual(self.run_pass()[0], line(0, "AC1", "pass", "owner_answered"))
+                self.assertEqual(self.spawned("verify-ok"), 0)
+
+    def test_a_live_act_then_outside_verification_is_asked_after_the_act(self):
+        self.hold(check(kind="human", reason="hands", effects="live",
+                        run={"act": "Plug it in", "then": {"command": "nix-activate"}}))
+        self.run_pass()
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        self.assertEqual(self.prompts("verify-approve"), [])
+        asked, = self.prompts("verify-ask")
+        self.assertIn("nix-activate", asked.body)
+        self.assertEqual(self.spawned("verify-ok"), 0)
+
+    def test_the_manual_ask_names_the_working_directory_and_the_pass_condition(self):
+        expect = {"json": [{"pointer": "/ready", "equals": True}]}
+        self.hold(check(run={"command": "nix-activate"}, expect=expect))
+        self.run_pass()
+        asked, = self.prompts("verify-ask")
+        self.assertIn("Working directory: the contract root", asked.body)
+        self.assertIn("exit 0", asked.body)
+        self.assertIn('{"pointer": "/ready", "equals": true}', asked.body)
 
     def test_a_consumed_box_left_live_by_a_failed_run_is_never_run_again(self):
         live = ok_check(effects="live")
@@ -446,11 +506,14 @@ class QuietFailureTest(OwnerBase):
         self.assertEqual(self.run_pass()[0], line(0, "AC1", "rejected", "owner_answered"))
         self.assertEqual(self.world.issue()["state"], "closed")
 
-    def test_an_act_then_outside_verification_is_never_run(self):
+    def test_an_act_then_outside_verification_is_asked_after_the_act_and_never_run(self):
         act = check(kind="human", reason="hands", run={"act": "Plug it in", "then": {"command": "nix-activate"}})
         self.hold(act)
         self.run_pass()
-        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "command_not_verification")])
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_asked")])
+        asked, = self.prompts("verify-ask")
+        self.assertIn("nix-activate", asked.body)
+        self.assertEqual(self.run_pass(), [line(0, "AC1", "pending", "owner_waiting")])
         self.assertEqual(self.spawned("verify-ok"), 0)
 
 
