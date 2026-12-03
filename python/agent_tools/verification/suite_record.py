@@ -33,10 +33,13 @@ seconds (removed). The sums are rounded to 0.1 s only for display.
 
 The hand-off file is `{"verdict", "head", "tests"}`: the measured result of a fail proof of a branch, with its
 40-hex head and every test row. `read_proof` gives none for a missing or malformed file.
+
+`load_timings` and `load_catches` refuse (ValueError) a text that is JSON of another shape, so no reader guesses it.
 """
 
 import fnmatch
 import json
+import math
 import os
 import re
 import tempfile
@@ -128,7 +131,13 @@ def dump_timings(timings: Mapping[str, float]) -> str:
 
 
 def load_timings(text: str) -> dict[str, float]:
-    return json.loads(text)
+    """The timings in `text`; a ValueError when it is not JSON or not an object of finite non-negative seconds."""
+    value = json.loads(text)
+    if not (isinstance(value, dict) and all(
+            isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds)
+            and seconds >= 0 for seconds in value.values())):
+        raise ValueError("the timings are not an object of seconds")
+    return value
 
 
 def dump_catches(faults: Iterable[Mapping]) -> str:
@@ -138,7 +147,13 @@ def dump_catches(faults: Iterable[Mapping]) -> str:
 
 
 def load_catches(text: str) -> list[dict]:
-    return json.loads(text)
+    """The recorded faults in `text`; a ValueError when it is not JSON or not a list of `{proof, failed}` objects."""
+    value = json.loads(text)
+    if not (isinstance(value, list) and all(
+            isinstance(fault, dict) and isinstance(fault.get("proof"), str) and isinstance(fault.get("failed"), list)
+            and all(isinstance(name, str) for name in fault["failed"]) for fault in value)):
+        raise ValueError("the catches are not a list of faults")
+    return value
 
 
 def write_proof(path: Path, head: str, result: Mapping) -> None:

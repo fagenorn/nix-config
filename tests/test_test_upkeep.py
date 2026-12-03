@@ -116,6 +116,17 @@ class FileTest(unittest.TestCase):
         self.assertEqual([(l["repo"], l["action"]) for l in lines],
                          [("octo/plain", "skipped"), (REPO, "open")])
 
+    def test_a_record_of_another_shape_skips_its_project_and_the_next_project_is_still_read(self):
+        for timings, faults in (([1.0], []), ({"tests/a.py": "slow"}, []), (SECONDS, {"proof": "1"}),
+                                (SECONDS, [{"proof": "1" * 40, "failed": "tests/a.py"}])):
+            with self.subTest(timings=timings, faults=faults):
+                self.commit_record(timings, faults)
+                code, lines, created = self.file(projects=[("octo/widgets", snapshot(True)),
+                                                           ("octo/plain", snapshot(False, "octo/plain"))])
+                self.assertEqual((code, created), (0, []))
+                self.assertEqual([(line["repo"], line["action"]) for line in lines],
+                                 [(REPO, "skipped"), ("octo/plain", "skipped")])
+
 
 if __name__ == "__main__":
     unittest.main()

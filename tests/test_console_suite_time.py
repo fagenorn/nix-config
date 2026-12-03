@@ -49,6 +49,17 @@ class SuiteTimeReadingTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "record", GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
+    def merge_side(self, days_ago_made, days_ago_merged, timings):
+        """Commit the timings on a side branch `days_ago_made` days ago and merge it into main `days_ago_merged` ago."""
+        self.git("checkout", "-q", "-b", "side")
+        (self.root / TIMINGS).write_text(json.dumps(timings), encoding="utf-8")
+        made = f"{NOW - int(days_ago_made * DAY)} +0000"
+        self.git("commit", "-q", "-am", "side", GIT_AUTHOR_DATE=made, GIT_COMMITTER_DATE=made)
+        self.git("checkout", "-q", "main")
+        merged = f"{NOW - int(days_ago_merged * DAY)} +0000"
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side", GIT_AUTHOR_DATE=merged, GIT_COMMITTER_DATE=merged)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
     def read(self, record=True):
         return suite_time.read(str(self.root), NOW, resolve=lambda root: snapshot(record))
 
@@ -61,6 +72,11 @@ class SuiteTimeReadingTest(unittest.TestCase):
         self.assertEqual(reading.weeks, (1000.0, 1205.0, 1240.0))
         self.assertEqual(reading.text, "Suite time 20 min 40 s, 35 s slower than a week ago")
         self.assertEqual(self.read(record=False), None)
+
+    def test_a_timing_committed_before_a_week_boundary_but_merged_after_it_counts_from_its_merge(self):
+        self.record(15, {"tests/a.py": 600.0, "tests/b.py": 400.0})
+        self.merge_side(10, 2, {"tests/a.py": 600.0, "tests/b.py": 605.0})
+        self.assertEqual(self.read().weeks, (1000.0, 1000.0, 1205.0))
 
 
 if __name__ == "__main__":

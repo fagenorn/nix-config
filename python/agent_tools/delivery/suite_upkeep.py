@@ -78,7 +78,7 @@ def read_record(root: Path, commit: str, record: dict) -> tuple[dict, list]:
     try:
         return suite_record.load_timings(texts[0]), suite_record.load_catches(texts[1])
     except ValueError as error:
-        raise ValueError(f"a record file is not JSON: {error}") from None
+        raise ValueError(f"a record file is not a timings object and a list of faults: {error}") from None
 
 
 def file_project(args: argparse.Namespace, entry: dict, source: verify_exec.Source) -> dict | None:

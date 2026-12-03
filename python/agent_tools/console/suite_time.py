@@ -4,7 +4,8 @@
 `bindings.workflow.tests.record`, it takes up to `WEEKS` weekly points of the sum of the timings file on
 `refs/remotes/origin/<integration branch>`: for each of the `WEEKS` week boundaries `now - k * 7 days`
 (`k` from `WEEKS - 1` down to 0), the file as of the last commit that touches it with a commit time before the
-boundary, found by one `git log` and read by `git show`. A boundary before the file's first commit gives no point.
+boundary, found by one first-parent `git log` (the integration branch's own history, so a commit made before a
+boundary but merged after it is dated by its merge) and read by `git show`. A boundary before the file's first commit gives no point.
 The reading is `SuiteTime(weeks, text)`: `weeks` the sums in seconds, oldest first, and `text` the latest sum
 with the change since the point a week earlier in plain words, for example
 `Suite time 20 min 40 s, 35 s slower than a week ago` (`faster`, or `the same as a week ago`; with one point only
@@ -74,7 +75,7 @@ def read(root: str, now: float, resolve: Callable[[str], Mapping] = resolve_proj
         return None
     path = record["timings"]
     commits = [(sha, int(at)) for sha, at in (
-        line.split() for line in _git(root, "log", "--format=%H %ct", f"refs/remotes/origin/{branch}",
+        line.split() for line in _git(root, "log", "--first-parent", "--format=%H %ct", f"refs/remotes/origin/{branch}",
                                       "--", path).splitlines())]
     sums: dict[str, float] = {}
     weeks = []

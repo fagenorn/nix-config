@@ -989,8 +989,13 @@ class PrepareBodyTest(SharedLandingWorld, unittest.TestCase):
             **snapshot["bindings"]["workflow"], "tests": tests}}}
 
     def prepare_declaring(self, timings):
-        resolve = landing._resolve
-        with mock.patch.object(landing, "_resolve", lambda root: self.declared(resolve(root), timings)):
+        resolve, worktree = landing._resolve, os.path.realpath(self.shared_worktree)
+
+        def declared_in_the_worktree(root):  # the primary checkout's contract has no record: the delivery adds it
+            found = resolve(root)
+            return self.declared(found, timings) if os.path.realpath(root) == worktree else found
+
+        with mock.patch.object(landing, "_resolve", declared_in_the_worktree):
             code, answer = self.shared.prepare()
         self.assertEqual(code, 0, answer)
         return answer["body"]

@@ -441,7 +441,7 @@ def suite_text(repo_root: str, worktree: str) -> str:
     `Suite time unavailable: <reason>` when git cannot be read."""
     try:
         with _own_repository():
-            contract = _resolve(repo_root)
+            contract = _resolve(worktree)  # the delivery's own declaration, which may be the one that adds the record
         record = (contract["bindings"]["workflow"].get("tests") or {}).get("record")
         if record is None:
             return ""
