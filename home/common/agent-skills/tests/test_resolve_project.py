@@ -1327,7 +1327,7 @@ class WorkflowTestsTest(ResolverTestCase):
     RECORD = {"timings": "python/suite_timings.json", "catches": "python/suite_catches.json",
               "case_separator": "::"}
 
-    def tests_member(self, **changes) -> dict:
+    def member_with(self, **changes) -> dict:
         member = {"paths": ["tests/test_*.py"], "run": "nix-build",
                   "results": {"file": ".test-proof/results.json"}, "record": dict(self.RECORD)}
         member.update(changes)
@@ -1340,14 +1340,14 @@ class WorkflowTestsTest(ResolverTestCase):
         return code, payload
 
     def refusal(self, record: object) -> dict:
-        code, payload = self.resolve_tests(self.tests_member(record=record))
+        code, payload = self.resolve_tests(self.member_with(record=record))
         error = self.assert_refusal(code, payload, "invalid_contract")
         self.assertEqual(error["repair_id"], "contract.workflow.tests_record")
         return error
 
     def test_a_tests_record_needs_a_timings_and_a_catches_path_and_is_returned_as_authored(self):
         for record in (self.RECORD, {"timings": "a.json", "catches": "b.json"}):
-            code, payload = self.resolve_tests(self.tests_member(record=record))
+            code, payload = self.resolve_tests(self.member_with(record=record))
             self.assertEqual(code, 0, payload)
             self.assertEqual(payload["bindings"]["workflow"]["tests"]["record"], record)
         for record in ({"timings": "a.json"}, {"catches": "b.json"},
