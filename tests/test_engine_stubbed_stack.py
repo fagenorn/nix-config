@@ -31,8 +31,9 @@ TIER = "integration"  # the whole deliveries build a repository and run the engi
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("default.stack-sync-plan", "default.resync-plan", "default.stack-sync-route", "default.resync-route",
-          "default.stack-sync-verify", "default.resync-verify", "default.land-gate",
-          "deliver.stack-sync-verify", "deliver.resync-verify", "outline.stack-sync-verify", "outline.resync-verify",
+          "default.stack-sync-verify", "default.resync-verify", "default.land-gate", "default.resync-land",
+          "deliver.stack-sync-verify", "deliver.resync-verify", "deliver.resync-land",
+          "outline.stack-sync-verify", "outline.resync-verify", "outline.resync-land",
           "restack.preflight", "restack.sync", "restack.restack-resolve", "restack.resynced")
 STEPS = StepCoverage(PROCEDURES, ("default", "deliver", "outline", "restack"), only=JUDGED)
 
@@ -150,6 +151,26 @@ class StackSyncStepsTest(Replayed):
                     self.assertEqual(ended.action.name, end)
                 broken = self.replay(procedure, inputs, events, reported(sync, "error", {"verdict": "error"}))
                 self.assertEqual(broken.action, Stop(stop, "owner-decision", sync))
+
+    def test_a_conflict_at_the_landing_gate_calls_restack_and_goes_back_to_the_verification_when_it_is_resolved(self):
+        for procedure, inputs, events, sync, *_ in self.boundaries()[2:]:  # the entries whose verification the gate follows
+            with self.subTest(procedure=procedure):
+                gated = events + reported(sync, "free", FREE) + reported("verification", "done", self.ended("done"))
+                conflict = self.replay(procedure, inputs, gated, reported("land-gate", "conflict", CONFLICT))
+                self.assertIsInstance(conflict.action, RunCall)
+                self.assertEqual((conflict.action.step, conflict.action.procedure), ("resync-land", "restack"))
+                resolved = self.replay(procedure, inputs, gated, reported("land-gate", "conflict", CONFLICT),
+                                       reported("resync-land", "done", self.ended("done")))
+                self.assertEqual(resolved.action.step, "verification")
+                restacked = self.replay(procedure, inputs, gated, reported("land-gate", "conflict", CONFLICT),
+                                        reported("resync-land", "restack", self.ended("restack")))
+                self.assertEqual(restacked.action, Stop("restack-land", "owner-decision", "land-gate"))
+                for end in ("setup", "claim-lost", "blocker-dropped"):
+                    ended = self.replay(procedure, inputs, gated, reported("land-gate", "conflict", CONFLICT),
+                                        reported("resync-land", end, self.ended(end)))
+                    self.assertEqual(ended.action.name, end)
+                broken = self.replay(procedure, inputs, gated, reported("land-gate", "error", {"verdict": "error"}))
+                self.assertEqual(broken.action, Stop("restack-land", "owner-decision", "land-gate"))
 
 
 if __name__ == "__main__":
