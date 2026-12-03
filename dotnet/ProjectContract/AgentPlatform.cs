@@ -1,5 +1,6 @@
 using global::System.Numerics;
 using global::System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using global::System.Text;
 
 namespace AgentTools.ProjectContract;
@@ -16,9 +17,16 @@ public static class AgentPlatform
     private static readonly string[] OverrideReasons = ["default_contract_unresolved"];
 
     private const int NoSuchFile = 2;
+    private const int Interrupted = 4;
     private const int FileTypeMask = 0xF000;
     private const int RegularFile = 0x8000;
-    private const int MaxDepth = 512;
+    private const int SymbolicLink = 0xA000;
+
+    // Python 3.13 parses JSON nested up to 9998 containers deep and raises RecursionError beyond (measured).
+    private const int MaxDepth = 9998;
+
+    // Python's json.loads converts an integer through int(), which refuses more digits than this by default.
+    private const int MaxIntegerDigits = 4300;
 
     /// <summary>The state directory beneath <paramref name="home"/>, normalised the way pathlib normalises it.</summary>
     public static string StateRoot(string home)
@@ -55,29 +63,10 @@ public static class AgentPlatform
             throw unreadable;
         }
 
-        byte[] raw;
-        switch (Classify(path))
+        var raw = ReadRegularFile(path, unreadable);
+        if (raw is null)
         {
-            case FileKind.Regular:
-                try
-                {
-                    raw = global::System.IO.File.ReadAllBytes(path);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    throw unreadable;
-                }
-
-                break;
-            case FileKind.Absent:
-                if (HasDanglingLink(path))
-                {
-                    throw unreadable;
-                }
-
-                return [];
-            default:
-                throw unreadable;
+            return HasDanglingLink(path) ? throw unreadable : [];
         }
 
         object? source;
@@ -102,32 +91,75 @@ public static class AgentPlatform
     private static string Home() =>
         Environment.GetEnvironmentVariable("HOME") ?? throw new InvalidOperationException("HOME is not set");
 
-    // ---- the file's type, judged by stat so a FIFO with no writer is refused instead of waited for ----
+    // ---- the file, opened once nonblocking and judged by its descriptor, as read_regular_file does ----
 
-    private enum FileKind { Regular, Absent, Other }
+    // The flag values of the two platforms this runs on; the runtime's own open takes neither.
+    private static int OpenFlags => OperatingSystem.IsMacOS()
+        ? 0x4 | 0x1000000 // O_NONBLOCK | O_CLOEXEC
+        : 0x800 | 0x80000;
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Stat", SetLastError = true)]
     private static extern int Stat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, byte[] status);
 
-    private static FileKind Classify(string path)
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LStat", SetLastError = true)]
+    private static extern int LStat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, byte[] status);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_FStat", SetLastError = true)]
+    private static extern int FStat(SafeFileHandle descriptor, byte[] status);
+
+    // The runtime's FileStatus: Flags (int) then Mode (int), the POSIX st_mode bits.
+    private static int TypeOf(byte[] status) => BitConverter.ToInt32(status, 4) & FileTypeMask;
+
+    /// <summary>
+    /// The bytes of the regular file at <paramref name="path"/>, null when nothing is there (ENOENT); any other kind
+    /// or failure is the refusal. One open serves the type check and the read, so a FIFO swapped in for the file
+    /// cannot be waited on, and the path is the kernel's, not one with its <c>..</c> folded away first.
+    /// </summary>
+    private static byte[]? ReadRegularFile(string path, PlatformRefusal unreadable)
     {
-        var status = new byte[512];
-        if (Stat(path, status) != 0)
+        int descriptor, error;
+        do
         {
-            return Marshal.GetLastPInvokeError() == NoSuchFile ? FileKind.Absent : FileKind.Other;
+            descriptor = Open(path, OpenFlags);
+            error = descriptor < 0 ? Marshal.GetLastPInvokeError() : 0;
+        }
+        while (descriptor < 0 && error == Interrupted);
+
+        if (descriptor < 0)
+        {
+            return error == NoSuchFile ? null : throw unreadable;
         }
 
-        // The runtime's FileStatus: Flags (int) then Mode (int), the POSIX st_mode bits.
-        var mode = BitConverter.ToInt32(status, 4);
-        return (mode & FileTypeMask) == RegularFile ? FileKind.Regular : FileKind.Other;
+        using var handle = new SafeFileHandle(descriptor, ownsHandle: true);
+        var status = new byte[512];
+        if (FStat(handle, status) != 0 || TypeOf(status) != RegularFile)
+        {
+            throw unreadable;
+        }
+
+        try
+        {
+            using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
+            using var bytes = new MemoryStream();
+            stream.CopyTo(bytes);
+            return bytes.ToArray();
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            throw unreadable;
+        }
     }
 
-    /// <summary>A link at the path or at one of its directories whose target is missing (stat, since Path.Exists counts the link itself).</summary>
+    /// <summary>A link at the path or at one of its directories whose target is missing: it is a link itself (lstat) and stat fails.</summary>
     private static bool HasDanglingLink(string path)
     {
+        var status = new byte[512];
         for (var current = path; current is not null; current = Path.GetDirectoryName(current))
         {
-            if (new FileInfo(current).LinkTarget is not null && Classify(current) == FileKind.Absent)
+            if (LStat(current, status) == 0 && TypeOf(status) == SymbolicLink && Stat(current, status) != 0)
             {
                 return true;
             }
@@ -309,8 +341,9 @@ public static class AgentPlatform
     /// A JSON reader that reads what Python's json.loads reads: NaN, Infinity and -Infinity are accepted (as floats),
     /// the last of a repeated key wins, a lone surrogate escape is kept, and big integers are exact. It yields
     /// <see cref="Dictionary{TKey,TValue}"/>, <see cref="List{T}"/>, string, bool, null, <see cref="BigInteger"/>
-    /// for an integer and <see cref="Fraction"/> for any other number. Nesting beyond 512 is a parse failure
-    /// (Python would raise RecursionError).
+    /// for an integer and <see cref="Fraction"/> for any other number. The text is decoded as json.loads decodes bytes, with
+    /// surrogatepass: an encoded lone surrogate is kept. Nesting beyond <see cref="MaxDepth"/> containers and an integer of
+    /// more than <see cref="MaxIntegerDigits"/> digits are parse failures, as Python's RecursionError and ValueError are.
     /// </summary>
     private sealed class Json
     {
@@ -328,36 +361,139 @@ public static class AgentPlatform
         public static object? Parse(byte[] raw)
         {
             var reader = new Json(Decode(raw));
-            if (reader.text.StartsWith('﻿'))
+            if (reader.text.StartsWith('\uFEFF'))
             {
                 throw new FormatException();
             }
 
-            reader.SkipSpace();
-            var value = reader.Value(0);
+            var value = reader.Document();
             reader.SkipSpace();
             return reader.at == reader.text.Length ? value : throw new FormatException();
         }
 
-        private static string Decode(byte[] raw)
+        // bytes.decode(detect_encoding(raw), "surrogatepass"): a surrogate is a character here, as it is in a Python str.
+        private static string Decode(byte[] raw) => Detect(raw) switch
         {
-            try
-            {
-                return Detect(raw) switch
-                {
-                    "utf-32" => new UTF32Encoding(raw[0] != 0xFF, false, true).GetString(raw, 4, raw.Length - 4),
-                    "utf-16" => new UnicodeEncoding(raw[0] != 0xFF, false, true).GetString(raw, 2, raw.Length - 2),
-                    "utf-8-sig" => new UTF8Encoding(false, true).GetString(raw, 3, raw.Length - 3),
-                    "utf-16-be" => new UnicodeEncoding(true, false, true).GetString(raw),
-                    "utf-16-le" => new UnicodeEncoding(false, false, true).GetString(raw),
-                    "utf-32-be" => new UTF32Encoding(true, false, true).GetString(raw),
-                    "utf-32-le" => new UTF32Encoding(false, false, true).GetString(raw),
-                    _ => new UTF8Encoding(false, true).GetString(raw),
-                };
-            }
-            catch (global::System.ArgumentException)
+            "utf-32" => Utf32(raw, 4, raw[0] != 0xFF),
+            "utf-16" => Utf16(raw, 2, raw[0] != 0xFF),
+            "utf-8-sig" => Utf8(raw, 3),
+            "utf-16-be" => Utf16(raw, 0, true),
+            "utf-16-le" => Utf16(raw, 0, false),
+            "utf-32-be" => Utf32(raw, 0, true),
+            "utf-32-le" => Utf32(raw, 0, false),
+            _ => Utf8(raw, 0),
+        };
+
+        private static string Utf16(byte[] bytes, int start, bool bigEndian)
+        {
+            if ((bytes.Length - start) % 2 != 0)
             {
                 throw new FormatException();
+            }
+
+            var units = new char[(bytes.Length - start) / 2];
+            for (var i = 0; i < units.Length; i++)
+            {
+                var (first, second) = (bytes[start + 2 * i], bytes[start + 2 * i + 1]);
+                units[i] = (char)(bigEndian ? first << 8 | second : second << 8 | first);
+            }
+
+            return new string(units);
+        }
+
+        private static string Utf32(byte[] bytes, int start, bool bigEndian)
+        {
+            if ((bytes.Length - start) % 4 != 0)
+            {
+                throw new FormatException();
+            }
+
+            var builder = new StringBuilder();
+            for (var at = start; at < bytes.Length; at += 4)
+            {
+                var word = bigEndian
+                    ? (uint)bytes[at] << 24 | (uint)bytes[at + 1] << 16 | (uint)bytes[at + 2] << 8 | bytes[at + 3]
+                    : (uint)bytes[at + 3] << 24 | (uint)bytes[at + 2] << 16 | (uint)bytes[at + 1] << 8 | bytes[at];
+                AppendCodePoint(builder, word);
+            }
+
+            return builder.ToString();
+        }
+
+        private static string Utf8(byte[] bytes, int start)
+        {
+            var builder = new StringBuilder(bytes.Length - start);
+            var at = start;
+            while (at < bytes.Length)
+            {
+                int lead = bytes[at];
+                if (lead < 0x80)
+                {
+                    builder.Append((char)lead);
+                    at++;
+                    continue;
+                }
+
+                // The sequences UTF-8 allows (no overlong, nothing beyond U+10FFFF) with the surrogates (ED A0..BF) let through.
+                int length, low = 0x80, high = 0xBF;
+                uint code;
+                if (lead is >= 0xC2 and <= 0xDF)
+                {
+                    (length, code) = (2, (uint)lead & 0x1F);
+                }
+                else if (lead is >= 0xE0 and <= 0xEF)
+                {
+                    (length, code) = (3, (uint)lead & 0x0F);
+                    low = lead == 0xE0 ? 0xA0 : low;
+                }
+                else if (lead is >= 0xF0 and <= 0xF4)
+                {
+                    (length, code) = (4, (uint)lead & 0x07);
+                    low = lead == 0xF0 ? 0x90 : low;
+                    high = lead == 0xF4 ? 0x8F : high;
+                }
+                else
+                {
+                    throw new FormatException();
+                }
+
+                if (at + length > bytes.Length)
+                {
+                    throw new FormatException();
+                }
+
+                for (var k = 1; k < length; k++)
+                {
+                    var next = bytes[at + k];
+                    if (next < (k == 1 ? low : 0x80) || next > (k == 1 ? high : 0xBF))
+                    {
+                        throw new FormatException();
+                    }
+
+                    code = code << 6 | (uint)(next & 0x3F);
+                }
+
+                AppendCodePoint(builder, code);
+                at += length;
+            }
+
+            return builder.ToString();
+        }
+
+        private static void AppendCodePoint(StringBuilder builder, uint code)
+        {
+            if (code > 0x10FFFF)
+            {
+                throw new FormatException();
+            }
+
+            if (code is >= 0xD800 and <= 0xDFFF)
+            {
+                builder.Append((char)code);
+            }
+            else
+            {
+                builder.Append(char.ConvertFromUtf32((int)code));
             }
         }
 
@@ -415,21 +551,141 @@ public static class AgentPlatform
             }
         }
 
-        private object? Value(int depth)
+        /// <summary>One open container: the dictionary and the key its next value belongs to, or the list.</summary>
+        private sealed class Frame(Dictionary<string, object?>? members, List<object?>? items)
         {
-            if (at >= text.Length || depth > MaxDepth)
+            public string Key = "";
+
+            public void Add(object? value)
+            {
+                if (members is not null)
+                {
+                    members[Key] = value;
+                }
+                else
+                {
+                    items!.Add(value);
+                }
+            }
+
+            public bool Closes(char c) => c == (members is not null ? '}' : ']');
+
+            public object Container => (object?)members ?? items!;
+
+            public bool IsObject => members is not null;
+        }
+
+        /// <summary>One value and what it holds, read without recursion so that the depth is a limit and not a stack.</summary>
+        private object? Document()
+        {
+            var open = new Stack<Frame>();
+            while (true)
+            {
+                SkipSpace();
+                if (at >= text.Length)
+                {
+                    throw new FormatException();
+                }
+
+                object? value;
+                if (text[at] is '{' or '[')
+                {
+                    if (open.Count >= MaxDepth)
+                    {
+                        throw new FormatException();
+                    }
+
+                    var isObject = text[at++] == '{';
+                    SkipSpace();
+                    var closer = isObject ? '}' : ']';
+                    if (at < text.Length && text[at] == closer)
+                    {
+                        at++;
+                        value = isObject ? new Dictionary<string, object?>(StringComparer.Ordinal) : new List<object?>();
+                    }
+                    else
+                    {
+                        var frame = isObject
+                            ? new Frame(new Dictionary<string, object?>(StringComparer.Ordinal), null)
+                            : new Frame(null, new List<object?>());
+                        open.Push(frame);
+                        if (isObject)
+                        {
+                            frame.Key = Key();
+                        }
+
+                        continue;
+                    }
+                }
+                else
+                {
+                    value = Scalar();
+                }
+
+                // The value is whole: it joins its container, and every container it ends is whole in turn.
+                while (true)
+                {
+                    if (open.Count == 0)
+                    {
+                        return value;
+                    }
+
+                    var frame = open.Peek();
+                    frame.Add(value);
+                    SkipSpace();
+                    if (at >= text.Length)
+                    {
+                        throw new FormatException();
+                    }
+
+                    var next = text[at++];
+                    if (frame.Closes(next))
+                    {
+                        open.Pop();
+                        value = frame.Container;
+                        continue;
+                    }
+
+                    if (next != ',')
+                    {
+                        throw new FormatException();
+                    }
+
+                    if (frame.IsObject)
+                    {
+                        frame.Key = Key();
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        /// <summary>A member's key and the colon after it.</summary>
+        private string Key()
+        {
+            SkipSpace();
+            if (at >= text.Length || text[at] != '"')
             {
                 throw new FormatException();
             }
 
+            var key = String();
+            SkipSpace();
+            if (at >= text.Length || text[at++] != ':')
+            {
+                throw new FormatException();
+            }
+
+            return key;
+        }
+
+        private object? Scalar()
+        {
             switch (text[at])
             {
                 case '"':
                     return String();
-                case '{':
-                    return Object(depth);
-                case '[':
-                    return Array(depth);
                 case 'n' when Literal("null"):
                     return null;
                 case 't' when Literal("true"):
@@ -499,7 +755,17 @@ public static class AgentPlatform
                 }
             }
 
-            return fractional ? Fraction.Value : BigInteger.Parse(text.AsSpan(start, integerEnd - start), global::System.Globalization.NumberStyles.AllowLeadingSign, global::System.Globalization.CultureInfo.InvariantCulture);
+            if (fractional)
+            {
+                return Fraction.Value;
+            }
+
+            if (integerEnd - start - (text[start] == '-' ? 1 : 0) > MaxIntegerDigits)
+            {
+                throw new FormatException();
+            }
+
+            return BigInteger.Parse(text.AsSpan(start, integerEnd - start), global::System.Globalization.NumberStyles.AllowLeadingSign, global::System.Globalization.CultureInfo.InvariantCulture);
         }
 
         private static bool IsDigit(char c) => c is >= '0' and <= '9';
@@ -590,87 +856,6 @@ public static class AgentPlatform
 
             at += 4;
             return (char)Convert.ToInt32(digits, 16);
-        }
-
-        private Dictionary<string, object?> Object(int depth)
-        {
-            at++;
-            var members = new Dictionary<string, object?>(StringComparer.Ordinal);
-            SkipSpace();
-            if (at < text.Length && text[at] == '}')
-            {
-                at++;
-                return members;
-            }
-
-            while (true)
-            {
-                SkipSpace();
-                if (at >= text.Length || text[at] != '"')
-                {
-                    throw new FormatException();
-                }
-
-                var key = String();
-                SkipSpace();
-                if (at >= text.Length || text[at++] != ':')
-                {
-                    throw new FormatException();
-                }
-
-                SkipSpace();
-                members[key] = Value(depth + 1);
-                SkipSpace();
-                if (at >= text.Length)
-                {
-                    throw new FormatException();
-                }
-
-                var next = text[at++];
-                if (next == '}')
-                {
-                    return members;
-                }
-
-                if (next != ',')
-                {
-                    throw new FormatException();
-                }
-            }
-        }
-
-        private List<object?> Array(int depth)
-        {
-            at++;
-            var items = new List<object?>();
-            SkipSpace();
-            if (at < text.Length && text[at] == ']')
-            {
-                at++;
-                return items;
-            }
-
-            while (true)
-            {
-                SkipSpace();
-                items.Add(Value(depth + 1));
-                SkipSpace();
-                if (at >= text.Length)
-                {
-                    throw new FormatException();
-                }
-
-                var next = text[at++];
-                if (next == ']')
-                {
-                    return items;
-                }
-
-                if (next != ',')
-                {
-                    throw new FormatException();
-                }
-            }
         }
     }
 }

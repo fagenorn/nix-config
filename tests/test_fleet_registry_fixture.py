@@ -43,7 +43,12 @@ class SharedFleetRegistryFixtureTest(unittest.TestCase):
             home = Path(temp) / "home"
             home.mkdir()
             self.build(home, case["setup"])
-            home_value = str(home) if case["home"] == "temp" else HOMES[case["home"]]
+            if case["home"] == "temp":
+                home_value = str(home)
+            elif case["home"] == "linked":
+                home_value = f"{temp}/link/../home"
+            else:
+                home_value = HOMES[case["home"]]
             with mock.patch.dict(os.environ, {"HOME": home_value}):
                 expect = case["expect"]
                 if "refused" in expect:
@@ -64,6 +69,9 @@ class SharedFleetRegistryFixtureTest(unittest.TestCase):
             registry.parent.parent.mkdir(parents=True)
             registry.parent.symlink_to(home / "nowhere")
             return
+        if kind in ("linked_text", "linked_dangling_parent"):
+            self.build_linked(home, setup)
+            return
         registry.parent.mkdir(parents=True)
         if kind == "text":
             registry.write_bytes(setup["text"].encode("utf-8"))
@@ -77,6 +85,23 @@ class SharedFleetRegistryFixtureTest(unittest.TestCase):
             registry.symlink_to(home / "nowhere")
         else:
             self.fail(f"unknown setup kind {kind}")
+
+    def build_linked(self, home, setup):
+        """temp/link links to temp/deep/target, so temp/link/../home is temp/deep/home to the kernel
+        and temp/home to a reader that folds the `..` away first; the decoy sits at the lexical one."""
+        temp = home.parent
+        (temp / "deep" / "target").mkdir(parents=True)
+        (temp / "link").symlink_to(temp / "deep" / "target")
+        decoy = home / ".agents" / "state" / "fleet"
+        decoy.mkdir(parents=True)
+        (decoy / "registry.json").write_bytes(setup["decoy"].encode("utf-8"))
+        fleet = temp / "deep" / "home" / ".agents" / "state" / "fleet"
+        if setup["kind"] == "linked_text":
+            fleet.mkdir(parents=True)
+            (fleet / "registry.json").write_bytes(setup["text"].encode("utf-8"))
+        else:
+            fleet.parent.mkdir(parents=True)
+            fleet.symlink_to(temp / "nowhere")
 
 
 if __name__ == "__main__":

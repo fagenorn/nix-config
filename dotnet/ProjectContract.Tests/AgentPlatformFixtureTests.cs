@@ -76,6 +76,7 @@ public sealed class AgentPlatformFixtureTests
                 "temp" => home,
                 "relative" => "relative-home",
                 "empty" => "",
+                "linked" => Path.Combine(scratch.FullName, "link", "..", "home"),
                 var other => throw new InvalidOperationException("unknown home form " + other),
             };
             var expect = found.GetProperty("expect");
@@ -92,7 +93,7 @@ public sealed class AgentPlatformFixtureTests
             }
 
             var entries = AgentPlatform.ReadRegistry(homeValue);
-            Assert.Equal(expect.GetProperty("entries").EnumerateArray().Select(DescribedExpected), entries.Select(DescribedEntry));
+            Assert.Equal(expect.GetProperty("entries").EnumerateArray().Select(Expected).ToList(), entries.ToList());
         }
         finally
         {
@@ -100,26 +101,38 @@ public sealed class AgentPlatformFixtureTests
         }
     }
 
-    private static string DescribedExpected(JsonElement entry)
+    private static RegistryEntry Expected(JsonElement entry) => new(
+        entry.GetProperty("project_id").GetString()!,
+        entry.GetProperty("root").GetString()!,
+        entry.TryGetProperty("branch_override", out var o)
+            ? new BranchOverride(
+                o.GetProperty("branch").GetString()!,
+                o.GetProperty("default_branch").GetString()!,
+                o.GetProperty("reason").GetString()!)
+            : null);
+
+    /// <summary>
+    /// temp/link links to temp/deep/target, so temp/link/../home is temp/deep/home to the kernel and temp/home to a
+    /// reader that folds the <c>..</c> away first; the decoy registry sits at the lexical one.
+    /// </summary>
+    private static void BuildLinked(string home, JsonElement setup)
     {
-        var text = $"{entry.GetProperty("project_id").GetString()} {entry.GetProperty("root").GetString()}";
-        if (entry.TryGetProperty("branch_override", out var o))
+        var temp = Path.GetDirectoryName(home)!;
+        var target = Directory.CreateDirectory(Path.Combine(temp, "deep", "target"));
+        Directory.CreateSymbolicLink(Path.Combine(temp, "link"), target.FullName);
+        var decoy = Directory.CreateDirectory(Path.Combine(home, ".agents", "state", "fleet"));
+        global::System.IO.File.WriteAllBytes(Path.Combine(decoy.FullName, "registry.json"), Encoding.UTF8.GetBytes(setup.GetProperty("decoy").GetString()!));
+        var fleet = Path.Combine(temp, "deep", "home", ".agents", "state", "fleet");
+        if (setup.GetProperty("kind").GetString() == "linked_text")
         {
-            text += $" | {o.GetProperty("branch").GetString()} {o.GetProperty("default_branch").GetString()} {o.GetProperty("reason").GetString()}";
+            Directory.CreateDirectory(fleet);
+            global::System.IO.File.WriteAllBytes(Path.Combine(fleet, "registry.json"), Encoding.UTF8.GetBytes(setup.GetProperty("text").GetString()!));
         }
-
-        return text;
-    }
-
-    private static string DescribedEntry(RegistryEntry entry)
-    {
-        var text = $"{entry.ProjectId} {entry.Root}";
-        if (entry.BranchOverride is { } o)
+        else
         {
-            text += $" | {o.Branch} {o.DefaultBranch} {o.Reason}";
+            Directory.CreateDirectory(Path.GetDirectoryName(fleet)!);
+            Directory.CreateSymbolicLink(fleet, Path.Combine(temp, "nowhere"));
         }
-
-        return text;
     }
 
     private static void Build(string home, JsonElement setup)
@@ -129,6 +142,12 @@ public sealed class AgentPlatformFixtureTests
         var kind = setup.GetProperty("kind").GetString();
         if (kind == "absent")
         {
+            return;
+        }
+
+        if (kind is "linked_text" or "linked_dangling_parent")
+        {
+            BuildLinked(home, setup);
             return;
         }
 
