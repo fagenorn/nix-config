@@ -21,6 +21,7 @@ from agent_tools.delivery import engine_core, engine_ledger, verify_rounds
 from agent_tools.delivery.engine_core import RunCall, RunCommand
 from tests.engine_look_support import edges_of, ended, events_of, step_argv
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE
+from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.test_verify_rounds import RoundCase, document
@@ -34,7 +35,7 @@ BODY = "title\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the gree
 START = ("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w"))
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main", "routed": None,
              "route_detail": None, "adopted": None}
-PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": []}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                        ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
                        ("direct-lane", "done", ended("done"))]}
 OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d"}),

@@ -114,6 +114,11 @@ class OutlinePromptTest(unittest.TestCase):
                     self.assertIn(field, text)
         for name in ("design-review", "design-rereview"):
             self.assertNotIn("five", (PROCEDURES / f"{name}.md").read_text("utf-8"))
+        for name in ("plan-review", "plan-rereview"):  # a task file without a field is not approved
+            self.assertIn("lacks its `decided_in`, `extends` or `expensive_reason`",
+                          (PROCEDURES / f"{name}.md").read_text("utf-8"))
+        self.assertIn("(n, title, file and the three fields named above for each task)",
+                      (PROCEDURES / "plan.md").read_text("utf-8"))
         for name, member in (("outline", "slices"), ("plan", "tasks")):
             schema = json.loads((PROCEDURES / f"{name}.reply.json").read_text("utf-8"))
             item = schema["properties"][member]["items"]

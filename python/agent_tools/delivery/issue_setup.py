@@ -168,7 +168,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import (acceptance_criteria, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (acceptance_criteria, engine_graders, issue_branch, issue_reads, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, router, stdin_args)
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
@@ -629,6 +629,7 @@ def _outline_record(args: argparse.Namespace, *, post: bool) -> dict:
 
 
 REVIEW_REPLY = "plan-review.reply.json"
+PLAN_REPLY = "plan.reply.json"
 REFUSED_OUTLINE = {
     "severity": "important", "file": "outline", "kind": "other",
     "failing_input": "the outline was refused before any review: a criterion of the issue is mapped to no slice of it, "
@@ -638,13 +639,32 @@ REFUSED_OUTLINE = {
                "proving test and what it asserts, and names its decided_in, extends and expensive_reason"}
 
 
+NO_DESIGN_REVIEW = "no design review has read an outline of this issue yet, so judge the whole rubric of the revised outline"
+NO_PLAN_REVIEW = "no plan review has read a plan of this issue yet, so review the whole revised plan"
+
+
+def _refused_plan(drafted: Mapping, reviewed: bool) -> dict | None:
+    """The finding that names why the latest plan reply was refused before a review read it (each task and field it
+    lacks, or its `task_numbers` that name no task of `tasks`), or None when the reply holds no such defect."""
+    problems = engine_graders.plan_problems(drafted.get("tasks"), drafted.get("task_numbers"))
+    if not problems:
+        return None
+    return {"severity": "important", "file": "plan.md", "kind": "other",
+            "failing_input": "the plan was refused before a review read it: " + "; ".join(problems),
+            "summary": "revise the plan so that each task of the reply, and its task file, names its decided_in, extends "
+                       "and expensive_reason, and so that task_numbers are the n of the tasks, in order"
+                       + ("" if reviewed else "; " + NO_PLAN_REVIEW)}
+
+
 def open_findings(args: argparse.Namespace) -> dict:
     """The findings a revise step answers, from the root run's store: `{verdict: "read", findings, text?}`.
 
     `findings` are those of the run's latest review (a first review or a re-review: the last stored result of a step whose
     reply is `plan-review.reply.json`), `[]` when it holds none. On an outline route `text` is the run's latest outline,
     rendered; an outline refused at its mapping before the review that is stored read it (none, or a revision made after
-    it) adds one finding that names the refusal."""
+    it) adds one finding that names the refusal. On a blueprint route a plan reply refused for a task or a `task_numbers`
+    entry that lacks its plan fields, before the review that is stored read it, adds one finding that names each of them.
+    A finding added while no review is stored says so, so the re-review judges the whole rubric."""
     run = outline_record.root_run(args.holder, args.issue)
     found = outline_record.latest_at(run, lambda step: step.get("reply") == REVIEW_REPLY,
                                      lambda result: isinstance(result.get("findings"), list))
@@ -653,10 +673,17 @@ def open_findings(args: argparse.Namespace) -> dict:
     try:
         out["text"] = outline_record.render(args.issue, outline_record.outline(run))
     except outline_record.RecordError:
+        plan = outline_record.latest_at(run, lambda step: step.get("reply") == PLAN_REPLY,
+                                        lambda result: result.get("status") == "planned")
+        refusal = _refused_plan(plan[1], found is not None) if plan and (found is None or plan[0] > found[0]) else None
+        if refusal:
+            out["findings"] = [*out["findings"], refusal]
         return out  # a route that plans no outline
     drafted = outline_record.latest_at(run, lambda step: step.get("reply") == outline_record.OUTLINE_REPLY)
     if found is None or (drafted is not None and drafted[0] > found[0]):
-        out["findings"] = [*out["findings"], REFUSED_OUTLINE]  # the latest outline was refused before a review read it
+        refusal = REFUSED_OUTLINE if found else {**REFUSED_OUTLINE,
+                                                 "summary": f"{REFUSED_OUTLINE['summary']}; {NO_DESIGN_REVIEW}"}
+        out["findings"] = [*out["findings"], refusal]  # the latest outline was refused before a review read it
     return out
 
 

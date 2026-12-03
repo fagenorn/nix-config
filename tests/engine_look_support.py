@@ -19,6 +19,7 @@ from agent_tools.delivery import engine_core, look_marker, stdin_args
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable, Invocation
 from agent_tools.delivery.engine_core import StartSession
 from agent_tools.system.siblings import sibling_argv
+from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
@@ -107,7 +108,7 @@ DELIVERED = [("start", "done", ended("done", details="d", merged_refs=[], branch
              ("issue", "read", {"body": MARKED, "marked": True, "lane_paths": {}}),
              ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": "b",
                                           "integration_branch": "main", "routed": [], "route_detail": ""}),
-             ("plan", "planned", {"task_numbers": [1], "tasks": []}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+             ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
              ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
              ("direct-lane", "done", ended("done")), ("verification", "done", ended("done"))]
 

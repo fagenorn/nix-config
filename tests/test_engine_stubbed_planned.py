@@ -17,9 +17,9 @@ import unittest
 
 from agent_tools.delivery.engine_core import RunCall, Stop
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TEXT,
-                                        PLANNED_REPLIES, REVISED_PLAN_TEXT)
-from tests.engine_planned_support import Planned, PlannedWalk, asked, revised
+from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TASK, PLAN_TEXT,
+                                        PLANNED, PLANNED_REPLIES, REVISED_PLAN_TEXT)
+from tests.engine_planned_support import Planned, PlannedWalk, asked, planning_setup, revised
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
@@ -81,7 +81,7 @@ class PlannedBranchTest(PlannedWalk):
     def test_a_plan_review_with_findings_gets_exactly_one_revise_and_the_revised_plan_briefs_the_implementer(self):
         review = asked(PLAN_FINDINGS)
         opened = reported("open-findings", "read", {"findings": [PLAN_FINDINGS["findings"][0]]})
-        revise = reported("plan-revise", "planned", {"task_numbers": [1], "tasks": [], "declines": []})
+        revise = reported("plan-revise", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK], "declines": []})
         reread = reported("plan-reread", "read", {"text": REVISED_PLAN_TEXT, "digest": "d2"})
 
         replay = self.deliver(review, revised(PLAN_PASS), reported("plan-revised-note", "posted"))
@@ -107,6 +107,19 @@ class PlannedBranchTest(PlannedWalk):
         self.assertEqual(edges[edges.index(("plan-review", "pass")) + 1], ("plan-graded", "findings"))
         self.assertNotIn(("plan-note", "posted"), edges)
         self.assertIn(("plan-revised-note", "posted"), edges)
+
+    def test_a_plan_whose_task_numbers_pick_a_task_its_tasks_do_not_hold_is_refused_before_each_review(self):
+        stopped = Stop("plan-refused", "owner-decision", "open-findings")
+        first = self.deliver(planning_setup() + reported("plan", "planned", dict(PLANNED, task_numbers=[1], tasks=[])))
+
+        self.assertEqual(first.action, stopped)
+        self.assertEqual(self.edges(first)[-1], ("plan-tested", "untested"))
+
+        revised_mismatch = reported("plan-revise", "planned", dict(PLANNED, task_numbers=[1], tasks=[], declines=[]))
+        second = self.deliver(asked(PLAN_FINDINGS), reported("open-findings", "read", {"findings": []}), revised_mismatch)
+
+        self.assertEqual(second.action, stopped)
+        self.assertEqual(self.edges(second)[-1], ("replan-tested", "untested"))
 
     def test_a_pass_re_review_carrying_a_blocking_finding_is_refused_and_builds_nothing(self):
         replay = self.deliver(asked(PLAN_FINDINGS), revised(PLAN_PASS_BLOCKED))

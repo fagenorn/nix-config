@@ -38,7 +38,7 @@ from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.system import forge_api
 from tests.engine_look_support import read_argv
 from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE,
-                                           SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED)
+                                           SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED, UNTESTED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -181,6 +181,14 @@ class OutlineRouteTest(Replayed):
         self.assertEqual(self.entries(edges, "design-rereview"), 1)
         self.assertEqual(edges[-2:], [("design-rereview", "findings"), ("design-regraded", "findings")])
         self.assertNotIsInstance(replay.action, RunCall)
+
+    def test_a_revision_that_drops_a_plan_field_ends_at_plan_refused_before_the_rereview_although_the_outline_held_them(self):
+        replay = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),
+                             reported("outline-revise", "planned", UNTESTED))
+
+        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "open-findings"))
+        self.assertEqual(self.edges(replay)[-1], ("revise-tested", "untested"))
+        self.assertNotIn("design-rereview", [step for step, _ in self.edges(replay)])
 
     def test_a_revision_the_rereview_passes_is_posted_and_built(self):
         replay = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),

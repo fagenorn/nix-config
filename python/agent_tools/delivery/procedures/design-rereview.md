@@ -12,7 +12,7 @@ The earlier findings: {{open-findings.findings}}
 The revised outline:
 {{outline-reread.text}}
 
-Judge only whether each earlier finding is resolved and whether the revision added a defect of the rubric below (a defect the earlier outline already held and no earlier finding named is not new); report nothing else.
+Judge only whether each earlier finding is resolved and whether the revision added a defect of the rubric below (a defect the earlier outline already held and no earlier finding named is not new, unless an earlier finding says no design review has read an outline of this issue yet: then judge the revised outline against the whole rubric, a defect the earlier outline held included); report nothing else.
 The rubric, six defects only:
 - an approach that breaks a documented convention or decision of the project (its standards, its docs, its recorded decisions);
 - a proving test that cannot fail (it passes without the slice's change, or asserts nothing the slice adds);

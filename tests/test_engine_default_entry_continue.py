@@ -15,7 +15,8 @@ import unittest
 
 from agent_tools.delivery import engine_core
 from agent_tools.delivery.engine_core import Done, RunCall, Stop
-from tests.engine_outline_fixtures import CARRIES_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNMAPPED, UNSTATED
+from tests.engine_outline_fixtures import (CARRIES_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNMAPPED, UNSTATED,
+                                           UNTESTED)
 from tests.engine_outline_scenario import STANDARD
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
@@ -115,6 +116,15 @@ class OutlineFixTest(DefaultEntryContinue):
         self.assertIn(("design-review", "findings"), edges)
         self.assertIn(("outline-revised-note", "posted"), edges)
         self.assertEqual((replay.action.step, replay.action.procedure), ("build", "outline-build"))
+
+    def test_a_revised_slice_missing_a_plan_field_ends_at_plan_refused_before_the_rereview(self):
+        replay = self.default(read_issue(STANDARD), preflighted(
+            UNSTATED, reported("outline-read", "read", FIRST_READ), reviewed(CARRIES_FINDINGS),
+            opened(CARRIES_FINDINGS, UNSTATED), reported("outline-revise", "planned", UNTESTED)))
+
+        self.assertEqual(self.edges(replay)[-1], ("revise-tested", "untested"))
+        self.assertNotIn("design-rereview", [step for step, _ in self.edges(replay)])
+        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "open-findings"))
 
 
 if __name__ == "__main__":

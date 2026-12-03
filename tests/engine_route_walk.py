@@ -16,6 +16,7 @@ import unittest
 
 from agent_tools.delivery import engine_core, holding
 from tests.engine_look_support import edges_of, events_of  # noqa: F401 (the replay modules import edges_of from here)
+from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES
 from tests.test_engine_check import SHIPPED_INPUTS, load
 
@@ -77,7 +78,7 @@ class Replayed(unittest.TestCase):
                   ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
                   ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
                                                "integration_branch": "main", "routed": [], "route_detail": ""}),
-                  ("plan", "planned", {"task_numbers": [1], "tasks": []}), ("plan-read", "read", {"text": "p", "digest": "d"}),
+                  ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                   ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted")]
         return [event for step in walked for event in reported(*step)]
 
