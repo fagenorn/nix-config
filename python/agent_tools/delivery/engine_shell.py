@@ -210,7 +210,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
+    brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
     engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
 )
@@ -236,6 +236,7 @@ SUPPLIED_INPUTS = ("holder", "issue", "repo", "repo_root")
 QUOTA_NEED = "retry"
 ABSENT = "absent"
 REPOSITORY_ENV = engine_session.REPOSITORY_ENV
+STANDARDS_ROLES = frozenset({"planner", "implementer", "reviewer", "reviewer-lite"})  # the roles that write or review tests
 NO_TOKENS = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
 
 
@@ -557,7 +558,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                                       tracker=tracker_factory, identity=identity)
         return _parked(table, guard, run_dir, supplied["repo"], issue,
                        _walk_recorded(run_dir, table,
-                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch)),
+                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
+                                              tuple(snapshot["bindings"]["paths"]["standards"])),
                                       clock, renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
@@ -749,6 +751,7 @@ class _Scope:
     slots: int
     installed: Mapping[str, str | None]
     slot_root: Path  # whose `slots/` the sessions hold: the root run's directory, or a batch's directory
+    standards: tuple[str, ...] = ()  # the contract's `paths.standards`, as the run resolved it
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -1381,6 +1384,8 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                                              "visit": visit, "stage": step["stage"]})
         template = (staged / action.prompt).read_text(encoding="utf-8")
         prompt, answered = engine_rounds.with_standing(run_dir, template, engine_session.render_prompt(template, action.args))
+        if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
+            prompt += "\n\n" + brief_evidence.standards_section(scope.standards)
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md",
                                                   role.body.encode("utf-8"))

@@ -33,7 +33,7 @@ from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
 from tests.test_engine_check import step as check_step
 from tests.test_engine_deliver import EngineProject, step
 from tests.test_engine_session import (
-    DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub,
+    DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub, standards_suffix,
 )
 from tests.test_engine_slots import held_slots
 
@@ -884,9 +884,10 @@ class ChildSessionTest(unittest.TestCase):
         self.assertFalse((root / "sessions").exists())
         lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(lines), 3)
+        suffix = standards_suffix(project)
         self.assertEqual(sorted(line["stdin"] for line in lines),
-                         ["Review item approve.\n", "Review item approve.\n",
-                          "Review item nope.\n"])
+                         ["Review item approve.\n" + suffix, "Review item approve.\n" + suffix,
+                          "Review item nope.\n" + suffix])
         self.assertTrue(all(line["announced"] for line in lines))
         self.assertEqual([e["outcome"] for e in graded(events, "fan")], ["done"])
 

@@ -656,6 +656,19 @@ DOTNET_EXECUTABLE_RUN = "\n".join([
     '"$exe" commands > "$RUNNER_TEMP/commands.txt"',
     'grep -qx commands "$RUNNER_TEMP/commands.txt"',
 ])
+DOTNET_CHECK = "agent-workflow-tests-dotnet"
+DOTNET_CHECK_BUILD = "\n".join([
+    "exe=\"$(nix build --no-link --print-out-paths "
+    "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
+    'echo "AGENT_TOOLS_DOTNET=$exe" >> "$GITHUB_ENV"',
+])
+DOTNET_CHECK_DEMO = "\n".join([
+    'mkdir "$RUNNER_TEMP/dotnet-home"',
+    'commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
+    '"$AGENT_TOOLS_DOTNET" commands)"',
+    "printf '%s\\n' \"$commands\"",
+    "printf '%s\\n' \"$commands\" | grep -qx forge-issue",
+])
 DOTNET_PARITY_REPLAY = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
@@ -691,6 +704,20 @@ CI_STEP_CLASSES = {
         ("not-lint", "roots the .NET builds' outputs and inputs through the Nix store collection"),
     ("ci.yaml", "dotnet-solution", DOTNET_FORMAT_PROOF):
         ("not-lint", "proves the dotnet-format lint member fails a planted unformatted file"),
+    ("ci.yaml", DOTNET_CHECK, CHECKOUT): SETUP,
+    ("ci.yaml", DOTNET_CHECK, QUICK_INSTALL): SETUP,
+    ("ci.yaml", DOTNET_CHECK, NIX_CACHE):
+        ("not-lint", "restores the .NET Solution job's Nix store and never saves it"),
+    ("ci.yaml", DOTNET_CHECK, DOTNET_CHECK_BUILD):
+        ("not-lint", "builds the .NET package and exports its executable as AGENT_TOOLS_DOTNET"),
+    ("ci.yaml", DOTNET_CHECK, DOTNET_CHECK_DEMO):
+        ("not-lint", "prints the built executable's commands and requires forge-issue"),
+    ("ci.yaml", DOTNET_CHECK,
+     "WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs "
+     "--command just agent-workflow-tests-on-dotnet"):
+        ("not-lint", "the suite's .NET-driven members, the test member agent-workflow-tests-on-dotnet"),
+    ("ci.yaml", DOTNET_CHECK, "actions/upload-artifact@v4"):
+        ("not-lint", "uploads the .NET-driven members' suite timing report"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
     ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
     ("ci.yaml", "agent-workflow-tests", CHECKOUT): SETUP,
@@ -708,8 +735,8 @@ CI_STEP_CLASSES = {
         ("not-lint", "tests the adapter against its pinned upstream"),
     ("ci.yaml", "agent-workflow-tests-shard",
      "WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs "
-     "--command just agent-workflow-tests"):
-        ("not-lint", "the suite, the test member agent-workflow-tests, one shard"),
+     "--command just agent-workflow-tests '!tests/test_*_on_dotnet.py'"):
+        ("not-lint", "the suite, the test member agent-workflow-tests, one shard, without the .NET-driven members"),
     ("ci.yaml", "agent-workflow-tests-shard", "actions/upload-artifact@v4"):
         ("not-lint", "uploads the shard's suite timing report"),
     ("ci.yaml", "agent-workflow-tests", "actions/download-artifact@v4"):
