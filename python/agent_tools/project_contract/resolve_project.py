@@ -55,6 +55,13 @@ An `output` that is empty, `.`, absolute, holds a `..` segment or lies at or und
 refused (`contract.workflow.screenshot_output`). Whether `output` holds tracked files needs git,
 which the resolver never starts, so the conformance check refuses that.
 
+`bindings.workflow.tests` (issue 2139) is optional in schema 2 and schema 3 and never
+inserted. It is `{paths, run, results}`: `paths` a non-empty list of contract globs
+(`contract.workflow.tests_paths`), `run` one `bindings.commands` id
+(`contract.workflow.unknown_command_id`), and `results` exactly one of `{file}` (a
+repository-relative path) or `{command}` (a commands id), else
+`contract.workflow.tests_results`. All are returned as authored.
+
 `bindings.vcs.commit` may carry `environment`, the id of one `bindings.commands`
 entry through which `adopt-project apply` runs its commit (ADR-project-contract-008);
 it must be a non-empty string naming a commands entry (`contract.vcs.not_string`,
@@ -344,17 +351,21 @@ PATHS_MEMBERS = ("artifacts",) + PATHS_LIST_MEMBERS
 COMMAND_MEMBERS = ("argv", "cwd", "env")
 WORKFLOW_MEMBERS = ("verification", "orchestration", "review")
 # The workflow members an author may leave out: `light_lane` (#279),
-# `verification_conditions` (issue 437), `verification_before_pull_request` and `screenshot`.
+# `verification_conditions` (issue 437), `verification_before_pull_request`, `screenshot` and
+# `tests` (issue 2139).
 # For each, `null` and absent both mean none, and the resolver never inserts any
 # of them itself. `light_lane` is accepted on a schema-2 contract, and no tool
 # reads it; schema 3 does not have it (`schema_three.RETIRED`).
 WORKFLOW_OPTIONAL_MEMBERS = (
     "light_lane", "verification_conditions", "verification_before_pull_request",
-    "screenshot")
+    "screenshot", "tests")
 # What a schema-3 contract may leave out: `light_lane` is retired.
 SCHEMA_THREE_WORKFLOW_OPTIONAL_MEMBERS = (
-    "verification_conditions", "verification_before_pull_request", "screenshot")
+    "verification_conditions", "verification_before_pull_request", "screenshot",
+    "tests")
 SCREENSHOT_MEMBERS = ("command", "output")
+TESTS_MEMBERS = ("paths", "run", "results")
+TESTS_RESULTS_MEMBERS = ("file", "command")
 # #310: the one orchestration member an author may leave out; never defaulted.
 ORCHESTRATION_OPTIONAL_MEMBERS = ("stall_minutes",)
 # A workflow binding the platform retired before schema 3 existed (`release` moved to the
@@ -1124,6 +1135,51 @@ def validate_workflow(workflow: dict, commands: dict | None,
     validate_verification_conditions(workflow, violations)
     validate_verification_before_pull_request(workflow, commands, violations)
     validate_screenshot(workflow, commands, violations)
+    validate_tests(workflow, commands, violations)
+
+
+def validate_tests(workflow: dict, commands: dict | None, violations: list[dict]) -> None:
+    """Issue 2139: the optional `bindings.workflow.tests` member `{paths, run, results}`.
+
+    `paths` is a non-empty list of contract globs, `run` names one commands entry and
+    `results` is exactly one of `{file}` (a repository-relative path) or `{command}`.
+    """
+    pointer = "/bindings/workflow/tests"
+    value = workflow.get("tests")
+    if value is None or not check_object(value, pointer, "workflow", violations):
+        return
+    check_exact_members(value, pointer, TESTS_MEMBERS, "workflow", violations)
+    paths_pointer = f"{pointer}/paths"
+    if "paths" in value and check_list(value["paths"], paths_pointer, "workflow", violations):
+        if not value["paths"]:
+            violations.append(violation(
+                paths_pointer, "must be a non-empty list of contract globs",
+                "contract.workflow.tests_paths"))
+        for index, entry in enumerate(value["paths"]):
+            if not is_safe_relative_path(entry) or not is_canonical_path(entry):
+                violations.append(violation(
+                    f"{paths_pointer}/{index}",
+                    "must be a safe repository-relative glob, spelled canonically",
+                    "contract.workflow.tests_paths"))
+    if "run" in value:
+        check_command_id(value["run"], f"{pointer}/run", commands, violations)
+    results_pointer = f"{pointer}/results"
+    if "results" not in value or not check_object(
+            value["results"], results_pointer, "workflow", violations):
+        return
+    results = value["results"]
+    present = [name for name in TESTS_RESULTS_MEMBERS if name in results]
+    if len(present) != 1 or len(results) != 1:
+        violations.append(violation(
+            results_pointer, "must hold exactly one of file or command",
+            "contract.workflow.tests_results"))
+    elif present == ["command"]:
+        check_command_id(
+            results["command"], f"{results_pointer}/command", commands, violations)
+    elif not is_safe_relative_path(results["file"]):
+        violations.append(violation(
+            f"{results_pointer}/file", "must be a repository-relative path",
+            "contract.workflow.tests_results"))
 
 
 def validate_screenshot(workflow: dict, commands: dict | None,

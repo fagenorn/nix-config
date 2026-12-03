@@ -50,7 +50,7 @@ import ast
 import fnmatch
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -278,13 +278,16 @@ def step_members(root: Path, path: str, members: list[str]) -> list[tuple[str, s
             for member in members if any(fnmatch.fnmatchcase(member, glob) for glob in group["members"])]
 
 
-def cases(root: Path, base: str) -> list[Entry]:
+def cases(root: Path, base: str, only: Collection[str] | None = None) -> list[Entry]:
     """The suite runner targets of the changed paths: `<file>::<Class>.<method>` or `<file>::<Class>` for a
-    case, `{"target": <file>, "reason": <text>}` for a whole file."""
+    case, `{"target": <file>, "reason": <text>}` for a whole file. With `only`, just the test files among those
+    paths: every `.py` of them is a test file, and neither the step map nor the new test judges add a member."""
     ranges = changed_ranges(root, base)
+    if only is not None:
+        ranges = {path: found for path, found in ranges.items() if path in only}
     untracked: set[str] = set()
     for path in _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
-        if path and path not in ranges:
+        if path and path not in ranges and (only is None or path in only):
             ranges[path] = Ranges([], [])
             untracked.add(path)
     members = suite_member_paths(root, sorted(ranges))
@@ -292,8 +295,8 @@ def cases(root: Path, base: str) -> list[Entry]:
     wholes: dict[str, list[str]] = {}
     found: dict[str, list[str]] = {}
     for path in sorted(ranges):
-        if not is_test_file(path, members):
-            for member, name in step_members(root, path, all_members):
+        if not (path.endswith(".py") if only is not None else is_test_file(path, members)):
+            for member, name in ([] if only is not None else step_members(root, path, all_members)):
                 reason = f"step {name} of the step map names it for {path}"
                 if reason not in wholes.setdefault(member, []):
                     wholes[member].append(reason)
@@ -317,7 +320,7 @@ def cases(root: Path, base: str) -> list[Entry]:
         else:
             found[path] = names
     list_path = root / NEW_TEST_JUDGES
-    new_files = sorted({*added_since(root, base), *untracked}) if list_path.is_file() else []
+    new_files = sorted({*added_since(root, base), *untracked}) if list_path.is_file() and only is None else []
     listed = parse_judges(_Refusing(), str(list_path)) if new_files else []
     try:
         nightly = nightly_files((root / "justfile").read_text(encoding="utf-8"))
@@ -335,3 +338,71 @@ def cases(root: Path, base: str) -> list[Entry]:
         else:
             targets.extend(f"{path}::{name}" for name in found[path])
     return targets
+
+
+def class_tests(tree: ast.Module) -> dict[str, list[str] | None]:
+    """The test methods of each case class of `tree`, those of its bases of the module first; None for a class with a
+    base that is neither a class of the module nor named `*TestCase` (its tests cannot be listed). A class that no
+    `*TestCase` base reaches is no case: `unittest` collects none of its methods."""
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+    def methods(name: str, seen: frozenset[str]) -> list[str] | None:
+        found: list[str] = []
+        for base in classes[name].bases:
+            base_name = _base_name(base)
+            if base_name in classes:
+                inherited = [] if base_name in seen else methods(base_name, seen | {name})
+                if inherited is None:
+                    return None
+                found += [method for method in inherited if method not in found]
+            elif not base_name.endswith("TestCase") and base_name != "object":
+                return None
+        found += [member.name for member in classes[name].body
+                  if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name.startswith("test")
+                  and member.name not in found]
+        return found
+
+    def collected(name: str, seen: frozenset[str]) -> bool:
+        return any(_base_name(base).endswith("TestCase")
+                   or (_base_name(base) in classes and _base_name(base) not in seen
+                       and collected(_base_name(base), seen | {name}))
+                   for base in classes[name].bases)
+
+    return {name: methods(name, frozenset()) for name in classes
+            if name in case_class_names(tree) and (collected(name, frozenset()) or methods(name, frozenset()) is None)}
+
+
+def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
+    """The suite runner targets that the fail proof (issue 2139) runs for the test `paths` (changed since `base` in the
+    working tree), one per test case, so that each case has its own verdict and seconds: `<file>::<Class>.<method>`, or
+    `<file>::<Class>` for a class whose tests cannot be listed, and a path that is not a `.py` file as it is.
+
+    Only `paths` are read: no other changed path and no judge adds a target, so the same paths give the same targets
+    in the working tree before and after the change's non-test part is removed. `cases` names what changed in a
+    file; a class or a whole file is expanded to its test methods, a file that does not parse stays whole."""
+    targets: list[str] = []
+    entries = cases(root, base, paths)
+    for path in sorted({*paths}):
+        if not path.endswith(".py"):
+            targets.append(path)
+            continue
+        mine = [entry for entry in entries if (entry if isinstance(entry, str) else entry["target"]).partition("::")[0] == path]
+        try:
+            tests = class_tests(ast.parse((root / path).read_text(encoding="utf-8")))
+        except (OSError, ValueError, SyntaxError):
+            targets += [path] if mine else []
+            continue
+        for entry in mine:
+            target = entry if isinstance(entry, str) else entry["target"]
+            _file, _, name = target.partition("::")
+            wanted = [name] if name else list(tests)
+            for item in wanted:
+                owner, _, method = item.partition(".")
+                listed = tests.get(owner)
+                if method:
+                    targets.append(f"{path}::{item}")
+                elif listed is None:
+                    targets.append(f"{path}::{owner}")
+                else:
+                    targets += [f"{path}::{owner}.{test}" for test in listed]
+    return list(dict.fromkeys(targets))

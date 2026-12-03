@@ -1,0 +1,96 @@
+"""Tests for the suite runner's `--results` option (issue 2139): the nix-config adapter of the fail proof.
+
+`--results <path>` writes the common form `{"tests": [{"name", "passed", "seconds"}]}`, one entry per run member,
+which `fail_proof.read_form` reads. The runner runs as a subprocess over small stub test files.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from agent_tools.delivery import fail_proof
+
+TIER = "fast"
+
+PYTHON_PATH = str(Path(__file__).resolve().parents[1] / "python")
+
+GOOD = textwrap.dedent('''\
+    import unittest
+
+
+    class Case(unittest.TestCase):
+        def test_one(self):
+            pass
+''')
+BAD = GOOD.replace("pass", "self.fail('red')")
+
+
+class SuiteRunnerResultsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name) / "work"
+        self.directory.mkdir()
+        self.scratch = Path(scratch.name) / "scratch"  # a small directory: the runner sweeps the one it makes its own in
+        self.scratch.mkdir()
+        (self.directory / "good.py").write_text(GOOD, encoding="utf-8")
+        (self.directory / "bad.py").write_text(BAD, encoding="utf-8")
+
+    def run_runner(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("GIT_", "SUITE_RUNNER_"))}
+        environment["PYTHONPATH"] = PYTHON_PATH
+        environment["SUITE_RUNNER_SCRATCH"] = str(self.scratch)
+        return subprocess.run(
+            [sys.executable, "-m", "agent_tools.delivery.suite_runner", *argv],
+            cwd=self.directory, env=environment, capture_output=True, text=True, check=False)
+
+    def test_results_file_is_the_form_fail_proof_reads(self):
+        completed = self.run_runner("--jobs", "2", "--results", "out/results.json",
+                                    "good.py", "bad.py::Case.test_one")
+
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        raw = (self.directory / "out" / "results.json").read_bytes()
+        form = json.loads(raw)
+        self.assertEqual(sorted(form), ["tests"])
+        self.assertEqual(sorted((row["name"], row["passed"]) for row in form["tests"]),
+                         [("bad.py::Case.test_one", False), ("good.py", True)])
+        for row in form["tests"]:
+            self.assertEqual(sorted(row), ["name", "passed", "seconds"])
+            self.assertGreater(row["seconds"], 0)
+        read = fail_proof.read_form(raw, "the suite runner", completed.returncode)
+        self.assertEqual({name: row["passed"] for name, row in read.items()},
+                         {"good.py": True, "bad.py::Case.test_one": False})
+
+        # Each run overwrites the file.
+        self.run_runner("--jobs", "1", "--results", "out/results.json", "good.py")
+        again = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual([row["name"] for row in again["tests"]], ["good.py"])
+
+    def test_proof_base_runs_each_case_of_the_named_paths_as_a_member_of_its_own(self):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        for argv in (["init", "-q"], ["add", "good.py", "bad.py"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                      "commit", "-q", "-m", "base"]):
+            subprocess.run(["git", *argv], cwd=self.directory, env=environment, check=True, capture_output=True)
+        (self.directory / "new_two.py").write_text(
+            GOOD + "\n    def test_two(self):\n        self.fail('red')\n", encoding="utf-8")
+
+        completed = self.run_runner("--jobs", "2", "--proof-base", "HEAD", "--results", "out/results.json",
+                                    "--", "new_two.py")
+
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        form = json.loads((self.directory / "out" / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted((row["name"], row["passed"]) for row in form["tests"]),
+                         [("new_two.py::Case.test_one", True), ("new_two.py::Case.test_two", False)])
+
+
+if __name__ == "__main__":
+    unittest.main()

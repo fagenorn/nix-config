@@ -47,7 +47,8 @@ def part_finished() -> None:
 JUDGED = ("direct.lite-publish", "direct.lite-checks", "direct.full-publish", "direct.full-checks",
           "outline-build.lite-publish", "outline-build.lite-checks", "outline-build.full-publish",
           "outline-build.full-checks", "publish.prepare", "publish.push", "publish.pushed", "publish.find-pull",
-          "publish.create", "verify.early", "verify.narrowed", "direct.lite-repush")
+          "publish.create", "verify.early", "verify.narrowed", "direct.lite-repush",
+          "direct.lite-reprove")
 STEPS = StepCoverage(PROCEDURES, ("direct", "outline-build", "publish", "verify"), only=JUDGED)
 
 
