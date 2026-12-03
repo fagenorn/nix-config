@@ -7,7 +7,7 @@ description: Delivers a batch of one repository's tracker issues with `engine ba
 
 Claude-only. The request opts in; one issue goes to `deliver-standard`.
 
-Start a new batch with Bash `run_in_background: true`: `engine batch <issues>` or `engine batch --label <label>`, plus `--unattended` when no owner answers. It prints one JSON table: render `rows` as a Markdown table (issue, end, PR, detail), `owner_ask` beside it. Exit 3 is open rows, not a fault; exit 4 means another process holds the batch.
+Start a new batch with Bash `run_in_background: true`: `engine batch <issues>` or `engine batch --label <label>`, plus `--unattended` when no owner answers. Add `--needs-file <file>` (a JSON list of `{issue, text}`, what only a person can supply) so the batch asks those needs, and those under each issue's `## Needs from a person`, as one start round; the table's `start_needs` lists each entry no card was asked for, with its reason, for the manager to ask. It prints one JSON table: render `rows` as a Markdown table (issue, end, PR, detail), `owner_ask` beside it. Exit 3 is open rows, not a fault; exit 4 means another process holds the batch.
 
 `engine status <n>` reads a row's run. `engine stop <n>` stops that issue alone and the others keep being admitted; to halt the whole batch, stop the batch process. A stopped row continues by rerunning `engine batch` (`retry`) or `engine deliver <n> --answer <file>` (`owner-decision`).
 
