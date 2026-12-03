@@ -8,6 +8,7 @@ of the solution (no earlier `bin` or `obj`), and expects it to pass.
 Run: just agent-workflow-tests
 """
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,10 @@ TIER = "integration"  # this module builds the tools directory and runs the .NET
 ROOT = Path(__file__).resolve().parent.parent
 SOLUTION = "dotnet/AgentTools.slnx"
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
+FIXTURES = (Path("tests/fixtures/forge-issue-dependencies.json"),
+            Path("tests/fixtures/forge-markers-grammar.json"),
+            Path("tests/fixtures/claims-parity/forge-claim.json"),
+            Path("tests/fixtures/fleet-registry-cases.json"))
 BUILD_TIMEOUT = 1200
 TEST_TIMEOUT = 1800
 
@@ -41,10 +46,7 @@ def copy_solution(source_root, destination):
         source_root / "dotnet", destination / "dotnet",
         ignore=shutil.ignore_patterns("bin", "obj"),
     )
-    for read in (Path("docs/guides/architecture.md"),
-                 Path("tests/fixtures/forge-issue-dependencies.json"),
-                 Path("tests/fixtures/forge-markers-grammar.json"),
-                 Path("tests/fixtures/fleet-registry-cases.json")):
+    for read in (Path("docs/guides/architecture.md"), *FIXTURES):
         (destination / read).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_root / read, destination / read)
 
@@ -57,6 +59,7 @@ class CopySolutionTest(unittest.TestCase):
                          "docs/guides/architecture.md",
                          "tests/fixtures/forge-issue-dependencies.json",
                          "tests/fixtures/forge-markers-grammar.json",
+                         "tests/fixtures/claims-parity/forge-claim.json",
                          "tests/fixtures/fleet-registry-cases.json",
                          "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
                          "dotnet/obj/project.assets.json"):
@@ -69,11 +72,25 @@ class CopySolutionTest(unittest.TestCase):
             )
             self.assertEqual(
                 ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
+                 "tests/fixtures/claims-parity/forge-claim.json",
                  "tests/fixtures/fleet-registry-cases.json",
                  "tests/fixtures/forge-issue-dependencies.json",
                  "tests/fixtures/forge-markers-grammar.json"],
                 found,
             )
+
+    def test_every_fixture_a_dotnet_test_reads_is_copied_and_in_the_nix_test_source(self):
+        """A fixture read at test discovery that the Nix test source leaves out fails `.NET Solution`."""
+        read = set()
+        for source in (ROOT / "dotnet").glob("*.Tests/*.cs"):
+            for call in re.findall(r'Path\.Combine\([^;]*"tests"[^;]*\)', source.read_text()):
+                names = re.findall(r'"([^"]+)"', call)
+                read.add(Path(*names[names.index("tests"):]))
+        self.assertTrue(read, "no fixture read found in the .NET tests")
+        nix = (ROOT / "lib" / "agent-tools-dotnet.nix").read_text()
+        for fixture in sorted(read):
+            self.assertIn(fixture, FIXTURES)
+            self.assertIn(f"../{fixture.as_posix()}", nix)
 
 
 class DotnetToolsPathTest(unittest.TestCase):

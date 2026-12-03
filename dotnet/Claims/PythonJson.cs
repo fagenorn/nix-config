@@ -42,7 +42,7 @@ public static class PythonJson
             ? "null"
             : "{" + string.Join(", ", values.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => Quote(entry.Key) + ": " + Quote(entry.Value))) + "}";
 
-    private static string Quote(string value)
+    internal static string Quote(string value)
     {
         var text = new StringBuilder("\"");
         foreach (var unit in value)
