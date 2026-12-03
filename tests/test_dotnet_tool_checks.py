@@ -1,15 +1,22 @@
 """Where the .NET-driven suite members get the built `agent-tools` executable.
 
 A member named `tests/test_*_on_dotnet.py` runs against the executable that
-`AGENT_TOOLS_DOTNET` names. This module pins the local half in the justfile: the
-suite recipe sets the variable from the `./result` that `just build` saved unless
-the environment already has it, and the on-dotnet recipe runs those members.
+`AGENT_TOOLS_DOTNET` names. This module pins the local half in the justfile: each recipe that
+starts the suite runner (the suite, `test-files`, `test-touched`) sets the variable from the
+`./result` that `just build` saved unless the environment already has it, leaves it unset when
+there is no saved build, and stops when the lookup fails; the on-dotnet recipe runs those members.
+The recipes run for real through `just`, with `nix`, `nix-store` and the runner stubbed.
 """
 
 import re
+import shutil
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import suite_runner
 from tests.test_branch_protection import (
     REQUIRED_CONTEXTS,
     SHARD_JOB,
@@ -28,24 +35,21 @@ from tests.test_dotnet_solution_job import (
     owned,
 )
 
-TIER = "fast"  # this module reads the committed justfile
+TIER = "integration"  # it runs the committed justfile's recipes through `just`, with the tools stubbed
 
 JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
+JUST = shutil.which("just")
 
-SUITE_MEMBERS = [
-    "'tests/test_*.py'",
-    "'home/common/agent-skills/tests/test_*.py'",
-    "home/common/agent-skills/evals/tests/test-run-eval-tree.sh",
-    "'!tests/test_agent_tools_launchers.py'",
-    "'!tests/test_claude_code_installed.py'",
-    "'!tests/test_claude_permission_guard.py'",
-    "'!tests/test_claude_permission_guard_own_files.py'",
-    "'!tests/test_impeccable_installed.py'",
-    "'!tests/test_promotion_installed.py'",
-    "'!tests/test_omlx_configure.py'",
-    "'!tests/test_engine_cut_sweep_daily.py'",
-]
 SAVED_BUILD_RECIPE = "agent-tools-dotnet-path"
+SAVED_PACKAGE = "/nix/store/0abc-agent-tools-dotnet-1.2"
+SAVED_EXECUTABLE = f"{SAVED_PACKAGE}/bin/agent-tools"
+# Every recipe that starts the suite runner, with the arguments it is called with.
+RECIPES = {
+    "agent-workflow-tests": [],
+    "test-files": ["tests/test_a.py"],
+    "test-touched": [],
+}
+UNSET = "<unset>"
 
 
 def recipe_body(name: str) -> list[str]:
@@ -61,19 +65,80 @@ def recipe_body(name: str) -> list[str]:
     return body
 
 
-class LocalRunner(unittest.TestCase):
-    def test_the_local_runner_sets_the_tool_from_the_saved_build(self):
-        body = recipe_body("agent-workflow-tests")
-        runner = next(line for line in body if "suite_runner" in line)
-        self.assertIn(
-            'AGENT_TOOLS_DOTNET="${AGENT_TOOLS_DOTNET:-$('
-            "{{just_executable()}} --justfile {{justfile()}} "
-            f'{SAVED_BUILD_RECIPE})}}"',
-            runner,
-        )
-        members = [line.strip().rstrip("\\").strip() for line in body[body.index(runner) + 1 :]]
-        self.assertEqual([m for m in members if m], SUITE_MEMBERS)
+def stub(path: Path, script: str) -> None:
+    path.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
+
+class LocalRunner(unittest.TestCase):
+    def run_recipe(self, recipe, arguments, *, requisites=None, env=None):
+        """Run `recipe` through just in a scratch directory; return the completed process and what
+        the stubbed runner saw (`tools`, `dotnet`), or None when it never ran. `requisites`
+        creates `./result` and is what the stubbed `nix-store` lists for it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "bin").mkdir()
+            (work / "out" / "bin").mkdir(parents=True)
+            stub(work / "bin" / "nix", f"echo {work}/out\n")
+            stub(work / "out" / "bin" / "verify-slot", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n')
+            stub(work / "bin" / "nix-store", f'cat "{work}/requisites.txt"\n')
+            # The saved build is looked up in the justfile's own directory, so the recipe runs from a copy there.
+            shutil.copy(JUSTFILE, work / "justfile")
+            seen = work / "seen"
+            stub(work / "bin" / "python3",
+                 f'printf "tools=%s\\ndotnet=%s\\n" "$AGENT_PLATFORM_TOOLS" "${{AGENT_TOOLS_DOTNET-{UNSET}}}" > "{seen}"\n')
+            if requisites is not None:
+                (work / "result").write_text("", encoding="utf-8")
+                (work / "requisites.txt").write_text("".join(f"{line}\n" for line in requisites), encoding="utf-8")
+            done = subprocess.run(
+                [JUST, "--justfile", str(work / "justfile"), recipe, *arguments],
+                cwd=work, capture_output=True, text=True, timeout=120, check=False,
+                env={"PATH": f"{work}/bin:{Path(JUST).parent}:/usr/bin:/bin", "HOME": str(work), **(env or {})})
+            ran = dict(line.split("=", 1) for line in seen.read_text().splitlines()) if seen.exists() else None
+            return done, ran
+
+    def test_each_runner_recipe_sets_the_tool_from_the_saved_build(self):
+        requisites = ["/nix/store/0aaa-other-3.1", SAVED_PACKAGE]
+        for recipe, arguments in RECIPES.items():
+            with self.subTest(recipe=recipe):
+                done, ran = self.run_recipe(recipe, arguments, requisites=requisites)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran["dotnet"], SAVED_EXECUTABLE)
+                self.assertTrue(ran["tools"].endswith("/out/bin"), ran)
+
+    def test_a_value_the_environment_already_has_is_kept(self):
+        requisites = [SAVED_PACKAGE]
+        for recipe, arguments in RECIPES.items():
+            with self.subTest(recipe=recipe):
+                done, ran = self.run_recipe(recipe, arguments, requisites=requisites,
+                                            env={"AGENT_TOOLS_DOTNET": "/given/agent-tools"})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran["dotnet"], "/given/agent-tools")
+
+    def test_without_a_saved_build_the_runner_has_no_tool_variable(self):
+        # The CI shard's case: no ./result, and the exclusion argument that leaves the .NET members out.
+        for recipe, arguments in RECIPES.items():
+            with self.subTest(recipe=recipe):
+                done, ran = self.run_recipe(recipe, arguments + (["!tests/test_*_on_dotnet.py"] if recipe != "test-touched" else []))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran["dotnet"], UNSET)
+
+    def test_a_failed_lookup_stops_the_recipe_before_the_runner_starts(self):
+        for label, requisites in (("none", ["/nix/store/0aaa-other-3.1"]),
+                                  ("two", [SAVED_PACKAGE, "/nix/store/0bbb-agent-tools-dotnet-1.3"])):
+            for recipe, arguments in RECIPES.items():
+                with self.subTest(requisites=label, recipe=recipe):
+                    done, ran = self.run_recipe(recipe, arguments, requisites=requisites)
+                    self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertIn("expected exactly one agent-tools-dotnet path", done.stderr)
+                    self.assertIsNone(ran)
+
+    def test_a_dotnet_member_is_a_member_of_the_suite_by_its_name(self):
+        member = "tests/test_representative_on_dotnet.py"
+        members = suite_runner.suite_members(JUSTFILE.read_text(), [member])
+        self.assertIn(member, members)
+
+    def test_the_saved_build_lookup_and_the_on_dotnet_recipe_exist(self):
         saved = "\n".join(recipe_body(SAVED_BUILD_RECIPE))
         self.assertIn("./result", saved)
         self.assertIn("-agent-tools-dotnet", saved)
