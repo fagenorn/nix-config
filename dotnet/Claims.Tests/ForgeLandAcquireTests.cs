@@ -17,6 +17,9 @@ public sealed class ForgeLandAcquireTests
 
     private static readonly TimeSpan Delay = TimeSpan.FromSeconds(1);
 
+    // The forge's clock, in seconds, when the test begins: 2026-11-06T10:00:00Z.
+    private const long Epoch = 1793959200;
+
     /// <summary>Runs <c>land &lt;action&gt;</c> over <paramref name="gh"/>, every sleep recorded in <paramref name="slept"/> and none taken.</summary>
     private static async Task<(int Exit, JsonObject Out)> Run(IGh gh, List<TimeSpan> slept, string action, string sha, CancellationToken cancellationToken)
     {
@@ -93,6 +96,27 @@ public sealed class ForgeLandAcquireTests
         Assert.Null(answer["took_over"]);
         Assert.Equal(new Dictionary<string, string> { [Ref] = A }, world.Refs.Refs());
         Assert.Empty(Swaps(world));
+    }
+
+    [Fact]
+    public async Task AOneShotAcquireOfAFreeLockIsNotQueuedBehindAWaiter()
+    {
+        // The registration of a waiting pull request 13 is alive; a one-shot acquire is a create on a free lock and keeps it.
+        var world = new ForgeLandWorld();
+        world.Pulls(A, LandPull(11, sha: A));
+        var waiter = $"refs/agent-locks/land-wait/main/{Epoch - 100}-13-{Epoch}";
+        await world.Forge.PostAllowingAsync($"repos/{Slug}/git/refs", [KeyValuePair.Create("ref", waiter), KeyValuePair.Create("sha", D)], [], Token);
+        world.Refs.Scripted.Respond(ForgeClaimWorld.Now, stdout: "HTTP/2.0 200 OK\r\nDate: Fri, 06 Nov 2026 10:00:00 GMT\r\n\r\n{}");
+        var before = world.Calls.Count;
+
+        var (exit, answer) = await Run(world, A, Token);
+
+        Assert.Equal((0, "acquired", A), (exit, Verdict(answer), answer["lock_sha"]!.GetValue<string>()));
+        Assert.False(answer.ContainsKey("position"));
+        Assert.False(answer.ContainsKey("ahead"));
+        Assert.Equal(2, world.Calls.Count - before); // eligibility and the create
+        Assert.Empty(world.Reads(ForgeClaimWorld.Now));
+        Assert.Equal(new Dictionary<string, string> { [Ref] = A, [waiter] = D }, world.Refs.Refs());
     }
 
     [Fact]
@@ -373,10 +397,27 @@ public sealed class ForgeLandAcquireTests
         var world = new ForgeLandWorld();
         world.Pulls(A, LandPull(11, sha: A));
         world.Pulls(B, LandPull(12, sha: B));
-        var gh = new Tap(world.Refs);
+        var arrived = 0;
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gh = new Tap(world.Refs, async (argv, next) =>
+        {
+            if (!(argv.Count > 3 && argv[1] == "-X" && argv[2] == "POST" && argv[3] == $"repos/{Slug}/git/refs"))
+            {
+                return await next();
+            }
+
+            if (Interlocked.Increment(ref arrived) == 2)
+            {
+                both.SetResult(); // both callers are at the create of the free lock before either is answered
+            }
+
+            await both.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+            return await next();
+        });
 
         var results = await Task.WhenAll(Run(gh, [], "acquire", A, Token), Run(gh, [], "acquire", B, Token));
 
+        Assert.Equal(2, arrived);
         Assert.Equal(new[] { (0, "acquired"), (3, "held_by") }, results.Select(result => (result.Exit, Verdict(result.Out))).Order());
         var winner = results.First(result => result.Exit == 0).Out["sha"]!.GetValue<string>();
         Assert.Equal(new Dictionary<string, string> { [Ref] = winner }, world.Refs.Refs());

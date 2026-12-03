@@ -78,6 +78,19 @@ public sealed class ForgeLandCliTests
         Assert.Empty(gh.Calls);
     }
 
+    // Port of test_release_is_only_an_acquire_flag: with otherwise valid arguments, `status` and `release` refuse --release before any forge call.
+    [Theory]
+    [InlineData("status")]
+    [InlineData("release")]
+    public async Task ReleaseIsOnlyAnAcquireFlag(string action)
+    {
+        var (exit, output, gh) = await Run("land", action, "--repo", "octo/widgets", "--branch", "main", "--sha", Sha, "--release");
+
+        var answer = (JsonObject)JsonNode.Parse(output)!;
+        Assert.Equal((2, "usage", action), (exit, answer["error"]!.GetValue<string>(), answer["action"]!.GetValue<string>()));
+        Assert.Empty(gh.Calls);
+    }
+
     // The details below are what the Python parser raised for the same argv (build_parser().parse_args under Python 3.13).
     [Theory]
     [InlineData("land", "the following arguments are required: action")]

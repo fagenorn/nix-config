@@ -31,4 +31,24 @@ public sealed class ForgeLandLeaseWriteTests
             new Dictionary<string, string> { [Ref] = A, [$"{Leases}{Epoch - 30}-11-{Epoch + 100}"] = A },
             world.Refs.Refs());
     }
+
+    [Fact]
+    public async Task AnAcquireWithLeaseMovesTheLeaseToANewHeadKeepingItsSince()
+    {
+        // The pull request moved on from A to B: its lease follows the lock, and only that lease is left at B.
+        var world = new ForgeLandWorld(A);
+        world.Pulls(A, LandPull(11, sha: A));
+        world.Pulls(B, LandPull(11, sha: B));
+        var old = $"{Leases}{Epoch - 30}-11-{Epoch - 10}";
+        world.Refs.Scripted.Respond(ForgeClaimWorld.Now, stdout: "HTTP/2.0 200 OK\r\nDate: Fri, 06 Nov 2026 10:01:40 GMT\r\n\r\n{}");
+        await world.Refs.Forge.PostAllowingAsync($"repos/{Slug}/git/refs", [KeyValuePair.Create("ref", old), KeyValuePair.Create("sha", A)], [], Token);
+
+        var (exit, answer) = await world.Land("acquire", B, Token, "--lease");
+
+        Assert.Equal((0, "moved"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Equal((Epoch - 30, Epoch + 100), (answer["lease"]!["since"]!.GetValue<long>(), answer["lease"]!["beat"]!.GetValue<long>()));
+        Assert.Equal(
+            new Dictionary<string, string> { [Ref] = B, [$"{Leases}{Epoch - 30}-11-{Epoch + 100}"] = B },
+            world.Refs.Refs());
+    }
 }
