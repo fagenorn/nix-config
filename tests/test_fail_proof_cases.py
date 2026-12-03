@@ -240,6 +240,22 @@ class FailProofCasesTests(unittest.TestCase):
         self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
         self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
 
+    def test_a_changed_test_file_whose_change_selects_no_test_case_is_not_measured_never_an_error(self):
+        self.write("justfile", RECIPE)
+        self.write("src/feature.py", FEATURE_BASE)
+        self.write("tests/test_old.py", A_BASE)
+        self.commit("tip")
+        git(self.root, "checkout", "-q", "-b", "issue")
+        self.write("src/feature.py", FEATURE_WORK)
+        self.write("tests/test_old.py", A_BASE + "\n\n# a comment no test reads\n")
+        self.head = self.commit("change")
+
+        result = self.prove()
+
+        self.assertEqual((result["verdict"], result["measured"], result["tests"], result["passing"]),
+                         ("unmeasured", False, [], []), result)
+        self.assertIn("tests/test_old.py", result["reason"])
+
     def test_a_target_that_runs_no_tests_without_the_change_is_an_error_naming_it(self):
         self.write("justfile", RECIPE)
         self.write("src/feature.py", CHECKS_BASE)
