@@ -1,7 +1,7 @@
 """The pure reading of the needs a person must meet before a batch's builds can finish (#2175).
 
 `parse(body, issue)` returns the `Entry` of each bullet under a `## Needs from a person` heading of an issue
-body, up to the next heading, outside fenced code. A bullet's indented lines after it continue its text. A
+body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's indented lines after it continue its text. A
 leading `credential:` tag (any case) sets `credential` and is stripped from the text; a bullet with no text left
 is no entry. A body without the heading gives no entry. `issue` is the number the entries are for.
 
@@ -27,11 +27,11 @@ from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import sprints
+from agent_tools.delivery import acceptance_criteria
 from agent_tools.delivery.engine_runs import Refused
 
 HEADING = re.compile(r"#{2}\s+needs from a person\s*#*\s*$", re.IGNORECASE)
 ANY_HEADING = re.compile(r"#{1,6}(\s|$)")
-FENCE = re.compile(r"(```|~~~)")
 BULLET = re.compile(r"[-*+]\s+(?:\[[ xX]\]\s+)?(\S.*)$")
 TAG = re.compile(r"credential:\s*", re.IGNORECASE)
 
@@ -66,27 +66,20 @@ def _entry(issue: int, text: str) -> Entry | None:
 
 def parse(body: str, issue: int = 0) -> list[Entry]:
     texts: list[str] = []
-    fence = None
     under = False
-    for line in body.splitlines():
-        marker = FENCE.match(line.lstrip())
-        if fence is not None:
-            if marker and marker.group(1) == fence:
-                fence = None
+    for line in acceptance_criteria.body_lines(body):
+        if line.fenced:
             continue
-        if marker:
-            fence = marker.group(1)
-            continue
-        if ANY_HEADING.match(line):
-            under = HEADING.match(line) is not None
+        if ANY_HEADING.match(line.text):
+            under = HEADING.match(line.text) is not None
             continue
         if not under:
             continue
-        bullet = BULLET.match(line)
+        bullet = BULLET.match(line.text)
         if bullet:
             texts.append(bullet.group(1))
-        elif texts and line[:1] in (" ", "\t") and line.strip():
-            texts[-1] += " " + line.strip()
+        elif texts and line.text[:1] in (" ", "\t") and line.text.strip():
+            texts[-1] += " " + line.text.strip()
     return [e for e in (_entry(issue, text) for text in texts) if e is not None]
 
 

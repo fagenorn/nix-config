@@ -38,7 +38,26 @@ def written(directory: str, content: object) -> Path:
     return path
 
 
+LONG_FENCE = """## Needs from a person
+
+- Decide the cut
+
+````markdown
+```
+- not an entry, the three backticks do not close the four
+```
+- still not an entry
+````
+
+- Name the owner
+"""
+
+
 class EngineNeedsTest(unittest.TestCase):
+    def test_a_fence_closes_only_on_a_run_as_long_as_its_opener(self) -> None:
+        self.assertEqual([e.text for e in engine_needs.parse(LONG_FENCE, 12)],
+                         ["Decide the cut", "Name the owner"])
+
     def test_each_entry_under_the_heading_becomes_one_start_question_and_a_credential_one_offers_only_in_place(self) -> None:
         entries = engine_needs.parse(BODY, 12)
         self.assertEqual(
