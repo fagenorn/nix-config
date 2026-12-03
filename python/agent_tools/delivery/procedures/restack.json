@@ -5,7 +5,8 @@
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight"},
     "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
-    "restack": {"need": "owner-decision", "reenter": "preflight"}
+    "restack": {"need": "owner-decision", "reenter": "preflight"},
+    "blocker-dropped": {"need": "owner-decision", "reenter": "preflight"}
   },
   "steps": [
     {"id": "preflight", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "preflight", "holds": "live",
@@ -13,12 +14,12 @@
      "on": {"clear": "sync", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
     {"id": "sync", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "stack-sync", "holds": "live",
      "in": ["run.holder", "run.issue", "preflight.worktree_path"],
-     "on": {"free": "done", "current": "done", "merged": "done", "conflict": "restack-resolve", "error": "restack", "refused": "restack"}},
+     "on": {"free": "done", "current": "done", "merged": "done", "conflict": "restack-resolve", "dropped": "blocker-dropped", "error": "restack", "refused": "restack"}},
     {"id": "restack-resolve", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "restack-resolve.md", "reply": "restack-resolve.reply.json", "outcome_from": "status", "holds": "run", "mutates": true, "max_visits": 2,
      "in": ["run.issue", "preflight.worktree_path", "sync.blocker", "sync.branch", "sync.tip", "sync.files"],
      "on": {"done": "resynced", "blocked": "restack", "no-reply": "restack", "out-of-bounds": "restack", "exhausted": "restack"}},
     {"id": "resynced", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "stack-sync", "holds": "live",
      "in": ["run.holder", "run.issue", "preflight.worktree_path"],
-     "on": {"current": "done", "free": "done", "merged": "restack", "conflict": "restack", "error": "restack", "refused": "restack"}}
+     "on": {"current": "done", "free": "done", "merged": "restack", "conflict": "restack", "dropped": "blocker-dropped", "error": "restack", "refused": "restack"}}
   ]
 }

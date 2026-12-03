@@ -47,7 +47,9 @@ blocker branch's tip: `current`. Else `git merge --no-ff <tip>` with the message
 `merged` with `head`; a conflict aborts the merge and is `conflict` with the unmerged `files`. Every answer but `free`
 names the `blocker`, its `branch` and the `tip`. Which tip the run last took in is read from git ancestry each time, never
 stored, so a run cut between the merge and its result answers `current` on its next visit. A blocker branch that is
-gone or reset, or a merge git refuses for another reason, is `error`.
+gone, or reset so that it no longer holds the recorded head, while the blocker is unlanded is `dropped`, with the `blocker`,
+its `branch` and a detail that names `#<blocker>` and the reason (`stacked_branch.blocker_state`'s text); a merge git
+refuses for another reason is `error`.
 
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
@@ -380,7 +382,7 @@ def stack_sync(args: argparse.Namespace) -> dict:
     if reading.state == "landed":
         return {"verdict": "free", "blocker": stack.blocker, "detail": reading.detail}
     if reading.state == "dropped":
-        raise Failure("blocker_dropped", reading.detail)
+        return {"verdict": "dropped", "blocker": stack.blocker, "branch": stack.branch, "detail": reading.detail}
     tip = reading.tip
     out = {"blocker": stack.blocker, "branch": stack.branch, "tip": tip}
     if _git(path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:

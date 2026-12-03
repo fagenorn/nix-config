@@ -187,6 +187,7 @@
         "current",
         "merged",
         "conflict",
+        "dropped",
         "error"
       ],
       "worktree": [
