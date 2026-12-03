@@ -1,0 +1,96 @@
+"""Contract tests for the pure start-needs parser (`agent_tools.delivery.engine_needs`, #2175)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent_tools.console import sprints
+from agent_tools.delivery import engine_needs
+from agent_tools.delivery.engine_runs import Refused
+
+TIER = "fast"  # the pure parser and round builder: a temp file at most, no process, no repository
+
+BODY = """Build the importer.
+
+## Needs from a person
+
+- credential: the registrar API key for example.org
+- Decide whether the export may drop the legacy column
+  (the old reports read it)
+
+```
+## Needs from a person
+- not an entry, it is inside a fence
+```
+
+## Notes
+
+- not an entry, it is under another heading
+"""
+
+
+def written(directory: str, content: object) -> Path:
+    path = Path(directory) / "needs.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+    return path
+
+
+class EngineNeedsTest(unittest.TestCase):
+    def test_each_entry_under_the_heading_becomes_one_start_question_and_a_credential_one_offers_only_in_place(self) -> None:
+        entries = engine_needs.parse(BODY, 12)
+        self.assertEqual(
+            [(e.issue, e.credential, e.text) for e in entries],
+            [(12, True, "the registrar API key for example.org"),
+             (12, False, "Decide whether the export may drop the legacy column (the old reports read it)")])
+
+        start = engine_needs.start_round(entries)
+        self.assertEqual(start.overflow, [])
+        self.assertNotIn("blocker", start.round)
+        checked = sprints.checked_round(start.round)
+        key, decision = checked["questions"]
+        for question in (key, decision):
+            self.assertIn("#12", question["question"])
+            self.assertEqual(question["blocks"].count("#12"), 1)
+            self.assertIn("step", question["blocks"])
+        self.assertEqual(key["need"], {"issue": 12, "credential": True, "start": True})
+        self.assertEqual(decision["need"], {"issue": 12, "start": True})
+        self.assertEqual(key["options"], ["It is in place"])
+        self.assertNotIn("needs_words", key)
+        self.assertIn("registrar API key", key["context"])
+        self.assertIn("sops", key["context"])
+        self.assertIn("never type", key["context"].lower())
+        self.assertEqual(decision["options"][0], "It is done")
+        self.assertEqual(len(decision["options"]), 2)
+        self.assertEqual(decision["needs_words"], decision["options"][1:])
+
+        self.assertEqual(engine_needs.parse("Build it.\n\n## Notes\n\n- a bullet\n", 12), [])
+
+        with tempfile.TemporaryDirectory() as directory:
+            read = engine_needs.read_needs_file(
+                written(directory, [{"issue": 13, "text": "credential: the DNS token"},
+                                    {"issue": 12, "text": "Decide the cut"}]), {12, 13})
+            self.assertEqual([(e.issue, e.credential, e.text) for e in read],
+                             [(13, True, "the DNS token"), (12, False, "Decide the cut")])
+            for bad in ([{"issue": 99, "text": "outside the batch"}], [{"issue": 12, "text": "  "}],
+                        [{"issue": True, "text": "x"}], [{"issue": 12, "text": "credential:"}],
+                        {"issue": 12, "text": "x"}, [{"issue": 12, "text": "x", "extra": 1}]):
+                with self.assertRaises(Refused):
+                    engine_needs.read_needs_file(written(directory, bad), {12, 13})
+
+        many = [engine_needs.Entry(12, f"Thing {n}", False) for n in range(11)]
+        start = engine_needs.start_round(many)
+        self.assertEqual(len(start.round["questions"]), sprints.MAX_ROUND_QUESTIONS)
+        self.assertEqual(start.overflow, many[-1:])
+        sprints.checked_round(start.round)
+
+        long = engine_needs.Entry(12, "word " * 200, True)
+        (question,) = sprints.checked_round(engine_needs.start_round([long]).round)["questions"]
+        self.assertLessEqual(len(question["question"]), sprints.MAX_ASK_CHARS)
+        self.assertIn("sops", question["context"])
+
+
+if __name__ == "__main__":
+    unittest.main()
