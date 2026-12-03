@@ -57,6 +57,7 @@
 | Fleet preflight | Project contract |
 | Fleet registry | Project contract |
 | Folder trust | Console |
+| Fail proof | Delivery |
 | Fix change | Delivery |
 | Goal | Console |
 | Grader | Delivery |

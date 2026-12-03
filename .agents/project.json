@@ -110,6 +110,16 @@
         "cwd": ".",
         "env": []
       },
+      "test-proof": {
+        "argv": [
+          "just",
+          "test-proof"
+        ],
+        "cwd": ".",
+        "env": [
+          "AGENT_PLATFORM_TOOLS"
+        ]
+      },
       "conformance": {
         "argv": [
           "just",
@@ -167,6 +177,17 @@
       "review": {
         "plan": "codex-plan-review",
         "code": "codex-diff-review"
+      },
+      "tests": {
+        "paths": [
+          "tests/test_*.py",
+          "home/common/agent-skills/tests/test_*.py",
+          "home/common/agent-skills/evals/tests/test-*.sh"
+        ],
+        "run": "test-proof",
+        "results": {
+          "file": ".test-proof/results.json"
+        }
       }
     }
   },

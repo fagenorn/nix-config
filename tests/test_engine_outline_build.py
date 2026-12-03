@@ -23,7 +23,7 @@ from agent_tools.delivery import engine_core, engine_session, outline_record
 from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, READS, SLICE_ONE, SLICE_TWO, TWO_SLICES
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import Replayed, reported
+from tests.engine_route_walk import UNMEASURED, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.test_engine_check import load
 from tests.test_engine_outline_route_steps import (BUILD_INPUTS, BUILD_PREFLIGHT, BUILT, CRITERIA, FIRST_READ, INDEPENDENT,
@@ -66,7 +66,8 @@ def slice_read(slice_: dict, diff: str = "") -> dict:
     return {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
             "slice": slice_, "outline": outline_record.render(41, TWO_SLICES), "details": "SETUP FACT: greet() is missing",
             "merged_refs": [{"closes": False, "number": 5}], "routed": None, "route_detail": None,
-            "reads": [path.replace("<worktree>", "/w") for path in READS], "diff": diff, "commits": []}
+            "reads": [path.replace("<worktree>", "/w") for path in READS], "diff": diff, "commits": [],
+            "fail_proof": "builder"}
 
 
 def slice_reply(**members) -> dict:
@@ -122,6 +123,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
 
         built = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "one"),
                            reported("build-slices", "done", {"items": ends}), reported("implement", "built", BUILT),
+                           reported("prove", "unmeasured", UNMEASURED),
                            group(("lite-review", review("pass", [])), ("lite-independent", INDEPENDENT)))
 
         self.assertIsInstance(asked.action, RunCall)
@@ -139,13 +141,13 @@ class OutlineSlicesTest(OutlineBuildWalk):
 
         merged = self.build(reported("preflight", "clear", SLICES_PREFLIGHT), reported("lanes", "several", lanes),
                             reported("build-lanes", "done", {"items": ends}), reported("merge", "merged", {"merged": [1, 2]}),
-                            reported("implement", "built", BUILT))
+                            reported("implement", "built", BUILT), reported("prove", "unmeasured", UNMEASURED))
 
         self.assertIsInstance(asked.action, RunCall)
         self.assertEqual((asked.action.step, asked.action.procedure, asked.action.items, asked.action.parallel),
                          ("build-lanes", "outline-lane", (1, 2, 3, 4), 3))
-        self.assertEqual(self.edges(merged)[-4:], [("build-lanes", "done"), ("merge", "merged"), ("implement", "built"),
-                                                   ("implemented", "lite")])
+        self.assertEqual(self.edges(merged)[-5:], [("build-lanes", "done"), ("merge", "merged"), ("implement", "built"),
+                                                   ("prove", "unmeasured"), ("implemented", "lite")])
 
     def test_a_merge_that_errors_or_is_refused_stops_the_build_at_task_to_re_enter_the_lanes(self):
         lanes = {"lanes": [1, 2]}
@@ -222,12 +224,13 @@ class OutlineSlicesTest(OutlineBuildWalk):
                            reported("build-slices", "done", {"items": [{"end": "done", "item": 1, "run": "/r"},
                                                                       {"end": "done", "item": 2, "run": "/r"}]}),
                            reported("implement", "built", dict(BUILT, start_head=ADOPTED, commit=ADOPTED)),
-                           called("lite-publish", "done"))
+                           reported("prove", "unmeasured", UNMEASURED), called("lite-publish", "done"))
 
         for replay in replays:
             self.assertEqual(self.edges(replay)[-1], ("slice-built", "done"))
             self.assertEqual(replay.action, Done())
-        self.assertEqual(self.edges(built)[-3:], [("implement", "built"), ("implemented", "lite"), ("lite-publish", "done")])
+        self.assertEqual(self.edges(built)[-4:], [("implement", "built"), ("prove", "unmeasured"), ("implemented", "lite"),
+                                                  ("lite-publish", "done")])
         self.assertEqual(self.sessions(built), ["lite-review"])
 
     @staticmethod
