@@ -2,7 +2,7 @@
 
 `parse(body, issue)` returns the `Entry` of each bullet (its marker indented by at most three spaces, as Markdown
 reads a list) under a `## Needs from a person` heading of an issue
-body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text. A
+body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text, and so does a nested bullet (its marker at or past the column where the parent's text starts, as Markdown nests a list), whose text joins the parent's, so the parent's `credential:` tag covers it. A
 leading `credential:` tag (any case) sets `credential` and is stripped from the text; a bullet with no text left
 is no entry. A body without the heading gives no entry. `issue` is the number the entries are for.
 
@@ -36,7 +36,7 @@ from agent_tools.delivery.engine_runs import Refused
 
 HEADING = re.compile(r"#{2}\s+needs from a person\s*#*\s*$", re.IGNORECASE)
 ANY_HEADING = re.compile(r"#{1,6}(\s|$)")
-BULLET = re.compile(r" {0,3}[-*+]\s+(?:\[[ xX]\]\s+)?(\S.*)$")
+BULLET = re.compile(r"( {0,3})[-*+](\s+)(?:\[[ xX]\]\s+)?(\S.*)$")
 TAG = re.compile(r"credential:\s*", re.IGNORECASE)
 PNG = re.compile(r"\.png\b", re.IGNORECASE)
 SCREENSHOT = re.compile(r"\bscreen ?shot(s?)\b", re.IGNORECASE)
@@ -74,6 +74,7 @@ def _entry(issue: int, text: str) -> Entry | None:
 def parse(body: str, issue: int = 0) -> list[Entry]:
     texts: list[str] = []
     under = False
+    content = 0
     for line in acceptance_criteria.body_lines(body):
         if line.fenced:
             continue
@@ -83,8 +84,11 @@ def parse(body: str, issue: int = 0) -> list[Entry]:
         if not under:
             continue
         bullet = BULLET.match(line.text)
-        if bullet:
-            texts.append(bullet.group(1))
+        if bullet and not (texts and len(bullet.group(1)) >= content):
+            texts.append(bullet.group(3))
+            content = len(bullet.group(1)) + 1 + len(bullet.group(2))
+        elif bullet:
+            texts[-1] += " " + bullet.group(3)
         elif texts and line.text[:1] in (" ", "\t") and line.text.strip():
             texts[-1] += " " + line.text.strip()
     return [e for e in (_entry(issue, text) for text in texts) if e is not None]

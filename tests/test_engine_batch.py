@@ -53,6 +53,7 @@ class EngineBatchTest(unittest.TestCase):
     def test_a_batch_of_three_merges_two_through_child_runs_and_reports_one_blocked_within_the_slots(self) -> None:
         batch = self.three()
 
+        batch.env.pop("CONSOLE_SPRINT_ID", None)  # a batch outside a sprint records none in its identity
         done = batch.run_batch("41", "42", "43")
 
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
@@ -545,7 +546,7 @@ class EngineBatchStepTest(unittest.TestCase):
             ask = FakeAsk(second)
             self.new_batch(second, ask, self.read({41: body}))
         ((round_, _),) = ask.calls
-        self.assertEqual([q["need"]["issue"] for q in round_["questions"]], [41])
+        self.assertEqual([q["need"] for q in round_["questions"]], [{"issue": 41, "start": True}])
 
         with mock.patch.dict(os.environ):
             os.environ.pop("CONSOLE_SPRINT_ID")

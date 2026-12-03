@@ -109,6 +109,15 @@ class EngineNeedsTest(unittest.TestCase):
         self.assertEqual([(e.credential, e.text) for e in engine_needs.parse(indented, 12)],
                          [(False, "Decide the cut"), (True, "the DNS token deeper text")])
 
+        nested = ("## Needs from a person\n\n- credential: Google OAuth client for sign-in\n  - client id\n"
+                  "  - client secret\n    deeper text\n- Decide the cut\n  * the wording\n")
+        entries = engine_needs.parse(nested, 12)
+        self.assertEqual([(e.credential, e.text) for e in entries],
+                         [(True, "Google OAuth client for sign-in client id client secret deeper text"),
+                          (False, "Decide the cut the wording")])
+        (question,) = sprints.checked_round(engine_needs.start_round(entries[:1]).round)["questions"]
+        self.assertEqual((question["options"], "needs_words" in question), ([engine_needs.IN_PLACE], False))
+
         long = engine_needs.Entry(12, "word " * 200, True)
         (question,) = sprints.checked_round(engine_needs.start_round([long]).round)["questions"]
         self.assertLessEqual(len(question["question"]), sprints.MAX_ASK_CHARS)

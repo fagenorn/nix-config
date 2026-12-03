@@ -440,7 +440,7 @@ def _start_entries(project: str, issues: list[int], facts: dict[int, IssueFacts]
                    eligible: Sequence[int]) -> list[dict]:
     """The entries a new batch asks: those of the issue bodies (in the owner's order) and of the manager's file, only
     for an issue the intake admits, none an earlier batch of this sprint asked or handed to the manager and none
-    twice. An entry of an issue an earlier batch of the project admitted is `late`: that run is past its start."""
+    twice. An entry of an issue an earlier batch of this sprint admitted is `late`: that run is past its start."""
     admitted = set(eligible)
     seen, ran = _history(project, os.environ.get("CONSOLE_SPRINT_ID") or None)
     found = [(e, "issue") for n in issues if n in admitted for e in facts[n].needs]
@@ -456,17 +456,19 @@ def _start_entries(project: str, issues: list[int], facts: dict[int, IssueFacts]
 
 def _history(project: str, sprint: str | None) -> tuple[set[tuple[int, str, bool]], set[int]]:
     """What the earlier batches of `project` did: the `(issue, text, credential)` of each entry a `needs` event of the
-    same `sprint` (none when `sprint` is None) sent in a round or named for the manager to ask, and the issues they
-    admitted."""
+    same `sprint` (none when `sprint` is None) sent in a round or named for the manager to ask, and the issues the
+    batches of that sprint admitted (a batch records its sprint in `batch.json`; one outside a sprint records none)."""
     root = batches_root()
     asked: set[tuple[int, str, bool]] = set()
     ran: set[int] = set()
     for directory in sorted(d for d in root.iterdir() if d.is_dir()) if root.is_dir() else []:
         try:
-            if json.loads((directory / "batch.json").read_text(encoding="utf-8"))["project"] != project:
+            identity = json.loads((directory / "batch.json").read_text(encoding="utf-8"))
+            if identity["project"] != project:
                 continue
+            here = identity.get("sprint") == sprint
             for event in _events(directory):
-                if event["event"] == "admitted":
+                if event["event"] == "admitted" and here:
                     ran.add(event["issue"])
                 elif event["event"] == "needs" and sprint is not None and event.get("sprint") == sprint:
                     asked.update((e["issue"], e["text"], e["credential"]) for e in event["entries"])
@@ -611,7 +613,9 @@ def _batch(project: str, slug: str, issues: list[int], limit: int, unattended: b
         (directory / "slots").mkdir(mode=0o700)
         (directory / "batch.json").write_text(
             _compact({"attended": not unattended, "issues": issues, "project": project,
-                      **({"label": label} if label is not None else {})}), encoding="utf-8")
+                      **({"label": label} if label is not None else {}),
+                      **({"sprint": os.environ["CONSOLE_SPRINT_ID"]} if os.environ.get("CONSOLE_SPRINT_ID") else {})}),
+            encoding="utf-8")
         ledger = Ledger(directory)
         rows = {r.issue: _row(r.issue, r.end, r.need, r.detail) for r in intake.rows}
         entries = _start_entries(project, issues, facts, needs, intake.eligible)
