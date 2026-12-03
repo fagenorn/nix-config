@@ -182,6 +182,13 @@
         "read",
         "error"
       ],
+      "stack-sync": [
+        "free",
+        "current",
+        "merged",
+        "conflict",
+        "error"
+      ],
       "worktree": [
         "made",
         "adopted",

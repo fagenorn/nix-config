@@ -40,6 +40,15 @@ checked out at another path, or a detached HEAD that is not at the branch tip wi
 tree. A clean detached HEAD at the branch tip is switched back to the branch (`adopted`).
 It never resets, cleans, restores, stashes or deletes.
 
+`stack-sync --holder <h> --issue <n> --worktree-path <p>` brings a stacked run's blocker up to date in the worktree
+(ADR-delivery-038), at a stage boundary. The run `<h>` names has no `stack.json`, or its blocker has landed
+(`stacked_branch.blocker_state`; the landing gate brings the integration branch in): `free`. HEAD already holds the
+blocker branch's tip: `current`. Else `git merge --no-ff <tip>` with the message `Merge #<blocker> head into <branch>`:
+`merged` with `head`; a conflict aborts the merge and is `conflict` with the unmerged `files`. Every answer but `free`
+names the `blocker`, its `branch` and the `tip`. Which tip the run last took in is read from git ancestry each time, never
+stored, so a run cut between the merge and its result answers `current` on its next visit. A blocker branch that is
+gone or reset, or a merge git refuses for another reason, is `error`.
+
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
@@ -355,6 +364,38 @@ def run_stack(holder: str | None) -> stacked_branch.Stack | None:
         return stacked_branch.read(engine_ledger.runs_root() / name)
     except stacked_branch.StackError as error:
         raise Failure("stack_invalid", str(error)) from None
+
+
+def stack_sync(args: argparse.Namespace) -> dict:
+    """Bring the blocker branch's tip of a stacked run into the worktree (see `stack-sync`)."""
+    stack = run_stack(args.holder)
+    if stack is None:
+        return {"verdict": "free", "detail": "the run is not stacked"}
+    path = args.worktree_path
+    integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
+    try:
+        reading = stacked_branch.blocker_state(stack, Path(path), integration)
+    except stacked_branch.StackError as error:
+        raise Failure("git_failed", str(error)) from None
+    if reading.state == "landed":
+        return {"verdict": "free", "blocker": stack.blocker, "detail": reading.detail}
+    if reading.state == "dropped":
+        raise Failure("blocker_dropped", reading.detail)
+    tip = reading.tip
+    out = {"blocker": stack.blocker, "branch": stack.branch, "tip": tip}
+    if _git(path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
+        return {**out, "verdict": "current", "detail": f"HEAD holds the head {tip[:12]} of #{stack.blocker}"}
+    here = _git(path, "branch", "--show-current").stdout.strip() or "HEAD"
+    done = _git(path, "merge", "--no-ff", "-m", f"Merge #{stack.blocker} head into {here}", tip, check=False)
+    if done.returncode == 0:
+        return {**out, "verdict": "merged", "head": _git(path, "rev-parse", "HEAD").stdout.strip(),
+                "detail": f"merged the head {tip[:12]} of #{stack.blocker}"}
+    if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode != 0:
+        raise Failure("git_failed", (done.stderr or done.stdout).strip())
+    files = _git(path, "diff", "--name-only", "--diff-filter=U").stdout.split()
+    _git(path, "merge", "--abort")
+    return {**out, "verdict": "conflict", "files": files,
+            "detail": f"merging the head {tip[:12]} of #{stack.blocker} conflicts in {', '.join(files)}"}
 
 
 def _commit_list(path: str, *span: str) -> list[dict] | None:
@@ -1229,6 +1270,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--branch", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--holder")
+    sub = commands.add_parser("stack-sync")
+    sub.add_argument("--holder", required=True)
+    sub.add_argument("--issue", required=True, type=number)
+    sub.add_argument("--worktree-path", required=True)
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -1277,7 +1322,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "worktree": worktree,
+COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,
