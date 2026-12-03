@@ -696,6 +696,16 @@ class ResultsTest(FixtureRepoCase):
         self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
         self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
 
+    def test_a_results_file_that_cannot_be_written_is_named_and_leaves_the_exit_status_alone(self):
+        (self.root / "out").write_text("a file, so out/results.json cannot be made", encoding="utf-8")
+        code, _, err = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                     execute=self.writing(None), capture=self.capturing("TOOL=/store/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
+        code, _, err = self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
+
 
 class DotnetSelectionTest(unittest.TestCase):
     def test_each_dotnet_diff_selects_its_row(self):

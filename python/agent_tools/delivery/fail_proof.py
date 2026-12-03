@@ -49,7 +49,7 @@ step reported is model text, which never rides this command's line.
 8. A measured result of a `--branch` call is kept for the checks run (issue 2140), through `suite_record.write_proof`, in
    `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
    with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
-   or `error` result leaves the file as it is, and a `--head` call writes none.
+   or `error` result leaves the file as it is, and a `--head` call writes none. A file that cannot be written is the `error` verdict.
 """
 
 import argparse
@@ -326,7 +326,10 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
     if keep_for is not None:
-        suite_record.write_proof(proof_path(root, keep_for), head, result)
+        try:
+            suite_record.write_proof(proof_path(root, keep_for), head, result)
+        except OSError as error:
+            raise ProofError(f"the proof could not be kept for the checks run: {error}") from None
     return result
 
 

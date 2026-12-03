@@ -156,6 +156,14 @@ class ProveTest(unittest.TestCase):
         self.prove(None, which=["--branch", "issue"])
         self.assertEqual(kept.read_bytes(), before)
 
+    def test_a_hand_off_file_that_cannot_be_written_is_an_error_verdict_not_a_traceback(self):
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        kept.mkdir(parents=True)
+        result = self.prove(self.declared(), which=["--branch", "issue"], expect=1)
+        self.assertEqual((result["verdict"], result["measured"]), ("error", False))
+        self.assertIn("could not be kept", result["reason"])
+
     def test_a_document_with_a_blank_behaviour_documents_nothing(self):
         for behaviour in ("", "  \n"):
             result = self.prove(self.declared(), documents=[{"test": "tests/indep.sh", "behaviour": behaviour}])

@@ -80,7 +80,8 @@ Results file (issue 2140): `--results PATH` writes the common results form, `{"t
 "seconds"}]}`, of the whole selection at PATH (resolved against the root). Each suite-runner process of the
 selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
 one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
-no suite member writes `{"tests": []}`.
+no suite member writes `{"tests": []}`. A results file that cannot be written is named on stderr and never changes
+the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
 (trimmed). CMD runs from the root once the build step is over, so it reads what that build made,
@@ -762,6 +763,17 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
+def _write_results(path: Path, parts: Sequence[Path]) -> None:
+    """Write the common results form of the runs' `parts` at `path`; a failure is said on stderr and never changes the
+    checks' exit status, the missing timings being the only loss."""
+    try:
+        tests = [row for part in parts if part.is_file()
+                 for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
+        write_report(path, {"tests": tests})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
+
+
 def main(argv: Sequence[str] | None = None, *,
          execute: Callable[..., int] | None = None,
          capture: Callable[[list[str], Path], tuple[int, str]] | None = None,
@@ -884,7 +896,7 @@ def main(argv: Sequence[str] | None = None, *,
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
         if args.results:
-            write_report(root / args.results, {"tests": []})
+            _write_results(root / args.results, [])
         _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
         return 0
     prepared: dict[str, dict[str, str]] = {}
@@ -945,9 +957,7 @@ def main(argv: Sequence[str] | None = None, *,
         if written:
             write_report(root / report_value, merge_reports(written))
         if args.results:
-            tests = [row for part in result_parts if part.is_file()
-                     for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
-            write_report(root / args.results, {"tests": tests})
+            _write_results(root / args.results, result_parts)
     if dotnet_targets:
         try:
             tools = (dotnet_tools or tools_directory)(root)
