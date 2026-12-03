@@ -366,11 +366,12 @@ is none. Its entry is
      "look": null | {"issue", "pr", "head", "state": "open" | "moved" | "posting" | "failed",
                      "line": <str>, "approve_index": <int> | null},
      "items": [], "answers": [], "answered": false, "waiting_since": "<time it was asked>",
-     "started_by": "<login>" | null, "owner_only"?: true, "consequential"?: true,
+     "started_by": "<login>" | null, "owner_only"?: true, "consequential"?: true, "credential"?: true,
      "action"?: {"command": "<text>", "approve_index": <int> | null, "line": "<text>"}}
 
 `owner_only` is present, and true, only on a question the manager marked for the owner alone
-(#1263); a colleague never answers it. `consequential` is present, and true, on a question the
+(#1263); a colleague never answers it. `credential` (#2175) is present, and true, only on a question whose `need` is a credential: the
+page draws no words box on it and the console refuses typed words (`sprints.CREDENTIAL_ANSWER`). `consequential` is present, and true, on a question the
 manager marked consequential and on every look card (a `look`, or a before and an after picture);
 the page opens such a card with no option picked (#1265, ADR-console-092). Absent, the card opens
 with its recommendation picked, as before. On a consequential card the question's `recommended` and
@@ -561,7 +562,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "stop_text": "<text>" | null,
                       "closing": null | {"at", "summary", "first_line", "differently",
                                          "landed": [<int>], "held": [<int>], "dropped": [<int>],
-                                         "counts_text": "<text>"},
+                                         "counts_text": "<text>",
+                                         "missed_needs": [{"issue", "question", "at"}, ...]},
                       "state_until": "<time>" | null,
                       "pictures": [{"id", "line", "pair"}, ...],
                       "movement": {"sessions": [{"session_id", "manager": <bool>,
@@ -725,7 +727,10 @@ ball is `nobody`. The sentence is never the status line but for a merge refusal,
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
 the sprint has no stop request, is not stopped and has not ended; `stop_text` is `STOP_FAILED_TEXT`
 over `stop_reason` while that is set and the sprint is not stopped, else null; `closing` lists the closing report's issue numbers by stage, ascending, and `counts_text` is `closing_text` of their
-counts.
+counts. `missed_needs` (#2175) lists, in the order asked, one `{issue, question, at}` for each question of
+the sprint whose `need` mark has no `start: true`: a need the start missed, whether the question was answered,
+withdrawn or still open. A need marked start is never listed. A question a replacing round replaced is listed only when
+no other question of the sprint that no round replaced carries a need mark for its issue (the replacement stands for it).
 A sprint is finished when it has ended and `now_ms` (not None) is at least `FINISHED_AFTER_MS` past
 `ended_at`. Finished sprints leave `sprints` for the project's `finished_sprints` (same order;
 null with none): only a sprint that is not finished makes a project active, blocks `quiet` or puts
@@ -1859,14 +1864,23 @@ def _approval_entry(state: SprintState, now_ms: int | None, minute: bool, retry:
     return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended)
 
 
-def _closing_entry(closing: Closing) -> dict:
+def _missed_needs(state: SprintState) -> list[dict]:
+    carried = {q.need["issue"] for q in state.questions if q.need is not None and q.replaced_by is None}
+    asked = sorted((q for q in state.questions if q.need is not None and q.need.get("start") is not True
+                    and not (q.replaced_by is not None and q.need["issue"] in carried)),
+                   key=lambda q: (q.round_id, q.index))
+    return [{"issue": q.need["issue"], "question": q.question, "at": q.at} for q in asked]
+
+
+def _closing_entry(closing: Closing, state: SprintState) -> dict:
     by_stage = {stage: sorted(issue for issue, row in closing.issues if row == stage)
                 for stage in (LANDED, HELD, DROPPED)}
     return {"at": closing.at, "summary": closing.summary, "first_line": closing.first_line,
             "differently": closing.differently, "landed": by_stage[LANDED],
             "held": by_stage[HELD], "dropped": by_stage[DROPPED],
             "counts_text": closing_text(len(by_stage[LANDED]), len(by_stage[HELD]),
-                                        len(by_stage[DROPPED]))}
+                                        len(by_stage[DROPPED])),
+            "missed_needs": _missed_needs(state)}
 
 
 def _finished(state: SprintState, now_ms: int | None) -> bool:
@@ -1991,7 +2005,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "ended_at": ended,
         "stop_text": (STOP_FAILED_TEXT.format(reason=state.stop_reason)
                       if state.stop_reason is not None and state.stopped_at is None else None),
-        "closing": None if state.closing is None else _closing_entry(state.closing),
+        "closing": None if state.closing is None else _closing_entry(state.closing, state),
         "state_until": quota.until if name == QUOTA else None,
         "pictures": _picture_entries(report.pictures) if progressing else [],
         "movement": {
@@ -2231,6 +2245,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
         entry["answered_by"] = question.answered_by
     if question.owner_only:
         entry["owner_only"] = True
+    if question.need is not None and question.need.get("credential") is True:
+        entry["credential"] = True
     if question.action is not None:
         entry["action"] = card_entries.action_entry(question)
     if (question.consequential or question.look is not None or question.action is not None

@@ -1,0 +1,155 @@
+using global::System.Numerics;
+using AgentTools.System;
+
+namespace AgentTools.Claims;
+
+/// <summary>What one acquire attempt found: <c>acquired</c> (with <c>took_over</c> <c>closed</c> for a closed lock taken over),
+/// <c>already_held</c>, <c>moved</c>, <c>held_by</c> or <c>lost_to</c>, the sha the lock is at and the pull request to report.</summary>
+public sealed record AcquireOutcome(string Verdict, string? LockSha, BigInteger? Pr, string? TookOver);
+
+public sealed partial class ForgeLand
+{
+    /// <summary>One-shot <c>acquire</c> (D1, D5, D6): the pull request the caller acquires for must be open on the branch at
+    /// <c>--sha</c>; a held lock is answered (exit 3) and never taken over.</summary>
+    private async Task<LandOutcome> AcquireAsync(LandRequest request, LandAttempts? attempts, CancellationToken cancellationToken)
+    {
+        var mine = await EligibleAsync(request, cancellationToken);
+        if (mine.Count == 0)
+        {
+            return new(
+                new LandResult(
+                    request.Action,
+                    request.Repo,
+                    request.Branch,
+                    request.Sha,
+                    "error",
+                    Extras: new Dictionary<string, object?>
+                    {
+                        ["error"] = "no_open_pr",
+                        ["detail"] = request.Release
+                            ? $"no open release pull request from {request.Branch} has head {request.Sha}"
+                            : $"no open pull request on {request.Branch} has head {request.Sha}",
+                    }),
+                ForgeClaimExit.Usage);
+        }
+
+        string? cached = null;
+        async Task<string> Node(CancellationToken token) => cached ??= await ForgeMarkers.RepoNodeIdAsync(forge, request.Repo, token);
+
+        var outcome = await AcquireOnceAsync(request.Repo, request.Branch, request.Sha, mine, Node, attempts, cancellationToken);
+        if (outcome.Verdict is "acquired" or "already_held" or "moved")
+        {
+            Dictionary<string, object?>? extras = null;
+            if (request.Lease)
+            {
+                extras = new() { ["lease"] = await LeaseAsync(request, Node, outcome.Verdict, outcome.LockSha!, outcome.Pr!.Value, cancellationToken) };
+            }
+
+            return new(
+                new LandResult(request.Action, request.Repo, request.Branch, request.Sha, outcome.Verdict, outcome.LockSha, outcome.Pr, TookOver: outcome.TookOver, Extras: extras),
+                ForgeClaimExit.Ok);
+        }
+
+        var by = await HolderAsync(request.Repo, outcome.Pr, cancellationToken);
+        return new(
+            new LandResult(request.Action, request.Repo, request.Branch, request.Sha, outcome.Verdict, outcome.LockSha, outcome.Pr, by),
+            ForgeClaimExit.Contended);
+    }
+
+    // D6: an open pull request on the branch headed at --sha, from the commit lookup, else (a head on the default branch,
+    // issue 905, which the commit lookup never lists) from the open listing of the branch. With --release (ADR-claims-009) it is
+    // the open pull request headed by the branch itself at --sha in this repository and based on the default branch, read once.
+    private async Task<IReadOnlyList<Pull>> EligibleAsync(LandRequest request, CancellationToken cancellationToken)
+    {
+        var opened = (await ForgeMarkers.CommitPullsAsync(forge, request.Repo, request.Sha, cancellationToken))
+            .Where(pull => pull.State == "open")
+            .ToList();
+        if (!request.Release)
+        {
+            var mine = opened.Where(pull => pull.BaseRef == request.Branch && pull.HeadSha == request.Sha).ToList();
+            return mine.Count > 0 ? mine : await ForgeMarkers.OpenPullsHeadedAsync(forge, request.Repo, request.Branch, request.Sha, cancellationToken);
+        }
+
+        var releases = opened.Where(pull => pull.SameRepo && pull.HeadRef == request.Branch && pull.HeadSha == request.Sha).ToList();
+        if (releases.Count == 0)
+        {
+            return releases;
+        }
+
+        var defaultBranch = await ForgeMarkers.DefaultBranchAsync(forge, request.Repo, cancellationToken);
+        return [.. releases.Where(pull => pull.BaseRef == defaultBranch)];
+    }
+
+    /// <summary>One acquire attempt (D1, D2, D3, D5) for the pull requests <paramref name="mine"/>: it creates a free lock, answers
+    /// one at its own sha, moves one whose every open container is the caller's and takes over a closed one by compare-and-swap
+    /// through <paramref name="node"/>, the repository's node id. A lock held by another open pull request is
+    /// <c>held_by</c>. After a swap it reads the lock back, repeating while the old sha still shows, and answers by what it
+    /// finds there: its own sha is <c>moved</c> or <c>acquired</c> (the swap may have applied while reporting failure), a
+    /// third sha is <c>lost_to</c>, and the lock unchanged after a reported failure raises that failure's own code.</summary>
+    public async Task<AcquireOutcome> AcquireOnceAsync(
+        string slug,
+        string branch,
+        string sha,
+        IReadOnlyList<Pull> mine,
+        Func<CancellationToken, Task<string>> node,
+        LandAttempts? attempts,
+        CancellationToken cancellationToken)
+    {
+        var reference = LockRef(branch);
+        string? lockSha = null;
+        for (var round = 0; round < CreateRounds; round++)
+        {
+            attempts?.Wrote = true;
+            if (await ForgeMarkers.CreateRefAsync(forge, slug, reference, sha, cancellationToken))
+            {
+                return new("acquired", sha, PickPr(mine), null);
+            }
+
+            attempts?.Wrote = false;
+            lockSha = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
+            if (lockSha is not null)
+            {
+                break;
+            }
+        }
+
+        if (lockSha is null)
+        {
+            throw new ForgeError("gh_failed", "ref create refused while the ref is absent");
+        }
+
+        if (lockSha == sha)
+        {
+            return new(attempts is { Unsure: true } ? "acquired" : "already_held", sha, PickPr(mine), null);
+        }
+
+        var (kind, pr) = Kind(lockSha, await OnBranchAsync(slug, lockSha, branch, cancellationToken), [.. mine.Select(pull => pull.Number)], branch);
+        if (kind == "held")
+        {
+            return new("held_by", lockSha, pr, null);
+        }
+
+        attempts?.Wrote = true;
+        var failure = await ForgeMarkers.CasRefAsync(forge, slug, await node(cancellationToken), reference, lockSha, sha, cancellationToken);
+        var after = await ReadBackAsync(slug, reference, lockSha, failure, cancellationToken); // an applied swap whose read-back still shows the old sha is waited out (issue 816)
+
+        if (after == sha)
+        {
+            return kind == "move" ? new("moved", sha, PickPr(mine), null) : new("acquired", sha, PickPr(mine), kind);
+        }
+
+        if (after == lockSha && failure is not null)
+        {
+            throw new ForgeError(failure.Code, "compare-and-swap not applied and the lock is unchanged", failure.Transient);
+        }
+
+        return new("lost_to", after, await PrOfAsync(slug, branch, after, cancellationToken), null);
+    }
+
+    // The smallest open number, else the largest closed number, else null.
+    private static BigInteger? PickPr(IReadOnlyList<Pull> pulls)
+    {
+        var open = pulls.Where(pull => pull.State == "open").Select(pull => pull.Number).ToList();
+        return open.Count > 0 ? open.Min() : pulls.Count > 0 ? pulls.Max(pull => pull.Number) : null;
+    }
+}

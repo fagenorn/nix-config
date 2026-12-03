@@ -14,15 +14,18 @@ ended open.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import signal
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_batch, engine_batch_intake, engine_shell
+from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell
 from agent_tools.system.siblings import sibling_argv
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
@@ -51,6 +54,7 @@ class EngineBatchTest(unittest.TestCase):
     def test_a_batch_of_three_merges_two_through_child_runs_and_reports_one_blocked_within_the_slots(self) -> None:
         batch = self.three()
 
+        batch.env.pop("CONSOLE_SPRINT_ID", None)  # a batch outside a sprint records none in its identity
         done = batch.run_batch("41", "42", "43")
 
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
@@ -147,6 +151,33 @@ class FakePost:
         return None
 
 
+class FakeAsk:
+    """Stands in for the `sprint ask` seam: records each round with the number of children started by then, and
+    answers `round_id` or, with `error`, that no round was sent."""
+
+    def __init__(self, spawner: FakeSpawner, round_id: int | None = 7, error: str | None = None) -> None:
+        self.spawner = spawner
+        self.round_id = round_id
+        self.error = error
+        self.calls: list[tuple[dict, int]] = []
+
+    def __call__(self, round_: dict) -> tuple[int | None, str | None]:
+        self.calls.append((round_, len(self.spawner.started)))
+        return (None, self.error) if self.error is not None else (self.round_id, None)
+
+
+class Ticking:
+    """Stands in for `engine_batch.datetime`: each `now()` is a second later, so batches made in one test have ids
+    that sort in the order they were made."""
+
+    def __init__(self) -> None:
+        self.at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def now(self, tz: object = None) -> datetime:
+        self.at += timedelta(seconds=1)
+        return self.at
+
+
 class EngineBatchStepTest(unittest.TestCase):
     """The decisions of `engine batch` called in process: the ledger on a temporary HOME, the children faked."""
 
@@ -155,7 +186,9 @@ class EngineBatchStepTest(unittest.TestCase):
     def setUp(self) -> None:
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        patches = [mock.patch.dict(os.environ, {"HOME": home.name}), mock.patch.object(engine_batch, "_sleep"),
+        patches = [mock.patch.dict(os.environ, {"HOME": home.name, "CONSOLE_SPRINT_ID": "sprint-a"}),
+                   mock.patch.object(engine_batch, "_sleep"),
+                   mock.patch.object(engine_batch, "datetime", Ticking()),
                    mock.patch.object(engine_shell, "_host", return_value="testhost")]
         for patch in patches:
             patch.start()
@@ -317,6 +350,226 @@ class EngineBatchStepTest(unittest.TestCase):
         with mock.patch.object(engine_batch, "_list_label", return_value=[7]) as listed:
             self.assertEqual(engine_batch._label_issues("example/fixture", "example/fixture", "other"), [7])
         listed.assert_called_once()
+
+    def read(self, bodies: dict[int, str], states: dict[int, str] | None = None) -> dict:
+        """`read_facts` over a fake forge: each issue has the body in `bodies`, the state in `states` (open by
+        default), no blocker and a readable lane, so the body parse is the one the batch runs."""
+        def issue(path: str) -> dict:
+            number = int(path.rsplit("/", 1)[1])
+            return {"state": (states or {}).get(number, "open"), "body": bodies.get(number)}
+
+        with (mock.patch.object(engine_batch.forge_api, "api_get", side_effect=issue),
+              mock.patch.object(engine_batch.forge_api, "api_pages", return_value=[[]]),
+              mock.patch.object(engine_batch.issue_reads, "comments", return_value=[])):
+            return engine_batch.read_facts("example/fixture", self.ISSUES)
+
+    def new_batch(self, spawner: FakeSpawner, ask: FakeAsk, facts: dict, needs: list | None = None
+                  ) -> tuple[int, dict]:
+        return engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, spawner,
+                                   FakePost(), ask=ask, needs=needs or [])
+
+    def test_the_start_needs_of_three_issues_are_asked_as_one_round_before_any_child_and_an_issue_without_one_starts_at_once(
+            self) -> None:
+        manager = engine_needs.Entry(43, "the DNS token", True)
+        facts = self.read({41: "Add it.\n\n## Needs from a person\n\n- Decide the greeting wording\n", 42: "Add it.",
+                           43: None})
+
+        spawner = FakeSpawner()
+        ask = FakeAsk(spawner)
+        code, table = self.new_batch(spawner, ask, facts, [manager])
+
+        self.assertEqual(code, engine_batch.EXIT_DONE)
+        self.assertNotIn("start_needs", table)
+        ((round_, started),) = ask.calls
+        self.assertEqual(started, 0)
+        self.assertEqual([(q["need"], "#%d" % q["need"]["issue"] in q["question"]) for q in round_["questions"]],
+                         [({"issue": 41, "start": True}, True),
+                          ({"issue": 43, "credential": True, "start": True}, True)])
+        self.assertEqual(spawner.started, [41, 42, 43])
+        (directory,) = engine_batch.batches_root().iterdir()
+        events = engine_batch._events(directory)
+        names = [e["event"] for e in events]
+        self.assertEqual(names.count("needs"), 1)
+        self.assertLess(names.index("needs"), names.index("admitted"))
+        needs = next(e for e in events if e["event"] == "needs")
+        self.assertEqual((needs["entries"], needs["round"], needs["error"]), (
+            [{"issue": 41, "text": "Decide the greeting wording", "credential": False, "source": "issue"},
+             {"issue": 43, "text": "the DNS token", "credential": True, "source": "manager"}], 7, None))
+
+        # A continued batch reads the ledger and asks nothing again.
+        again = FakeSpawner(cut_at=42)
+        cut_ask = FakeAsk(again)
+        with self.assertRaises(Cut):
+            self.new_batch(again, cut_ask, facts, [manager])
+        self.assertEqual(len(cut_ask.calls), 0)  # a new batch repeats no need an earlier batch asked
+        continued = FakeSpawner()
+        engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None, continued,
+                            FakePost(), ask=cut_ask)
+        self.assertEqual((len(cut_ask.calls), continued.started), (0, [41, 42, 43]))
+
+    def test_a_refused_round_leaves_every_issue_starting_and_names_each_entry_at_intake_and_in_the_table(
+            self) -> None:
+        manager = engine_needs.Entry(43, "the DNS token", True)
+        facts = self.read({41: "## Needs from a person\n- Decide the greeting wording\n"})
+        stderr = io.StringIO()
+
+        class Watching(FakeSpawner):
+            seen: list[str] = []
+
+            def __call__(self, issue: int, directory: Path) -> engine_batch.Child:
+                self.seen.append(stderr.getvalue())
+                return super().__call__(issue, directory)
+
+        refused = Watching()
+        with contextlib.redirect_stderr(stderr):
+            self.new_batch(refused, FakeAsk(refused, error="a round of questions is already open"), facts,
+                           [manager])
+            code, table = engine_batch._table("x", self.ISSUES, {n: {"end": "done"} for n in self.ISSUES}, [])
+        self.assertEqual(refused.started, [41, 42, 43])
+        reasons = [{"issue": 41, "text": "Decide the greeting wording", "credential": False, "source": "issue",
+                    "reason": "a round of questions is already open"},
+                   {"issue": 43, "text": "the DNS token", "credential": True, "source": "manager",
+                    "reason": "a round of questions is already open"}]
+        # The manager is told before the first child starts, not when the table prints.
+        self.assertTrue(refused.seen[0].startswith(engine_batch.START_NEEDS), refused.seen[0])
+        self.assertEqual(json.loads(refused.seen[0][len(engine_batch.START_NEEDS):]), reasons)
+        (directory,) = engine_batch.batches_root().iterdir()
+        self.assertEqual(engine_batch._start_needs(engine_batch._events(directory)), reasons)
+
+        # Past the ten questions of a round the rest is named at intake too, while the first ten are asked.
+        stderr.seek(0)
+        stderr.truncate()
+        many = [engine_needs.Entry(41, f"the item {n}", False) for n in range(11)]
+        capped = Watching()
+        capped.seen = []
+        with contextlib.redirect_stderr(stderr):
+            code, table = self.new_batch(capped, FakeAsk(capped), self.read({}), many)
+        (late,) = json.loads(capped.seen[0][len(engine_batch.START_NEEDS):])
+        self.assertEqual((late["text"], late["reason"]), ("the item 10", engine_batch.OVERFLOW))
+        self.assertEqual([e["text"] for e in table["start_needs"]], ["the item 10"])
+
+    def test_an_issue_the_intake_ends_closed_is_never_asked_and_a_rerun_asks_no_need_an_earlier_batch_asked(
+            self) -> None:
+        body = "## Needs from a person\n- Decide the wording of the note\n"
+        bodies = {41: body, 42: body, 43: body}
+        spawner = FakeSpawner(stopped=(42,))
+        ask = FakeAsk(spawner)
+        code, table = self.new_batch(spawner, ask, self.read(bodies, {41: "closed"}))
+        ((round_, _),) = ask.calls
+        self.assertEqual([q["need"]["issue"] for q in round_["questions"]], [42, 43])
+        self.assertEqual(code, engine_batch.EXIT_STOP)
+
+        # 41 and 43 landed and closed, 42 stopped: every row is final, so the manager runs the batch again.
+        again = FakeSpawner()
+        ask_again = FakeAsk(again)
+        self.new_batch(again, ask_again, self.read(bodies, {41: "closed", 43: "closed"}),
+                       [engine_needs.Entry(42, "the DNS token", True)])
+        ((round_, _),) = ask_again.calls
+        self.assertEqual([q["need"]["issue"] for q in round_["questions"]], [42])
+        self.assertTrue(round_["questions"][0]["need"]["credential"])
+        self.assertEqual(again.started, [42])
+
+    def test_a_batch_cut_between_its_intake_and_its_ask_asks_its_needs_before_its_first_admission_on_continue(
+            self) -> None:
+        facts = self.read({41: "## Needs from a person\n- Decide the wording of the note\n"})
+        cut = FakeSpawner()
+
+        with (mock.patch.object(engine_batch, "_ask_needs", side_effect=Cut("between the intake and the ask")),
+              self.assertRaises(Cut)):
+            engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, cut,
+                                FakePost(), ask=FakeAsk(cut))
+        (directory,) = engine_batch.batches_root().iterdir()
+        self.assertEqual([e["event"] for e in engine_batch._events(directory)], ["intake"])
+        self.assertEqual(cut.started, [])
+
+        continued = FakeSpawner()
+        ask = FakeAsk(continued)
+        engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None, continued,
+                            FakePost(), ask=ask)
+        ((round_, started),) = ask.calls
+        self.assertEqual((started, [q["need"]["issue"] for q in round_["questions"]]), (0, [41]))
+        self.assertEqual(continued.started, [41, 42, 43])
+        names = [e["event"] for e in engine_batch._events(directory)]
+        self.assertLess(names.index("needs"), names.index("admitted"))
+
+        self.assertEqual(names.count("needs"), 1)
+
+    def test_a_batch_cut_while_the_round_is_sent_sends_none_again_and_names_every_entry_on_continue(self) -> None:
+        facts = self.read({41: "## Needs from a person\n- Decide the wording of the note\n"})
+        cut = FakeSpawner()
+
+        def dies(round_: dict) -> tuple[int | None, str | None]:
+            raise Cut("the console took the round, the batch died before it wrote the answer")
+
+        with self.assertRaises(Cut):
+            engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, cut,
+                                FakePost(), ask=dies)
+        (directory,) = engine_batch.batches_root().iterdir()
+        self.assertEqual([e["event"] for e in engine_batch._events(directory)], ["intake", "asking"])
+
+        continued = FakeSpawner()
+        ask = FakeAsk(continued)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _, table = engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None,
+                                           continued, FakePost(), ask=ask)
+        self.assertEqual(ask.calls, [])
+        self.assertEqual(continued.started, [41, 42, 43])
+        (named,) = json.loads(stderr.getvalue()[len(engine_batch.START_NEEDS):])
+        self.assertEqual((named["issue"], named["reason"]), (41, engine_batch.CUT_OFF))
+        self.assertEqual(table["start_needs"], [named])
+        names = [e["event"] for e in engine_batch._events(directory)]
+        self.assertEqual((names.count("needs"), names[:3]), (1, ["intake", "asking", "needs"]))
+
+    def test_an_entry_handed_to_the_manager_after_a_refused_round_is_not_asked_again_by_a_rerun(self) -> None:
+        body = "## Needs from a person\n- Decide the greeting wording\n"
+        facts = self.read({41: body})
+        stopped = FakeSpawner(stopped=(41,))
+        refused = FakeAsk(stopped, error="a round of questions is already open")
+        code, table = self.new_batch(stopped, refused, facts)
+        self.assertEqual((code, [e["issue"] for e in table["start_needs"]]), (engine_batch.EXIT_STOP, [41]))
+
+        again = FakeSpawner()
+        ask_again = FakeAsk(again)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, table = self.new_batch(again, ask_again, self.read({41: body}))
+        self.assertEqual((ask_again.calls, stderr.getvalue(), again.started), ([], "", [41, 42, 43]))
+        self.assertNotIn("start_needs", table)
+
+    def test_a_need_an_earlier_sprint_left_unanswered_is_asked_again_in_a_later_sprint(self) -> None:
+        body = "## Needs from a person\n- Decide the greeting wording\n"
+        first = FakeSpawner(stopped=(41,))
+        self.new_batch(first, FakeAsk(first), self.read({41: body}))
+
+        with mock.patch.dict(os.environ, {"CONSOLE_SPRINT_ID": "sprint-b"}):
+            second = FakeSpawner()
+            ask = FakeAsk(second)
+            self.new_batch(second, ask, self.read({41: body}))
+        ((round_, _),) = ask.calls
+        self.assertEqual([q["need"] for q in round_["questions"]], [{"issue": 41, "start": True}])
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CONSOLE_SPRINT_ID")
+            third = FakeSpawner()
+            ask = FakeAsk(third)
+            self.new_batch(third, ask, self.read({41: body}))
+        self.assertEqual(len(ask.calls), 1)  # outside a sprint nothing is known to be asked
+
+    def test_an_entry_of_an_issue_an_earlier_batch_ran_is_asked_without_the_start_mark(self) -> None:
+        first = FakeSpawner(stopped=(41,))
+        self.new_batch(first, FakeAsk(first), self.read({}, {42: "closed"}))
+
+        again = FakeSpawner()
+        ask = FakeAsk(again)
+        self.new_batch(again, ask, self.read({}), [engine_needs.Entry(41, "the DNS token", True),
+                                                   engine_needs.Entry(42, "the greeting wording", False)])
+        ((round_, _),) = ask.calls
+        self.assertEqual([q["need"] for q in round_["questions"]],
+                         [{"issue": 41, "credential": True}, {"issue": 42, "start": True}])
+        (directory,) = [d for d in sorted(engine_batch.batches_root().iterdir())][-1:]
+        needs = next(e for e in engine_batch._events(directory) if e["event"] == "needs")
+        self.assertEqual([e.get("late") for e in needs["entries"]], [True, None])
 
 
 class OwnerActionPostTest(unittest.TestCase):
