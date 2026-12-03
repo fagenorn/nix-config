@@ -35,7 +35,7 @@
      "on": {"acquired": "worktree", "already_held": "worktree", "held_by": "claimed", "lost_to": "claimed",
             "error": "claim", "refused": "claim"}},
     {"id": "worktree", "stage": "setup", "kind": "command", "command": "issue-setup", "subcommand": "worktree",
-     "holds": "live", "in": ["run.repo_root", "preflight.branch", "preflight.worktree_path"], "mutates": true,
+     "holds": "live", "in": ["run.repo_root", "preflight.branch", "preflight.worktree_path", "run.holder"], "mutates": true,
      "check": {"command": "issue-setup", "subcommand": "worktree-check"},
      "on": {"made": "look", "adopted": "look", "dirty": "dirty", "mismatch": "setup", "error": "claim",
             "refused": "claim"}},

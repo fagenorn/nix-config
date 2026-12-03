@@ -66,7 +66,7 @@
      "holds": "run", "in": ["run.repo_root", "run.repo", "run.issue"],
      "on": {"read": "plan-preflight", "error": "setup", "refused": "setup"}},
     {"id": "plan-preflight", "stage": "planning", "kind": "command", "command": "issue-setup", "subcommand": "plan-preflight", "holds": "run",
-     "in": ["run.repo_root", "run.issue", "start.branch", "start.worktree_path"],
+     "in": ["run.repo_root", "run.issue", "start.branch", "start.worktree_path", "run.holder"],
      "on": {"clear": "outline", "closed": "setup", "parked": "setup", "duplicate": "setup", "open-pr": "setup", "error": "setup", "refused": "setup"}},
     {"id": "outline", "stage": "planning", "kind": "agent", "role": "planner", "prompt": "outline.md", "reply": "outline.reply.json", "outcome_from": "status", "holds": "run",
      "in": ["run.issue", "run.repo", "plan-preflight.issue_text", "plan-preflight.worktree_path", "plan-preflight.branch", "plan-preflight.integration_branch",

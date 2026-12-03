@@ -24,6 +24,10 @@ old run is ended; a continued run checks its own staged copy only and is not jud
 inputs, each only to a procedure that declares it: `issue` (the issue number), `repo` (the tracker's repository slug),
 `repo_root` (the project root) and `holder` (`<host>/<run id>` of the root run, which a child run inherits); a declared one with no value in the project is refused.
 
+A new root run of a `--batch` child copies the batch's `stacks/<issue>.json`, when the file exists, into its directory as
+`stack.json` (issue 2176; ADR-delivery-038), refusing a file that is not a stack record; a continued run keeps the copy it has, whichever
+entry continues it, and a run created without the file is unstacked.
+
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
 (`engine_slots`; the slots of the root run's directory, or of the batch directory `deliver` was given, ADR-delivery-031)
@@ -212,7 +216,7 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
     engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session, engine_slots,
-    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend,
+    engine_stop, engine_migrate, host_admission, procedure_terms, rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -460,6 +464,13 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             engine_ledger.append_event(staged, {"event": "issue_read", "at": _now(),
                                                 "state": reading.state, "digest": reading.digest})
         held.append(_take_run_lock(staged, holder["started"]))
+        stacked = None if batch is None else Path(batch) / "stacks" / f"{issue}.json"
+        if stacked is not None and stacked.is_file():  # a new root run of a stacked issue records its blocker (issue 2176)
+            shutil.copyfile(stacked, staged / stacked_branch.STACK_FILE)
+            try:
+                stacked_branch.read(staged)
+            except stacked_branch.StackError as error:
+                raise Refused(f"{stacked}: {error}") from error
         if replaced is not None:
             # The replacement is judged on the bytes it publishes, before the
             # unreadable-format run it replaces is ended.
