@@ -23,7 +23,7 @@ public sealed class ForgeLandRetryTests
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
         var command = new ForgeClaimCommand(
-            new ForgeClaim(forge, new ClaimHost(_ => null)),
+            new ForgeClaim(forge, new ClaimHost(new StubLiveness(), _ => null)),
             NullLogger<ForgeClaimCommand>.Instance,
             (span, _) =>
             {

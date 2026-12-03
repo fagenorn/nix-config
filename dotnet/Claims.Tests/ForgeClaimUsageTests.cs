@@ -40,7 +40,7 @@ public sealed class ForgeClaimUsageTests
     private static async Task<(int Exit, string Output, InMemoryGh Gh)> Run(IEnumerable<string> argv)
     {
         var gh = new InMemoryGh();
-        var command = new ForgeClaimCommand(new ForgeClaim(new Forge(gh, NullLogger<Forge>.Instance), new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance);
+        var command = new ForgeClaimCommand(new ForgeClaim(new Forge(gh, NullLogger<Forge>.Instance), new ClaimHost(new StubLiveness(), _ => null)), NullLogger<ForgeClaimCommand>.Instance);
         var output = new StringWriter();
         var exit = await command.RunAsync([.. argv], output, Token);
         return (exit, output.ToString(), gh);

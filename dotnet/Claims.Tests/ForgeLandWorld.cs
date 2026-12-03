@@ -179,7 +179,7 @@ public sealed class ForgeLandWorld
     /// <summary>Runs <c>forge-claim land &lt;action&gt; --repo --branch --sha &lt;sha&gt;</c> and parses its one JSON line.</summary>
     public async Task<(int Exit, JsonObject Out)> Land(string action, string sha, CancellationToken cancellationToken, params string[] extra)
     {
-        var command = new ForgeClaimCommand(new ForgeClaim(Forge, new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance);
+        var command = new ForgeClaimCommand(new ForgeClaim(Forge, new ClaimHost(new StubLiveness(), _ => null)), NullLogger<ForgeClaimCommand>.Instance);
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", action, "--repo", Slug, "--branch", Branch, "--sha", sha, .. extra], output, cancellationToken);
         var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);

@@ -11,9 +11,9 @@ public sealed class ProcessStartTests
     {
         var production = ProcessStarts.Production();
 
-        // The scan must have read the three production assemblies, or "none found" would prove nothing.
+        // The scan must have read the five production assemblies, or "none found" would prove nothing.
         Assert.Equivalent(
-            new[] { "AgentTools.Claims.dll", "AgentTools.System.dll", "agent-tools.dll" },
+            new[] { "AgentTools.Claims.dll", "AgentTools.Console.dll", "AgentTools.ProjectContract.dll", "AgentTools.System.dll", "agent-tools.dll" },
             production.Select(Path.GetFileName));
         Assert.Equal(new[] { "AgentTools.System.ProcessRunner" }, ProcessStarts.Find(production));
     }

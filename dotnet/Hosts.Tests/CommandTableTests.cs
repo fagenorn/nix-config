@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using AgentTools.Claims;
+using AgentTools.Console;
 using AgentTools.Hosts;
 using AgentTools.System;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,6 +16,92 @@ public sealed class CommandTableTests
 
     private const string Child =
         """{"id": 6300000001, "node_id": "I_kwDOOfxdDc8AAAABd9xAAQ", "number": 701, "state": "open", "repository_url": "https://api.github.com/repos/fagenorn/nix-config"}""";
+
+    [Fact]
+    public async Task AForgeClaimRunReadsTheCallersProcessThroughConsolesRegistry()
+    {
+        var home = Directory.CreateTempSubdirectory("hosts-forge-claim-home-").FullName;
+        var held = new Dictionary<string, string?>();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(home, ".claude", "sessions"));
+            foreach (var name in new[] { "HOME", "CLAUDE_ACCOUNTS_DIR", "CLAUDE_CODE_SESSION_ID", "CONSOLE_SPRINT_ID" })
+            {
+                held[name] = Environment.GetEnvironmentVariable(name);
+            }
+
+            Environment.SetEnvironmentVariable("HOME", home);
+            Environment.SetEnvironmentVariable("CLAUDE_ACCOUNTS_DIR", Path.Combine(home, "accounts"));
+            Environment.SetEnvironmentVariable("CLAUDE_CODE_SESSION_ID", "s-caller");
+            Environment.SetEnvironmentVariable("CONSOLE_SPRINT_ID", "0123456789abcdef");
+
+            var without = await AcquireBody();
+            Assert.DoesNotContain("pid=", without);
+
+            File.WriteAllText(
+                Path.Combine(home, ".claude", "sessions", $"{Environment.ProcessId}.json"),
+                $$"""{"pid": {{Environment.ProcessId}}, "sessionId": "s-caller", "cwd": "/x", "procStart": "{{OwnStart()}}", "pidDomain": "{{OwnDomain()}}"}""");
+            var through = await AcquireBody();
+
+            Assert.Contains($"pid={Environment.ProcessId}", through);
+        }
+        finally
+        {
+            foreach (var (name, value) in held)
+            {
+                Environment.SetEnvironmentVariable(name, value);
+            }
+
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    // The body forge-claim acquire posts for an issue nobody holds, as the command table runs it.
+    private static async Task<string> AcquireBody()
+    {
+        var gh = new PostRecordingGh();
+
+        await CommandTable.RunAsync(
+            ["forge-claim", "acquire", "--repo", "o/r", "--issue", "1", "--holder", "mbp/session-caller"],
+            new StringWriter(),
+            gh,
+            NullLoggerFactory.Instance,
+            TestContext.Current.CancellationToken);
+
+        return gh.Posted;
+    }
+
+    // The process start time and pid domain the registry names for this process: the real ones where /proc exists, else any.
+    private static string OwnStart() =>
+        File.Exists("/proc/self/stat")
+            ? File.ReadAllText("/proc/self/stat")[(File.ReadAllText("/proc/self/stat").LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries)[19]
+            : "1";
+
+    private static string OwnDomain() =>
+        File.Exists("/proc/self/stat")
+            ? $"linux:{File.ReadAllText("/etc/machine-id").Trim()}:{new FileInfo("/proc/self/ns/pid").LinkTarget}"
+            : "none";
+
+    private sealed class PostRecordingGh : IGh
+    {
+        public string Posted { get; private set; } = "";
+
+        public Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+        {
+            if (argv.Contains("--paginate"))
+            {
+                return Task.FromResult(new ProcessResult(0, "[[]]", "", false));
+            }
+
+            if (argv.Contains("POST") && argv.Any(token => token.EndsWith("/comments", StringComparison.Ordinal)))
+            {
+                Posted = argv.Single(token => token.StartsWith("body=", StringComparison.Ordinal));
+                return Task.FromResult(new ProcessResult(0, "{\"id\": 40}", "", false));
+            }
+
+            return Task.FromResult(new ProcessResult(0, "{}", "", false));
+        }
+    }
 
     [Fact]
     public void CommandsJsonPrintsTheTable()

@@ -26,7 +26,7 @@ public sealed class ForgeClaimRetryTests
     private async Task<(int Exit, JsonObject Line)> Run(IGh gh, params string[] argv)
     {
         var forge = new Forge(gh, NullLogger<Forge>.Instance);
-        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(_ => null)), NullLogger<ForgeClaimCommand>.Instance, Sleep);
+        var command = new ForgeClaimCommand(new ForgeClaim(forge, new ClaimHost(new StubLiveness(), _ => null)), NullLogger<ForgeClaimCommand>.Instance, Sleep);
         var output = new StringWriter();
 
         var exit = await command.RunAsync(argv, output, Token);

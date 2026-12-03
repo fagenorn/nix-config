@@ -13,7 +13,7 @@ public sealed class ForgeClaimAcquireTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static Task<ForgeClaimOutcome> Acquire(ForgeClaimWorld world, string holder = Me, string? branch = null) =>
-        new ForgeClaim(world.Forge, new ClaimHost(_ => null)).RunAsync(new AcquireRequest(Slug, Issue, holder, branch), Token);
+        new ForgeClaim(world.Forge, new ClaimHost(new StubLiveness(), _ => null)).RunAsync(new AcquireRequest(Slug, Issue, holder, branch), Token);
 
     [Fact]
     public async Task AFreeIssueIsAcquiredAndLabelled()

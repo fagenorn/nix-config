@@ -1,0 +1,220 @@
+using AgentTools.Claims;
+using Xunit;
+
+namespace AgentTools.Console.Tests;
+
+/// <summary><see cref="SessionRegistry"/> over a fake machine: a directory tree for home, registry, <c>/proc</c> and the machine
+/// id. A session reads gone only on the proof <c>claim_takeover</c> demands.</summary>
+public sealed class SessionRegistryTests : IDisposable
+{
+    private const string Caller = "caller-1";
+    private const string Domain = "linux:abc123:pid:[4026531836]";
+    private const int CallerPid = 500;
+
+    private readonly string root = Directory.CreateTempSubdirectory("session-registry-").FullName;
+    private readonly Dictionary<string, string?> environment = new()
+    {
+        ["CLAUDE_CODE_SESSION_ID"] = Caller,
+        ["CONSOLE_SPRINT_ID"] = "0123456789abcdef",
+    };
+
+    public SessionRegistryTests()
+    {
+        Directory.CreateDirectory(Path.Combine(Proc, "self", "ns"));
+        File.WriteAllText(Path.Combine(Proc, "self", "stat"), "1 (self) S");
+        File.CreateSymbolicLink(Path.Combine(Proc, "self", "ns", "pid"), "pid:[4026531836]");
+        File.WriteAllText(MachineId, "abc123\n");
+        Register("caller", Caller, "/w/caller", CallerPid, "1000");
+        Process(CallerPid, 1, 1000);
+    }
+
+    private string Proc => Path.Combine(root, "proc");
+
+    private string MachineId => Path.Combine(root, "machine-id");
+
+    private string Home => Path.Combine(root, "home");
+
+    public void Dispose() => Directory.Delete(root, recursive: true);
+
+    private SessionRegistry Registry(int ownPid = 600, Func<int, ProcessState>? probe = null) =>
+        new(
+            new HostSystem { Home = Home, Proc = Proc, MachineId = MachineId, OwnPid = ownPid, Run = (_, _) => null, Probe = probe ?? (_ => ProcessState.Missing) },
+            name => environment.GetValueOrDefault(name));
+
+    private void Register(string file, string session, string cwd, int pid, string? start, string? domain = Domain, string directory = ".claude/sessions")
+    {
+        var folder = Path.Combine(Home, directory);
+        Directory.CreateDirectory(folder);
+        var fields = new List<string> { $"\"sessionId\":\"{session}\"", $"\"cwd\":\"{cwd}\"", $"\"pid\":{pid}" };
+        if (start is not null)
+        {
+            fields.Add($"\"procStart\":\"{start}\"");
+        }
+
+        if (domain is not null)
+        {
+            fields.Add($"\"pidDomain\":\"{domain}\"");
+        }
+
+        File.WriteAllText(Path.Combine(folder, file + ".json"), "{" + string.Join(",", fields) + "}");
+    }
+
+    // /proc/<pid>/stat: the fields after the name are the state, the parent, then fifteen zeros and the start time at index 19.
+    private void Process(int pid, int parent, long start)
+    {
+        Directory.CreateDirectory(Path.Combine(Proc, pid.ToString()));
+        File.WriteAllText(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a b) c) S {parent} {string.Join(" ", Enumerable.Repeat("0", 17))} {start} 0 0");
+    }
+
+    [Fact]
+    public void AHolderWhoseRecordedProcessIsGoneReadsGone()
+    {
+        Assert.Equal(SessionReading.Gone, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void AHolderWhoseRecordedProcessStillRunsReadsRunning()
+    {
+        Process(4242, 1, 99);
+        Assert.Equal(SessionReading.Running, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ARecycledPidWithAnotherStartTimeReadsGone()
+    {
+        Process(4242, 1, 12345);
+
+        Assert.Equal(SessionReading.Gone, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ARecordNamingTheHoldersSessionThatStillRunsKeepsTheClaim()
+    {
+        Register("other", "other-1", "/w/other", 4300, "7");
+        Process(4300, 1, 7);
+
+        Assert.Equal(SessionReading.Running, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ACallerWithNoRunningRecordOfItsOwnProvesNothing()
+    {
+        Directory.Delete(Path.Combine(Proc, CallerPid.ToString()), recursive: true);
+
+        Assert.Equal(SessionReading.Unreadable, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{\"sessionId\":\"x\",\"cwd\":\"/w\",\"pid\":true}")]
+    [InlineData("{\"sessionId\":\"x\",\"cwd\":\"/w\",\"pid\":1,\"pid\":2}")]
+    [InlineData("{\"sessionId\":\"x\",\"cwd\":\"\",\"pid\":1}")]
+    public void ARegistryThatCannotBeReadWholeProvesNothing(string record)
+    {
+        File.WriteAllText(Path.Combine(Home, ".claude", "sessions", "broken.json"), record);
+
+        Assert.Equal(SessionReading.Unreadable, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ARegistryEntryThatIsASymlinkProvesNothing()
+    {
+        var target = Path.Combine(root, "target.json");
+        File.WriteAllText(target, "{}");
+        File.CreateSymbolicLink(Path.Combine(Home, ".claude", "sessions", "link.json"), target);
+
+        Assert.Equal(SessionReading.Unreadable, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ARecordOfAnotherPidDomainIsUnreadable()
+    {
+        Register("foreign", "other-1", "/w/other", 4300, "7", domain: "linux:other:pid:[1]");
+
+        Assert.Equal(SessionReading.Unreadable, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void ProfileRegistriesUnderTheAccountsRootAreRead()
+    {
+        environment["CLAUDE_ACCOUNTS_DIR"] = Path.Combine(root, "accounts");
+        Directory.CreateDirectory(Path.Combine(root, "accounts", "profiles", "p1", "sessions"));
+        File.WriteAllText(
+            Path.Combine(root, "accounts", "profiles", "p1", "sessions", "o.json"),
+            $"{{\"sessionId\":\"other-1\",\"cwd\":\"/w/o\",\"pid\":4300,\"procStart\":\"7\",\"pidDomain\":\"{Domain}\"}}");
+        Process(4300, 1, 7);
+
+        Assert.Equal(SessionReading.Running, Registry().Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void WithoutAProcessFileSystemTheProbeDecides()
+    {
+        File.Delete(Path.Combine(Proc, "self", "stat"));
+        var alive = new HashSet<int> { CallerPid };
+
+        Assert.Equal(SessionReading.Gone, Registry(probe: pid => alive.Contains(pid) ? ProcessState.Alive : ProcessState.Missing).Read("other-1", Caller, 4242, "99"));
+        alive.Add(4242);
+        Assert.Equal(SessionReading.Running, Registry(probe: pid => alive.Contains(pid) ? ProcessState.Alive : ProcessState.Missing).Read("other-1", Caller, 4242, "99"));
+    }
+
+    [Fact]
+    public void TheClaimRecordsTheCallersRunningProcess()
+    {
+        var fields = Registry().ProcessFields("mbp/session-caller");
+
+        Assert.Equal(new Dictionary<string, string> { ["pid"] = "500", ["pstart"] = "1000" }, fields);
+    }
+
+    [Fact]
+    public void ABatchsClaimRecordsTheNearestAncestorARecordShowsRunning()
+    {
+        // This process (600) -> 550 -> 500, which a record shows running.
+        Process(600, 550, 1);
+        Process(550, CallerPid, 2);
+
+        var fields = Registry().ProcessFields("mbp/batch-x");
+
+        Assert.Equal(new Dictionary<string, string> { ["pid"] = "500", ["pstart"] = "1000" }, fields);
+    }
+
+    [Fact]
+    public void NoProcessIsNamedWithoutASessionOrWhenTwoRecordsRun()
+    {
+        Register("twin", Caller, "/w/twin", 501, "1001");
+        Process(501, 1, 1001);
+        Assert.Empty(Registry().ProcessFields("mbp/session-caller"));
+
+        environment.Remove("CLAUDE_CODE_SESSION_ID");
+        Assert.Empty(Registry().ProcessFields("mbp/session-caller"));
+    }
+
+    [Fact]
+    public void ARunningSessionOfAnotherCallerHoldsItsWorktree()
+    {
+        Register("other", "other-1", "/w/topic/sub", 4300, "7");
+        Process(4300, 1, 7);
+        var host = Registry();
+
+        Assert.True(host.WorktreeHeld("/w/topic", Caller));
+        Assert.False(host.WorktreeHeld("/w/elsewhere", Caller));
+        Assert.False(host.WorktreeHeld(null, Caller));
+        Assert.False(host.WorktreeHeld("/w/caller", Caller)); // the caller's own session never holds it
+    }
+
+    [Fact]
+    public void AProvablyDeadSessionDoesNotHoldItsWorktree()
+    {
+        Register("other", "other-1", "/w/topic", 4300, "7");
+
+        Assert.False(Registry().WorktreeHeld("/w/topic", Caller));
+    }
+
+    [Fact]
+    public void AnUnreadableRegistryHoldsEveryWorktree()
+    {
+        File.WriteAllText(Path.Combine(Home, ".claude", "sessions", "broken.json"), "nope");
+
+        Assert.True(Registry().WorktreeHeld("/w/topic", Caller));
+    }
+}
