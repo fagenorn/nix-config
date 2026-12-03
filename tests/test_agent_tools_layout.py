@@ -43,7 +43,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.claims.forge_land_lock",  # movement, lock_wait_check
         "agent_tools.claims.forge_owner_action",  # answer, inbox
         "agent_tools.delivery.look_marker",  # inbox, look_check, look_kept_check
-        "agent_tools.delivery.acceptance_criteria",  # inbox
+        "agent_tools.claims.issue_body",  # inbox
         "agent_tools.delivery.engine_ledger",  # console, engine_runs
         "agent_tools.release.release_profile",  # release_card
         "agent_tools.release.transaction_history",  # movement
@@ -58,7 +58,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     }),
     "delivery": frozenset({
         "agent_tools.claims.forge_land_lock",  # landing
-        "agent_tools.console.inbox",  # look_approval
+        "agent_tools.claims.issue_body",  # holding, look_marker, closing, landing, engine_graders, issue_setup
         "agent_tools.console.pictures",  # look_shoot
         "agent_tools.console.sprints",  # engine_batch, engine_needs
         "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue
