@@ -31,7 +31,7 @@ TIER = "integration"  # the whole deliveries build a repository and run the engi
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("default.stack-sync-plan", "default.resync-plan", "default.stack-sync-route", "default.resync-route",
-          "default.stack-sync-verify", "default.resync-verify",
+          "default.stack-sync-verify", "default.resync-verify", "default.land-gate",
           "deliver.stack-sync-verify", "deliver.resync-verify", "outline.stack-sync-verify", "outline.resync-verify",
           "restack.preflight", "restack.sync", "restack.restack-resolve", "restack.resynced")
 STEPS = StepCoverage(PROCEDURES, ("default", "deliver", "outline", "restack"), only=JUDGED)
@@ -61,10 +61,12 @@ class EngineStubbedStackTest(OutlineScenario):
         return self.outlined(replies, reads=True, issue=DEPENDENT, blocker=BLOCKER)
 
     def delivered(self, run) -> None:
-        """The default entry's whole delivery of the stacked issue ends `done`."""
+        """The default entry's whole delivery of the stacked issue runs to the landing gate and waits there: its blocker has
+        not landed (a stop that needs a retry), so the delivery never reaches the landing."""
         done = run.deliver(plan=None)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "blocker-unlanded")
+        self.assertEqual(run.transitions(run.runs()[0])[-1], ("land-gate", "waiting"))
 
     def ancestor(self, run, commit: str, of: str) -> bool:
         done = subprocess.run([REAL_GIT, "-C", str(run.fixture.root), "merge-base", "--is-ancestor", commit, of])
@@ -82,7 +84,7 @@ class EngineStubbedStackTest(OutlineScenario):
         self.assertTrue(self.ancestor(run, run.blocker_head, start["head"]))
         self.assertTrue(self.ancestor(run, later, start["head"]), "the blocker's commit is in HEAD when implement starts")
         self.assertIn(f"Merge #{BLOCKER} head into {run.branch}",
-                      run.world.git(run.fixture.root, "log", "--format=%s", "main").splitlines())
+                      run.world.git(run.fixture.root, "log", "--format=%s", run.branch).splitlines())
         self.assertIn(("stack-sync-plan", "current"), run.transitions(root))
         self.assertIn(("stack-sync-route", "merged"), run.transitions(root))
         self.assertEqual(self.named(run, "restack"), [])
@@ -102,8 +104,8 @@ class EngineStubbedStackTest(OutlineScenario):
         self.assertEqual(self.entered(run, child), ["preflight", "sync", "restack-resolve", "resynced"])
         self.assertEqual(len(self.launched(run, "restack-resolve")), 1)
         self.assertEqual(run.transitions(child)[-1], ("resynced", "current"))
-        self.assertTrue(self.ancestor(run, tip, "main"), "the resolution holds the blocker's tip")
-        self.assertEqual(run.world.git(run.fixture.root, "show", f"main:{CONFLICTING['path']}"), RESOLVED)
+        self.assertTrue(self.ancestor(run, tip, run.branch), "the resolution holds the blocker's tip")
+        self.assertEqual(run.world.git(run.fixture.root, "show", f"{run.branch}:{CONFLICTING['path']}"), RESOLVED)
 
 
 CONFLICT = {"verdict": "conflict", "blocker": BLOCKER, "branch": "b", "tip": "c" * 40, "files": ["fixture/farewell.py"]}

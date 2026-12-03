@@ -32,7 +32,7 @@ def part_finished() -> None:
 
 JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-read", "plan-review", "plan-graded",
           "open-findings", "plan-revise", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
-          "direct-lane", "verification", "landing", "closing")
+          "direct-lane", "verification", "land-gate", "landing", "closing")
 STEPS = StepCoverage(PROCEDURES, ("deliver",), only=JUDGED)
 
 
@@ -77,12 +77,12 @@ class PlannedStopsTest(PlannedWalk):
         clean = self.deliver(asked(PLAN_PASS), reported("plan-note", "posted"), landed)
         again = self.deliver(asked(PLAN_FINDINGS), revised(PLAN_PASS), reported("plan-revised-note", "posted"), landed)
 
-        self.assertEqual(self.edges(clean)[-7:], [("plan-note", "posted"), ("direct-lane", "done"),
+        self.assertEqual(self.edges(clean)[-8:], [("plan-note", "posted"), ("direct-lane", "done"),
                                                   ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"),
-                                                  ("landing", "done"), ("closing", "done")])
-        self.assertEqual(self.edges(again)[-7:], [("plan-revised-note", "posted"), ("direct-lane", "done"),
+                                                  ("land-gate", "free"), ("landing", "done"), ("closing", "done")])
+        self.assertEqual(self.edges(again)[-8:], [("plan-revised-note", "posted"), ("direct-lane", "done"),
                                                   ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"),
-                                                  ("landing", "done"), ("closing", "done")])
+                                                  ("land-gate", "free"), ("landing", "done"), ("closing", "done")])
         self.assertEqual((clean.action, again.action), (Done(), Done()))
 
 

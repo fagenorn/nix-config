@@ -181,7 +181,7 @@ class CloseOutWalk(Replayed):
         ended = cls.ended
         walked = [("direct-lane", "done", ended("done")), ("stack-sync-verify", "free", {"verdict": "free"}),
                   ("verification", "done", ended("done")),
-                  ("landing", "done", ended("done"))]
+                  ("land-gate", "free", {"verdict": "free"}), ("landing", "done", ended("done"))]
         return cls.events_to_direct_lane() + [event for step in walked for event in reported(*step)]
 
     def deliver_to_closing(self, *closing: list[dict]) -> engine_core.Replay:

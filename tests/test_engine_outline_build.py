@@ -35,7 +35,7 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 JUDGED = ("outline.start", "outline.issue", "outline.look-gate", "outline.looking", "outline.plan-preflight",
           "outline.outline", "outline.outline-mapped", "outline.outline-proven", "outline.outline-tested", "outline.outline-read",
           "outline.design-review", "outline.design-graded", "outline.outline-note", "outline.build",
-          "outline.verification", "outline.landing", "outline.closing", "outline-build.preflight",
+          "outline.verification", "outline.land-gate", "outline.landing", "outline.closing", "outline-build.preflight",
           "outline-build.lanes", "outline-build.build-slices", "outline-build.implement", "outline-build.implemented",
           "outline-build.lite-group", "outline-build.lite-review", "outline-build.lite-independent",
           "outline-build.lite-tally", "outline-slice.slice", "outline-slice.build", "outline-slice.slice-built")
@@ -108,10 +108,10 @@ class OutlineLookTest(OutlineBuildWalk):
 
     def test_an_unmarked_issue_goes_from_the_verification_through_the_landing_and_the_closing_to_done(self):
         replay = self.outline(designed(marked=False), called("build", "done"), synced(), called("verification", "done"),
-                              called("landing", "done"), called("closing", "done"))
+                              called("land-gate", "free"), called("landing", "done"), called("closing", "done"))
 
-        self.assertEqual(self.edges(replay)[-6:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
-                                                   ("look-gate", "unmarked"), ("landing", "done"),
+        self.assertEqual(self.edges(replay)[-7:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
+                                                   ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
                                                    ("closing", "done")])
         self.assertEqual(replay.action, Done())
 

@@ -40,7 +40,7 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual((deliver["looking"]["on"]["exhausted"], deliver["landing"]["on"]["exhausted"]),
                          ("awaiting-look", "awaiting-look"))
         self.assertEqual(deliver["looking"]["on"]["awaiting-look"], "awaiting-look")
-        self.assertEqual(deliver["look-gate"]["on"], {"marked": "looking", "unmarked": "landing", "exhausted": "awaiting-look"})
+        self.assertEqual(deliver["look-gate"]["on"], {"marked": "looking", "unmarked": "land-gate", "exhausted": "awaiting-look"})
         self.assertNotIn("look-not-on-engine", procedure("deliver")["stops"])
 
     def test_the_look_stops_and_stages_are_the_programs(self):

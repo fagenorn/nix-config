@@ -63,7 +63,7 @@ def stopped_delivery(name: str, marked: bool, look: str | None) -> list[dict]:
     if look is not None:
         walked.append(("looking", look, ended(look)))
     if look in (None, "done"):
-        walked.append(("landing", "checks-fix", ended("checks-fix")))
+        walked += [("land-gate", "free", {"verdict": "free"}), ("landing", "checks-fix", ended("checks-fix"))]
     return events_of(walked)
 
 
@@ -111,7 +111,7 @@ class ChecksContinueTest(RoundCase):
         self.assertIsInstance(replay.action, RunCall)
         self.assertEqual(replay.action.step, step)
 
-    def test_a_continue_from_a_checks_stop_with_the_head_unchanged_enters_landing(self):
+    def test_a_continue_from_a_checks_stop_with_the_head_unchanged_enters_the_landing_gate(self):
         self.verified_at_head()
 
         for name in NAMES:
@@ -120,7 +120,8 @@ class ChecksContinueTest(RoundCase):
                     replay = self.continued_to(name, marked, look)
 
                     self.assertIn(("reverified", "current"), edges_of(replay))
-                    self.assertCalls(replay, "landing")
+                    self.assertIsInstance(replay.action, RunCommand)  # the gate that stands before the landing
+                    self.assertEqual(replay.action.step, "land-gate")
 
     def test_a_continue_from_a_checks_stop_raised_in_the_look_enters_the_look(self):
         self.verified_at_head()

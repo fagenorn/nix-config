@@ -67,7 +67,7 @@ class OwnerAnswerTest(DefaultEntryContinue):
         continued = self.default(issue, called("direct-lane", "direct-review"), self.continued(stopped))
         landed = self.default(issue, called("direct-lane", "direct-review"), self.continued(stopped),
                               called("direct-lane", "done"), synced("stack-sync-verify"), called("verification", "done"),
-                              called("landing", "done"), called("closing", "done"))
+                              synced("land-gate"), called("landing", "done"), called("closing", "done"))
 
         self.assertEqual(stopped.action, Stop("direct-review", "owner-decision", "route"))
         self.assertIsInstance(continued.action, RunCall)

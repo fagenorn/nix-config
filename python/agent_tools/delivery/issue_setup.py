@@ -51,6 +51,13 @@ gone, or reset so that it no longer holds the recorded head, while the blocker i
 its `branch` and a detail that names `#<blocker>` and the reason (`stacked_branch.blocker_state`'s text); a merge git
 refuses for another reason is `error`.
 
+`stack-landed --holder <h> --issue <n> --worktree-path <p>` is the landing gate of a stacked run (ADR-delivery-038), after
+`git fetch origin`: the run `<h>` names has no `stack.json`: `free`. Its blocker is live and unlanded: `waiting`, with the
+blocker's `tip`. Its blocker has landed (`stacked_branch.blocker_state`) and HEAD already holds `origin/<integration>`:
+`landed`; else `git merge --no-ff origin/<integration>`, which holds the blocker: `merged` with `head`, or, once the merge is
+aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dropped`, naming `#<blocker>`; a git failure is
+`error`.
+
 `worktree-check` takes the same flags (the holder changes nothing it judges) and makes the same judgement with no fetch and no
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
@@ -387,17 +394,46 @@ def stack_sync(args: argparse.Namespace) -> dict:
     out = {"blocker": stack.blocker, "branch": stack.branch, "tip": tip}
     if _git(path, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode == 0:
         return {**out, "verdict": "current", "detail": f"HEAD holds the head {tip[:12]} of #{stack.blocker}"}
+    return {**out, **_merge_in(path, tip, f"Merge #{stack.blocker} head into {{here}}", f"the head {tip[:12]} of #{stack.blocker}")}
+
+
+def _merge_in(path: str, ref: str, message: str, what: str) -> dict:
+    """`git merge --no-ff ref` in `path` (`{here}` in `message` is its branch): the `merged` answer with the new `head`, or
+    the `conflict` answer with the unmerged `files` once the merge is aborted; a merge git refuses otherwise is a Failure."""
     here = _git(path, "branch", "--show-current").stdout.strip() or "HEAD"
-    done = _git(path, "merge", "--no-ff", "-m", f"Merge #{stack.blocker} head into {here}", tip, check=False)
+    done = _git(path, "merge", "--no-ff", "-m", message.format(here=here), ref, check=False)
     if done.returncode == 0:
-        return {**out, "verdict": "merged", "head": _git(path, "rev-parse", "HEAD").stdout.strip(),
-                "detail": f"merged the head {tip[:12]} of #{stack.blocker}"}
+        return {"verdict": "merged", "head": _git(path, "rev-parse", "HEAD").stdout.strip(), "detail": f"merged {what}"}
     if _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode != 0:
         raise Failure("git_failed", (done.stderr or done.stdout).strip())
     files = _git(path, "diff", "--name-only", "--diff-filter=U").stdout.split()
     _git(path, "merge", "--abort")
-    return {**out, "verdict": "conflict", "files": files,
-            "detail": f"merging the head {tip[:12]} of #{stack.blocker} conflicts in {', '.join(files)}"}
+    return {"verdict": "conflict", "files": files, "detail": f"merging {what} conflicts in {', '.join(files)}"}
+
+
+def stack_landed(args: argparse.Namespace) -> dict:
+    """The landing gate of a stacked run: its blocker must have landed, and HEAD must hold the integration branch that holds it
+    (see `stack-landed`)."""
+    stack = run_stack(args.holder)
+    if stack is None:
+        return {"verdict": "free", "detail": "the run is not stacked"}
+    path = args.worktree_path
+    integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
+    _git(path, "fetch", "origin")
+    try:
+        reading = stacked_branch.blocker_state(stack, Path(path), integration)
+    except stacked_branch.StackError as error:
+        raise Failure("git_failed", str(error)) from None
+    out = {"blocker": stack.blocker, "branch": stack.branch}
+    if reading.state == "dropped":
+        return {**out, "verdict": "dropped", "detail": reading.detail}
+    if reading.state == "live":
+        return {**out, "verdict": "waiting", "tip": reading.tip,
+                "detail": f"#{stack.blocker} has not landed: {reading.detail}"}
+    target = f"origin/{integration}"
+    if _git(path, "merge-base", "--is-ancestor", target, "HEAD", check=False).returncode == 0:
+        return {**out, "verdict": "landed", "detail": f"#{stack.blocker} landed and HEAD holds {target}"}
+    return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
 def _commit_list(path: str, *span: str) -> list[dict] | None:
@@ -1272,10 +1308,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--branch", required=True)
     sub.add_argument("--worktree-path", required=True)
     sub.add_argument("--holder")
-    sub = commands.add_parser("stack-sync")
-    sub.add_argument("--holder", required=True)
-    sub.add_argument("--issue", required=True, type=number)
-    sub.add_argument("--worktree-path", required=True)
+    for name in ("stack-sync", "stack-landed"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--holder", required=True)
+        sub.add_argument("--issue", required=True, type=number)
+        sub.add_argument("--worktree-path", required=True)
     for name in ("worktree", "worktree-check"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo-root", required=True)
@@ -1324,7 +1361,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "worktree": worktree,
+COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-sync": stack_sync, "stack-landed": stack_landed, "worktree": worktree,
             "worktree-check": worktree_check, "note": note, "plan-read": plan_read,
             "plan-note": plan_note, "read": read, "lane": lane, "criteria-form": criteria_form, "outline-read": outline_read,
             "outline-note": outline_note, "outline-note-check": outline_note_check,

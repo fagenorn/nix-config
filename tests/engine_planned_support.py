@@ -76,7 +76,7 @@ def revised(rereview: dict, findings: list[dict] = (PLAN_FINDING,), text: str = 
 
 def built_and_landed() -> list[dict]:
     """The calls of the direct lane, the verification, the landing and the closing, each ended done, with the sync
-    before the verification of a run that is not stacked."""
-    return [event for step in ("direct-lane", "stack-sync-verify", "verification", "landing", "closing")
-            for event in (reported(step, "free", {"verdict": "free"}) if step == "stack-sync-verify"
+    before the verification and the gate before the landing of a run that is not stacked."""
+    return [event for step in ("direct-lane", "stack-sync-verify", "verification", "land-gate", "landing", "closing")
+            for event in (reported(step, "free", {"verdict": "free"}) if step in ("stack-sync-verify", "land-gate")
                           else reported(step, "done", Replayed.ended("done")))]

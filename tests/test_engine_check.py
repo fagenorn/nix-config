@@ -1333,8 +1333,9 @@ SHIPPED_MEMBERS = {
 # `repush` call step, entered once per visit of its group or re-review, is bounded the same way.
 #
 # A walk starts at the first step, so a step only a continue re-enters (`reverified` and `look-reverified`, which a checks stop
-# names as its `reenter`) is on no walk, and `verification` and `look-gate`, entered once per walk, never outlast their bound
-# of 2; `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
+# names as its `reenter`) is on no walk, and `verification`, entered once per walk, never outlasts its bound
+# of 2 (the landing gate's `merged` answer sends a walk back to it, and so back to `look-gate`, which is why that one is
+# walked); `tests/test_engine_verify_checks_continue.py` replays the continue through both steps.
 CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reverified")
                          for outcome in ("current", "moved", "none", "error", "refused", "out-of-bounds", "exhausted"))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
@@ -1343,7 +1344,7 @@ CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reveri
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted"), ("stack-sync-verify", "exhausted")),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted")),
     "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
