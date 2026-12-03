@@ -21,7 +21,7 @@ BLOCKED_BUILD = {"status": "blocked", "start_head": SHA, "commit": SHA, "notes":
                  "sensitive": False, "ineligible": False, "tests": [], "holds": SHA}
 
 ROOT_ORDER = ["start", "plan-preflight", "outline", "outline-read", "design-review", "outline-note", "build",
-              "verification", "landing", "closing"]
+              "stack-sync-verify", "verification", "landing", "closing"]
 
 
 def building(path: str, text: str) -> dict:

@@ -179,7 +179,8 @@ class CloseOutWalk(Replayed):
         """The events of the shipped `deliver` procedure from its start through the direct lane, the verification and
         the landing, up to the `closing` call."""
         ended = cls.ended
-        walked = [("direct-lane", "done", ended("done")), ("verification", "done", ended("done")),
+        walked = [("direct-lane", "done", ended("done")), ("stack-sync-verify", "free", {"verdict": "free"}),
+                  ("verification", "done", ended("done")),
                   ("landing", "done", ended("done"))]
         return cls.events_to_direct_lane() + [event for step in walked for event in reported(*step)]
 

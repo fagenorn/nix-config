@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1343,7 +1343,7 @@ CONTINUE_ENTERED = tuple((step, outcome) for step in ("reverified", "look-reveri
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted")),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted"), ("stack-sync-verify", "exhausted")),
     "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
@@ -1495,7 +1495,8 @@ class ShippedProcedureTest(unittest.TestCase):
             self.assertEqual(step(deliver, called)["procedure"], procedure)
             for name in [n for n, s in load(PROCEDURES, procedure)["stops"].items() if "round" not in s]:
                 self.assertEqual(mapped[name], name)
-        self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "verification")
+        self.assertEqual(step(deliver, "direct-lane")["on"]["done"], "stack-sync-verify")
+        self.assertEqual(step(deliver, "stack-sync-verify")["on"]["free"], "verification")
         self.assertEqual(step(deliver, "verification")["on"]["done"], "look-gate")
         for name in ("ineligible", "task", "direct-review", "direct-fix", "codex-unavailable", "verify"):
             self.assertIn(name, deliver["stops"])

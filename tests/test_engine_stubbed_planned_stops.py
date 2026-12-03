@@ -77,11 +77,11 @@ class PlannedStopsTest(PlannedWalk):
         clean = self.deliver(asked(PLAN_PASS), reported("plan-note", "posted"), landed)
         again = self.deliver(asked(PLAN_FINDINGS), revised(PLAN_PASS), reported("plan-revised-note", "posted"), landed)
 
-        self.assertEqual(self.edges(clean)[-6:], [("plan-note", "posted"), ("direct-lane", "done"),
-                                                  ("verification", "done"), ("look-gate", "unmarked"),
+        self.assertEqual(self.edges(clean)[-7:], [("plan-note", "posted"), ("direct-lane", "done"),
+                                                  ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"),
                                                   ("landing", "done"), ("closing", "done")])
-        self.assertEqual(self.edges(again)[-6:], [("plan-revised-note", "posted"), ("direct-lane", "done"),
-                                                  ("verification", "done"), ("look-gate", "unmarked"),
+        self.assertEqual(self.edges(again)[-7:], [("plan-revised-note", "posted"), ("direct-lane", "done"),
+                                                  ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"),
                                                   ("landing", "done"), ("closing", "done")])
         self.assertEqual((clean.action, again.action), (Done(), Done()))
 

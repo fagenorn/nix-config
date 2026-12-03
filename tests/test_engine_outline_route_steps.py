@@ -106,6 +106,11 @@ def called(step: str, end: str) -> list[dict]:
     return reported(step, end, {"items": [{"end": end}]})
 
 
+def synced() -> list[dict]:
+    """The sync before the verification, of a run that is not stacked."""
+    return reported("stack-sync-verify", "free", {"verdict": "free"})
+
+
 def planned(outline: dict) -> list[dict]:
     return reported("outline", "planned", outline)
 
@@ -515,9 +520,9 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
                   + reported("outline-read", "read", FIRST_READ))
 
         replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), called("build", "done"),
-                             called("verification", "done"), called("landing", "done"), called("closing", "hold"))
+                             synced(), called("verification", "done"), called("landing", "done"), called("closing", "hold"))
 
-        self.assertEqual(self.edges(replay)[-5:], [("build", "done"), ("verification", "done"),
+        self.assertEqual(self.edges(replay)[-6:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
                                                    ("look-gate", "unmarked"), ("landing", "done"),
                                                    ("closing", "hold")])
         self.assertEqual(replay.action, Stop("hold", "owner-decision", "closing"))

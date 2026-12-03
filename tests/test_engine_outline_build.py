@@ -27,7 +27,8 @@ from tests.engine_route_walk import UNMEASURED, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.test_engine_check import load
 from tests.test_engine_outline_route_steps import (BUILD_INPUTS, BUILD_PREFLIGHT, BUILT, CRITERIA, FIRST_READ, INDEPENDENT,
-                                                   INPUTS, PREFLIGHT, SLICE_INPUTS, START, called, group, review)
+                                                   INPUTS, PREFLIGHT, SLICE_INPUTS, START, called, group, review,
+                                                   synced)
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
@@ -97,7 +98,7 @@ class OutlineBuildWalk(Replayed):
 
 class OutlineLookTest(OutlineBuildWalk):
     def test_a_marked_issue_on_the_outline_route_stops_at_awaiting_look_before_the_landing(self):
-        replay = self.outline(designed(marked=True), called("build", "done"), called("verification", "done"),
+        replay = self.outline(designed(marked=True), called("build", "done"), synced(), called("verification", "done"),
                               called("looking", "awaiting-look"))
 
         edges = self.edges(replay)
@@ -106,10 +107,10 @@ class OutlineLookTest(OutlineBuildWalk):
         self.assertNotIn("landing", [step for step, _ in edges])
 
     def test_an_unmarked_issue_goes_from_the_verification_through_the_landing_and_the_closing_to_done(self):
-        replay = self.outline(designed(marked=False), called("build", "done"), called("verification", "done"),
+        replay = self.outline(designed(marked=False), called("build", "done"), synced(), called("verification", "done"),
                               called("landing", "done"), called("closing", "done"))
 
-        self.assertEqual(self.edges(replay)[-5:], [("build", "done"), ("verification", "done"),
+        self.assertEqual(self.edges(replay)[-6:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
                                                    ("look-gate", "unmarked"), ("landing", "done"),
                                                    ("closing", "done")])
         self.assertEqual(replay.action, Done())

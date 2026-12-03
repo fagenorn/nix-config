@@ -35,12 +35,14 @@ BODY = "title\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the gree
 START = ("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w"))
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main", "routed": None,
              "route_detail": None, "adopted": None}
+SYNCED = ("stack-sync-verify", "free", {"verdict": "free"})  # a run that is not stacked
 PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                        ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
-                       ("direct-lane", "done", ended("done"))]}
+                       ("direct-lane", "done", ended("done")), SYNCED]}
 OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d"}),
-            ("design-review", "pass", DESIGN_PASS), ("outline-note", "posted"), ("build", "done", ended("done"))]
-PLANNED |= {"default": OUTLINED, "outline": OUTLINED}
+            ("design-review", "pass", DESIGN_PASS), ("outline-note", "posted")]
+BUILT = [("build", "done", ended("done")), SYNCED]
+PLANNED |= {"default": [*OUTLINED, ("stack-sync-route", "free", {"verdict": "free"}), *BUILT], "outline": [*OUTLINED, *BUILT]}
 
 
 def tearDownModule() -> None:
@@ -56,7 +58,8 @@ def stopped_delivery(name: str, marked: bool, look: str | None) -> list[dict]:
     stop it raised); a look that is done is followed by a landing a red check stopped at `checks-fix`."""
     issue = ("issue", "read", {"body": BODY, "marked": marked, "lane_paths": {}})
     opened = [START, issue] if name == "deliver" else [("criteria", "clear"), START, issue]
-    walked = [*opened, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name], ("verification", "done", ended("done"))]
+    synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
+    walked = [*opened, *synced, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name], ("verification", "done", ended("done"))]
     if look is not None:
         walked.append(("looking", look, ended(look)))
     if look in (None, "done"):

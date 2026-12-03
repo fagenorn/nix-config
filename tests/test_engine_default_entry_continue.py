@@ -22,7 +22,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import DEFAULT_BODY
-from tests.test_engine_default_entry import read_issue
+from tests.test_engine_default_entry import read_issue, synced
 from tests.test_engine_outline_route_steps import (FIRST_READ, INPUTS, PREFLIGHT, called, opened, planned, reviewed,
                                                    revised, rereviewed)
 
@@ -44,7 +44,7 @@ def part_finished() -> None:
 
 def preflighted(outline: dict, *after: list[dict]) -> list[dict]:
     """A planned issue's outline run from its preflight, then the events `after` the outline."""
-    return reported("plan-preflight", "clear", PREFLIGHT) + planned(outline) + [e for part in after for e in part]
+    return synced("stack-sync-plan") + reported("plan-preflight", "clear", PREFLIGHT) + planned(outline) + [e for part in after for e in part]
 
 
 class DefaultEntryContinue(Replayed):
@@ -61,24 +61,25 @@ class DefaultEntryContinue(Replayed):
 
 class OwnerAnswerTest(DefaultEntryContinue):
     def test_an_owner_answer_continues_a_small_issue_stopped_at_direct_review(self):
-        stopped = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "direct-review"))
+        issue = read_issue(DEFAULT_BODY) + synced("stack-sync-route")
+        stopped = self.default(issue, called("direct-lane", "direct-review"))
 
-        continued = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "direct-review"),
-                                 self.continued(stopped))
-        landed = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "direct-review"), self.continued(stopped),
-                              called("direct-lane", "done"), called("verification", "done"), called("landing", "done"),
-                              called("closing", "done"))
+        continued = self.default(issue, called("direct-lane", "direct-review"), self.continued(stopped))
+        landed = self.default(issue, called("direct-lane", "direct-review"), self.continued(stopped),
+                              called("direct-lane", "done"), synced("stack-sync-verify"), called("verification", "done"),
+                              called("landing", "done"), called("closing", "done"))
 
         self.assertEqual(stopped.action, Stop("direct-review", "owner-decision", "route"))
         self.assertIsInstance(continued.action, RunCall)
         self.assertEqual((continued.action.step, continued.action.procedure), ("direct-lane", "direct"))
-        self.assertEqual(self.edges(continued)[-2:], [("lane", "direct"), ("route", "direct")])
+        self.assertEqual(self.edges(continued)[-3:], [("lane", "direct"), ("stack-sync-route", "free"), ("route", "direct")])
         self.assertEqual(landed.action, Done())
 
     def test_an_owner_answer_continues_a_planned_issue_stopped_at_direct_review_without_planning_again(self):
         issue = read_issue(STANDARD)
         built = preflighted(OUTLINE, reported("outline-read", "read", FIRST_READ),
-                            reported("design-review", "pass", DESIGN_PASS), reported("outline-note", "posted"))
+                            reported("design-review", "pass", DESIGN_PASS), reported("outline-note", "posted"),
+                            synced("stack-sync-route"))
         stopped = self.default(issue, built, called("build", "direct-review"))
 
         continued = self.default(issue, built, called("build", "direct-review"), self.continued(stopped))
@@ -93,7 +94,7 @@ class OutlineFixTest(DefaultEntryContinue):
     def test_an_outline_the_engine_refuses_is_fixed_once_and_the_planned_issue_goes_on(self):
         replay = self.default(read_issue(STANDARD), preflighted(
             UNMAPPED, reported("outline-fix", "planned", OUTLINE), reported("outline-read", "read", FIRST_READ),
-            reported("design-review", "pass", DESIGN_PASS), reported("outline-note", "posted")))
+            reported("design-review", "pass", DESIGN_PASS), reported("outline-note", "posted"), synced("stack-sync-route")))
 
         edges = self.edges(replay)
         self.assertIn(("outline-mapped", "unmapped"), edges)
@@ -110,7 +111,7 @@ class OutlineFixTest(DefaultEntryContinue):
         replay = self.default(read_issue(STANDARD), preflighted(
             UNSTATED, reported("outline-read", "read", FIRST_READ), reviewed(CARRIES_FINDINGS),
             opened(CARRIES_FINDINGS, UNSTATED), revised(STATED), rereviewed(DESIGN_PASS),
-            reported("outline-revised-note", "posted")))
+            reported("outline-revised-note", "posted"), synced("stack-sync-route")))
 
         edges = self.edges(replay)
         self.assertIn(("design-review", "findings"), edges)

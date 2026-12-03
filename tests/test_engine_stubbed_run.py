@@ -81,7 +81,7 @@ class StubbedRunTest(Landing):
         renewals = [e for e in run.events(setup) if e["event"] == "keep_alive_ran"]
         self.assertEqual([(e["step"], e["verdict"]) for e in renewals], [("worktree", "renewed")])
         self.assertEqual(run.transitions(root), [("start", "done"), ("issue", "read"), ("lane", "direct"),
-                                                 ("direct-lane", "done"), ("verification", "done"),
+                                                 ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
                                                  ("look-gate", "unmarked"), ("landing", "done"),
                                                  ("closing", "done")])
         direct =self.child(run, "direct")

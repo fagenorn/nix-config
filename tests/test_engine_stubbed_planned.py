@@ -61,7 +61,7 @@ class PlannedRouteTest(Planned):
                           ("plan", "planned"), ("plan-tested", "tested"), ("plan-read", "read"),
                           ("plan-review", "pass"),
                           ("plan-graded", "clean"), ("plan-note", "posted"), ("direct-lane", "done"),
-                          ("verification", "done"), ("look-gate", "unmarked"), ("landing", "done"),
+                          ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"), ("landing", "done"),
                           ("closing", "done")])
         self.assertEqual(self.keys(run), ["applies", "plan", "plan-review", "implement", "lite-review"])
         self.assertIn(str(run.worktree_path), self.launch(run, "plan")["prompt"])
@@ -130,6 +130,7 @@ class PlannedBranchTest(PlannedWalk):
     def test_a_marked_issue_plans_on_the_standard_lane_and_stops_at_awaiting_look(self):
         replay = self.deliver(asked(PLAN_PASS, marked=True), reported("plan-note", "posted"),
                               reported("direct-lane", "done", self.ended("done")),
+                              reported("stack-sync-verify", "free", {"verdict": "free"}),
                               reported("verification", "done", self.ended("done")),
                               reported("looking", "awaiting-look", self.ended("awaiting-look")))
 
