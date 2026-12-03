@@ -24,10 +24,13 @@ public sealed class ForgeLandReturnTests
     {
         public List<IReadOnlyList<string>> Started { get; } = [];
 
+        /// <summary>What starting raises, as a spawn that cannot be made does; null for a start that answers its pid.</summary>
+        public Exception? Failure { get; init; }
+
         public int? StartKeeper(IReadOnlyList<string> argv)
         {
             Started.Add(argv);
-            return 4343;
+            return Failure is null ? 4343 : throw Failure;
         }
     }
 
@@ -38,6 +41,30 @@ public sealed class ForgeLandReturnTests
         {
             var reply = await inner.RunAsync(argv, cancellationToken);
             await after(argv);
+            return reply;
+        }
+    }
+
+    /// <summary>A gh that loses the reply of the first read of the lock after the delete was applied: the delete went through, the
+    /// read-back did not.</summary>
+    private sealed class LosesTheReadBack(IGh inner) : IGh
+    {
+        private bool deleted;
+        private bool lost;
+
+        public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+        {
+            var reply = await inner.RunAsync(argv, cancellationToken);
+            if (argv.Any(part => part.Contains("updateRefs(", StringComparison.Ordinal)) && argv[^1] == $"after={ForgeMarkers.ZeroOid}")
+            {
+                deleted = true;
+            }
+            else if (deleted && !lost && argv.SequenceEqual(["api", $"repos/{Slug}/git/ref/agent-locks/land/{Branch}"]))
+            {
+                lost = true;
+                return new ProcessResult(1, "", "Post \"https://api.github.com/graphql\": dial tcp 20.250.119.72:443: connect: network is unreachable", false);
+            }
+
             return reply;
         }
     }
@@ -104,5 +131,33 @@ public sealed class ForgeLandReturnTests
         Assert.Null(answer["pid"]);
         Assert.Single(keepers.Started);
         Assert.Equal(refs, world.Refs.Refs());
+    }
+
+    [Fact]
+    public async Task AReleaseRetriedAfterItsReadBackWasLostStillStartsTheKeeperOnce()
+    {
+        var world = Freeing(true);
+        var keepers = new Keepers();
+
+        var (exit, answer) = await Release(new LosesTheReadBack(world.Refs), keepers, Token);
+
+        Assert.Equal((0, "released", Epoch, 11, 4343), (exit, answer["verdict"]!.GetValue<string>(), answer["place"]!["since"]!.GetValue<long>(), answer["place"]!["pr"]!.GetValue<int>(), answer["pid"]!.GetValue<int>()));
+        Assert.Single(keepers.Started); // the retry found the registration it had written and must still keep it beating
+        Assert.DoesNotContain(Ref, world.Refs.Refs().Keys);
+        Assert.Equal(new Dictionary<string, string> { [$"{Epoch}-11-{Epoch + 100}"] = A, [$"freed-11-{Epoch + 100}"] = A }, Returned(world));
+    }
+
+    [Fact]
+    public async Task AKeeperThatCannotBeStartedLeavesTheReleaseAnsweredWithNoPid()
+    {
+        var world = Freeing(true);
+        var keepers = new Keepers { Failure = new UnauthorizedAccessException("the spawn record is not writable") };
+
+        var (exit, answer) = await Release(world.Refs, keepers, Token);
+
+        Assert.Equal((0, "released", Epoch, 11), (exit, answer["verdict"]!.GetValue<string>(), answer["place"]!["since"]!.GetValue<long>(), answer["place"]!["pr"]!.GetValue<int>()));
+        Assert.Null(answer["pid"]);
+        Assert.Single(keepers.Started);
+        Assert.False(world.Refs.Refs().ContainsKey(Ref));
     }
 }

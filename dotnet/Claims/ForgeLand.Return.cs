@@ -105,7 +105,7 @@ public sealed partial class ForgeLand
         {
             return processes?.StartKeeper(argv);
         }
-        catch (IOException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return null;
         }

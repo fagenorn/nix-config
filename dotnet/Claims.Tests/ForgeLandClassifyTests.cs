@@ -190,13 +190,12 @@ public sealed class ForgeLandClassifyTests
     }
 
     [Fact]
-    public async Task TheListingsAreReadOnlyWhenTheLookupListsNoHead()
+    public async Task TheListingsAreReadOnlyWhenTheLookupListsNoOpenHead()
     {
         var listed = new ForgeLandWorld(B);
         listed.PullsByCommit(B, LandPull(12, "closed", true, sha: B));
         await listed.Land("status", A, Token);
-        Assert.Empty(listed.Reads(OpenBased));
-        Assert.Empty(listed.Reads(ClosedBased));
+        Assert.Equal((1, 0, 0), (listed.Reads(OpenBased).Count, listed.Reads(ClosedBased).Count, listed.Reads(FromBranch).Count)); // a closed head still leaves the open listing to read
 
         var squashed = new ForgeLandWorld(B); // squash-merged: the lookup lists nothing
         squashed.Pulls(B, LandPull(12, "closed", true, sha: B));

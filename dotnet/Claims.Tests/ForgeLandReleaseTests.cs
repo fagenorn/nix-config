@@ -143,6 +143,19 @@ public sealed class ForgeLandReleaseTests
     }
 
     [Fact]
+    public async Task AFailedDeleteThatLeavesTheLockKeepsTheLeasesAtItsSha()
+    {
+        // The lock is still the caller's and a holder may still beat its lease: a release that failed drops nothing.
+        var world = new ForgeLandWorld(A);
+        await world.Forge.PostAllowingAsync($"repos/{Slug}/git/refs", [KeyValuePair.Create("ref", Leases + "5-11-9"), KeyValuePair.Create("sha", A)], [], Token);
+
+        var (exit, answer) = await Run(new Tap(world.Refs, argv => IsSwap(argv) && argv.Contains($"name={Ref}") ? Failed("gh: Forbidden (HTTP 403)") : null), A);
+
+        Assert.Equal((1, "error"), (exit, Verdict(answer)));
+        Assert.Equal(new Dictionary<string, string> { [Ref] = A, [Leases + "5-11-9"] = A }, world.Refs.Refs());
+    }
+
+    [Fact]
     public async Task AnUnappliedDeleteKeepsItsTransportClass()
     {
         (ProcessResult Failure, string Code, bool Transient)[] rows =

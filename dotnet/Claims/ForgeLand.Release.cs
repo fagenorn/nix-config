@@ -5,12 +5,12 @@ namespace AgentTools.Claims;
 public sealed partial class ForgeLand
 {
     /// <summary><c>release</c> (D1): deletes the lock by compare-and-swap at <c>--sha</c>, sent with no read before it, then reads
-    /// the lock back and answers by what it finds. The leases at the released sha go with the lock, and a drop that fails is
+    /// the lock back and answers by what it finds. The leases at the released sha go with the lock (none is dropped while the lock is still at that sha), and a drop that fails is
     /// ignored. A lock gone, or one another caller took after a swap the forge reported applied, is <c>released</c>; one still at
     /// <c>--sha</c> raises the swap's own code (not transient when the swap reported success); one at another sha is
     /// <c>not_held</c> (exit 3). With <c>--keep-place --since</c> the place is kept before the delete (ADR-claims-013), forgotten when
-    /// the delete left the lock, and the answer adds <c>place</c> and the keeper's <c>pid</c>. A retry carries nothing: it sends the delete again and classifies by the re-read.</summary>
-    private async Task<LandOutcome> ReleaseAsync(LandRequest request, CancellationToken cancellationToken)
+    /// the delete left the lock, and the answer adds <c>place</c> and the keeper's <c>pid</c>. A retry sends the delete again and classifies by the re-read; it carries only the place a try wrote and no try has started a keeper for.</summary>
+    private async Task<LandOutcome> ReleaseAsync(LandRequest request, LandAttempts? attempts, CancellationToken cancellationToken)
     {
         var keeping = request.KeepPlace;
         if (keeping != (request.Since is not null))
@@ -21,22 +21,37 @@ public sealed partial class ForgeLand
         var reference = LockRef(request.Branch);
         var node = await ForgeMarkers.RepoNodeIdAsync(forge, request.Repo, cancellationToken);
         var (place, wrote) = keeping ? await KeepPlaceAsync(request, node, cancellationToken) : (null, false);
-        var failure = await ForgeMarkers.CasRefAsync(forge, request.Repo, node, reference, request.Sha, ForgeMarkers.ZeroOid, cancellationToken);
-        var after = await ForgeMarkers.ReadRefAsync(forge, request.Repo, reference, cancellationToken);
-        try
+        if (attempts is not null)
         {
-            var leases = (await ReadLeasesAsync(request.Repo, request.Branch, cancellationToken)).Where(lease => lease.Oid == request.Sha);
-            await DropLeasesAsync(request.Repo, _ => Task.FromResult(node), leases, cancellationToken);
-        }
-        catch (ForgeError)
-        {
+            if (wrote && place is not null)
+            {
+                attempts.Unkept = place;
+            }
+            else if (keeping && attempts.Unkept is { } carried)
+            {
+                (place, wrote) = (carried, true); // an earlier try wrote this place and raised before its keeper started
+            }
         }
 
-        if (after == request.Sha)
+        var failure = await ForgeMarkers.CasRefAsync(forge, request.Repo, node, reference, request.Sha, ForgeMarkers.ZeroOid, cancellationToken);
+        var after = await ForgeMarkers.ReadRefAsync(forge, request.Repo, reference, cancellationToken);
+        if (after != request.Sha)
+        {
+            try
+            {
+                var leases = (await ReadLeasesAsync(request.Repo, request.Branch, cancellationToken)).Where(lease => lease.Oid == request.Sha);
+                await DropLeasesAsync(request.Repo, _ => Task.FromResult(node), leases, cancellationToken);
+            }
+            catch (ForgeError)
+            {
+            }
+        }
+        else
         {
             if (wrote && place is not null)
             {
                 await ForgetPlaceAsync(request, node, place.Pr, cancellationToken);
+                attempts?.Unkept = null;
             }
 
             throw new ForgeError(
@@ -47,6 +62,7 @@ public sealed partial class ForgeLand
 
         if (after is null || failure is null)
         {
+            attempts?.Unkept = null;
             Dictionary<string, object?>? extras = keeping
                 ? new()
                 {

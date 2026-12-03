@@ -47,7 +47,8 @@ public sealed partial class ForgeLand
     /// D5), plus the ones headed at it that the commit lookup did not list.
     /// The forge's commit lookup returns only open pull requests for a commit outside the default branch and only merged ones
     /// for a commit on it, so a holder it left out is found by its head sha instead, and only when no pull request already has
-    /// that head: first among the open pull requests on the branch (a head on the default branch, issue 905), then among the
+    /// that head (an open one ends the search; a closed one still leaves the open listing to read, since an open pull request with
+    /// the same head is left out by the lookup): first among the open pull requests on the branch (a head on the default branch, issue 905), then among the
     /// closed ones (a squash-merged, rebase-merged or closed holder), then, when none is found there, among the pull requests
     /// headed by the branch, open ones included, because the lookup can leave an open release pull request out. Each listing is
     /// read only when the one before it found none. A fork's pull request is never counted.</summary>
@@ -58,18 +59,20 @@ public sealed partial class ForgeLand
             .. (await ForgeMarkers.CommitPullsAsync(forge, slug, sha, cancellationToken))
                 .Where(pull => pull.BaseRef == branch || FromBranch(pull, branch)),
         ];
-        if (pulls.Any(pull => pull.HeadSha == sha))
+        if (pulls.Any(pull => pull.HeadSha == sha && pull.State == "open"))
         {
             return pulls;
         }
 
+        // A merged or closed pull request headed at the lock does not settle it: the lookup lists such a commit's merged pull
+        // requests only, so an open one with the same head (a sync pull request) is left out and only the open listing finds it.
         var known = pulls.Select(pull => pull.Number).ToHashSet();
-        Func<Task<IReadOnlyList<Pull>>>[] listings =
-        [
-            () => ForgeMarkers.OpenPullsHeadedAsync(forge, slug, branch, sha, cancellationToken),
-            () => ForgeMarkers.ClosedPullsHeadedAsync(forge, slug, branch, sha, cancellationToken),
-            () => ForgeMarkers.PullsFromAsync(forge, slug, branch, sha, cancellationToken),
-        ];
+        List<Func<Task<IReadOnlyList<Pull>>>> listings = [() => ForgeMarkers.OpenPullsHeadedAsync(forge, slug, branch, sha, cancellationToken)];
+        if (!pulls.Any(pull => pull.HeadSha == sha))
+        {
+            listings.Add(() => ForgeMarkers.ClosedPullsHeadedAsync(forge, slug, branch, sha, cancellationToken));
+            listings.Add(() => ForgeMarkers.PullsFromAsync(forge, slug, branch, sha, cancellationToken));
+        }
         foreach (var listing in listings)
         {
             var headed = (await listing()).Where(pull => !known.Contains(pull.Number)).ToList();

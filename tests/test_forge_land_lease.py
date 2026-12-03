@@ -216,6 +216,16 @@ class LeaseTest(base.QueueTest):
         self.assertEqual((code, out["verdict"]), (0, "released"))
         self.assertEqual(self.world.refs(), {})
 
+    def test_a_failed_release_keeps_the_leases_at_the_locks_sha(self):
+        """The lock is still the caller's and its holder may still beat the lease: a release that failed drops nothing."""
+        self.lock(A)
+        self.lease(11, 0, 0, sha=A)
+        refused = fm.ForgeError("gh_failed", "gh: Forbidden (HTTP 403)")
+        with mock.patch.object(fm, "cas_ref", return_value=refused):
+            code, out = run(*land("release", A))
+        self.assertEqual((code, out["verdict"], out["error"]), (1, "error", "gh_failed"))
+        self.assertEqual(self.leases(), {f"{LEASE}{EPOCH}-11-{EPOCH}": A})
+
     def hold(self, clock, *extra):
         with mock.patch.object(land_lock, "monotonic", clock.monotonic), \
                 mock.patch.object(land_lock, "sleep", clock.sleep):

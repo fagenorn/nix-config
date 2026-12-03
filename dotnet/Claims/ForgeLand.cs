@@ -60,7 +60,7 @@ public sealed partial class ForgeLand(Forge forge, Func<TimeSpan, CancellationTo
 
         if (request.Action == "release")
         {
-            return await ReleaseAsync(request, cancellationToken);
+            return await ReleaseAsync(request, attempts, cancellationToken);
         }
 
         if (request.Action == "refresh")

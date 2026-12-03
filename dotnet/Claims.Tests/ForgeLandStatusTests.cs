@@ -107,6 +107,17 @@ public sealed class ForgeLandStatusTests
     }
 
     [Fact]
+    public async Task AnOpenSyncHoldsAlthoughAMergedReleaseTheCommitLookupListsHadTheSameHead()
+    {
+        // The commit lookup of A lists merged release 9, whose head is A itself; open sync 30 has that head too and the lookup omits it.
+        var world = SyncWorld(A, releaseHead: A);
+
+        var (exit, answer) = await world.Land("status", B, Token);
+
+        Assert.Equal((0, "held_by", 30), (exit, answer["verdict"]!.GetValue<string>(), answer["pr"]!.GetValue<int>()));
+    }
+
+    [Fact]
     public async Task AForkPullRequestWithThatHeadNeverHoldsTheLock()
     {
         var world = SyncWorld(A, SyncPull(30, headRepo: "mallory/widgets"));
@@ -118,10 +129,10 @@ public sealed class ForgeLandStatusTests
 
     // Sync pull request 30 is open on the locked branch with head A, a commit on the default branch; the commit lookup of A
     // lists only merged release 9, whose head was D.
-    private static ForgeLandWorld SyncWorld(string lockSha, JsonObject? sync = null)
+    private static ForgeLandWorld SyncWorld(string lockSha, JsonObject? sync = null, string? releaseHead = null)
     {
         var world = new ForgeLandWorld(lockSha);
-        world.PullsByCommit(A, ReleasePull(9, "closed", true, sha: D));
+        world.PullsByCommit(A, ReleasePull(9, "closed", true, sha: releaseHead ?? D));
         world.Pulls(B, LandPull(11, sha: B));
         world.Based(sync ?? SyncPull(30));
         return world;
