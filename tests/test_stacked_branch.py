@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import stacked_branch
+from agent_tools.delivery import issue_branch, stacked_branch
 from agent_tools.verification import verified_tree
 
 from .outline_runs import RunTree
@@ -202,7 +202,7 @@ class StackedBranchTest(unittest.TestCase):
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
         self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), stack.head)
 
-    def test_a_fetch_of_the_blocker_branch_that_loses_a_race_for_a_tracking_ref_is_run_once_more(self):
+    def lose_the_first_fetch_of_the_blocker_branch(self, lost):
         # the blocker run's own `git fetch origin` moves the tracking ref first, right after the blocker pushed a new tip
         head = self.commit(self.worktree, "held.txt", "the head the dependent started from")
         git(self.repo, "push", "origin", f"{head}:refs/heads/issue-41-remote")
@@ -212,7 +212,6 @@ class StackedBranchTest(unittest.TestCase):
         tip = self.commit(other, "remote.txt", "a tip this clone does not hold")
         git(other, "push", "origin", "issue-41-remote")
         stack = stacked_branch.Stack(BLOCKER, "41-20261127T120000Z-0001", "issue-41-remote", head)
-        lost = "error: cannot lock ref 'refs/remotes/origin/issue-41-remote': incorrect old value provided\n"
         real = stacked_branch._git
         fetches = []
 
@@ -224,11 +223,20 @@ class StackedBranchTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 1, "", lost)
             return real(root, *args)
 
-        with mock.patch.object(stacked_branch, "_git", racing), mock.patch("time.sleep") as pause:
+        # the binding in stacked_branch, not time.sleep itself: subprocess waits on that function too
+        with mock.patch.object(stacked_branch, "_git", racing), mock.patch.object(stacked_branch, "time") as clock:
             reading = self.state(stack)
         self.assertEqual((reading.state, reading.tip), ("live", tip))
         self.assertEqual(len(fetches), 2)
-        pause.assert_called_once()
+        clock.sleep.assert_called_once_with(issue_branch.FETCH_RETRY_PAUSE)
+
+    def test_a_fetch_of_the_blocker_branch_that_loses_a_race_for_a_tracking_ref_is_run_once_more(self):
+        self.lose_the_first_fetch_of_the_blocker_branch(
+            "error: cannot lock ref 'refs/remotes/origin/issue-41-remote': incorrect old value provided\n")
+
+    def test_a_fetch_of_the_blocker_branch_that_finds_the_tracking_ref_moved_is_run_once_more(self):
+        self.lose_the_first_fetch_of_the_blocker_branch(
+            "error: cannot lock ref 'refs/remotes/origin/issue-41-remote': is at 1a2b3c but expected 4d5e6f\n")
 
     def test_a_stack_file_is_read_only_from_a_regular_record_and_never_taken_for_absent_when_it_exists(self):
         run = self.tree.run("default", [{"id": "start", "kind": "command"}], issue=43, inputs={})

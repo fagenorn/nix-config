@@ -191,7 +191,7 @@ def _remote_tip(root: Path, branch: str) -> str | None:
         raise StackError(f"git ls-remote failed: {done.stderr.strip()}")
     if _rev(root, f"{first[0]}^{{commit}}") is None:
         fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
-        if fetched.returncode != 0 and any(marker in fetched.stderr for marker in issue_branch.RACE_FAILURES):
+        if fetched.returncode != 0 and issue_branch.lost_race(fetched.stderr):
             time.sleep(issue_branch.FETCH_RETRY_PAUSE)  # lost a race for the tracking ref to the blocker run's own fetch
             fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
         if fetched.returncode != 0:
