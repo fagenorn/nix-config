@@ -664,9 +664,10 @@ DOTNET_CHECK_BUILD = "\n".join([
 ])
 DOTNET_CHECK_DEMO = "\n".join([
     'mkdir "$RUNNER_TEMP/dotnet-home"',
-    'HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
-    '"$AGENT_TOOLS_DOTNET" commands | tee "$RUNNER_TEMP/commands.txt"',
-    'grep -qx forge-issue "$RUNNER_TEMP/commands.txt"',
+    'commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 '
+    '"$AGENT_TOOLS_DOTNET" commands)"',
+    "printf '%s\\n' \"$commands\"",
+    "printf '%s\\n' \"$commands\" | grep -qx forge-issue",
 ])
 SETUP = ("not-lint", "runner setup")
 
@@ -703,6 +704,8 @@ CI_STEP_CLASSES = {
      "WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs "
      "--command just agent-workflow-tests-on-dotnet"):
         ("not-lint", "the suite's .NET-driven members, the test member agent-workflow-tests-on-dotnet"),
+    ("ci.yaml", DOTNET_CHECK, "actions/upload-artifact@v4"):
+        ("not-lint", "uploads the .NET-driven members' suite timing report"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
     ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
     ("ci.yaml", "agent-workflow-tests", CHECKOUT): SETUP,
