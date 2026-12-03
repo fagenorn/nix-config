@@ -131,17 +131,7 @@ public sealed partial class ForgeLand
 
         attempts?.Wrote = true;
         var failure = await ForgeMarkers.CasRefAsync(forge, slug, await node(cancellationToken), reference, lockSha, sha, cancellationToken);
-        var after = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
-        for (var retry = 0; retry < ReadbackRetries; retry++)
-        {
-            if (failure is not null || after != lockSha)
-            {
-                break;
-            }
-
-            await pause(ReadbackDelay, cancellationToken); // an applied swap whose read-back still shows the old sha (issue 816)
-            after = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
-        }
+        var after = await ReadBackAsync(slug, reference, lockSha, failure, cancellationToken); // an applied swap whose read-back still shows the old sha is waited out (issue 816)
 
         if (after == sha)
         {
