@@ -47,6 +47,85 @@ public static class AgentPlatform
     /// <summary>The registry location of the HOME environment variable.</summary>
     public static string RegistryPath() => RegistryPath(Home());
 
+    [DllImport("libc", EntryPoint = "umask")]
+    private static extern uint Umask(uint mask);
+
+    /// <summary>
+    /// The one atomic writer (D37): replaces <paramref name="target"/> with <paramref name="data"/> in one step, never a
+    /// partial file. The parent is created when missing; the bytes go to a <c>.resolve-project.*.tmp</c> file beside the
+    /// target, which takes the target's existing permission bits (a new target gets 0666 with the umask applied, what a
+    /// plain create would give it) and is renamed over it. The temporary file is removed on any failure.
+    /// </summary>
+    public static void WriteAtomically(string target, byte[] data)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("permission bits are POSIX");
+        }
+
+        var mode = DestinationMode(target);
+        var parent = Path.GetDirectoryName(Path.GetFullPath(target))!;
+        Directory.CreateDirectory(parent);
+        string? pending = null;
+        try
+        {
+            while (pending is null)
+            {
+                var candidate = Path.Combine(parent, $".resolve-project.{Path.GetRandomFileName()}.tmp");
+                try
+                {
+                    using var handle = new FileStream(candidate, new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        Share = FileShare.None,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    });
+                    pending = candidate;
+                    handle.Write(data);
+                    handle.Flush();
+                }
+                catch (IOException) when (pending is null && File.Exists(candidate))
+                {
+                    // a name collision: draw another
+                }
+            }
+
+            File.SetUnixFileMode(pending, mode);
+            File.Move(pending, target, overwrite: true);
+            pending = null;
+        }
+        finally
+        {
+            if (pending is not null)
+            {
+                File.Delete(pending);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The permission bits a replaced target must end up holding. A temporary file is created at 0600 and the rename
+    /// carries that mode onto the destination, so an existing target keeps exactly the bits it had, and a new one gets
+    /// 0666 with the process umask applied.
+    /// </summary>
+    private static UnixFileMode DestinationMode(string target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("permission bits are POSIX");
+        }
+
+        if (File.Exists(target))
+        {
+            return File.GetUnixFileMode(target);
+        }
+
+        var umask = Umask(0);
+        Umask(umask);
+        return (UnixFileMode)(0x1B6 & ~umask & 0xFFF);
+    }
+
     /// <summary>The registered fleet entries of the HOME environment variable.</summary>
     public static IReadOnlyList<RegistryEntry> ReadRegistry() => ReadRegistry(Home());
 
