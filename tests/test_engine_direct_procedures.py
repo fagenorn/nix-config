@@ -197,7 +197,15 @@ class DirectProcedureTest(unittest.TestCase):
                 text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
                 self.assertIn(keep, text.splitlines())
                 self.assertIn("named replacement", keep)
+                self.assertIn("Never weaken, skip or disable a check to make it pass.", keep)
                 self.assertNotRegex(text, r"(?i)weaken, skip or delete a test or")
+        sync = (PROCEDURES / "land-sync-fix.md").read_text(encoding="utf-8")
+        self.assertIn("run its named replacement in place of the file that held it", sync)
+        for name in ("design-review", "design-rereview"):  # a duplicate with extends none is a finding, not a pass
+            with self.subTest(f"{name} rubric"):
+                text = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8")
+                bullet = next(line for line in text.splitlines() if line.startswith("- a part whose `decided_in`"))
+                self.assertIn("a test that costs more than the fault needs", bullet)
         skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
         for path in [*PROCEDURES.glob("*.md"), skill]:
             with self.subTest(path.name):
@@ -208,14 +216,17 @@ class DirectProcedureTest(unittest.TestCase):
         def named(lines):
             return [line for line in lines if LISTED_NAMES.search(line)]
 
-        skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
         sentences = set(brief_evidence.SENTENCES)
+
+        def collect(lines):
+            return [line for line in lines if line in sentences or NEW_WORDING.search(line)]
+
+        skill = REPO_ROOT / "home/common/agent-skills/skills/design/SKILL.md"
         for name in BRIEFS:
             with self.subTest(name):
                 lines = (PROCEDURES / f"{name}.md").read_text(encoding="utf-8").splitlines()
-                collected = [line for line in lines if line in sentences or NEW_WORDING.search(line)]
-                self.assertTrue(collected)
-                self.assertEqual(named(collected), [])
+                self.assertTrue(collect(lines))
+                self.assertEqual(named(collect(lines)), [])
         with self.subTest("design skill"):
             lines = [line for line in skill.read_text(encoding="utf-8").splitlines() if NEW_WORDING.search(line)]
             self.assertTrue(lines)
@@ -228,8 +239,10 @@ class DirectProcedureTest(unittest.TestCase):
             self.assertEqual(brief_evidence.standards_section([]), "")
         with self.subTest("render labels"):
             self.assertEqual(named([label for _, label in outline_record.PLAN_FIELD_LABELS]), [])
-        with self.subTest("positive control"):
-            self.assertEqual(named(["Add the case to the existing pytest file."]), ["Add the case to the existing pytest file."])
+        with self.subTest("positive control"):  # a brief line of the new wording that names a tool, collected as a real one is
+            planted = "Add the case at the cheapest level, to the existing pytest file."
+            lines = (PROCEDURES / "direct-implement.md").read_text(encoding="utf-8").splitlines() + [planted]
+            self.assertEqual(named(collect(lines)), [planted])
 
     def test_the_direct_stops_keep_the_programs_names_and_needs(self):
         self.assertEqual(load(PROCEDURES, "direct")["stops"], {

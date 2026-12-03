@@ -10,6 +10,6 @@ Before committing, read git status in the worktree and stage by path only the fi
 
 Give the change evidence that fails without it, at the cheapest level the project's testing standard offers: an assertion added to an existing test counts, and a test may be replaced when the replacement is named with the fault it catches.
 
-Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion.
+Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion. Never weaken, skip or disable a check to make it pass.
 
 Return status (done, or blocked with the reason in notes), notes, declines (an empty list: this fix answers no review finding), tests, start_head (git -C <worktree> rev-parse HEAD before you change anything) and commit (the full sha of that HEAD after your last commit). Both are full shas.

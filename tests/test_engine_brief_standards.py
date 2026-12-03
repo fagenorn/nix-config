@@ -36,7 +36,7 @@ def contract_path(run: StubbedRun) -> Path:
 class BriefStandardsTest(unittest.TestCase):
     def delivered(self, standards: list[str] | None = None) -> tuple[StubbedRun, dict[str, str]]:
         """A finished blueprint delivery, with the contract's standards paths replaced by `standards` when given; the
-        stored prompt of the planner, the implementer and the reviewer."""
+        stored prompt of the planner, the implementer and the two reviewers (the plan's and the lite one's)."""
         run = StubbedRun(self, fixtures=FIXTURES, body=BODY, replies=PLANNED_REPLIES)
         if standards is not None:
             document = json.loads(contract_path(run).read_text("utf-8"))
@@ -49,7 +49,7 @@ class BriefStandardsTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         found = {path.name.split(".")[0]: path for directory in run.run_dirs()
                  for path in directory.glob("sessions/*.1.prompt.md")}
-        return run, {step: found[step].read_text("utf-8") for step in ("plan", "plan-review", "implement")}
+        return run, {step: found[step].read_text("utf-8") for step in ("plan", "plan-review", "implement", "lite-review")}
 
     def test_a_test_writing_or_reviewing_brief_carries_the_contracts_standards_paths_and_only_the_general_wording_without_them(self):
         run, prompts = self.delivered()
