@@ -196,7 +196,9 @@ CHECK_STEPS = [
     "Build the .NET executable",
     "Print the executable's commands",
     "Run the .NET-driven agent workflow tests",
+    "Upload .NET timing",
 ]
+TIMING_REPORT = "suite-timing/suite-timing.json"
 
 
 def jobs_where(predicate):
@@ -251,19 +253,48 @@ class DotnetCheck(unittest.TestCase):
         self.assertIn('"AGENT_TOOLS_DOTNET=$exe" >> "$GITHUB_ENV"', build)
         self.assertIn("/bin/agent-tools", build)
 
-        demo = "\n".join(owned(steps["Print the executable's commands"]))
-        self.assertIn('"$AGENT_TOOLS_DOTNET" commands', demo)
-        self.assertIn("tee", demo)
-        self.assertIn("grep -qx forge-issue", demo)
-        self.assertIn("DOTNET_CLI_TELEMETRY_OPTOUT=1", demo)
-
         run = steps["Run the .NET-driven agent workflow tests"]
-        self.assertEqual(['SUITE_RUNNER_JOBS: "4"'], step_env(run))
+        self.assertEqual(['SUITE_RUNNER_JOBS: "4"', f"SUITE_RUNNER_REPORT: {TIMING_REPORT}"], step_env(run))
         self.assertIn(
             "        run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
             f"nixpkgs#nodejs --command just {ON_DOTNET_RECIPE}",
             run,
         )
+
+    def commands_step(self, listing, status):
+        """Run the commands step's script, as the runner's default `bash -e` shell does, against an executable
+        that prints `listing` and exits `status`; return the completed process."""
+        script = "\n".join(line[10:] for line in owned(step_blocks(DOTNET_CHECK, WORKFLOW)["Print the executable's commands"])[2:])
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "agent-tools"
+            stub(exe, f"printf '%s\\n' {listing}\nexit {status}\n")
+            (Path(tmp) / "scratch").mkdir()
+            return subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True, timeout=60, check=False,
+                                  env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(Path(tmp) / "scratch"),
+                                       "AGENT_TOOLS_DOTNET": str(exe)})
+
+    def test_the_commands_step_passes_only_for_an_executable_that_succeeds_and_lists_forge_issue(self):
+        done = self.commands_step("other forge-issue", 0)
+        self.assertEqual((done.returncode, done.stdout), (0, "other\nforge-issue\n"), done.stderr)
+        for label, listing, status in (("fails after listing it", "forge-issue", 1),
+                                       ("does not list it", "other", 0),
+                                       ("fails without listing it", "other", 1)):
+            with self.subTest(label):
+                done = self.commands_step(listing, status)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+
+    def test_the_dotnet_timing_is_uploaded_on_its_own_and_the_required_check_does_not_wait_for_it(self):
+        upload = step_blocks(DOTNET_CHECK, WORKFLOW)["Upload .NET timing"]
+        self.assertIn("        if: ${{ !cancelled() }}", upload)
+        self.assertIn("        uses: actions/upload-artifact@v4", upload)
+        self.assertEqual(TIMING_REPORT, with_value(upload, "path"))
+        self.assertEqual("ignore", with_value(upload, "if-no-files-found"))
+        name = with_value(upload, "name")
+        self.assertEqual("suite-timing-dotnet-attempt-${{ github.run_attempt }}-${{ job.status }}", name)
+        self.assertFalse(name.startswith("suite-timing-shard-"))
+        join = "\n".join(job_blocks(WORKFLOW)["agent-workflow-tests"])
+        self.assertIn("pattern: suite-timing-shard-*", join)
+        self.assertNotIn(DOTNET_CHECK, join)
 
     def test_the_dotnet_check_is_not_a_required_context(self):
         attributes = [

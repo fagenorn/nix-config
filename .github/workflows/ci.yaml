@@ -159,12 +159,24 @@ jobs:
       - name: Print the executable's commands
         run: |
           mkdir "$RUNNER_TEMP/dotnet-home"
-          HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$AGENT_TOOLS_DOTNET" commands | tee "$RUNNER_TEMP/commands.txt"
-          grep -qx forge-issue "$RUNNER_TEMP/commands.txt"
+          commands="$(HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$AGENT_TOOLS_DOTNET" commands)"
+          printf '%s\n' "$commands"
+          printf '%s\n' "$commands" | grep -qx forge-issue
       - name: Run the .NET-driven agent workflow tests
+        # The runner writes each member's time for the next step to upload, as the shards do (ADR-delivery-015).
         env:
           SUITE_RUNNER_JOBS: "4"
+          SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
+      # Its own artifact: the required check's join reads only the shards' (`suite-timing-shard-*`) and must not wait for this
+      # job. With no `tests/test_*_on_dotnet.py` member the recipe runs nothing and writes no report.
+      - name: Upload .NET timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-timing-dotnet-attempt-${{ github.run_attempt }}-${{ job.status }}
+          path: suite-timing/suite-timing.json
+          if-no-files-found: ignore
 
   # The suite's shards: each runs the members SUITE_RUNNER_SHARD assigns it from the committed timings.
   # The matrix list is the one place the shard count is declared, and the join reads it from here.
