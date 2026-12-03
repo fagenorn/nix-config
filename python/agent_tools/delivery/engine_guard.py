@@ -167,52 +167,15 @@ def payload(text: str, directory: str) -> bytes:
                       sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def _descendants(root: int) -> list[int]:
-    """Every process below `root` in the process tree, whatever session it runs in."""
-    try:
-        listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
-                                 text=True, timeout=10, check=False).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    children: dict[int, list[int]] = {}
-    for line in listing.splitlines():
-        words = line.split()
-        if len(words) == 2 and all(word.isdigit() for word in words):
-            children.setdefault(int(words[1]), []).append(int(words[0]))
-    found, pending = [], [root]
-    while pending:
-        for child in children.get(pending.pop(), []):
-            if child not in found:
-                found.append(child)
-                pending.append(child)
-    return found
-
-
-def _reap(process: subprocess.Popen) -> None:
-    # The guard runs its policy row check in a session of its own, so the group kill
-    # below misses it. Stop the guard first so it starts nothing more, take its
-    # descendants while it still parents them, then kill them all.
-    try:
-        os.kill(process.pid, signal.SIGSTOP)
-    except (ProcessLookupError, PermissionError):
-        pass
-    for pid in _descendants(process.pid):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        process.kill()
-    except ProcessLookupError:
-        pass
+def _reap(process: subprocess.Popen) -> tuple[int, ...]:
+    # The guard runs its policy row check in a session of its own, so a group kill would miss it:
+    # `end_tree` freezes the guard, takes its descendants whatever their session, and ends them all.
+    ended = engine_stop.end_tree(process.pid)
     process.wait()
     for pipe in (process.stdout, process.stderr):
         if pipe is not None:
             pipe.close()
+    return ended
 
 
 def _terminate(signum: int, frame: object) -> None:

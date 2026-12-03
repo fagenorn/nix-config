@@ -504,12 +504,12 @@ class SpawnSiteTest(unittest.TestCase):
                     ("engine_batch.py", "_post_owner_action", "subprocess.run"),
                     ("engine_check.py", "verdict", "subprocess.run"),
                     ("engine_commands.py", "run", "subprocess.Popen"),
-                    ("engine_guard.py", "_descendants", "subprocess.run"),
                     ("engine_guard.py", "judge", "subprocess.Popen"),
                     ("engine_session.py", "own_worktree", "subprocess.run"),
                     ("engine_session.py", "launch", "subprocess.Popen"),
                     ("engine_shell.py", "read_head", "subprocess.run"),
-                    ("engine_stop.py", "process_started_at", "subprocess.run")]
+                    ("engine_stop.py", "process_started_at", "subprocess.run"),
+                    ("engine_stop.py", "_walk", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)
         self.assertEqual(unguarded_in(sources), {})
         plants = {

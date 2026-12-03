@@ -23,8 +23,18 @@ A leftover process group is the one a killed engine left running (`engine_shell.
 recorded process only when `same_process` finds the pid alive with the start time `ps -o lstart=` reports
 (read with `TZ=UTC` and `LC_ALL=C`, so in UTC) within `START_SLACK_SECONDS` of the recorded `started`; a start
 time that cannot be read is no match, and a process that does not match is never signalled. `end_leftover`
-sends SIGTERM to the group, waits up to `LEFTOVER_GRACE_SECONDS` for it to be gone, then SIGKILL and waits up
-to the same bound again, and returns; a group left only as zombies (`PermissionError` on macOS) counts as gone.
+ends the group through `end_tree`.
+
+`end_tree(root)` ends a whole process tree and returns the sorted pids it signalled. It freezes `root` with SIGSTOP
+(a root already gone is skipped), then reads the process table with `ps -A -o pid=,ppid=,pgid=,stat=` (the walk,
+bounded by `WALK_SECONDS`; zombies are left out). The tree is every descendant of `root`, whatever session it runs
+in, every member of `root`'s group and their descendants, so a root that has already exited still has its group
+ended. Each gets SIGTERM and then SIGCONT, so a frozen process runs its handler. The grace is counted in polls, not
+seconds: `GRACE_POLLS` polls `POLL_SECONDS` apart, each walking the table again from every pid already known and
+adding any new one (a child reparented to init, one forked during the grace), which gets the same two signals. A walk
+that times out or fails is a poll that found nothing new. The grace ends early once no known pid is alive. Every
+survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
+poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time.
 
 `began_by` is the looser reading `engine_shell._adopt_started` uses: the pid is alive and began no later than the
 recorded `started` plus the slack, however long before it.
@@ -56,8 +66,9 @@ STOPPED_BY_REQUEST = "stopped-by-request"
 STOP_NEED = "retry"
 POLL_SECONDS = 0.5
 START_SLACK_SECONDS = 5
-LEFTOVER_GRACE_SECONDS = 5
-LEFTOVER_POLL_SECONDS = 0.05
+GRACE_POLLS = 10
+WALK_SECONDS = 1
+END_SECONDS = (GRACE_POLLS + 2) * WALK_SECONDS + GRACE_POLLS * POLL_SECONDS
 
 
 class Stopped(Exception):
@@ -201,26 +212,83 @@ def began_by(pid: int, started: str) -> bool:
     return actual is not None and (actual - recorded).total_seconds() <= START_SLACK_SECONDS
 
 
-def _group_gone(pgid: int) -> bool:
+def _walk() -> dict[int, tuple[int, int]] | None:
+    """The live processes as {pid: (ppid, pgid)}, or None when `ps` timed out or failed."""
     try:
-        os.killpg(pgid, 0)
-    except (ProcessLookupError, PermissionError):  # gone, or only zombies left (macOS)
-        return True
-    return False
+        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat="], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=WALK_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    table: dict[int, tuple[int, int]] = {}
+    for line in done.stdout.splitlines():
+        words = line.split()
+        if len(words) == 4 and all(word.isdigit() for word in words[:3]) and not words[3].startswith("Z"):
+            table[int(words[0])] = (int(words[1]), int(words[2]))
+    return table
+
+
+def _tree(table: dict[int, tuple[int, int]], root: int, known: set[int]) -> set[int]:
+    """`known`, `root`'s group and every descendant of either, as `table` shows them."""
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    found = set(known)
+    pending = list(known) + [pid for pid, (_, pgid) in table.items() if pgid == root]
+    while pending:
+        pid = pending.pop()
+        if pid in table:
+            found.add(pid)
+        for child in children.get(pid, []):
+            if child not in found:
+                found.add(child)
+                pending.append(child)
+    return found
+
+
+def _send(pids, signum: int) -> None:
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signum)
+
+
+def end_tree(root: int) -> tuple[int, ...]:
+    """End `root`, its group and every descendant of either, whatever session each runs in.
+
+    Returns the sorted pids signalled; the module docstring describes the walk, the grace and `END_SECONDS`."""
+    known: set[int] = set()
+    try:
+        os.kill(root, signal.SIGSTOP)
+        known.add(root)
+    except (ProcessLookupError, PermissionError):  # gone, or a leader left unreaped as a zombie (macOS)
+        pass
+
+    def grow(table: dict[int, tuple[int, int]] | None) -> set[int]:
+        fresh = set() if table is None else _tree(table, root, known) - known
+        known.update(fresh)
+        return fresh
+
+    grow(_walk())
+    for signum in (signal.SIGTERM, signal.SIGCONT):
+        _send(known, signum)
+    for _ in range(GRACE_POLLS):
+        time.sleep(POLL_SECONDS)
+        table = _walk()
+        fresh = grow(table)
+        for signum in (signal.SIGTERM, signal.SIGCONT):
+            _send(fresh, signum)
+        if table is not None and not any(pid in table for pid in known):
+            return tuple(sorted(known))
+    table = _walk()
+    grow(table)
+    _send([pid for pid in known if table is None or pid in table], signal.SIGKILL)
+    return tuple(sorted(known))
 
 
 def end_leftover(pid: int) -> None:
-    """End the leftover process group `pid`: SIGTERM, then SIGKILL, each waited for up to the grace."""
-    for sent in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(pid, sent)
-        except (ProcessLookupError, PermissionError):
-            return
-        deadline = time.monotonic() + LEFTOVER_GRACE_SECONDS
-        while time.monotonic() < deadline:
-            if _group_gone(pid):
-                return
-            time.sleep(LEFTOVER_POLL_SECONDS)
+    """End the leftover process group `pid` and its descendants through `end_tree`."""
+    end_tree(pid)
 
 
 def communicate(process: subprocess.Popen, data: bytes | None, *,

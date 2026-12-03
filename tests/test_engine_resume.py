@@ -252,7 +252,7 @@ class StartTimeTest(unittest.TestCase):
         pid = orphan_sleeper(self, ignore_term=True)
         began = time.monotonic()
         engine_stop.end_leftover(pid)
-        self.assertLess(time.monotonic() - began, 2 * engine_stop.LEFTOVER_GRACE_SECONDS + 2)
+        self.assertLess(time.monotonic() - began, 2 * engine_stop.END_SECONDS + 2)
         # The leader may linger as a zombie until init reaps it, and killpg then raises
         # PermissionError on macOS, so poll the zombie-aware liveness rather than the group.
         deadline = time.monotonic() + 5

@@ -412,6 +412,38 @@ def pid_in(path: Path) -> bool:
     return path.exists() and bool(path.read_text().strip())
 
 
+TRAPPING_ROOT = (
+    "import os,signal,subprocess,sys,time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+    "                         start_new_session=True)\n"
+    "open(sys.argv[1], 'w').write(f'{os.getpid()} {child.pid}')\n"
+    "time.sleep(60)\n")
+
+
+class EndTreeTest(unittest.TestCase):
+    def test_ending_a_tree_kills_a_member_that_traps_sigterm_and_its_child_in_a_new_session(self):
+        with tempfile.TemporaryDirectory() as name:
+            pidfile = Path(name) / "pids"
+            root = subprocess.Popen([sys.executable, "-c", TRAPPING_ROOT, str(pidfile)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap_from, pidfile)
+            self.addCleanup(reap, root.pid)
+            until(self, lambda: pid_in(pidfile), 10)
+            root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            self.assertEqual(root_pid, root.pid)
+            self.assertNotEqual(os.getpgid(child_pid), root.pid)  # the child left the root's group
+            ended = engine_stop.end_tree(root.pid)
+            self.assertIsInstance(ended, tuple)
+            self.assertEqual(list(ended), sorted(ended))
+            self.assertIn(root_pid, ended)
+            self.assertIn(child_pid, ended)
+            root.wait()
+            gone(self, root_pid)
+            gone(self, child_pid)
+
+
 class EngineStopTest(unittest.TestCase):
     stop_began: float | None = None
 
