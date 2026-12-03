@@ -5,11 +5,13 @@ namespace AgentTools.Claims;
 /// <summary>What one land action answered: the result and the exit code the command prints it with.</summary>
 public sealed record LandOutcome(LandResult Result, int Exit);
 
-/// <summary>The cross-host land lock of <c>agent_tools.claims.forge_land_lock</c>. It answers <c>status</c> and the two usage
-/// checks of <c>acquire</c> that need no forge; every action not built here is refused with a land-shaped usage line. A
-/// <see cref="ForgeError"/> is the caller's to answer.</summary>
-public sealed partial class ForgeLand(Forge forge)
+/// <summary>The cross-host land lock of <c>agent_tools.claims.forge_land_lock</c>. It answers <c>status</c>, the one-shot
+/// <c>acquire</c> and the two usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
+/// land-shaped usage line. A <see cref="ForgeError"/> is the caller's to answer.</summary>
+public sealed partial class ForgeLand(Forge forge, Func<TimeSpan, CancellationToken, Task>? sleep = null)
 {
+    private readonly Func<TimeSpan, CancellationToken, Task> pause = sleep ?? Task.Delay;
+
     /// <summary>The lock ref of a branch: <c>refs/agent-locks/land/&lt;branch&gt;</c>.</summary>
     public const string LockPrefix = "refs/agent-locks/land/";
 
@@ -19,9 +21,18 @@ public sealed partial class ForgeLand(Forge forge)
     /// <summary>What <c>land keep --seconds</c> defaults to (the Python's <c>HOLD_BOUND</c>).</summary>
     public const int HoldBound = 2400;
 
+    /// <summary>How many times an acquire creates a free lock before it gives up (the Python's <c>CREATE_ROUNDS</c>).</summary>
+    public const int CreateRounds = 3;
+
+    /// <summary>How many times a swap's read-back is repeated while it shows the old sha (<c>READBACK_RETRIES</c>).</summary>
+    public const int ReadbackRetries = 3;
+
+    /// <summary>The wait between two read-backs (<c>READBACK_DELAY</c>, one second).</summary>
+    public static readonly TimeSpan ReadbackDelay = TimeSpan.FromSeconds(1);
+
     public static string LockRef(string branch) => LockPrefix + branch;
 
-    public async Task<LandOutcome> RunAsync(LandRequest request, CancellationToken cancellationToken)
+    public async Task<LandOutcome> RunAsync(LandRequest request, CancellationToken cancellationToken, LandAttempts? attempts = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (request.Action == "acquire")
@@ -42,7 +53,14 @@ public sealed partial class ForgeLand(Forge forge)
             return await StatusAsync(request, cancellationToken);
         }
 
-        var what = request.Action == "acquire" && request.Wait ? "forge-claim land acquire --wait" : $"forge-claim land {request.Action}";
+        if (request.Action == "acquire" && !request.Wait && !request.Release && !request.Lease)
+        {
+            return await AcquireAsync(request, attempts, cancellationToken);
+        }
+
+        var what = request.Action == "acquire"
+            ? $"forge-claim land acquire {(request.Wait ? "--wait" : request.Release ? "--release" : "--lease")}"
+            : $"forge-claim land {request.Action}";
         return Usage(request, $"{what} is not available here");
     }
 
