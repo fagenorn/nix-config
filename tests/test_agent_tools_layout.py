@@ -48,6 +48,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.release.release_profile",  # release_card
         "agent_tools.release.transaction_history",  # movement
         "agent_tools.release.transaction_storage",  # movement
+        "agent_tools.verification.suite_record",  # suite_time
         "agent_tools.verification.verify_checks",  # live_fault_check
         "agent_tools.verification.verify_answer",  # answer, inbox, service
         "agent_tools.verification.verify_owner",  # view
@@ -68,8 +69,10 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.derived_values",  # verify_slot
         "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell, fail_proof
         "agent_tools.project_contract.size_findings",  # landing
+        "agent_tools.verification.suite_record",  # fail_proof, landing, suite_upkeep
         "agent_tools.verification.verified_tree",  # landing
-        "agent_tools.verification.verify_block",  # holding
+        "agent_tools.verification.verify_block",  # holding, suite_upkeep
+        "agent_tools.verification.verify_exec",  # suite_upkeep
         "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding

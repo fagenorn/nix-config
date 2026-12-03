@@ -225,8 +225,9 @@ class OneListTest(FixtureBranch):
 
 
 class ShippedListTest(unittest.TestCase):
-    def test_the_shipped_list_names_the_tier_gate_and_the_timings_test_and_both_are_suite_members(self):
+    def test_the_shipped_list_names_the_tier_gate_and_it_is_a_suite_member(self):
         listed = json.loads((REPO_ROOT / new_test_judges.NEW_TEST_JUDGES).read_text(encoding="utf-8"))
-        self.assertLessEqual({"tests/test_suite_tiers.py", "tests/test_suite_runner_split.py"}, set(listed))
+        self.assertLessEqual({"tests/test_suite_tiers.py"}, set(listed))
+        self.assertNotIn("tests/test_suite_runner_split.py", listed)
         members = suite_members((REPO_ROOT / "justfile").read_text(encoding="utf-8"), REPO_ROOT)
         self.assertLessEqual(set(listed), set(members))

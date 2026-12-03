@@ -502,6 +502,7 @@ A project entry is `{"type": "project", "project_id", "root", "quiet",
 "notices": [<notice entry>, ...], "notice_post": <bool>,
 "overlaps": [<overlap entry>, ...], "waits": [<wait entry>, ...],
 "engine_runs": [<engine run entry>, ...],
+["suite_time": {"weeks": [<seconds>, ...], "text": "<text>"},]
 "questions": null | {"label": "Questions", "count": <int>,
 "threads": [{"id", "questions": [<question entry>, ...], "follow_up": <bool>}, ...]},
 "tracker_read": {"ok": <bool>, "read_at": "<ISO time>" | null,
@@ -520,6 +521,9 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
     its `spend`), in issue order; it is empty without the argument, a run of an unregistered project shows nowhere, and a project with one is active.
     A run stopped with a `need` other than `nothing` counts once in `inbox_items` and the headline; alone, it sets `ENGINE_SENTENCE`.
     With `engine_lines` false (a guest's view) no engine run line is shown or counted, while the states still feed each sprint's movement.
+
+    `suite_time` is present only with a reading (`suite_time.py`): the project's suite seconds over the last weeks, oldest
+    first, and the week's change in plain words; the `suite_time` argument of `derive_view` maps a project id to its `SuiteTime`.
 
     <wait entry> = {"key", "issue": <int>, "url", "until": "<ISO time>" | null, "text": "<text>"}
     <notice entry> = {"id": <int>, "sprint_id", "poster": "<sprint title>",
@@ -871,6 +875,7 @@ from agent_tools.console.event_log import (
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
+from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
 from agent_tools.console.sessions import (
     ENDED,
     IDLE,
@@ -2038,7 +2043,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    engine_runs: Sequence[Mapping] = (), engine_states: Sequence[engine_runs_module.RunState] = (),
                    moves: Mapping[str, MoveNote] | None = None, titles: Mapping[int, str] = EMPTY,
                    associated: Mapping[str, Sequence[str]] | None = None,
-                   permission_held: Collection[str] = ()) -> dict:
+                   permission_held: Collection[str] = (), suite_time: SuiteTime | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2084,6 +2089,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
         "engine_runs": [dict(e) for e in engine_runs],
         "questions": questions,
         "tracker_read": None if read is None else {"ok": read.ok, "read_at": read.read_at, "began_at": read.began_at},
+        **({} if suite_time is None else {"suite_time": suite_time_wire(suite_time)}),
     }
 
 
@@ -2377,6 +2383,7 @@ def derive_view(
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
     issue_titles: Mapping[str, Mapping[int, str]] | None = None,
+    suite_time: Mapping[str, SuiteTime] | None = None,
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
 ) -> dict:
     states = list(states)
@@ -2506,14 +2513,16 @@ def derive_view(
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
                               engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves,
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
-                              associated=associated, permission_held=permission_held)
+                              associated=associated, permission_held=permission_held,
+                              suite_time=(suite_time or {}).get(s.project_id))
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
                                     nudges=nudges, looked=looked, notices=notices[s.project_id],
                                     notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                                     read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                                    titles=(issue_titles or {}).get(s.project_id, EMPTY))
+                                    titles=(issue_titles or {}).get(s.project_id, EMPTY),
+                                    suite_time=(suite_time or {}).get(s.project_id))
                      for s in quiet]
     counted = {s.sprint_id for s in (*briefs, *stalls, *starts, *unprogressed)}
     counted.update(s.sprint_id for s, _ in asked)
