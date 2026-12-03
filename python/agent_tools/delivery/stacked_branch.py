@@ -23,9 +23,10 @@ on origin (origin is asked, never its cached remote-tracking ref, which a delete
 head is not an ancestor of its tip (the branch was reset), with a detail that names `#<blocker>` and the reason; else
 `live` with the branch's current tip (the local branch, else origin's). `tip` is None when the state is `dropped`.
 
-`own_base(stack, repo_root, integration, worktree)` is the revision a stacked run's own work is measured from: the
-newest commit holding the blocker's work that the worktree's HEAD holds (a `Reading`'s `tip`), else the recorded head, so
-a diff from it never shows the blocker's change as the dependent's."""
+`own_base(stack, repo_root, integration)` is the revision a stacked run's own work is measured from: the blocker's
+current tip (a `Reading`'s `tip`, whether or not the run's HEAD holds it yet), else the recorded head when the blocker
+is dropped or git cannot be read. `git diff <tip>...HEAD` starts at the merge base, so it never shows the blocker's
+change, whichever of its commits the run has taken in, as the dependent's."""
 
 from __future__ import annotations
 
@@ -193,15 +194,13 @@ def _remote_tip(root: Path, branch: str) -> str | None:
     return first[0]
 
 
-def own_base(stack: Stack, repo_root: Path, integration: str, worktree: Path | None = None) -> str:
+def own_base(stack: Stack, repo_root: Path, integration: str) -> str:
     """The revision the stacked run's own work is measured from (see the module docstring)."""
     try:
         tip = blocker_state(stack, repo_root, integration).tip
-        if tip is not None and worktree is not None and Path(worktree).is_dir() and _is_ancestor(Path(worktree), tip, "HEAD"):
-            return tip
     except StackError:
-        pass
-    return stack.head
+        return stack.head
+    return stack.head if tip is None else tip
 
 
 def blocker_state(stack: Stack, repo_root: Path, integration: str) -> Reading:

@@ -8,7 +8,7 @@ error is exit 2 with `error` `usage`.
 `preflight --repo-root <path> --issue <n> [--holder <h>]` prints `{verdict, branch, worktree_path,
 integration_branch, base, issue_text, plan, pr, detail}`. `base` is the revision the issue's own work is measured from
 (`git diff <base>...HEAD` is that work): `origin/<integration>`, or, for a run whose `stack.json` the holder names, the
-newest commit holding its blocker that the worktree holds, else the recorded blocker head (`stacked_branch.own_base`),
+blocker's current tip, else the recorded blocker head when it is dropped (`stacked_branch.own_base`),
 so no review reads the blocker's change as the issue's. The branch is `issue-branch`'s (it fetches
 origin). The verdict is the first gate that refuses, in this order: `closed` (the issue is
 not open), `parked` (it carries the label `needs-verification` or `parked`), `duplicate` (a
@@ -345,7 +345,7 @@ def preflight(args: argparse.Namespace) -> dict:
     except issue_branch.BranchRefusal as refusal:
         raise _refusal(refusal) from None
     out = _judged(args, snapshot, derived)
-    out["base"] = own_base(args.holder, args.repo_root, out["integration_branch"], out["worktree_path"])
+    out["base"] = own_base(args.holder, args.repo_root, out["integration_branch"])
     return out
 
 
@@ -450,13 +450,13 @@ def stack_landed(args: argparse.Namespace) -> dict:
     return {**out, **_merge_in(path, target, f"Merge {target} into {{here}}", f"{target}, which holds #{stack.blocker}")}
 
 
-def own_base(holder: str | None, repo_root: str, integration: str, worktree: str | None) -> str:
-    """The revision the run's own work is measured from: `origin/<integration>`, or for a stacked run the newest commit
-    holding its blocker that the worktree holds (`stacked_branch.own_base`), so no review shows the blocker's change."""
+def own_base(holder: str | None, repo_root: str, integration: str) -> str:
+    """The revision the run's own work is measured from: `origin/<integration>`, or for a stacked run its blocker's
+    current tip (`stacked_branch.own_base`), so no review shows the blocker's change."""
     stack = run_stack(holder)
     if stack is None:
         return f"origin/{integration}"
-    return stacked_branch.own_base(stack, Path(repo_root), integration, Path(worktree) if worktree else None)
+    return stacked_branch.own_base(stack, Path(repo_root), integration)
 
 
 def _commit_list(path: str, *span: str) -> list[dict] | None:
@@ -497,7 +497,7 @@ def plan_preflight(args: argparse.Namespace) -> dict:
     out = _judged(argparse.Namespace(issue=args.issue, holder=None), _resolve(args.repo_root), adopted)
     del out["merged_refs"], out["fail_proof"]
     out["routed"] = None
-    out["base"] = own_base(args.holder, args.repo_root, out["integration_branch"], out["worktree_path"])
+    out["base"] = own_base(args.holder, args.repo_root, out["integration_branch"])
     out["adopted"] = adopted_work(out["worktree_path"], args.branch, out["integration_branch"],
                                   out["base"] if run_stack(args.holder) else None)
     worktree = Path(out["worktree_path"])
@@ -865,7 +865,7 @@ def outline_preflight(args: argparse.Namespace) -> dict:
     record = outline_record.approved(outline_record.root_run(args.holder, args.issue))
     return {"verdict": "clear", "worktree_path": record["worktree_path"], "branch": record["branch"],
             "integration_branch": record["integration_branch"],
-            "base": own_base(args.holder, record["worktree_path"], record["integration_branch"], record["worktree_path"]),
+            "base": own_base(args.holder, record["worktree_path"], record["integration_branch"]),
             "slices": [s["n"] for s in record["outline"]["slices"]], "digest": record["digest"]}
 
 
@@ -1038,7 +1038,7 @@ def outline_slice(args: argparse.Namespace) -> dict:
         path, branch = _lane_names(record, _lane_of(lanes, args.item))
         diff, commits = _lane_view(path, record["branch"], f"origin/{integration}")
     else:
-        base = own_base(args.holder, path, integration, path)  # a stacked run's blocker change is not this slice's
+        base = own_base(args.holder, path, integration)  # a stacked run's blocker change is not this slice's
         diff = _git(path, "diff", f"{base}...HEAD").stdout
         commits = _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,

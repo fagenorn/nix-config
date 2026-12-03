@@ -164,15 +164,15 @@ class StackStepsTest(unittest.TestCase):
         self.assertEqual((code, answer["verdict"], answer["base_sha"]), (0, "made", self.head), answer)
 
     def test_the_own_base_of_a_stacked_run_is_what_it_holds_of_its_blocker_and_that_of_any_other_is_the_integration_branch(self):
-        base = issue_setup.own_base(self.holder, str(self.root), "main", str(self.worktree))
+        base = issue_setup.own_base(self.holder, str(self.root), "main")
         self.assertEqual(base, self.head)
         (self.worktree / "own.txt").write_text("own\n", encoding="utf-8")
         self.git("-C", str(self.worktree), "add", "own.txt")
         self.git("-C", str(self.worktree), "commit", "-m", "own work")
         self.assertEqual(self.git("-C", str(self.worktree), "diff", "--name-only", f"{base}...HEAD"), "own.txt")
         with mock.patch.dict(os.environ, self.world.env, clear=True):
-            self.assertEqual(issue_setup.own_base("host-a/41-none", str(self.root), "main", str(self.worktree)), "origin/main")
-            self.assertEqual(issue_setup.own_base(None, str(self.root), "main", str(self.worktree)), "origin/main")
+            self.assertEqual(issue_setup.own_base("host-a/41-none", str(self.root), "main"), "origin/main")
+            self.assertEqual(issue_setup.own_base(None, str(self.root), "main"), "origin/main")
 
     def test_a_review_reads_the_run_s_own_diff_and_the_applicability_reviewer_the_code_the_run_starts_from(self):
         for name in ("direct-review.md", "direct-review-lite.md"):

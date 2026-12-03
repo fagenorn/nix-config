@@ -166,18 +166,41 @@ class StackedBranchTest(unittest.TestCase):
         dependent = self.scratch / "wt-43"
         git(self.repo, "worktree", "add", "-b", "issue-43-dependent", str(dependent), verified)
         self.commit(dependent, "own.txt", "the dependent's own work")
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main", dependent), verified)
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), verified)
 
         later = self.commit(self.worktree, "later.txt", "a later blocker commit")
         git(dependent, "merge", "--no-ff", "-m", "sync", later)
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main", dependent), later,
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), later,
                          "the blocker commit the run took in is not the run's own work")
         self.assertEqual(git(dependent, "diff", "--name-only", f"{later}...HEAD"), "own.txt")
 
         git(self.repo, "push", "origin", f"{later}:refs/heads/main")
         landed = self.state(stack)
         self.assertEqual((landed.state, landed.tip), ("landed", later))
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main", dependent), later)
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), later)
+
+    def test_a_run_measures_its_own_work_from_the_blocker_tip_though_the_blocker_moved_past_what_the_run_holds(self):
+        run = self.blocker_run()
+        verified = self.commit(self.worktree, "feature.txt", "feature")
+        self.verify_tip(run)
+        stack = self.built()
+        dependent = self.scratch / "wt-43"
+        git(self.repo, "worktree", "add", "-b", "issue-43-dependent", str(dependent), verified)
+        self.commit(dependent, "dependent.txt", "the dependent's own work")
+        taken = self.commit(self.worktree, "blocker2.txt", "a blocker commit the run takes in")
+        git(dependent, "merge", "--no-ff", "-m", "sync", taken)
+
+        newest = self.commit(self.worktree, "blocker3.txt", "the blocker moves again, past what the run holds")
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), newest)
+        self.assertEqual(git(dependent, "diff", "--name-only", f"{newest}...HEAD"), "dependent.txt")
+
+        git(self.repo, "push", "origin", f"{newest}:refs/heads/main")  # the blocker lands
+        git(self.repo, "fetch", "origin")
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), newest)
+
+        git(self.repo, "update-ref", f"refs/heads/{BRANCH}", self.base)  # a reset blocker is dropped: the recorded head
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), stack.head)
 
     def test_a_stack_file_is_read_only_from_a_regular_record_and_never_taken_for_absent_when_it_exists(self):
         run = self.tree.run("default", [{"id": "start", "kind": "command"}], issue=43, inputs={})
