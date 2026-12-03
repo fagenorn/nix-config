@@ -21,7 +21,7 @@ from io import StringIO
 from unittest import mock
 
 from agent_tools.delivery import touched_tests
-from agent_tools.verification import verified_tree
+from agent_tools.verification import test_record, verified_tree
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
@@ -675,8 +675,8 @@ class VerifiedTreeTest(ProjectCase):
                 self.assertFalse(self.plan_path().exists())
 
 
-class RunTest(ProjectCase):
-    """`verified-tree run`: every declared id once, in the worktree, in a verify slot."""
+class RunCase(ProjectCase):
+    """The helpers of the `verified-tree run` tests: a declared contract, a linked worktree and a run in it."""
 
     def setUp(self):
         super().setUp()
@@ -730,6 +730,15 @@ class RunTest(ProjectCase):
     def logged(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def recorded(self):
+        """The record file's text in the worktree's own git directory, or None when absent."""
+        path = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)) / "verified-tree.json"
+        return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+class RunTest(RunCase):
+    """`verified-tree run`: every declared id once, in the worktree, in a verify slot."""
+
     def test_run_runs_every_declared_id_once_in_the_worktree_and_passes(self):
         self.declare({"lint": "", "test": ""})
         answer = self.answer(self.run_verified())
@@ -741,11 +750,6 @@ class RunTest(ProjectCase):
                          [("pass", 0), ("pass", 0)])
         where = str(self.worktree.resolve())
         self.assertEqual(self.logged(), [f"{where} lint", f"{where} test"])
-
-    def recorded(self):
-        """The record file's text in the worktree's own git directory, or None when absent."""
-        path = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)) / "verified-tree.json"
-        return path.read_text(encoding="utf-8") if path.exists() else None
 
     def test_a_passed_run_records_its_tree_and_check_answers_verified(self):
         self.declare({"lint": "", "test": ""})
@@ -1324,6 +1328,87 @@ class SyncSkipTest(RunTest):
         self.assertNotEqual(answer["verdict"], "error")
         self.assertNotIn("synced_since", answer)
         self.assertEqual(len(self.logged()), logged + 2)
+
+
+class RunTimingsTest(RunCase):
+    """A passed checks run commits the timings its report measured and the fault of the branch's fail proof."""
+
+    TIMINGS, CATCHES, REPORT = "suite_timings.json", "suite_catches.json", ".test-proof/results.json"
+    SUBJECT = "Record the suite timings of the checks run"
+    WRITES = ("import json;os.makedirs('.test-proof',exist_ok=True);open('.test-proof/results.json','w')"
+              ".write(json.dumps({'tests':[{'name':'tests/test_a.py','passed':True,'seconds':2.5},"
+              "{'name':'tests/test_b.py','passed':False,'seconds':9.0},"
+              "{'name':'tests/test_new.py','passed':True,'seconds':0.5}]}));")
+
+    def declare_record(self, check):
+        path = self.repo / ".agents" / "project.json"
+        contract = json.loads(path.read_text(encoding="utf-8"))
+        contract["bindings"]["workflow"]["tests"] = {
+            "paths": ["tests/test_*.py"], "run": "test", "results": {"file": self.REPORT},
+            "record": {"timings": self.TIMINGS, "catches": self.CATCHES, "case_separator": "::"}}
+        path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("__pycache__/\n*.pyc\ntasks.json\n.test-proof/\n", encoding="utf-8")
+        (self.repo / "tests").mkdir(exist_ok=True)
+        for name in ("test_a", "test_b", "test_new"):
+            (self.repo / "tests" / f"{name}.py").write_text("\n", encoding="utf-8")
+        (self.repo / self.TIMINGS).write_text('{"tests/test_a.py": 1.0, "tests/test_b.py": 4.0, '
+                                              '"tests/test_gone.py": 9.0}\n', encoding="utf-8")
+        (self.repo / self.CATCHES).write_text("[]\n", encoding="utf-8")
+        self.declare({"lint": "", "test": check}, before=["lint", "test"])
+
+    def keep_proof(self):
+        """The hand-off file of branch `work`: tests a and b fail without the change, c does not."""
+        head = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        common = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.worktree))
+        rows = [{"name": name, "passes_with_change": True, "fails_without_change": fails, "seconds": 1.0}
+                for name, fails in (("tests/test_a.py", True), ("tests/test_b.py", True), ("tests/test_c.py", False))]
+        test_record.write_proof(common / "agent-fail-proof" / "work.json", head, {"verdict": "proved", "tests": rows})
+        return head
+
+    def test_a_passed_run_commits_the_timings_its_report_measured_and_reports_the_new_head(self):
+        self.declare_record(self.WRITES)
+        proof = self.keep_proof()
+        answer = self.answer(self.run_verified())
+        head = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertNotEqual(head, proof)
+        self.assertEqual(self.git("rev-parse", "HEAD~1", cwd=self.worktree), proof)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
+        self.assertEqual(self.git("show", "--name-only", "--format=", cwd=self.worktree).splitlines(),
+                         [self.CATCHES, self.TIMINGS])
+        self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8"),
+                         '{\n"tests/test_a.py": 2.5,\n"tests/test_b.py": 4.0,\n"tests/test_new.py": 0.5\n}\n')
+        self.assertEqual((self.worktree / self.CATCHES).read_text(encoding="utf-8"),
+                         f'[\n{{"proof": "{proof}", "failed": ["tests/test_a.py", "tests/test_b.py"]}}\n]\n')
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+        self.assertEqual(answer["timings"], {"path": self.TIMINGS, "commit": head})
+        self.assertEqual((answer["head"], answer["tree"]), (head, self.git("rev-parse", "HEAD^{tree}", cwd=self.worktree)))
+        self.assertEqual(json.loads(self.recorded())["tree"], answer["tree"])
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        self.assertEqual(json.loads((git_dir / "verified-tree-run.json").read_text())["head"], head)
+        self.assertEqual(json.loads((git_dir / "verified-tree-last.json").read_text())["head"], head)
+
+    def test_a_failed_run_commits_nothing(self):
+        self.declare_record(self.WRITES + "sys.exit(3)")
+        start = self.keep_proof()
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "failed")
+        self.assertNotIn("timings", answer)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+
+    def test_a_stale_report_is_never_read_and_a_missing_report_changes_no_verdict(self):
+        self.declare_record("")
+        (self.worktree / ".test-proof").mkdir()
+        (self.worktree / self.REPORT).write_text('{"tests":[{"name":"tests/test_a.py","passed":true,"seconds":7.0}]}')
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertFalse((self.worktree / self.REPORT).exists())
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(answer["timings"]["commit"], None)
+        self.assertEqual((answer["timings"]["path"], answer["timings"]["reason"]),
+                         (self.TIMINGS, "the checks run wrote no report"))
 
 
 class SlotSecondsTest(unittest.TestCase):

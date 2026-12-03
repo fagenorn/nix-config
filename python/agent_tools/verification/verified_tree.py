@@ -176,6 +176,20 @@ lines at both commits once each line is stripped of its leading and trailing whi
 lines are dropped (a path absent at one commit has none; a change inside a line, such as `a b` to `a  b`,
 is not whitespace-only); a git failure on the names raises.
 
+The checks run writes the project's test record (issue 2140). When the contract declares
+`bindings.workflow.tests.record` and `results.file`, a full or narrowed `run` deletes the declared results file
+before its commands, so a stale report is never read. After a `passed` verdict (its tree clean, HEAD unmoved) it
+reads the declared report (the file, or the stdout of the `results.command`), merges it into the timings through
+`test_record.merge_timings`, adds, through `test_record.record_fault`, the fault of the branch's fail-proof hand-off
+file (`<git common dir>/agent-fail-proof/<percent-encoded branch>.json`, written by `fail-proof prove --branch`)
+when the proof's head is HEAD or an ancestor of it, writes both record files and, when their bytes changed,
+commits only those two paths with the subject `Record the suite timings of the checks run`. The `head` and `tree` of
+the stdout document, the record, the pass record and the last verification file then name that commit. A passed
+run's document carries `"timings"`: `{"path": <timings path or null>, "commit": <sha or null>}` plus `"reason"` when
+nothing was committed (no declaration, no report, an unreadable report or record, nothing changed, a failed commit,
+after which the two files are put back); the reason never changes the verdict. A failed, dirty or error run, and a
+sync skip, write nothing.
+
 A `passed` run writes the record below for the tree it ran, its `verification` the ids whose
 status is `pass` (a run that passed no id writes none, the record's list being non-empty), so
 `check` then answers `verified` for that tree; a `failed` or `dirty` run, a usage error and an
@@ -252,10 +266,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 from agent_tools.project_contract import resolve_project
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
+from agent_tools.verification import test_record
 
 SCHEMA = "verified-tree/v1"
 RECORD_NAME = "verified-tree.json"
@@ -286,6 +302,8 @@ SLOT_ATTEMPTS = 12
 COMMAND_TIMEOUT_SECONDS = 3600
 SUMMARY_LINES = 20
 NO_SLOT_EXIT = 75
+TIMINGS_SUBJECT = "Record the suite timings of the checks run"
+REPORT_SECONDS = 600
 SELECTION_ENV = "VERIFIED_TREE_SELECTION"  # the selector's name for it, which this package may not import
 BASE_ENV = "VERIFIED_TREE_BASE"  # the selector's base override, named here for the same reason
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"  # and its list of members to run in addition to the selection
@@ -1006,6 +1024,9 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                                     "summary": reasons[item], "reason": reasons[item]}
                                    for item in ids]}
         commands = snapshot["bindings"]["commands"]
+        tests = snapshot["bindings"]["workflow"].get("tests")
+        if tests is not None and "record" in tests and "file" in tests["results"]:
+            _remove(root / tests["results"]["file"])  # a stale report is never read as this run's
         try:
             changed: list[str] | None = changed_paths(root, policy["integration_branch"], tree)
         except VerifiedTreeError:
@@ -1036,6 +1057,11 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         moved = _git(["rev-parse", "HEAD"], root) != head
         verdict = ("failed" if any(entry["status"] == "fail" for entry in results)
                    else "dirty" if moved or not clean else "passed")
+        timings = None
+        if verdict == "passed":
+            commit, timings = _record_timings(root, tests, commands, head)
+            if commit is not None:
+                head, tree = commit, _git(["rev-parse", "HEAD^{tree}"], root)
         passed = [entry["id"] for entry in results if entry["status"] == "pass"]
         if verdict == "passed" and passed:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
@@ -1051,7 +1077,108 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
     if bound and verdict == "passed":
         _record_pass(root, head, planned["run"])
     return 0, {"clean": clean, "head": head, "results": results, "tree": tree,
-               "verdict": verdict}
+               "verdict": verdict, **({"timings": timings} if timings is not None else {})}
+
+
+def _proof_of(root: Path, head: str) -> dict | None:
+    """The branch's kept fail proof when its head is `head` or an ancestor of it; else None.
+
+    `fail_proof` writes the file, `<git common dir>/agent-fail-proof/<percent-encoded branch>.json`."""
+    try:
+        branch = _git(["symbolic-ref", "--short", "--quiet", "HEAD"], root)
+        common = Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root))
+    except VerifiedTreeError:
+        return None
+    proof = test_record.read_proof(common / "agent-fail-proof" / f"{urllib.parse.quote(branch, safe='')}.json")
+    if proof is None or subprocess.run(["git", "merge-base", "--is-ancestor", proof["head"], head], cwd=root,
+                                       capture_output=True, check=False).returncode != 0:
+        return None
+    return proof
+
+
+def _report_rows(root: Path, tests: Mapping, commands: Mapping) -> list[dict]:
+    """The `tests` rows of the declared report; VerifiedTreeError with the reason when there is none to read."""
+    results = tests["results"]
+    try:
+        if "file" in results:
+            raw = (root / results["file"]).read_bytes()
+        else:
+            command = commands[results["command"]]
+            raw = subprocess.run(command["argv"], cwd=command["cwd"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=REPORT_SECONDS, check=False).stdout
+    except FileNotFoundError:
+        raise VerifiedTreeError("the checks run wrote no report") from None
+    except (OSError, subprocess.SubprocessError) as error:
+        raise VerifiedTreeError(f"the report could not be read: {error}") from None
+    try:
+        rows = json.loads(raw.decode("utf-8"))["tests"]
+        assert isinstance(rows, list) and all(
+            isinstance(row, dict) and isinstance(row["name"], str) and isinstance(row["passed"], bool)
+            and _number(row["seconds"]) for row in rows)
+    except (ValueError, KeyError, TypeError, AssertionError):
+        raise VerifiedTreeError("the report is not the common results form") from None
+    return rows
+
+
+def _read_record_file(path: Path, empty: object, kind: type) -> object:
+    """The JSON of a record file, `empty` when it does not exist; VerifiedTreeError when it is not a `kind`."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return empty
+    except (OSError, ValueError) as error:
+        raise VerifiedTreeError(f"{path.name} could not be read: {error}") from None
+    if not isinstance(value, kind):
+        raise VerifiedTreeError(f"{path.name} is not a {kind.__name__}")
+    return value
+
+
+def _commit_record(root: Path, files: Mapping[str, str]) -> str:
+    """Write `files` (path -> text) and commit exactly those paths; the new HEAD. On failure the files are put back."""
+    before = {path: ((root / path).read_bytes() if (root / path).exists() else None) for path in files}
+    try:
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8")
+        _git(["--literal-pathspecs", "add", "--", *files], root)
+        _git(["--literal-pathspecs", "commit", "-q", "-m", TIMINGS_SUBJECT, "--", *files], root)
+        return _git(["rev-parse", "HEAD"], root)
+    except (VerifiedTreeError, OSError):
+        subprocess.run(["git", "--literal-pathspecs", "reset", "-q", "--", *files], cwd=root,
+                       capture_output=True, check=False)
+        for path, data in before.items():
+            if data is None:
+                (root / path).unlink(missing_ok=True)
+            else:
+                (root / path).write_bytes(data)
+        raise
+
+
+def _record_timings(root: Path, tests: Mapping | None, commands: Mapping, head: str) -> tuple[str | None, dict]:
+    """The checks run's record of the suite after a passed verdict: (the new HEAD or None, the `timings` member)."""
+    record = None if tests is None else tests.get("record")
+    if record is None:
+        return None, {"path": None, "commit": None, "reason": "the contract declares no test record"}
+    path = record["timings"]
+    separator = record.get("case_separator")
+    try:
+        rows = _report_rows(root, tests, commands)
+        timings = _read_record_file(root / path, {}, dict)
+        faults = _read_record_file(root / record["catches"], [], list)
+        merged = test_record.merge_timings(timings, rows, lambda name: (root / name).exists(), separator,
+                                           tests["paths"])
+        proof = _proof_of(root, head)
+        if proof is not None:
+            faults = test_record.record_fault(faults, proof["head"], proof["tests"])
+        files = {path: test_record.dump_timings(merged), record["catches"]: test_record.dump_catches(faults)}
+        files = {name: text for name, text in files.items()
+                 if not (root / name).is_file() or (root / name).read_text(encoding="utf-8") != text}
+        if not files:
+            raise VerifiedTreeError("the record is unchanged")
+        commit = _commit_record(root, files)
+        return commit, {"path": path, "commit": commit}
+    except (VerifiedTreeError, OSError, KeyError, TypeError) as error:
+        return None, {"path": path, "commit": None, "reason": str(error)}
 
 
 def _parser() -> argparse.ArgumentParser:
