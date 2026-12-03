@@ -293,11 +293,11 @@ class StopPollTest(unittest.TestCase):
         gone(self, launcher[0], group=True)
 
     def test_ending_a_group_whose_unreaped_leader_refuses_the_signal_still_reaps_it(self):
-        # macOS answers EPERM to killpg on a group whose only member is an unreaped zombie
+        # macOS answers EPERM to a signal sent to an unreaped zombie: wait until the leader is one
         process = subprocess.Popen(["true"], start_new_session=True, stdout=subprocess.PIPE)
         self.addCleanup(process.wait)
-        with mock.patch.object(engine_stop.os, "killpg", side_effect=PermissionError):
-            engine_stop.end_group(process)
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        engine_stop.end_group(process)
         self.assertEqual(process.returncode, 0)
         self.assertTrue(process.stdout.closed)
 

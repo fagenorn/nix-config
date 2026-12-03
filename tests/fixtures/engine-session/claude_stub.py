@@ -16,6 +16,10 @@ to 10 s until the child has written `<hold>.ready`, writes `"<own pid> <child
 pid>"` to `<hold>` and sleeps 60 s before it behaves as above. The stub keeps
 the default SIGTERM action, so it exits on TERM while its child does not.
 
+With `CLAUDE_STUB_TRAP` set in the environment the stub holds in trap mode instead: it ignores
+its first SIGTERM (the default action returns for the next), forks a child that starts a new
+session and sleeps 60 s, writes `"<own pid> <child pid>"` to `<hold>` and sleeps 60 s.
+
 When `<exit>` is `"hang"` the stub's code is 1 and, after it has read stdin, it starts a 120 s
 grandchild that stays in the stub's own process group, adds `"hang": {"child": <grandchild pid>,
 "pid": <its pid>}` to the usual record, writes the log line flushed and the answer file as usual,
@@ -51,6 +55,7 @@ single write before printing. Without them it behaves as before.
 import glob
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -121,6 +126,18 @@ def hold_with_child(hold: str) -> None:
     time.sleep(60)
 
 
+def trap_with_child(hold: str) -> None:
+    """Ignore the first SIGTERM and detach a child into a new session, then hold."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, signal.SIG_DFL))
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                             start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(hold, "w", encoding="utf-8") as handle:
+        handle.write(f"{os.getpid()} {child.pid}")
+        handle.flush()
+    time.sleep(60)
+
+
 def main(argv: list[str]) -> int:
     log, canned, resumed, exit_arg, diagnostic, hold, words = (
         argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6:])
@@ -162,7 +179,7 @@ def main(argv: list[str]) -> int:
         time.sleep(120)
         return code
     if hold != "-":
-        hold_with_child(hold)
+        (trap_with_child if os.environ.get("CLAUDE_STUB_TRAP") else hold_with_child)(hold)
     began = time.time()
     time.sleep(float(os.environ.get("CLAUDE_STUB_HOLD", "0")))
     stamps = os.environ.get("CLAUDE_STUB_STAMPS")

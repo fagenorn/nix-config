@@ -34,7 +34,8 @@ seconds: `GRACE_POLLS` polls `POLL_SECONDS` apart, each walking the table again 
 adding any new one (a child reparented to init, one forked during the grace), which gets the same two signals. A walk
 that times out or fails is a poll that found nothing new. The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
-poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time.
+poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
+caller's end of a child it owns: `end_tree`, then the leader's reap and the pipes' close, returning the ended pids.
 
 `began_by` is the looser reading `engine_shell._adopt_started` uses: the pid is alive and began no later than the
 recorded `started` plus the slack, however long before it.
@@ -152,19 +153,18 @@ def sigterm_exits() -> Iterator[None]:
             signal.signal(signal.SIGTERM, previous)
 
 
-def end_group(process: subprocess.Popen) -> None:
-    """Kill `process`'s whole group, reap its leader and close its pipes, waiting for no EOF.
+def end_group(process: subprocess.Popen) -> tuple[int, ...]:
+    """End `process`'s tree through `end_tree`, reap its leader and close its pipes, waiting for no EOF.
 
-    A descendant that left the group may still hold a pipe's far end; closing ours frees the caller."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # gone, or a leader left unreaped as a zombie (macOS)
-        pass
+    Returns the sorted pids `end_tree` signalled. A descendant that left the group may still hold a pipe's far end;
+    closing ours frees the caller."""
+    ended = end_tree(process.pid)
     process.wait()
     for pipe in (process.stdin, process.stdout, process.stderr):
         if pipe is not None:
             with contextlib.suppress(OSError):
                 pipe.close()
+    return ended
 
 
 def process_started_at(pid: int) -> datetime | None:

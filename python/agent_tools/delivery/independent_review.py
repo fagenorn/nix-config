@@ -75,7 +75,7 @@ that completes on Codex is unchanged.
 The session runs in a process group of its own, out of reach of the engine's SIGKILL of the command's
 group, so a guardian (`independent-review guard <pgid>`, a process in a session of its own) holds the
 read end of a pipe whose write end only the command holds: when the command ends without having
-released it, the stream ends and the guardian kills the session's group.
+released it, the stream ends and the guardian ends the session's tree (`engine_stop.end_tree`).
 """
 
 from __future__ import annotations
@@ -85,7 +85,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -95,7 +94,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from agent_tools.delivery import engine_reply, engine_session, stdin_args
+from agent_tools.delivery import engine_reply, engine_session, engine_stop, stdin_args
 from agent_tools.delivery.engine_commands import PLATFORM_WALL_SECONDS
 from agent_tools.delivery.codex_review_effort import EFFORT
 from agent_tools.delivery.issue_setup import REPOSITORY_ENV
@@ -121,7 +120,7 @@ NOT_INSTALLED = re.compile(r"codex(?:-companion)?(?: CLI)? is not installed|"
                            r"codex(?:-companion)?: (?:command )?not found|No such file or directory: '[^']*codex",
                            re.I)
 COMMAND_SECONDS = PLATFORM_WALL_SECONDS["independent-review"]   # the engine SIGKILLs the command's group past it
-FALLBACK_RESERVE = engine_session.GRACE_SECONDS + engine_session.DRAIN_SECONDS + 30   # a session's end, the reply
+FALLBACK_RESERVE = engine_stop.END_SECONDS + engine_session.DRAIN_SECONDS + 30   # a session's end, the reply
 GUARD_DONE = b"done"
 OPERATION = "diff-review"
 MODEL = "gpt-6.2-astra"
@@ -452,19 +451,17 @@ def fallback_seconds(elapsed: float) -> float:
 
 
 def guard(pgid: int) -> int:
-    """The guardian of a session's process group: kill it when stdin ends without `GUARD_DONE`.
+    """The guardian of a session's process group: end its tree when stdin ends without `GUARD_DONE`.
 
     The session lives in its own process group (`engine_session.launch`), out of the reach of the engine's SIGKILL of
     the command's group. The command holds the write end of this guardian's stdin, so the end of the command by any
-    signal ends the stream, and the guardian, itself in a session of its own, kills the session's group."""
+    signal ends the stream, and the guardian, itself in a session of its own, ends the session's tree
+    (`engine_stop.end_tree`)."""
     seen = b""
     while chunk := os.read(0, 64):
         seen += chunk
     if GUARD_DONE not in seen:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        engine_stop.end_tree(pgid)
     return 0
 
 

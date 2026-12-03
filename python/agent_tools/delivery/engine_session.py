@@ -59,11 +59,12 @@ and closes the registry: after that `launch` starts no session and `ending()` is
 interpreter has taken a SIGTERM (`reaping` installs a wakeup descriptor), before the main thread has run the handler. The
 `timeout` of `launch` is the wall bound, counted from the spawn (so the time `on_start` takes is inside it, and the deadline
 is armed, as a `Watchdog` thread, before `on_start` runs, so a stalled `on_start` cannot keep the group past it): a session
-past it gets SIGTERM to its whole group, then `GRACE_SECONDS` for the group (not only the launcher) to be gone, and SIGKILL
-to the group if any member is still alive; the call returns with `timed_out` set within `timeout + GRACE_SECONDS +
-DRAIN_SECONDS`. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it ended, raises
-`Stopped` (after the group is killed, once it started). A launcher that cannot start gives exit 127 and the `OSError` text as
-its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
+past it is ended through `engine_stop.end_tree` (its group and every descendant, whatever session each runs in: SIGTERM, a
+grace counted in polls, then SIGKILL to each survivor); the call returns with `timed_out` set within `timeout +
+engine_stop.END_SECONDS + DRAIN_SECONDS`. `Launched.ended` holds the pids that ended, and the exception `launch` re-raises
+after it ended the session carries them as `ended`. A `stop` that is true before the launcher starts, or turns true
+while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). A launcher that
+cannot start gives exit 127 and the `OSError` text as its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
 gives the last line of it for the engine's one fault line. A given `env` is the launcher's whole environment, without one it
 inherits the engine's; `session_environment` is applied to either.
 
@@ -130,7 +131,6 @@ ANSWER_ENV = "CLAUDE_ACCOUNT_ANSWER"
 ALL_OUT_EXIT = 75
 USAGE_LIMIT = "usage-limit"
 API_ERROR = "api-error"
-GRACE_SECONDS = 5
 DRAIN_SECONDS = 5
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
                   "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
@@ -559,6 +559,7 @@ class Launched:
     stderr: bytes
     wall_seconds: float
     timed_out: bool = False
+    ended: tuple[int, ...] = ()
 
 
 def startup_seconds(launched: Launched, reading: Reading) -> float | None:
@@ -614,16 +615,16 @@ def ending() -> bool:
 
 
 def _reap() -> None:
-    """Close the registry and kill every registered session's process group."""
+    """Close the registry and end every registered session's tree, the sessions in parallel."""
     global _closed
     with _registry:
         _closed = True
         live = list(_live)
-    for pid in live:
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    threads = [threading.Thread(target=engine_stop.end_tree, args=(pid,)) for pid in live]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 @contextlib.contextmanager
@@ -696,31 +697,9 @@ def own_worktree(path: object, branch: object, root: str) -> str | None:
     return None
 
 
-def _group_alive(pid: int) -> bool:
-    try:
-        os.killpg(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def _kill_group(pid: int, signum: int) -> None:
-    try:
-        os.killpg(pid, signum)
-    except ProcessLookupError:
-        pass
-
-
-def _signal_overrun(process: subprocess.Popen) -> None:
-    """Signal a session past its wall bound: TERM to its group, the grace, then KILL to the group."""
-    pid = process.pid
-    _kill_group(pid, signal.SIGTERM)
-    grace_end = time.monotonic() + GRACE_SECONDS
-    while process.poll() is None and time.monotonic() < grace_end:
-        time.sleep(0.05)
-    while _group_alive(pid) and time.monotonic() < grace_end:
-        time.sleep(0.05)
-    _kill_group(pid, signal.SIGKILL)  # a member that outlived the launcher and the grace
+def _signal_overrun(process: subprocess.Popen, ended: list[int]) -> None:
+    """End a session past its wall bound, on the watchdog thread: the pids `end_tree` signalled go to `ended`."""
+    ended.extend(engine_stop.end_tree(process.pid))
 
 
 def _collect(process: subprocess.Popen) -> tuple[bytes, bytes]:
@@ -733,20 +712,11 @@ def _collect(process: subprocess.Popen) -> tuple[bytes, bytes]:
         return stdout, stderr
 
 
-def _end_overrun(process: subprocess.Popen) -> tuple[bytes, bytes]:
-    """End a session past its wall bound: TERM to its group, the grace, then KILL to the group."""
-    pid = process.pid
-    _kill_group(pid, signal.SIGTERM)
-    grace_end = time.monotonic() + GRACE_SECONDS
-    try:
-        stdout, stderr = process.communicate(timeout=max(0.0, grace_end - time.monotonic()))
-    except subprocess.TimeoutExpired:  # the launcher ignores TERM, or a member holds a pipe
-        _kill_group(pid, signal.SIGKILL)
-        return _collect(process)
-    while _group_alive(pid) and time.monotonic() < grace_end:
-        time.sleep(0.05)
-    _kill_group(pid, signal.SIGKILL)  # a member that outlived the launcher and the grace
-    return stdout, stderr
+def _end_overrun(process: subprocess.Popen) -> tuple[bytes, bytes, tuple[int, ...]]:
+    """End a session past its wall bound through `end_tree`; what it printed, the drain bounded by `DRAIN_SECONDS`."""
+    ended = engine_stop.end_tree(process.pid)
+    stdout, stderr = _collect(process)
+    return stdout, stderr, ended
 
 
 def launch(argv: Sequence[str], cwd: str, prompt: str, *,
@@ -766,6 +736,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
         previous = None
     process = None
     timed_out = False
+    ended: list[int] = []
     try:
         # The registry stays locked from the check to the registration, so a close of the registry
         # either comes first (nothing starts) or finds this session registered and kills it.
@@ -791,7 +762,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             if deferred:
                 raise SystemExit(128 + deferred[0])
         guard = None if timeout is None else Watchdog(
-            started + timeout - time.monotonic(), lambda: _signal_overrun(process)).start()
+            started + timeout - time.monotonic(), lambda: _signal_overrun(process, ended)).start()
         try:
             on_start(process.pid)
         finally:  # the deadline is armed before `on_start` runs and is waited out here
@@ -809,10 +780,11 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
                     drain=DRAIN_SECONDS)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                stdout, stderr = _end_overrun(process)
-    except BaseException:
+                stdout, stderr, late = _end_overrun(process)
+                ended.extend(late)
+    except BaseException as error:
         if process is not None:
-            engine_stop.end_group(process)
+            error.ended = engine_stop.end_group(process)
         raise
     finally:
         if process is not None:
@@ -820,4 +792,5 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
                 _live.discard(process.pid)
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
-    return Launched(process.returncode, stdout, stderr, time.monotonic() - started, timed_out)
+    return Launched(process.returncode, stdout, stderr, time.monotonic() - started, timed_out,
+                    tuple(sorted(set(ended))))
