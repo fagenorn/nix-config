@@ -378,7 +378,7 @@ pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not 
 `ASK_TOO_LONG`, `QUESTION_MEMBER` for `context` (present and not a string non-empty after stripping),
 `CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), (#2175) `NEED_SHAPE` (`need` present and not an object of `issue`, an int that is not a bool
 and at least 1, and optionally `credential` and `start`, each `true`) and `CREDENTIAL_WORDS` (a `need` with
-`credential` on a question that has `needs_words`), `OPTION_COUNT` (two to four options, one to four when the need is a
+`credential` on a question that has `needs_words`), `OPTION_COUNT` (two to four options, exactly one when the need is a
 credential), `QUESTION_MEMBER` for `options` (an
 option not a string non-empty after stripping), `OPTION_TOO_LONG`, `QUESTION_MEMBER` for `options` again (an option
 with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal after stripping) and
@@ -1768,7 +1768,7 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
         raise Refused(CREDENTIAL_WORDS.format(n=n))
     options = question.get("options")
     if (not isinstance(options, list)
-            or not (1 if credential else MIN_OPTIONS) <= len(options) <= MAX_OPTIONS):
+            or (len(options) != 1 if credential else not MIN_OPTIONS <= len(options) <= MAX_OPTIONS)):
         raise Refused(OPTION_COUNT.format(n=n))
     if not all(_text(option) for option in options):
         raise Refused(QUESTION_MEMBER.format(n=n, member="options"))

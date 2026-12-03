@@ -105,10 +105,30 @@ class EngineNeedsTest(unittest.TestCase):
         self.assertEqual(start.overflow, many[-1:])
         sprints.checked_round(start.round)
 
+        indented = "## Needs from a person\n\n  - Decide the cut\n   * credential: the DNS token\n      deeper text\n"
+        self.assertEqual([(e.credential, e.text) for e in engine_needs.parse(indented, 12)],
+                         [(False, "Decide the cut"), (True, "the DNS token deeper text")])
+
         long = engine_needs.Entry(12, "word " * 200, True)
         (question,) = sprints.checked_round(engine_needs.start_round([long]).round)["questions"]
         self.assertLessEqual(len(question["question"]), sprints.MAX_ASK_CHARS)
         self.assertIn("sops", question["context"])
+
+
+    def test_an_entry_naming_a_picture_file_or_screenshots_still_makes_a_card_the_console_accepts(self) -> None:
+        entries = [engine_needs.Entry(12, "Supply logo.png", False),
+                   engine_needs.Entry(12, "credential: the Screenshots/ bucket key, as in a screen shot", True)]
+        checked = sprints.checked_round(engine_needs.start_round(entries).round)
+        for question in checked["questions"]:
+            for part in (question["question"], question["context"]):
+                self.assertIsNone(sprints.LOOK_WORDS.search(part), part)
+        self.assertIn("logo png", checked["questions"][0]["question"])
+        self.assertEqual(entries[0].text, "Supply logo.png")
+
+    def test_a_late_entry_is_asked_without_the_start_mark(self) -> None:
+        late = engine_needs.Entry(12, "the DNS token", True, late=True)
+        (question,) = sprints.checked_round(engine_needs.start_round([late]).round)["questions"]
+        self.assertEqual(question["need"], {"issue": 12, "credential": True})
 
 
 if __name__ == "__main__":

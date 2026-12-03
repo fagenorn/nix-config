@@ -184,7 +184,8 @@ class EngineBatchStepTest(unittest.TestCase):
     def setUp(self) -> None:
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        patches = [mock.patch.dict(os.environ, {"HOME": home.name}), mock.patch.object(engine_batch, "_sleep"),
+        patches = [mock.patch.dict(os.environ, {"HOME": home.name, "CONSOLE_SPRINT_ID": "sprint-a"}),
+                   mock.patch.object(engine_batch, "_sleep"),
                    mock.patch.object(engine_batch, "datetime", Ticking()),
                    mock.patch.object(engine_shell, "_host", return_value="testhost")]
         for patch in patches:
@@ -471,12 +472,10 @@ class EngineBatchStepTest(unittest.TestCase):
         facts = self.read({41: "## Needs from a person\n- Decide the wording of the note\n"})
         cut = FakeSpawner()
 
-        def dies(round_: dict) -> tuple[int | None, str | None]:
-            raise Cut("between the intake and the ask")
-
-        with self.assertRaises(Cut):
+        with (mock.patch.object(engine_batch, "_ask_needs", side_effect=Cut("between the intake and the ask")),
+              self.assertRaises(Cut)):
             engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, cut,
-                                FakePost(), ask=dies)
+                                FakePost(), ask=FakeAsk(cut))
         (directory,) = engine_batch.batches_root().iterdir()
         self.assertEqual([e["event"] for e in engine_batch._events(directory)], ["intake"])
         self.assertEqual(cut.started, [])
@@ -492,3 +491,80 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertLess(names.index("needs"), names.index("admitted"))
 
         self.assertEqual(names.count("needs"), 1)
+
+    def test_a_batch_cut_while_the_round_is_sent_sends_none_again_and_names_every_entry_on_continue(self) -> None:
+        facts = self.read({41: "## Needs from a person\n- Decide the wording of the note\n"})
+        cut = FakeSpawner()
+
+        def dies(round_: dict) -> tuple[int | None, str | None]:
+            raise Cut("the console took the round, the batch died before it wrote the answer")
+
+        with self.assertRaises(Cut):
+            engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, cut,
+                                FakePost(), ask=dies)
+        (directory,) = engine_batch.batches_root().iterdir()
+        self.assertEqual([e["event"] for e in engine_batch._events(directory)], ["intake", "asking"])
+
+        continued = FakeSpawner()
+        ask = FakeAsk(continued)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _, table = engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None,
+                                           continued, FakePost(), ask=ask)
+        self.assertEqual(ask.calls, [])
+        self.assertEqual(continued.started, [41, 42, 43])
+        (named,) = json.loads(stderr.getvalue()[len(engine_batch.START_NEEDS):])
+        self.assertEqual((named["issue"], named["reason"]), (41, engine_batch.CUT_OFF))
+        self.assertEqual(table["start_needs"], [named])
+        names = [e["event"] for e in engine_batch._events(directory)]
+        self.assertEqual((names.count("needs"), names[:3]), (1, ["intake", "asking", "needs"]))
+
+    def test_an_entry_handed_to_the_manager_after_a_refused_round_is_not_asked_again_by_a_rerun(self) -> None:
+        body = "## Needs from a person\n- Decide the greeting wording\n"
+        facts = self.read({41: body})
+        stopped = FakeSpawner(stopped=(41,))
+        refused = FakeAsk(stopped, error="a round of questions is already open")
+        code, table = self.new_batch(stopped, refused, facts)
+        self.assertEqual((code, [e["issue"] for e in table["start_needs"]]), (engine_batch.EXIT_STOP, [41]))
+
+        again = FakeSpawner()
+        ask_again = FakeAsk(again)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, table = self.new_batch(again, ask_again, self.read({41: body}))
+        self.assertEqual((ask_again.calls, stderr.getvalue(), again.started), ([], "", [41, 42, 43]))
+        self.assertNotIn("start_needs", table)
+
+    def test_a_need_an_earlier_sprint_left_unanswered_is_asked_again_in_a_later_sprint(self) -> None:
+        body = "## Needs from a person\n- Decide the greeting wording\n"
+        first = FakeSpawner(stopped=(41,))
+        self.new_batch(first, FakeAsk(first), self.read({41: body}))
+
+        with mock.patch.dict(os.environ, {"CONSOLE_SPRINT_ID": "sprint-b"}):
+            second = FakeSpawner()
+            ask = FakeAsk(second)
+            self.new_batch(second, ask, self.read({41: body}))
+        ((round_, _),) = ask.calls
+        self.assertEqual([q["need"]["issue"] for q in round_["questions"]], [41])
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CONSOLE_SPRINT_ID")
+            third = FakeSpawner()
+            ask = FakeAsk(third)
+            self.new_batch(third, ask, self.read({41: body}))
+        self.assertEqual(len(ask.calls), 1)  # outside a sprint nothing is known to be asked
+
+    def test_an_entry_of_an_issue_an_earlier_batch_ran_is_asked_without_the_start_mark(self) -> None:
+        first = FakeSpawner(stopped=(41,))
+        self.new_batch(first, FakeAsk(first), self.read({}, {42: "closed"}))
+
+        again = FakeSpawner()
+        ask = FakeAsk(again)
+        self.new_batch(again, ask, self.read({}), [engine_needs.Entry(41, "the DNS token", True),
+                                                   engine_needs.Entry(42, "the greeting wording", False)])
+        ((round_, _),) = ask.calls
+        self.assertEqual([q["need"] for q in round_["questions"]],
+                         [{"issue": 41, "credential": True}, {"issue": 42, "start": True}])
+        (directory,) = [d for d in sorted(engine_batch.batches_root().iterdir())][-1:]
+        needs = next(e for e in engine_batch._events(directory) if e["event"] == "needs")
+        self.assertEqual([e.get("late") for e in needs["entries"]], [True, None])

@@ -35,6 +35,8 @@ class StartNeedsRoundTest(QuestionRoutes):
         self.assertEqual(self.refused(without_need), sprints.OPTION_COUNT.format(n=1))
         self.assertEqual(self.refused({**IN_PLACE, "need": {"issue": 12, "start": True}}),
                          sprints.OPTION_COUNT.format(n=1))
+        self.assertEqual(self.refused({**IN_PLACE, "options": ["It is in place", "Not yet"]}),
+                         sprints.OPTION_COUNT.format(n=1))
         self.assertEqual(self.refused({**IN_PLACE, "needs_words": ["It is in place"]}),
                          sprints.CREDENTIAL_WORDS.format(n=1))
         for bad in ({"issue": True}, {"issue": 0}, {"issue": 12, "credential": False},

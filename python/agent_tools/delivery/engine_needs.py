@@ -1,7 +1,8 @@
 """The pure reading of the needs a person must meet before a batch's builds can finish (#2175).
 
-`parse(body, issue)` returns the `Entry` of each bullet under a `## Needs from a person` heading of an issue
-body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's indented lines after it continue its text. A
+`parse(body, issue)` returns the `Entry` of each bullet (its marker indented by at most three spaces, as Markdown
+reads a list) under a `## Needs from a person` heading of an issue
+body, up to the next heading, outside fenced code (the fence reading of `acceptance_criteria.body_lines`: a fence closes only on a run as long as its opener). A bullet's more indented lines after it continue its text. A
 leading `credential:` tag (any case) sets `credential` and is stripped from the text; a bullet with no text left
 is no entry. A body without the heading gives no entry. `issue` is the number the entries are for.
 
@@ -11,8 +12,11 @@ non-empty after the same tag rule; anything else, or a file that cannot be read,
 
 `start_round(entries)` returns a `Start`: `round`, the one round of `sprint ask` (None for no entry) of at most
 `sprints.MAX_ROUND_QUESTIONS` questions, one per entry in order and not marked as a blocker, and `overflow`,
-the entries past that cap. Each question carries the need mark `{issue, credential?, start: true}`; its ask
-names the issue (`#<n>`) and what is needed, cut to `sprints.MAX_ASK_CHARS`; its context holds the entry's text
+the entries past that cap. Each question carries the need mark `{issue, credential?, start?: true}`, `start` unless
+the entry is `late` (the issue ran in an earlier batch, so its need is one the start missed); its ask
+names the issue (`#<n>`) and what is needed, cut to `sprints.MAX_ASK_CHARS`; the text read into the question has each
+`.png` and screenshot word of `sprints.LOOK_WORDS` respelled, so the console never takes the card for a look at a
+picture; its context holds the entry's text
 (cut so the context fits `sprints.MAX_CONTEXT_CHARS`); its `blocks` says only the step of that issue that uses
 the thing waits. A credential question offers only `IN_PLACE`, takes no `needs_words`, and its context says
 where the key goes (sops or the service's settings) and never to type it in the console. Any other question
@@ -32,8 +36,10 @@ from agent_tools.delivery.engine_runs import Refused
 
 HEADING = re.compile(r"#{2}\s+needs from a person\s*#*\s*$", re.IGNORECASE)
 ANY_HEADING = re.compile(r"#{1,6}(\s|$)")
-BULLET = re.compile(r"[-*+]\s+(?:\[[ xX]\]\s+)?(\S.*)$")
+BULLET = re.compile(r" {0,3}[-*+]\s+(?:\[[ xX]\]\s+)?(\S.*)$")
 TAG = re.compile(r"credential:\s*", re.IGNORECASE)
+PNG = re.compile(r"\.png\b", re.IGNORECASE)
+SCREENSHOT = re.compile(r"\bscreen ?shot(s?)\b", re.IGNORECASE)
 
 IN_PLACE = "It is in place"
 DONE = "It is done"
@@ -48,6 +54,7 @@ class Entry:
     issue: int
     text: str
     credential: bool
+    late: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,17 +117,24 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
+def _plain(text: str) -> str:
+    """`text` without the words the console takes for a question about a picture (`sprints.LOOK_WORDS`): a `.png` file
+    name or a screenshot, which a need only names and no picture backs."""
+    return SCREENSHOT.sub(r"screen capture\1", PNG.sub(" png", text))
+
+
 def _question(entry: Entry) -> dict:
-    n = entry.issue
+    n, text = entry.issue, _plain(entry.text)
     if entry.credential:
-        ask = f"#{n} needs a key or account in place: {entry.text}"
-        context = _cut(entry.text, sprints.MAX_CONTEXT_CHARS - len(KEY_PLACE) - 2) + "\n\n" + KEY_PLACE
+        ask = f"#{n} needs a key or account in place: {text}"
+        context = _cut(text, sprints.MAX_CONTEXT_CHARS - len(KEY_PLACE) - 2) + "\n\n" + KEY_PLACE
         options, extra = [IN_PLACE], {}
     else:
-        ask = f"#{n} needs from you: {entry.text}"
-        context = _cut(entry.text, sprints.MAX_CONTEXT_CHARS)
+        ask = f"#{n} needs from you: {text}"
+        context = _cut(text, sprints.MAX_CONTEXT_CHARS)
         options, extra = [DONE, ANSWER], {"needs_words": [ANSWER]}
-    need = {"issue": n, **({"credential": True} if entry.credential else {}), "start": True}
+    need = {"issue": n, **({"credential": True} if entry.credential else {}),
+            **({} if entry.late else {"start": True})}
     return {"question": _cut(ask, sprints.MAX_ASK_CHARS), "context": context,
             "blocks": BLOCKS.format(n=n), "options": options, "recommended": options[0],
             **extra, "need": need}

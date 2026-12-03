@@ -727,9 +727,10 @@ ball is `nobody`. The sentence is never the status line but for a merge refusal,
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
 the sprint has no stop request, is not stopped and has not ended; `stop_text` is `STOP_FAILED_TEXT`
 over `stop_reason` while that is set and the sprint is not stopped, else null; `closing` lists the closing report's issue numbers by stage, ascending, and `counts_text` is `closing_text` of their
-counts. `missed_needs` (#2175) lists, in the order asked, one `{issue, question, at}` for each unwithdrawn question of
-the sprint whose `need` mark has no `start: true`: a need the start missed. A need marked start is never listed,
-including one asked again in a replacing round.
+counts. `missed_needs` (#2175) lists, in the order asked, one `{issue, question, at}` for each question of
+the sprint whose `need` mark has no `start: true`: a need the start missed, whether the question was answered,
+withdrawn or still open. A need marked start is never listed. A question a replacing round replaced is listed only when
+no other question of the sprint that no round replaced carries a need mark for its issue (the replacement stands for it).
 A sprint is finished when it has ended and `now_ms` (not None) is at least `FINISHED_AFTER_MS` past
 `ended_at`. Finished sprints leave `sprints` for the project's `finished_sprints` (same order;
 null with none): only a sprint that is not finished makes a project active, blocks `quiet` or puts
@@ -1864,8 +1865,10 @@ def _approval_entry(state: SprintState, now_ms: int | None, minute: bool, retry:
 
 
 def _missed_needs(state: SprintState) -> list[dict]:
-    asked = sorted((q for q in state.questions if q.need is not None and q.withdrawn_at is None
-                    and q.need.get("start") is not True), key=lambda q: (q.round_id, q.index))
+    carried = {q.need["issue"] for q in state.questions if q.need is not None and q.replaced_by is None}
+    asked = sorted((q for q in state.questions if q.need is not None and q.need.get("start") is not True
+                    and not (q.replaced_by is not None and q.need["issue"] in carried)),
+                   key=lambda q: (q.round_id, q.index))
     return [{"issue": q.need["issue"], "question": q.question, "at": q.at} for q in asked]
 
 

@@ -45,9 +45,18 @@ class MissedNeedsViewTest(unittest.TestCase):
         self.assertEqual([full(n) for n in of_class(report, "p", "closing-missed")],
                          ["Needs the start missed: #13 " + LATER_ASK.question])
 
-    def test_a_withdrawn_need_and_a_start_need_asked_again_are_not_missed(self):
-        replaced = dataclasses.replace(LATER_ASK, withdrawn_at=T0, replaced_by=9)
+    def test_a_start_need_asked_again_and_a_question_without_a_mark_are_not_missed(self):
         again = dataclasses.replace(LATER_ASK, round_id=43, index=1,
                                     need={"issue": 12, "start": True})
         plain = dataclasses.replace(START_ASK, round_id=44, need=None)
-        self.assertEqual(closing_of(START_ASK, replaced, again, plain)["missed_needs"], [])
+        self.assertEqual(closing_of(START_ASK, again, plain)["missed_needs"], [])
+
+    def test_a_late_need_withdrawn_unreplaced_is_still_missed_and_a_replaced_one_is_listed_once(self):
+        withdrawn = dataclasses.replace(LATER_ASK, withdrawn_at=T0)
+        self.assertEqual(closing_of(withdrawn)["missed_needs"],
+                         [{"issue": 13, "question": LATER_ASK.question, "at": T0}])
+        replaced = dataclasses.replace(LATER_ASK, withdrawn_at=T0, replaced_by=9)
+        replacement = dataclasses.replace(LATER_ASK, round_id=43, question="Is the staging account ready?")
+        self.assertEqual(closing_of(replaced, replacement)["missed_needs"],
+                         [{"issue": 13, "question": replacement.question, "at": T0}])
+        self.assertEqual([m["issue"] for m in closing_of(replaced)["missed_needs"]], [13])

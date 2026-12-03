@@ -16,7 +16,8 @@ The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engi
 - `batch.json`: `{"attended", "issues", "label"?, "project"}`, the issues in the owner's order, `label` present when the
   batch was named by `--label`;
 - `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
-  `needs` (#2175: `entries`, `round`, `error`), `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`,
+  `asking` (#2175: written before the start round is sent), `needs` (`entries`, `round`, `error`, `sprint`),
+  `admitted` (`issue`) and `ended` (`issue`, `end`, `need`, `detail`,
   `run`, `pr`, `exit`) with an `at` instant;
 - `lock`: an `flock` held for the whole run, the pid of its holder written in it (a held lock is exit 4);
 - `slots/`: the agent slots the batch's children share (ADR-delivery-031).
@@ -57,9 +58,11 @@ The needs a person must meet (#2175) are asked once, when a new batch starts. `r
 body lists under `## Needs from a person` (`engine_needs.parse`); the entries of the manager's `--needs-file` come with
 them. A new batch merges the body entries (in the owner's issue order, `source` `issue`) with the file's (`source`
 `manager`), keeps those of an issue the intake admits (`eligible`: none of an issue it ends `closed`, `blocked` or
-`no-lane`), drops each one an earlier batch of the project already sent in a round (its `needs` event, `error` null:
-the same issue, text and credential mark) and any twice, and writes the rest into the `intake` event (`needs`, only
-when any). Before the first `admitted` event it sends the one start round `engine_needs.start_round` builds through the
+`no-lane`), drops each one an earlier batch of the project already asked in the same sprint (`CONSOLE_SPRINT_ID`; its
+`needs` event, whether the round was sent or the entry was named for the manager to ask: the same issue, text and
+credential mark; with no sprint nothing is dropped) and any twice, marks `late` each one whose issue an earlier batch of
+the project admitted (its need is one the start missed, so its card carries no `start` mark), and writes the rest into
+the `intake` event (`needs`, only when any). Before the first `admitted` event it sends the one start round `engine_needs.start_round` builds through the
 `ask` seam. The default seam runs `sprint ask --round-file <tmp>` (`sibling_argv`) in the inherited environment and
 returns `(round id, None)` or `(None, why no round was sent)`: no `CONSOLE_SPRINT_ID`, or the console's refusal text,
 such as `a round of questions is already open`. The `needs` event records `entries` (`issue`, `text`, `credential`,
@@ -69,7 +72,8 @@ round's ten-question cap otherwise) is named with its `reason` as soon as the `n
 child starts: one stderr line, `start_needs: ` and the compact JSON list, for the manager to ask by hand while the batch
 runs; the table carries the same list as `start_needs` (only when there is one). A continued batch reads no forge: when
 its `intake` event holds `needs` and no `needs` event follows (the batch was cut between the two), it asks them first,
-before it admits anything; otherwise it asks nothing again. Its `start_needs` is rebuilt from the `needs` event.
+before it admits anything, unless an `asking` event shows the round may already have been sent: it then sends none and
+names every entry with `CUT_OFF`; otherwise it asks nothing again. Its `start_needs` is rebuilt from the `needs` event.
 
 A child that ends at the `sync` stop (an unresolved landing conflict, `need` `owner-decision`) is handled by whether the
 batch is attended. With `--unattended` the batch runs `forge-claim owner-action post --reason conflict` for the issue,
@@ -90,7 +94,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO
@@ -119,6 +123,7 @@ SYNC = "sync"
 CONFLICT = "conflict"
 NO_SPRINT = "no sprint in the environment: CONSOLE_SPRINT_ID is not set"
 OVERFLOW = "past the ten questions one round takes"
+CUT_OFF = "the batch was cut off while the round was sent: look in the sprint's open questions before asking these"
 START_NEEDS = "start_needs: "
 ROUND_SENT = re.compile(r"sprint: round (\d+) sent")
 REFUSED = re.compile(r"sprint: (?:refused \d+: )?")
@@ -332,7 +337,8 @@ def _ask(round_: dict) -> tuple[int | None, str | None]:
 
 
 def _need_entry(entry: Entry, source: str) -> dict:
-    return {"credential": entry.credential, "issue": entry.issue, "source": source, "text": entry.text}
+    return {"credential": entry.credential, "issue": entry.issue, "source": source, "text": entry.text,
+            **({"late": True} if entry.late else {})}
 
 
 def _start_needs(events: list[dict]) -> list[dict]:
@@ -433,9 +439,10 @@ def _conflict(issue: int, row: dict, directory: Path, slug: str, unattended: boo
 def _start_entries(project: str, issues: list[int], facts: dict[int, IssueFacts], needs: Sequence[Entry],
                    eligible: Sequence[int]) -> list[dict]:
     """The entries a new batch asks: those of the issue bodies (in the owner's order) and of the manager's file, only
-    for an issue the intake admits, none an earlier batch of the project asked and none twice."""
+    for an issue the intake admits, none an earlier batch of this sprint asked or handed to the manager and none
+    twice. An entry of an issue an earlier batch of the project admitted is `late`: that run is past its start."""
     admitted = set(eligible)
-    seen = _asked_before(project)
+    seen, ran = _history(project, os.environ.get("CONSOLE_SPRINT_ID") or None)
     found = [(e, "issue") for n in issues if n in admitted for e in facts[n].needs]
     found += [(e, "manager") for e in needs if e.issue in admitted]
     entries = []
@@ -443,35 +450,48 @@ def _start_entries(project: str, issues: list[int], facts: dict[int, IssueFacts]
         key = (entry.issue, entry.text, entry.credential)
         if key not in seen:
             seen.add(key)
-            entries.append(_need_entry(entry, source))
+            entries.append(_need_entry(replace(entry, late=entry.issue in ran), source))
     return entries
 
 
-def _asked_before(project: str) -> set[tuple[int, str, bool]]:
-    """The `(issue, text, credential)` of each entry a `needs` event of an earlier batch of `project` sent in a round."""
+def _history(project: str, sprint: str | None) -> tuple[set[tuple[int, str, bool]], set[int]]:
+    """What the earlier batches of `project` did: the `(issue, text, credential)` of each entry a `needs` event of the
+    same `sprint` (none when `sprint` is None) sent in a round or named for the manager to ask, and the issues they
+    admitted."""
     root = batches_root()
     asked: set[tuple[int, str, bool]] = set()
+    ran: set[int] = set()
     for directory in sorted(d for d in root.iterdir() if d.is_dir()) if root.is_dir() else []:
         try:
             if json.loads((directory / "batch.json").read_text(encoding="utf-8"))["project"] != project:
                 continue
             for event in _events(directory):
-                if event["event"] == "needs" and event["error"] is None:
-                    asked.update((e["issue"], e["text"], e["credential"])
-                                 for e in event["entries"][:sprints.MAX_ROUND_QUESTIONS])
+                if event["event"] == "admitted":
+                    ran.add(event["issue"])
+                elif event["event"] == "needs" and sprint is not None and event.get("sprint") == sprint:
+                    asked.update((e["issue"], e["text"], e["credential"]) for e in event["entries"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return asked
+    return asked, ran
 
 
-def _ask_needs(ledger: Ledger, entries: list[dict], ask: Callable[[dict], tuple[int | None, str | None]]) -> None:
-    """Send the one start round of `entries` (each as `_need_entry` gives it), record it in a `needs` event and name on
-    stderr, before any issue is admitted, each entry no card was asked for; nothing when there is no entry."""
+def _ask_needs(ledger: Ledger, entries: list[dict], ask: Callable[[dict], tuple[int | None, str | None]],
+               cut: bool = False) -> None:
+    """Send the one start round of `entries` (each as `_need_entry` gives it), record it in a `needs` event (with the
+    `sprint` it was asked in) and name on stderr, before any issue is admitted, each entry no card was asked for;
+    nothing when there is no entry. An `asking` event is written before the ask, so a batch cut after it (`cut`) cannot
+    tell whether the console took the round: it sends none again and names every entry with `CUT_OFF`."""
     if not entries:
         return
-    start = engine_needs.start_round([Entry(e["issue"], e["text"], e["credential"]) for e in entries])
-    round_id, error = ask(start.round) if start.round is not None else (None, None)
-    ledger.append("needs", entries=entries, round=round_id, error=error)
+    if cut:
+        round_id, error = None, CUT_OFF
+    else:
+        ledger.append("asking")
+        start = engine_needs.start_round(
+            [Entry(e["issue"], e["text"], e["credential"], e.get("late", False)) for e in entries])
+        round_id, error = ask(start.round) if start.round is not None else (None, None)
+    ledger.append("needs", entries=entries, round=round_id, error=error,
+                  sprint=os.environ.get("CONSOLE_SPRINT_ID") or None)
     unsent = _start_needs(_events(ledger.path.parent))
     if unsent:
         sys.stderr.write(START_NEEDS + _compact(unsent))
@@ -484,7 +504,7 @@ def _reconcile_needs(directory: Path, ask: Callable[[dict], tuple[int | None, st
     events = _events(directory)
     intake = next(e for e in events if e["event"] == "intake")
     if intake.get("needs") and not any(e["event"] == "needs" for e in events):
-        _ask_needs(Ledger(directory), intake["needs"], ask)
+        _ask_needs(Ledger(directory), intake["needs"], ask, cut=any(e["event"] == "asking" for e in events))
 
 
 def _drive(directory: Path, ledger: Ledger, pending: list[int], blockers_of: dict[int, list[int]],
