@@ -31,8 +31,8 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 
 JUDGED = ("renew", "prepare", "settled", "expect", "push", "pushed", "find-pull", "refresh", "opened", "undraft", "probe",
           "gate", "main", "main-wait", "lock", "fresh", "head", "recheck", "merge-pr", "merged", "lock-wait", "relock", "retake", "merge-state",
-          "policy", "sync-unlock", "resync-unlock", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "merge-review", "merge-fixes",
-          "merge-fix", "merge-fixed", "retake-unlock", "policy-unlock", "main-unlock")
+          "policy", "sync-unlock", "resync-unlock", "resync", "lock-sync", "resolve-unlock", "resolve", "merge-of", "move-budget", "remerge", "merge-review",
+          "merge-fixes", "merge-fix", "merge-fixed", "retake-unlock", "policy-unlock", "main-unlock")
 
 STEPS = StepCoverage(PROCEDURES, ("land-attempt",), only=JUDGED)
 
@@ -87,8 +87,13 @@ def scenarios() -> tuple:
                      ("recheck", "held"), *refused("blocked")]
     second_retake = [*HELD, *quiet[:2], *retaken, ("recheck", "retaken")]
     lost_lock = [*HELD, *quiet[:2], ("recheck", "contended"), ("relock", "contended"), ("lock-wait", "spent")]
+    moved = ("merge-of", "moved", {"verdict": "moved", "merge_commit": H2, "head": H2})
+    again = [("move-budget", "again"), ("remerge", "done"), moved]
+    third_move = [*published(), *read(), lock_held(H1), ("fresh", "forced"), ("sync-unlock", "released"),
+                  ("lock-sync", "done"), moved, *again, *again, ("move-budget", "spent")]
     return (
         ("sync-contention", "retry", third_sync, H2),
+        ("sync-contention", "retry", third_move, H1),
         ("merge", "owner-decision", third_behind, H2),
         ("merge", "owner-decision", second_policy, H1),
         ("land-contended", "retry", second_retake, H1),

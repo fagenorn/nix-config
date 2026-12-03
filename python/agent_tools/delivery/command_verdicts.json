@@ -215,6 +215,7 @@
       "lock-budget": ["again", "spent", "error"],
       "main": ["green", "red", "fixing", "error"],
       "main-wait": ["again", "spent", "error"],
+      "move-budget": ["again", "spent", "error"],
       "unrelated": ["rerun", "rerun-done", "related", "unread", "rerun-seen", "spent", "error"],
       "sync-fixes": ["fix", "spent", "error"],
       "head": ["clean", "dirty", "error"],

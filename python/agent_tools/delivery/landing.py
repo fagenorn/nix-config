@@ -154,7 +154,10 @@ judges nothing). `green` when each judged run concluded `success`, `neutral` or 
 `--head` contains `commit` and every declared check has a completed passing run at `--head`, so the head is the fix and
 may land; `error` when the commits or the runs cannot be read. `main-wait --holder <h>` sleeps one `MAIN_POLL_SECONDS`
 poll (none when `LANDING_BOUND_SECONDS` bounds the waits to 0) and answers `again` or `spent` by the attempt's
-`land_tally.main_budget`, `waits` the visits counted; it is `error` when the ledger cannot be counted.
+`land_tally.main_budget`, `waits` the visits counted; it is `error` when the ledger cannot be counted. `move-budget
+--holder <h>` answers `again` while the attempt's `merge-of` has answered `moved` fewer than `land_tally.MAIN_MOVES`
+times (`land_tally.main_moves`, `moves` the count), else `spent` with `moves` and a `report` naming how many times the
+integration branch moved during this landing; it is `error` when the ledger cannot be counted.
 
 `free --repo <owner/name> --integration-branch <i> --holder <h>` frees the land lock of `<i>` when it is at a sha
 a lock step of any attempt of the delivery held (`land_tally.held_shas`, so a continue's new attempt still frees
@@ -1012,6 +1015,15 @@ def main_wait(args: argparse.Namespace) -> dict:
     return {"verdict": "again" if again else "spent", "waits": _tally(land_tally.main_waits, attempt)}
 
 
+def move_budget(args: argparse.Namespace) -> dict:
+    moves = _tally(land_tally.main_moves, _tally(land_tally.current, args.holder))
+    if moves < land_tally.MAIN_MOVES:
+        return {"verdict": "again", "moves": moves}
+    return {"verdict": "spent", "moves": moves,
+            "report": f"The integration branch moved {moves} times during this landing, each after the branch had merged it, "
+                      f"so the landing stopped syncing."}
+
+
 def required(args: argparse.Namespace) -> dict:
     """`_required_reading`, repeated every `CHECK_POLL_SECONDS` while pending, for at most `CHECK_BOUND_SECONDS`."""
     started = monotonic()
@@ -1332,8 +1344,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo", required=True)
     sub.add_argument("--integration-branch", required=True)
     sub.add_argument("--head", required=True)
-    sub = commands.add_parser("main-wait")
-    sub.add_argument("--holder", required=True)
+    for name in ("main-wait", "move-budget"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--holder", required=True)
     for name in ("free", "unlock"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", required=True)
@@ -1406,7 +1419,7 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {"prepare": prepare, "pushed": pushed, "pull": pull, "looked": looked, "merged": merged, "lock": lock,
             "checks": checks, "mergeable": mergeable, "required": required, "held": held, "pending": pending, "red": red,
             "lock-budget": lock_budget, "sync-fixes": sync_fixes, "unrelated": unrelated, "free": free, "unlock": free, "release": release,
-            "main": main_red, "main-wait": main_wait,
+            "main": main_red, "main-wait": main_wait, "move-budget": move_budget,
             "head": head, "probe": probe, "fresh": fresh, "forced-wait": forced_wait,
             "merge-of": merge_of, "fixed": fixed, "merge-state": merge_state,
             "pr-head": pr_head, "body": body, "ready": ready}

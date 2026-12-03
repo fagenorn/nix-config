@@ -47,6 +47,9 @@ Rules, each with the program line it ports:
   nor is a green naming the head the last `expect` result named then (a sync that stopped before its push).
 - `main_waits(run_dir)` and `main_budget(run_dir)` (issue 1999): the `main-wait` visits of one land attempt that answered
   `again`, and whether another poll of a red `main` fits `MAIN_WAITS`. A new attempt counts from zero.
+- `main_moves(run_dir)` (issue 2219): the `(merge-of, moved)` transitions of one land attempt, the times the integration
+  branch moved past a merge of it during this landing; `MAIN_MOVES` of them are the most a landing syncs again for. A new
+  attempt counts from zero.
 - `first_since(holder)` (issue 1999, ADR-claims-013): the `since` of the first stored result of a `LOCK_WAIT_STEPS`
   step, across the delivery's attempt runs in order, whose `lock` answer carries an integer one: the place the delivery
   first took in the land lock's queue, which a later attempt or a continue keeps. A landing that frees the lock to sync
@@ -108,7 +111,7 @@ INDEPENDENT_STEPS = ("lite-independent", "full-independent")
 # `not-done` or `silent` (a fix agent that returned `blocked` grades as one of them) may have committed before it
 # stopped, so it raises the flag as a `committed` one does; `unchanged` and `refused` made no commit.
 FIX_STOPS = ("committed", "untested", "not-done", "silent")
-COMMITS = frozenset([(proc, "merge-of", "review") for proc in COUNTING]
+COMMITS = frozenset([(proc, "merge-of", outcome) for proc in COUNTING for outcome in ("review", "moved")]
                     + [(proc, step, outcome) for proc in COUNTING
                        for step in ("ci-fixed", "owner-fixed", "merge-fixed") for outcome in FIX_STOPS])
 REVIEWED = frozenset((proc, step, outcome) for proc in COUNTING
@@ -123,6 +126,8 @@ FREES = ("released", "contended")
 PENDING_WAITS = 3
 MAIN = "main-wait"
 MAIN_WAITS = 20  # issue 1999: a landing waits at most this many polls of a red `main` before it stops `main-red`
+MOVED = "moved"
+MAIN_MOVES = 3  # issue 2219: a landing syncs again at most this many times for a main that moved past its merge
 LAND_WAIT_RETRIES = 3
 LAND_WAIT_MAX_S = 6 * 3600
 LAND_WAIT_CALL_S = 3000
@@ -348,6 +353,12 @@ def main_waits(run_dir: Path) -> int:
 def main_budget(run_dir: Path) -> bool:
     """Whether another poll of a red `main` fits the attempt's `MAIN_WAITS` (issue 1999)."""
     return main_waits(run_dir) < MAIN_WAITS
+
+
+def main_moves(run_dir: Path) -> int:
+    """The times the integration branch moved past the attempt `run_dir`'s merge of it: its `merge-of` visits answered
+    `moved`. A new attempt counts from zero."""
+    return sum(1 for step, outcome in transitions(run_dir) if (step, outcome) == (MERGE_OF, MOVED))
 
 
 def lock_budget(runs: Sequence[Sequence[Mapping]]) -> bool:
