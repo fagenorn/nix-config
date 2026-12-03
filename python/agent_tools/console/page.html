@@ -5120,7 +5120,7 @@ function answerBox(item, state, lead) {
     if (held !== null) box.appendChild(held);
   }
   const card = { send: null };
-  if (isQuestion(item)) wordsBox(item, state, box, card);
+  if (isQuestion(item) && item.credential !== true) wordsBox(item, state, box, card);
   if (textCard(item)) draftBox(item, state, box);
   box.appendChild(actionLine(item, state, lead, card));
   return box;
@@ -5600,6 +5600,10 @@ function closingReport(sprint) {
     if (numbers.length > 0) {
       box.appendChild(el("p", "closing-" + key, label + ": " + numbers.map((n) => "#" + n).join(", ")));
     }
+  }
+  for (const need of Array.isArray(closing.missed_needs) ? closing.missed_needs : []) {
+    if (need === null || typeof need !== "object" || typeof need.question !== "string") continue;
+    box.appendChild(el("p", "closing-missed", "Needs the start missed: #" + need.issue + " " + need.question));
   }
   const mode = permissionNote(sprint);
   if (mode !== null) box.appendChild(mode);

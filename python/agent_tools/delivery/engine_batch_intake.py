@@ -1,7 +1,9 @@
 """The pure intake of `engine batch` (#2063): which issues of a batch are final before any child runs.
 
 `intake(issues, facts)` takes the batch's issue numbers in the owner's order and, for each, its `IssueFacts`:
-the tracker state (`open` or `closed`), its native blockers with their states, and whether its lane read.
+the tracker state (`open` or `closed`), its native blockers with their states, whether its lane read and, in `needs`
+(#2175), the entries its body lists under `## Needs from a person` (`engine_needs.Entry`s, none by default); the intake
+decides nothing by them.
 A `Blocker` is one `blocked_by` ref; its `number` is the issue number in this project's repository, and None
 for a ref in another repository, so an outside blocker is never taken for a batch member of the same number.
 It does no I/O.
@@ -25,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
+from agent_tools.delivery.engine_needs import Entry
+
 CLOSED = "closed"
 BLOCKED = "blocked"
 NO_LANE = "no-lane"
@@ -44,6 +48,7 @@ class IssueFacts:
     state: str
     blockers: Sequence[Blocker]
     lane_read: bool
+    needs: Sequence[Entry] = ()
 
 
 @dataclass(frozen=True)
