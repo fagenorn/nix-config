@@ -41,11 +41,11 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         }
     }
 
-    // A one-shot `acquire` retries whole on a transient forge error, the same LandAttempts carried through the tries; `status`
-    // and every other action run once (issue 740 D3).
+    // A one-shot `acquire` and `release` retry whole on a transient forge error, the same LandAttempts carried through the tries
+    // (`release` reads none); `status` and every other action run once (issue 740 D3).
     private async Task<int> RunLandAsync(LandRequest request, TextWriter output, CancellationToken cancellationToken)
     {
-        var tries = request.Action == "acquire" && !request.Wait ? Tries : 1;
+        var tries = (request.Action == "acquire" && !request.Wait) || request.Action == "release" ? Tries : 1;
         var attempts = new LandAttempts();
         for (var attempt = 0; ; attempt++)
         {
