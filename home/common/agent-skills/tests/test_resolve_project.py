@@ -1322,6 +1322,48 @@ def make_stub_bin(names: tuple[str, ...]) -> Path:
     return stub
 
 
+class WorkflowTestsTest(ResolverTestCase):
+    POINTER = "/bindings/workflow/tests"
+    RECORD = {"timings": "python/suite_timings.json", "catches": "python/suite_catches.json",
+              "case_separator": "::"}
+
+    def tests_member(self, **changes) -> dict:
+        member = {"paths": ["tests/test_*.py"], "run": "nix-build",
+                  "results": {"file": ".test-proof/results.json"}, "record": dict(self.RECORD)}
+        member.update(changes)
+        return member
+
+    def resolve_tests(self, member: dict) -> tuple[int, object]:
+        contract = source_contract()
+        contract["bindings"]["workflow"]["tests"] = member
+        code, payload, _ = self.resolve(self.make_root(contract))
+        return code, payload
+
+    def refusal(self, record: object) -> dict:
+        code, payload = self.resolve_tests(self.tests_member(record=record))
+        error = self.assert_refusal(code, payload, "invalid_contract")
+        self.assertEqual(error["repair_id"], "contract.workflow.tests_record")
+        return error
+
+    def test_a_tests_record_needs_a_timings_and_a_catches_path_and_is_returned_as_authored(self):
+        for record in (self.RECORD, {"timings": "a.json", "catches": "b.json"}):
+            code, payload = self.resolve_tests(self.tests_member(record=record))
+            self.assertEqual(code, 0, payload)
+            self.assertEqual(payload["bindings"]["workflow"]["tests"]["record"], record)
+        for record in ({"timings": "a.json"}, {"catches": "b.json"},
+                       {"timings": "/abs/a.json", "catches": "b.json"},
+                       {"timings": "a.json", "catches": "../b.json"},
+                       {"timings": "", "catches": "b.json"},
+                       {"timings": "a.json", "catches": "b.json", "case_separator": ""},
+                       {"timings": "a.json", "catches": "b.json", "case_separator": 1},
+                       {"timings": "a.json", "catches": "b.json", "extra": 1},
+                       "a.json", []):
+            with self.subTest(record=record):
+                error = self.refusal(record)
+                self.assertTrue(all(v["pointer"].startswith(self.POINTER + "/record")
+                                    for v in error["violations"]), error)
+
+
 class CapabilityStateTest(ResolverTestCase):
     def resolve_with_path(self, root: Path, stub: Path, *extra: str):
         code, out, err = run_with_path(
