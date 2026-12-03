@@ -95,6 +95,7 @@ let
     "copied-test-lint" = "delivery.copied_test_lint";
     "diff-scope" = "delivery.diff_scope";
     "engine" = "delivery.engine";
+    "fail-proof" = "delivery.fail_proof";
     "fallback-audit" = "project_contract.fallback_audit";
     "fleet-preflight" = "project_contract.fleet_preflight";
     "folder-trust" = "console.folder_trust";
@@ -110,6 +111,7 @@ let
     "lint-time" = "delivery.lint_time";
     "look-approval" = "delivery.look_approval";
     "look-lint" = "delivery.look_lint";
+    "look-shoot" = "delivery.look_shoot";
     "memory-floor" = "hosts.memory_floor";
     "node-lint" = "delivery.node_lint";
     "omlx-memory-watch" = "hosts.omlx_memory_watch";

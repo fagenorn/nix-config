@@ -1549,7 +1549,7 @@ class NeverRunTest(PassBase):
                                                    run={"act": "Plug it in", "then": {"command": "check-ok"}}))
 
     def test_a_block_naming_nix_activate_is_not_run(self):
-        self.assert_never_run("command_not_verification", check(run={"command": "nix-activate"}))
+        self.assert_never_run("owner_asked", check(run={"command": "nix-activate"}))
 
     def test_another_hosts_check(self):
         self.assert_never_run("not_this_host", ok_check(host="eleven-m5"))
@@ -1607,7 +1607,6 @@ class RetiredHostTest(PassBase):
 
     def test_a_check_the_successor_cannot_run_is_one_host_retired_line(self):
         for held in (ok_check(host="old-box", effects="live"), ok_check(host="old-box", effects="paid"),
-                     check(host="old-box", run={"command": "nix-activate"}),
                      check(host="old-box", kind="human", reason="senses", run={"ask": "Is it bright?"}),
                      check(host="old-box", kind="human", reason="hands",
                            run={"act": "Plug it in", "then": {"command": "check-ok"}})):

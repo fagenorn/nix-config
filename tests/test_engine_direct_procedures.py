@@ -14,6 +14,7 @@ from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, eng
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
 from tests.engine_round_fixtures import F, G, H
+from tests.engine_route_walk import UNMEASURED
 from tests.test_engine_check import PROCEDURES, REPO_ROOT, SHIPPED_INPUTS, UNNAMED, load, save, step
 
 TIER = "fast"
@@ -33,7 +34,7 @@ LISTED_NAMES = re.compile(
     r"claude|codex|github|fagenorn)\b|\.NET", re.I)
 NAMED = [{"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}]
 GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
-PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": ""}
+PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "", "fail_proof": "builder"}
 IMPLEMENTED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],
                "acceptance": [{"id": "AC1", "text": "t", "kind": "code", "result": "r"}],
                "sensitive": False, "ineligible": False}
@@ -50,7 +51,8 @@ def lite_review(verdict: str, findings: list[dict]) -> dict:
 
 
 def to_the_lite_group() -> list[dict]:
-    return reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
+    return (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", IMPLEMENTED)
+            + reported("prove", "unmeasured", UNMEASURED))
 
 
 def called(name: str) -> list[dict]:
@@ -76,22 +78,27 @@ def fix(n: int) -> dict:
     return {"status": "done", "start_head": SHA, "commit": str(n) * 40, "notes": "n", "tests": [], "declines": []}
 
 
+def repushed() -> list[dict]:
+    """The re-push of the lite route's fix and the proof of the fixed head, which a project without tests leaves unmeasured."""
+    return called("lite-repush") + reported("lite-reprove", "unmeasured", UNMEASURED)
+
+
 def rereview(findings: list[dict]) -> list[dict]:
-    return called("lite-repush") + reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
+    return repushed() + reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
 
 
 class DirectProcedureTest(unittest.TestCase):
     def test_the_direct_steps_that_commit_are_the_only_mutating_ones(self):
         self.assertEqual([s["id"] for s in load(PROCEDURES, "direct")["steps"] if s.get("mutates")],
-                         ["implement", "lite-fix", "escalated-fix", "full-fix"])
+                         ["implement", "prove-answer", "lite-fix", "escalated-fix", "full-fix"])
         self.assertEqual([s["id"] for s in load(PROCEDURES, "verify")["steps"] if s.get("mutates")], ["fix"])
 
     def test_only_the_direct_implementer_steps_name_a_worktree(self):
         named = {"path": "preflight.worktree_path", "branch": "preflight.branch"}
         direct = {s["id"]: s["worktree"] for s in load(PROCEDURES, "direct")["steps"] if "worktree" in s}
-        self.assertEqual(direct, {"implement": named, "lite-fix": named, "escalated-fix": named,
+        self.assertEqual(direct, {"implement": named, "prove-answer": named, "lite-fix": named, "escalated-fix": named,
                                   "full-fix": named})
-        outline = {"outline-build.json": {name: named for name in ("lite-fix", "escalated-fix", "full-fix")},
+        outline = {"outline-build.json": {name: named for name in ("prove-answer", "lite-fix", "escalated-fix", "full-fix")},
                    "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
@@ -178,8 +185,8 @@ class DirectProcedureTest(unittest.TestCase):
         direct = load(PROCEDURES, "direct")
         roles = {s["id"]: s["role"] for s in direct["steps"] if s["kind"] == "agent"}
         self.assertEqual(roles, {
-            "implement": "implementer", "lite-fix": "implementer", "escalated-fix": "implementer",
-            "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
+            "implement": "implementer", "prove-answer": "implementer", "lite-fix": "implementer",
+            "escalated-fix": "implementer", "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
             "escalated-rereview": "reviewer-lite", "full-rereview": "reviewer-lite",
             "full-review": "reviewer", "escalated": "reviewer"})
 
@@ -250,6 +257,8 @@ class DirectProcedureTest(unittest.TestCase):
             "claim-lost": {"need": "owner-decision", "reenter": "preflight"},
             "ineligible": {"need": "owner-decision", "reenter": "preflight"},
             "task": {"need": "owner-decision", "reenter": "implement"},
+            "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
+            "prove-unresolved": {"need": "owner-decision", "reenter": "implemented"},
             "direct-review": {"need": "owner-decision", "reenter": "implemented"},
             "direct-fix": {"need": "owner-decision", "reenter": "implemented"},
             "codex-unavailable": {"need": "retry", "reenter": "implemented"},
@@ -275,7 +284,8 @@ class DirectProcedureTest(unittest.TestCase):
             texts = set()
             for route, (review, independent, fix) in producers.items():
                 text = (PROCEDURES / f"direct-{kind}-{route}.md").read_text(encoding="utf-8")
-                texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(review, "REVIEW"))
+                texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(f"{route}-reprove", "REPROVE")
+                          .replace(review, "REVIEW"))
             self.assertEqual(len(texts), 1, kind)
 
     def test_every_re_review_prompt_matches_a_brought_back_defect_against_every_earlier_finding_not_the_last_round(self):
@@ -313,8 +323,9 @@ class DirectProcedureTest(unittest.TestCase):
         fix = {"status": "done", "start_head": SHA, "commit": "b" * 40, "notes": "n", "tests": [], "declines": []}
         finding = {**NAMED[0], "summary": "AC2 has no evidence", "kind": "other", "restates": "AC2"}
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+                  + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix)
-                  + called("lite-repush")
+                  + repushed()
                   + reported("lite-rereview", "findings", {"verdict": "findings", "findings": [finding]}))
 
         replay = replayed(events)
@@ -370,7 +381,7 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual((type(third.action), third.action.step), (engine_core.StartSession, "lite-fix"))
         self.assertIn(("run.rounds", both), third.action.args)
 
-        events += reported("lite-fix", "done", fix(3)) + called("lite-repush") + reported(
+        events += reported("lite-fix", "done", fix(3)) + repushed() + reported(
             "lite-rereview", "pass", {"verdict": "pass", "findings": []})
         landed = replayed(events, rounds=both)
         self.assertIsInstance(landed.action, engine_core.Done)
@@ -402,6 +413,7 @@ class DirectProcedureTest(unittest.TestCase):
         plain = dict(NAMED[0], summary="AC2 has no evidence")
         code = dict(G, restates="round-1:1")  # a reference to a round that is not recorded when it is graded
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
+                  + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix(1))
                   + rereview([plain, code]) + [{"type": "continued", "step": "lite-fix", "visit": 1}])
         recorded = {"round": 1, "findings": [plain, code], "from": 1, "until": None}
@@ -497,7 +509,7 @@ class DirectProcedureTest(unittest.TestCase):
         routes = {
             "escalated": to_the_lite_group() + lite_round(escalate) + reported("escalated", "pass", unusable),
             "lite-rereview": to_the_lite_group() + lite_round(lite_review("findings", NAMED))
-            + reported("lite-fix", "done", fix) + called("lite-repush")
+            + reported("lite-fix", "done", fix) + repushed()
             + reported("lite-rereview", "pass", unusable),
         }
         for name, events in routes.items():

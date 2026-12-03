@@ -110,7 +110,8 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(entry, {
             "run_id": RUN_ID, "issue": 41, "stage": "planning", "stage_text": "planning",
             "reading": "moving", "text": "planning, moving", "wait_until": None,
-            "need": None, "last_event_at": LAST_AT, "spend": None})
+            "need": None, "last_event_at": LAST_AT, "spend": None,
+            "tests_measured": None, "tests_reason": None})
 
     def test_a_live_engine_forty_minutes_into_a_step_reads_moving_and_no_line_says_quiet_or_stuck(self):
         state = poll_state("moving.jsonl", LIVE)
@@ -199,6 +200,14 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(lines, {
             "acme/app": [engine_runs.engine_entry(states[1], None), engine_runs.engine_entry(states[0], None)],
             "other/app": [engine_runs.engine_entry(states[2], None)]})
+
+
+class EngineRunsTest(unittest.TestCase):
+    def test_a_slice_conflict_stop_reads_as_work_overlapping_other_work_or_main(self):
+        state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
+                           last_event=LAST_AT)
+        self.assertEqual(engine_runs.line_text(state),
+                         "stopped at work that overlaps other work or main, needs your decision")
 
 
 class SprintEngineTest(unittest.TestCase):
@@ -322,6 +331,53 @@ class IncrementalTest(unittest.TestCase):
         self.events.unlink()
         polled = self.reader.poll()
         self.assertEqual((polled.unreadable, polled.states[0].stage), ((), None))
+
+
+def prove_events(*visits):
+    """A child run's ledger holding one stored `prove` result per visit."""
+    lines = []
+    for visit in visits:
+        lines.append(line(at="2026-11-21T16:01:00Z", event="step_entered", stage="building", step="prove", visit=visit))
+        lines.append(line(at="2026-11-21T16:01:01Z", event="result_stored", step="prove", visit=visit,
+                          result=f"results/prove.{visit}.json", wall_seconds=1, turns=0, spend_usd=0,
+                          tokens={"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}))
+    return b"".join(lines)
+
+
+class TestsMeasuredTest(unittest.TestCase):
+    CHILD = "41-20261121T160100Z-cd34"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        make_run(self.root, RUN_ID, "moving.jsonl")
+
+    def child(self, name, results, visits):
+        run_dir = make_run(self.root, name, None, parent=RUN_ID, holder=None)
+        (run_dir / "events.jsonl").write_bytes(prove_events(*visits))
+        (run_dir / "results").mkdir()
+        for visit, result in zip(visits, results):
+            (run_dir / "results" / f"prove.{visit}.json").write_text(json.dumps(result))
+
+    def entry(self):
+        polled = EngineRuns(self.root, alive=LIVE).poll()
+        self.assertEqual(polled.unreadable, ())
+        return engine_runs.engine_entry(polled.states[0], None)
+
+    def test_run_reads_tests_not_measured_and_why(self):
+        unmeasured = {"verdict": "unmeasured", "measured": False, "reason": "no tests declaration", "tests": []}
+        proved = {"verdict": "proved", "measured": True, "reason": "", "tests": []}
+        self.assertEqual(self.entry()["tests_measured"], None)  # no proof ran yet: nothing is claimed
+
+        self.child(self.CHILD, [unmeasured], [1])
+        entry = self.entry()
+        self.assertEqual((entry["tests_measured"], entry["tests_reason"]), (False, "no tests declaration"))
+        self.assertIn('"tests_measured": false', json.dumps(entry))
+
+        self.child("41-20261121T160200Z-ef56", [unmeasured, proved], [1, 2])  # the latest visit counts
+        entry = self.entry()
+        self.assertEqual((entry["tests_measured"], entry["tests_reason"]), (True, None))
 
 
 class SelectionTest(unittest.TestCase):

@@ -334,6 +334,25 @@ class DocsTreeTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_no_area_holds_two_decision_records_under_one_number(self):
+        def clashes(names):
+            by_number = {}
+            for name in names:
+                match = re.match(r"^(\d{3})-.+\.md$", name)
+                if match:
+                    by_number.setdefault(match.group(1), []).append(name)
+            return {n: sorted(v) for n, v in by_number.items() if len(v) > 1}
+
+        self.assertEqual(clashes(["034-a.md", "034-b.md", "035-c.md", "README.md"]),
+                         {"034": ["034-a.md", "034-b.md"]})
+        self.assertEqual(clashes(["034-a.md", "035-c.md"]), {})
+        found = {}
+        for directory in sorted((REPO_ROOT / "docs/areas").glob("*/adr")):
+            repeated = clashes([p.name for p in directory.glob("*.md")])
+            if repeated:
+                found[directory.parent.name] = repeated
+        self.assertEqual(found, {})
+
     def test_project_contract_records_001_to_009_keep_the_record_form(self):
         paths = sorted((REPO_ROOT / "docs/areas/project-contract/adr").glob("00[1-9]-*.md"))
         self.assertTrue(paths)
@@ -991,6 +1010,26 @@ class DocsTreeTest(unittest.TestCase):
             if found:
                 breaches[relative] = [v.text() for v in found]
         self.assertEqual(breaches, {})
+
+    def test_verification_record_011_keeps_the_record_form_and_amends_003_and_supersedes_010_in_part(self):
+        directory = REPO_ROOT / "docs/areas/verification/adr"
+        found = sorted(directory.glob("011-*.md"))
+        violations, cited = [], set()
+        if found:
+            data = found[0].read_bytes()
+            violations = record_violations(found[0].relative_to(REPO_ROOT).as_posix(), data)
+            text = data.decode("utf-8")
+            cited = {int(n) for n in re.findall(r"ADR-verification-(\d{3})", text)} - {11}
+        self.assertEqual(len(found), 1)
+        self.assertEqual([v.text() for v in violations], [])
+        self.assertEqual(cited, {3, 9, 10})
+        names = ("003-only-verification-commands-run-unattended.md",
+                 "010-a-retired-hosts-checks-go-to-its-successor.md")
+        named = {
+            name: {int(number) for number in re.findall(
+                r"ADR-verification-(\d{3})", (directory / name).read_text(encoding="utf-8"))}
+            for name in names}
+        self.assertEqual([name for name, numbers in named.items() if 11 not in numbers], [])
 
     def test_no_tracked_file_cites_a_deleted_verification_record(self):
         numbers = ("001", "005", "006", "007")

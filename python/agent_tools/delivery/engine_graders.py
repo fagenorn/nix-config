@@ -53,6 +53,11 @@ may be `None` (a group member that sent no reply reads as `None`, D6).
   acceptance_criteria` of the text after its first line, the title, so only the body is read); an id beside them
   that is not of the `AC<n>` shape is a criterion of the plan's own and is allowed, while an `AC<n>` id the issue
   does not have is not; else unmapped.
+- `prove-gate` (issue 2139): the stop the run was continued from (`run.stopped`) -> answer when it is `test-passes` or
+  `prove-unresolved`, the stops of the fail proof, else stop. A continued run walks its steps again from the start, so
+  this is what sends a proof that still passes to the `prove-answer` step, once the owner has been told, and not to the
+  stop again. `names` lists, for `stop`, the restated findings of the proof (`prove.named`), so the stop `test-passes` names
+  each test that still passes.
 - `outline-proven`: an outline's slices (read by the suffix `.slices`) -> proven when the list is non-empty and
   every slice carries a non-blank test and a non-blank assertion; else unproven.
 - `outline-tested`: an outline's slices (read by the suffix `.slices`) -> untested when a slice lacks a non-blank
@@ -505,6 +510,20 @@ def _plan_tested(results: Mapping[str, object]) -> str:
     return "untested" if problems else "tested"
 
 
+PROVE_STOPS = ("test-passes", "prove-unresolved")
+
+
+def _prove_gate(results: Mapping[str, object]) -> str:
+    return "answer" if results.get("run.stopped") in PROVE_STOPS else "stop"
+
+
+def _prove_names(results: Mapping[str, object]) -> tuple[dict, ...]:
+    named = results.get("prove.named")
+    if _prove_gate(results) != "stop" or not isinstance(named, list):
+        return ()
+    return tuple(one for one in named if isinstance(one, dict) and set(one) == {"finding", "restates"})
+
+
 GRADERS: Mapping[str, Grader] = {
     "toy-tally": Grader(("accept", "revise"), _toy_tally),
     "review-capability": Grader(("clear", "blocked"), _review_capability),
@@ -529,6 +548,7 @@ GRADERS: Mapping[str, Grader] = {
     "look-marked": Grader(("marked", "unmarked"), _look_marked),
     "look-answer": Grader(("changes", "fix", "wordless", "unanswered"), _look_answer),
     "look-reviewed": Grader(("clear", "findings"), _look_reviewed),
+    "prove-gate": Grader(("stop", "answer"), _prove_gate, names=_prove_names),
     "outline-mapped": Grader(("mapped", "unmapped"), _outline_mapped),
     "outline-proven": Grader(("proven", "unproven"), _outline_proven),
     "outline-tested": Grader(("tested", "untested"), _outline_tested),

@@ -18,6 +18,7 @@
         "python/agent_tools/delivery/procedures/look*",
         "python/agent_tools/delivery/landing.py",
         "python/agent_tools/delivery/look_approval.py",
+        "python/agent_tools/delivery/look_shoot.py",
         "tests/engine_look_support.py"
       ],
       "members": [
@@ -84,6 +85,19 @@
         "tests/test_engine_cut_continue.py",
         "tests/test_engine_direct_procedures.py",
         "tests/test_engine_stubbed_run.py"
+      ]
+    },
+    "prove": {
+      "sources": [
+        "python/agent_tools/delivery/procedures/direct.json",
+        "python/agent_tools/delivery/procedures/outline-build.json",
+        "python/agent_tools/delivery/procedures/prove-answer.md",
+        "python/agent_tools/delivery/procedures/prove-answer.reply.json",
+        "python/agent_tools/delivery/fail_proof.py"
+      ],
+      "members": [
+        "tests/test_engine_fail_proof.py",
+        "tests/test_engine_fail_proof_stop.py"
       ]
     },
     "caps": {

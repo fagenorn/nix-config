@@ -192,13 +192,13 @@ class LookLandTest(LedgerMaker, Replayed):
         answering = self.walk("look", *asked)
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", H2))
-        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2})]
+        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("shoot", "none")]
         result = self.walk("look", *needed)
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "renew"))
         edges = edges_of(result)
         position = -1
         for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
-                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed")):
+                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("shoot", "none")):
             self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
             position = edges.index(edge, position + 1)
         self.assertEqual(self.sessions("look", *needed), [])
@@ -207,11 +207,13 @@ class LookLandTest(LedgerMaker, Replayed):
 
         self.assertEqual(self.walk("look", *asking).action.step, "standing")  # the conflict read, before the stop
         asking.append(("standing", "clear"))
+        self.assertEqual(self.walk("look", *asking).action.step, "reshoot")  # the look shot again, before the stop
+        asking.append(("reshoot", "none"))
 
         continued = self.walk("look", *asking)
 
         self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "renew"))
-        self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear")])
+        self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot", "none")])
         self.assertEqual(self.sessions("look", *asking), [])
 
     def test_recheck_keeps_the_approval_over_a_merge_of_main_and_asks_again_after_a_fix_or_an_own_file_resolution(self):
@@ -270,7 +272,7 @@ class LookLandTest(LedgerMaker, Replayed):
                   ("owner-fixed", "committed"),
                   ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "ready", WORKTREE), *read_at(H3)]
-        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3})]
+        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("shoot", "none")]
 
         result = self.walk("look", *asked)
 

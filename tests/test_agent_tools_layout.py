@@ -60,18 +60,20 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "delivery": frozenset({
         "agent_tools.claims.forge_land_lock",  # landing
         "agent_tools.console.inbox",  # look_approval
+        "agent_tools.console.pictures",  # look_shoot
         "agent_tools.claims.forge_markers",  # look_marker, look_approval, cleanup_issue
         "agent_tools.project_contract.adopt_conformance",  # proof_run
         "agent_tools.project_contract.agent_platform",  # standards_lint, cleanup_issue, engine_shell
         "agent_tools.project_contract.attempt_history",  # attempt_budget
         "agent_tools.project_contract.derived_values",  # verify_slot
-        "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell
+        "agent_tools.project_contract.resolve_project",  # issue_branch, engine_shell, fail_proof
         "agent_tools.project_contract.size_findings",  # landing
         "agent_tools.verification.verified_tree",  # landing
         "agent_tools.verification.verify_block",  # holding
         "agent_tools.verification.verify_checks",  # landing
         "agent_tools.verification.verify_issues",  # holding
         "agent_tools.verification.verify_pending",  # holding
+        "agent_tools.verification.verify_run",  # holding
         "agent_tools.hosts.model_pricing",  # session_spend
     }),
     "guard": frozenset({
@@ -125,7 +127,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.console.permission",  # console_production_rerun
         "agent_tools.console.service",  # console_absent_check
         "agent_tools.project_contract.agent_platform",  # verify_checks, verify_pending, adopt_hook_check
-        "agent_tools.claims.forge_markers",  # verify_facts, verify_issues, verify_owner, verify_run
+        "agent_tools.claims.forge_markers",  # landing_reading, verify_facts, verify_issues, verify_owner, verify_run
         "agent_tools.claims.forge_claim",  # verify_owner
         "agent_tools.claims.forge_owner_action",  # verify_run
         "agent_tools.claims.owner_actions",  # verify_pending

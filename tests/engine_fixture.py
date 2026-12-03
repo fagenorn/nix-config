@@ -49,6 +49,40 @@ IDENTITY = {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.i
             "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
 
 
+# Source of `png(note)`: a readable 1x1 PNG (IHDR, a tEXt chunk holding `note`, IDAT, IEND) for a stub command to write.
+PNG_SOURCE = (
+    "import struct, zlib\n"
+    "def chunk(kind, data):\n"
+    "    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))\n"
+    "def png(note):\n"
+    "    return (b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 0, 0, 0, 0))\n"
+    "            + chunk(b'tEXt', b'note\\0' + note) + chunk(b'IDAT', zlib.compress(b'\\0\\0')) + chunk(b'IEND', b''))\n")
+_WRITE = (PNG_SOURCE + "from pathlib import Path\nout = Path('shots')\nout.mkdir(exist_ok=True)\n"
+          "for name in {names}:\n    (out / name).write_bytes(png(name.encode()))\n")
+# The stub screenshot commands a fixture may declare (`screenshot=`): each runs as `python -c <source>` in a checkout
+# of the commit it shoots and writes into `shots`, the declared `output`.
+SCREENSHOTS = {
+    "two": _WRITE.format(names="('a.png', 'b.png')"),
+    "one": _WRITE.format(names="('new.png',)"),
+    "fail": "import sys\nsys.stderr.write('browser missing\\n')\nsys.exit(3)\n",
+}
+SCREENSHOT_OUTPUT = "shots"
+# The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
+# writes `out/results.json` in the common form: `declared` passes every test it is given, `dependent` passes them only
+# while `fixture/farewell.py` (the stub implementer's change) exists.
+TESTS = {
+    "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+                 "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+                 "[{'name': name, 'passed': True, 'seconds': 0.1} for name in sys.argv[2:]]}))\n"),
+}
+TESTS["dependent"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "alive = pathlib.Path('fixture/farewell.py').exists()  # the change's non-test file\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': name, 'passed': alive, 'seconds': 0.1} for name in sys.argv[2:]]}))\n")
+TESTS_PATHS = ["checks/check_*.py"]
+
+
 class FixtureProject:
     VERIFICATION = ["lint", "test"]
     BEFORE_PULL_REQUEST = ["lint", "test-touched"]
@@ -57,11 +91,14 @@ class FixtureProject:
     def __init__(self, test_case: unittest.TestCase, world: GuardPolicyWorld, *,
                  slug: str = "example/fixture", review_code: bool = False,
                  conditions: dict | None = None, required_checks=REQUIRED_CHECKS,
-                 before_pull_request: bool = False, extra_files: Mapping[str, str] | None = None) -> None:
+                 before_pull_request: bool = False, extra_files: Mapping[str, str] | None = None,
+                 screenshot: str | None = None, tests: str | None = None) -> None:
         self.world = world
         self.extra_files = dict(extra_files or {})
         self.required_checks = list(required_checks)
         self.before_pull_request = before_pull_request
+        self.screenshot = screenshot
+        self.tests = tests
         self.slug = slug
         self.review_code = review_code
         self.conditions = conditions
@@ -110,6 +147,8 @@ class FixtureProject:
         fixture.conditions = copy.deepcopy(template.conditions)
         fixture.required_checks = list(template.required_checks)
         fixture.before_pull_request = template.before_pull_request
+        fixture.screenshot = template.screenshot
+        fixture.tests = template.tests
         fixture.extra_files = dict(template.extra_files)
         fixture.adoption = copy.deepcopy(template.adoption)
         fixture.branch_pattern = template.branch_pattern
@@ -147,6 +186,14 @@ class FixtureProject:
                          "--suite-file", "suite.just", "--cover", "fixture/greet.py=checks/check_greet.py"],
                 "cwd": ".", "env": []}
             draft["bindings"]["workflow"]["verification_before_pull_request"] = list(self.BEFORE_PULL_REQUEST)
+        if self.screenshot is not None:
+            commands["screenshot"] = {"argv": [sys.executable, "-c", SCREENSHOTS[self.screenshot]],
+                                      "cwd": ".", "env": []}
+            draft["bindings"]["workflow"]["screenshot"] = {"command": "screenshot", "output": SCREENSHOT_OUTPUT}
+        if self.tests is not None:
+            commands["test-proof"] = {"argv": [sys.executable, "-c", TESTS[self.tests]], "cwd": ".", "env": []}
+            draft["bindings"]["workflow"]["tests"] = {"paths": list(TESTS_PATHS), "run": "test-proof",
+                                                      "results": {"file": "out/results.json"}}
         # The fixture has no devenv and signs nothing: the adoption commit runs plain and unsigned.
         commands.pop("commit-environment")
         draft["bindings"]["vcs"]["commit"].update(signed=False)

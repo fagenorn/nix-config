@@ -1,8 +1,10 @@
 <Solution>
   <Project Path="Claims/Claims.csproj" />
   <Project Path="Hosts/Hosts.csproj" />
+  <Project Path="ProjectContract/ProjectContract.csproj" />
   <Project Path="System/System.csproj" />
   <Project Path="Claims.Tests/Claims.Tests.csproj" />
   <Project Path="Hosts.Tests/Hosts.Tests.csproj" />
+  <Project Path="ProjectContract.Tests/ProjectContract.Tests.csproj" />
   <Project Path="System.Tests/System.Tests.csproj" />
 </Solution>

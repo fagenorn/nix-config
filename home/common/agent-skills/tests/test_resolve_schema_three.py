@@ -1054,5 +1054,113 @@ class PrePullRequestListTest(SchemaThreeCase):
         self.assertEqual(error["repair_id"], "contract.workflow.unknown_command_id")
 
 
+class WorkflowScreenshotTest(SchemaThreeCase):
+    POINTER = "/bindings/workflow/screenshot"
+
+    def contract(self, screenshot: object) -> dict:
+        contract = schema_three_contract()
+        contract["bindings"]["workflow"]["screenshot"] = screenshot
+        return contract
+
+    def refusal(self, screenshot: object) -> dict:
+        code, payload, _ = self.resolve(self.schema_three_root(self.contract(screenshot)))
+        return self.assert_refusal(code, payload, "invalid_contract")
+
+    def test_workflow_screenshot_is_a_command_id_and_a_repo_relative_output(self):
+        code, snap, err = self.resolve(self.schema_three_root(self.contract(
+            {"command": "lint", "output": "shots"})))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(snap["bindings"]["workflow"]["screenshot"],
+                         {"command": "lint", "output": "shots"})
+        self.assertNotIn(self.POINTER, err)
+        # `output` is returned exactly as authored, and null means no screenshot.
+        code, snap, err = self.resolve(self.schema_three_root(self.contract(
+            {"command": "lint", "output": "out/./shots/"})))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(snap["bindings"]["workflow"]["screenshot"]["output"], "out/./shots/")
+        code, snap, err = self.resolve(self.schema_three_root(self.contract(None)))
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(snap["bindings"]["workflow"].get("screenshot"))
+        code, snap, err = self.resolve(self.schema_three_root(schema_three_contract()))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("screenshot", snap["bindings"]["workflow"])
+
+        error = self.refusal({"command": "nope", "output": "shots"})
+        self.assertEqual([v["pointer"] for v in error["violations"]], [self.POINTER + "/command"])
+        self.assertEqual(error["repair_id"], "contract.workflow.unknown_command_id")
+        for output in ("", ".", "/abs/shots", "../shots", "a/../shots", ".git", ".git/shots"):
+            error = self.refusal({"command": "lint", "output": output})
+            self.assertEqual([v["pointer"] for v in error["violations"]],
+                             [self.POINTER + "/output"], output)
+            self.assertEqual(error["repair_id"], "contract.workflow.screenshot_output", output)
+        error = self.refusal({"command": "lint", "output": "shots", "extra": 1})
+        self.assertEqual([v["pointer"] for v in error["violations"]], [self.POINTER + "/extra"])
+        self.assertEqual(error["repair_id"], "contract.workflow.member_unexpected")
+        error = self.refusal({"command": "lint"})
+        self.assertEqual([v["pointer"] for v in error["violations"]], [self.POINTER + "/output"])
+        self.assertEqual(error["repair_id"], "contract.workflow.member_missing")
+
+
+class WorkflowTestsBindingTests(SchemaThreeCase):
+    POINTER = "/bindings/workflow/tests"
+    VALID = {"paths": ["tests/**", "python/**/test_*.py"], "run": "nix-build",
+             "results": {"file": "out/results.json"}}
+
+    def contract(self, tests: object, *, schema: int = 3) -> dict:
+        contract = schema_three_contract() if schema == 3 else source_contract()
+        contract["bindings"]["workflow"]["tests"] = tests
+        return contract
+
+    def root(self, tests: object, *, schema: int = 3) -> Path:
+        contract = self.contract(tests, schema=schema)
+        if schema == 3:
+            return self.schema_three_root(contract)
+        return self.owned(make_project_root(contract))
+
+    def refusal(self, tests: object) -> dict:
+        code, payload, _ = self.resolve(self.root(tests))
+        return self.assert_refusal(code, payload, "invalid_contract")
+
+    def test_tests_binding_is_optional_and_validated(self):
+        for schema in (3, 2):
+            code, snap, err = self.resolve(self.root(self.VALID, schema=schema))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(snap["bindings"]["workflow"]["tests"], self.VALID, schema)
+        # A command results, and null or absent, resolve; nothing is inserted.
+        by_command = dict(self.VALID, results={"command": "nix-build"})
+        code, snap, err = self.resolve(self.root(by_command))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(snap["bindings"]["workflow"]["tests"], by_command)
+        code, snap, err = self.resolve(self.root(None))
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(snap["bindings"]["workflow"].get("tests"))
+        for schema, root in ((3, self.schema_three_root(schema_three_contract())),
+                             (2, self.owned(make_project_root(source_contract())))):
+            code, snap, err = self.resolve(root)
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("tests", snap["bindings"]["workflow"], schema)
+
+        error = self.refusal(dict(self.VALID, run="nope"))
+        self.assertEqual([v["pointer"] for v in error["violations"]], [self.POINTER + "/run"])
+        self.assertEqual(error["repair_id"], "contract.workflow.unknown_command_id")
+        error = self.refusal(dict(self.VALID, results={"command": "nope"}))
+        self.assertEqual([v["pointer"] for v in error["violations"]],
+                         [self.POINTER + "/results/command"])
+        self.assertEqual(error["repair_id"], "contract.workflow.unknown_command_id")
+        for paths in ([], ["/abs/**"], ["../x"], [""]):
+            error = self.refusal(dict(self.VALID, paths=paths))
+            self.assertEqual(error["repair_id"], "contract.workflow.tests_paths", paths)
+            self.assertTrue(all(v["pointer"].startswith(self.POINTER + "/paths")
+                                for v in error["violations"]), paths)
+        for results in ({"file": "a.json", "command": "nix-build"}, {}):
+            error = self.refusal(dict(self.VALID, results=results))
+            self.assertEqual([v["pointer"] for v in error["violations"]],
+                             [self.POINTER + "/results"], results)
+            self.assertEqual(error["repair_id"], "contract.workflow.tests_results", results)
+        error = self.refusal(dict(self.VALID, extra=1))
+        self.assertEqual([v["pointer"] for v in error["violations"]], [self.POINTER + "/extra"])
+        self.assertEqual(error["repair_id"], "contract.workflow.member_unexpected")
+
+
 if __name__ == "__main__":
     unittest.main()

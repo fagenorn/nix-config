@@ -48,6 +48,11 @@ fold of its own, so `engine status` and this view agree. The rules the readings 
 - P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
   the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
 
+- P13. A run's `tests_measured` and `tests_reason` (issue 2139; not in `as_json`, which is the engine's own status) are the `measured`
+  and `reason` of the latest stored result of a `prove` step in the run's family (the root run and its child runs; the
+  last child by name, its highest visit), null while none is stored; a result that cannot be read is reported as
+  unreadable and skipped. The entry carries both, and the page shows `tests not measured: <reason>` for a false one.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
@@ -67,6 +72,7 @@ from agent_tools.delivery.engine_ledger import LedgerError, RunState
 ENGINE_RUN_ENDED = "engine_run.ended"
 ATTEMPT = "land-attempt"
 UNRELATED, CI_RERUN = "unrelated", "ci-rerun"
+PROVE = "prove"
 
 READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
@@ -80,7 +86,7 @@ STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fa
              "verify-round": "another round of fixing a failed test", "verify-recheck": "testing the change again",
              "look-not-on-engine": "a check of the pictures it cannot run",
              "standard-not-on-engine": "a task it cannot run",
-             "slice-conflict": "two parts of the work that overlap",
+             "slice-conflict": "work that overlaps other work or main",
              "split-slice": "a part of the work too big for one session, to be split"}
 NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
@@ -154,7 +160,9 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
             "wait_until": state.wait["until"] if kind == "waiting" and state.wait else None,
             "need": state.stop["need"] if kind == "stopped" else None,  # type: ignore[index]
             "last_event_at": state.last_event,
-            "spend": spend_module.run_figure(spend, state.run)}
+            "spend": spend_module.run_figure(spend, state.run),
+            "tests_measured": state.tests_measured,
+            "tests_reason": state.tests_reason if state.tests_measured is False else None}
 
 
 def ended_changes(states: Iterable[RunState], recorded: Collection[str],
@@ -361,6 +369,11 @@ class EngineRuns:
             self._fold(name, unreadable)
         child_sessions: dict[str, list[str]] = {}
         delivered: dict[str, list[DeliveryRerun]] = {}
+        proofs: dict[str, tuple[bool, str]] = {}
+        for name in sorted(chosen):
+            found = self._proof(name, self._tails[name].events if name in self._tails else (), unreadable)
+            if found is not None:
+                proofs[name] = found
         for name, root in sorted(descendants.items()):
             events = self._child_events(name, unreadable)
             if root in chosen:
@@ -368,6 +381,9 @@ class EngineRuns:
                     event["session"] for event in events
                     if event["event"] in ("session_starting", "session_resuming", "session_answered"))
             delivered.setdefault(root, []).extend(self._delivery_reruns(name, events, unreadable))
+            found = self._proof(name, events, unreadable)
+            if found is not None and root in chosen:
+                proofs[root] = found
         child_reruns: dict[str, list[DeliveryRerun]] = {}
         for root in sorted(delivered, key=lambda root: (newest[issue_of[root]][1], root)):
             # an earlier delivery of the issue counts for the run the poll shows, as the delivery's one rerun of a head
@@ -375,8 +391,10 @@ class EngineRuns:
         for name in chosen:
             if name in self._states:
                 known = self._states[name].sessions
+                measured = proofs.get(name)
                 self._states[name] = replace(
                     self._states[name], delivery_reruns=tuple(child_reruns.get(name, ())),
+                    tests_measured=measured[0] if measured else None, tests_reason=measured[1] if measured else None,
                     sessions=known + tuple(dict.fromkeys(
                         session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
@@ -421,6 +439,22 @@ class EngineRuns:
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return ()
+
+    def _proof(self, name: str, events: Iterable[dict], unreadable: list[tuple[str, str]]) -> tuple[bool, str] | None:
+        """The `(measured, reason)` of the run's latest stored `prove` result (P13), None when it has none or it is unreadable."""
+        stored = [event for event in events if event["event"] == "result_stored" and event["step"] == PROVE]
+        if not stored:
+            return None
+        path = self._root / name / max(stored, key=lambda event: event["visit"])["result"]
+        try:
+            result = json.loads(path.read_text(encoding="utf-8"))
+            measured, reason = result["measured"], result.get("reason", "")
+            if type(measured) is not bool or not isinstance(reason, str):
+                raise ValueError("the stored result names no measured and reason")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            unreadable.append((name, _reason(error)))
+            return None
+        return measured, reason
 
     def _delivery_reruns(self, name: str, events: Iterable[dict],
                          unreadable: list[tuple[str, str]]) -> list[DeliveryRerun]:

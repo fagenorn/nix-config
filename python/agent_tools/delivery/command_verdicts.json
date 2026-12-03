@@ -43,6 +43,11 @@
     "verdicts": []
   },
   "engine": null,
+  "fail-proof": {
+    "subcommands": {
+      "prove": ["proved", "passing", "unmeasured", "error"]
+    }
+  },
   "fallback-audit": null,
   "fleet-preflight": null,
   "folder-trust": null,
@@ -97,6 +102,7 @@
       "criteria-form": [
         "clear",
         "plain",
+        "undeclared",
         "error"
       ],
       "note": [
@@ -118,6 +124,7 @@
       "outline-lanes": [
         "one",
         "several",
+        "conflict",
         "error"
       ],
       "outline-merge": [
@@ -245,6 +252,11 @@
     }
   },
   "look-lint": null,
+  "look-shoot": {
+    "subcommands": {
+      "shoot": ["shot", "failed", "none", "error"]
+    }
+  },
   "memory-floor": null,
   "node-lint": null,
   "omlx-memory-watch": null,
