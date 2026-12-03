@@ -351,7 +351,7 @@ summary { min-height: 24px; }
 .line summary::-webkit-details-marker { display: none; }
 .line summary:hover { background: rgba(202, 211, 245, .05); }
 .line summary > .sess-sum, .line summary > .run-sum { flex-basis: 100%; }
-.line.project { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 4px 10px; }
+.line.project { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .line.project > details { flex: 1 1 0; min-width: 0; }
 .line-acts { flex: none; margin-left: auto; display: inline-flex; gap: 8px; }
 .run-sum { font-size: .8125rem; color: var(--sub0); }
@@ -445,8 +445,8 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .quietfold summary b { font-weight: 600; color: var(--sub0); }
 .quietfold ul { margin-top: 4px; padding: 0 0 0 22px; }
 .line .untouched { font-size: .8125rem; }
-.line.project > .suite-time { flex: none; display: inline-flex; align-items: center; gap: 8px; font-size: .8125rem; color: var(--ov2); }
-.spark { width: 96px; height: 20px; fill: none; stroke: var(--lav); stroke-width: 1.5; stroke-linejoin: round; }
+.line.project > .suite-time { flex: 1 1 100%; order: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--ov2); }
+.spark { flex: none; width: 96px; height: 20px; fill: none; stroke: var(--lav); stroke-width: 1.5; stroke-linejoin: round; }
 .suite-figs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; padding: 0; list-style: none; }
 .outside { font-size: .8125rem; margin-top: 4px; }
 .outside h3 { font-size: .8125rem; font-weight: 600; color: var(--sub0); }

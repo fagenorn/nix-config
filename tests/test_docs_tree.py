@@ -770,7 +770,7 @@ class DocsTreeTest(unittest.TestCase):
         self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
         self.assertIn("ADR-delivery-035", context)
 
-    def test_every_decision_record_is_indexed_and_its_terms_are_in_the_context(self):
+    def test_the_timings_decision_record_keeps_its_form_and_its_terms_are_defined_and_cited(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"
         found = sorted(directory.glob("038-*.md"))
         self.assertEqual(len(found), 1)
@@ -790,7 +790,7 @@ class DocsTreeTest(unittest.TestCase):
                 self.assertIn(f"| {term} | Delivery |", context_map)
         self.assertIn("ADR-delivery-038", self.doc("docs/standards/testing.md"))
         guide = self.doc("docs/guides/architecture.md")
-        self.assertIn("| Test timings and catches record | Verification \u00b7 `TestRecord` | Python |", guide)
+        self.assertIn("| Test timings and catches record | Verification \u00b7 `SuiteRecord` | Python |", guide)
 
     def test_the_console_records_001_to_026_keep_the_record_form(self):
         records = [

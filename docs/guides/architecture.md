@@ -56,5 +56,5 @@ Each shared format has one owner module and, while its area is half moved, exact
 | Release profile grammar and adapter catalog | ProjectContract · `ReleaseProfile` | Python |
 | Memory-watch files, cache-proxy log | Hosts · `MemoryWatch`, `CacheProxy` | Python |
 | Lint timing record | ProjectContract · `Conformance` | Python |
-| Test timings and catches record | Verification · `TestRecord` | Python |
+| Test timings and catches record | Verification · `SuiteRecord` | Python |
 | Release transaction `state.json` | Release · `TransactionStore` | Python |

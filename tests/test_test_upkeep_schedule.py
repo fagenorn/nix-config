@@ -30,8 +30,7 @@ class ScheduleTest(unittest.TestCase):
                          ["/bin/sh", "-c", "/bin/wait4path /nix/store && exec " + self.got["command"]])
         self.assertEqual(plist["Label"], "org.nixos.suite-upkeep")
         (when,) = plist["StartCalendarInterval"]
-        self.assertEqual(set(when), {"Weekday", "Hour", "Minute"})
-        self.assertIn(when["Weekday"], range(0, 8))
+        self.assertEqual(when, {"Weekday": 1, "Hour": 7, "Minute": 0})  # Mondays at 07:00
         self.assertNotIn("StartInterval", plist)
         self.assertEqual(plist["UserName"], self.owner)
         path = plist["EnvironmentVariables"]["PATH"].split(":")

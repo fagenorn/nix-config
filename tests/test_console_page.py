@@ -4209,6 +4209,13 @@ class ProjectSuiteTimeTest(unittest.TestCase):
         self.assertEqual(nodes_of_class(bare, "suite-time") + nodes_of_class(bare, "suite-fig"), [])
         self.assertNotIn("Suite time", full(bare))
 
+    def test_the_suite_time_takes_its_own_row_so_a_narrow_screen_never_squeezes_the_name_or_the_buttons(self) -> None:
+        style = re.search(r"(?s)<style>(.*?)</style>", PAGE.read_text(encoding="utf-8")).group(1)
+        row = re.search(r"\.line\.project \{([^}]*)\}", style).group(1)
+        block = re.search(r"\.line\.project > \.suite-time \{([^}]*)\}", style).group(1)
+        self.assertIn("flex-wrap: wrap", row)
+        self.assertIn("flex: 1 1 100%", block)
+
 
 class PageOptionTest(unittest.TestCase):
     @staticmethod
