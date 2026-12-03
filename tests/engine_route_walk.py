@@ -122,8 +122,10 @@ class DirectWalk(Replayed):
 
     @staticmethod
     def repushed(name: str) -> list[dict]:
-        """The `publish` call that pushes the fix of the `name` route to the draft pull request before its re-review."""
-        return reported(f"{name}-repush", "done", Replayed.ended("done"))
+        """The `publish` call that pushes the fix of the `name` route to the draft pull request, and the proof of the
+        fixed head (a project that declares no tests), before its re-review."""
+        return (reported(f"{name}-repush", "done", Replayed.ended("done"))
+                + reported(f"{name}-reprove", "unmeasured", UNMEASURED))
 
     @classmethod
     def lite_group(cls, review: dict, independent: dict | None = INDEPENDENT) -> list[dict]:

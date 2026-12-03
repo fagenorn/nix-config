@@ -1300,7 +1300,8 @@ SHIPPED_MEMBERS = {
                "lane_paths": {"secrets": ["secrets/"]}},
               {"text": "t", "body": "", "marked": True, "lane_paths": None}),
     "implement": ({}, {"ineligible": True}, {"sensitive": True}, {"acceptance": []}),
-    "prove": ({"tests": [], "measured": True, "reason": "", "passing": [], "named": []},),
+    **{proof: ({"tests": [], "measured": True, "reason": "", "passing": [], "named": []},)
+       for proof in ("prove", "lite-reprove", "escalated-reprove", "full-reprove")},
     "lite-review": ({}, {"escalate": True}, CLEAN, UNNAMED),
     "full-review": ({}, CLEAN, UNNAMED),
     "escalated": ({}, CLEAN, UNNAMED),
@@ -1341,7 +1342,8 @@ UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("look-gate", "exhausted")),
     "direct": PROVE_ANSWER_ROUTE + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
-        ("repush", ("lite", "escalated", "full")), ("settled", ("lite", "escalated", "full"))) for route in routes),
+        ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
+        ("settled", ("lite", "escalated", "full"))) for route in routes),
     "verify": tuple((name, "exhausted") for name in (
         "early", "narrowed", "checks", "round", "fix", "fixed", "ws-check", "fix-review", "narrowing", "fix-review-again",
         "narrowing-again", "rerun", "retested")),
@@ -1365,7 +1367,7 @@ class ShippedProcedureTest(unittest.TestCase):
         for name in ("setup", "deliver", "direct", "verify"):
             with self.subTest(name=name):
                 coverage = shipped_coverage(name)
-                self.assertEqual(coverage.unwalked, UNREACHABLE_EXHAUSTED.get(name, ()))
+                self.assertEqual(sorted(coverage.unwalked), sorted(UNREACHABLE_EXHAUSTED.get(name, ())))  # in no order: the steps' own
                 stops = load(PROCEDURES, name)["stops"]
                 for walk in coverage.walks:
                     self.assertTrue(walk.end == "done" or walk.end in stops, (walk.edge, walk.end))

@@ -65,8 +65,13 @@ def fix(n: int) -> dict:
     return {"status": "done", "start_head": SHA, "commit": str(n) * 40, "notes": "n", "tests": [], "declines": []}
 
 
+def repushed() -> list[dict]:
+    """The re-push of the lite route's fix and the proof of the fixed head, which a project without tests leaves unmeasured."""
+    return called("lite-repush") + reported("lite-reprove", "unmeasured", UNMEASURED)
+
+
 def rereview(findings: list[dict]) -> list[dict]:
-    return called("lite-repush") + reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
+    return repushed() + reported("lite-rereview", "findings", {"verdict": "findings", "findings": findings})
 
 
 class DirectProcedureTest(unittest.TestCase):
@@ -205,7 +210,8 @@ class DirectProcedureTest(unittest.TestCase):
             texts = set()
             for route, (review, independent, fix) in producers.items():
                 text = (PROCEDURES / f"direct-{kind}-{route}.md").read_text(encoding="utf-8")
-                texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(review, "REVIEW"))
+                texts.add(text.replace(fix, "FIX").replace(independent, "INDEPENDENT").replace(f"{route}-reprove", "REPROVE")
+                          .replace(review, "REVIEW"))
             self.assertEqual(len(texts), 1, kind)
 
     def test_every_re_review_prompt_matches_a_brought_back_defect_against_every_earlier_finding_not_the_last_round(self):
@@ -245,7 +251,7 @@ class DirectProcedureTest(unittest.TestCase):
         events = (reported("preflight", "clear", PREFLIGHT) + reported("implement", "done", implemented)
                   + reported("prove", "unmeasured", UNMEASURED)
                   + lite_round(lite_review("findings", NAMED)) + reported("lite-fix", "done", fix)
-                  + called("lite-repush")
+                  + repushed()
                   + reported("lite-rereview", "findings", {"verdict": "findings", "findings": [finding]}))
 
         replay = replayed(events)
@@ -301,7 +307,7 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual((type(third.action), third.action.step), (engine_core.StartSession, "lite-fix"))
         self.assertIn(("run.rounds", both), third.action.args)
 
-        events += reported("lite-fix", "done", fix(3)) + called("lite-repush") + reported(
+        events += reported("lite-fix", "done", fix(3)) + repushed() + reported(
             "lite-rereview", "pass", {"verdict": "pass", "findings": []})
         landed = replayed(events, rounds=both)
         self.assertIsInstance(landed.action, engine_core.Done)
@@ -429,7 +435,7 @@ class DirectProcedureTest(unittest.TestCase):
         routes = {
             "escalated": to_the_lite_group() + lite_round(escalate) + reported("escalated", "pass", unusable),
             "lite-rereview": to_the_lite_group() + lite_round(lite_review("findings", NAMED))
-            + reported("lite-fix", "done", fix) + called("lite-repush")
+            + reported("lite-fix", "done", fix) + repushed()
             + reported("lite-rereview", "pass", unusable),
         }
         for name, events in routes.items():

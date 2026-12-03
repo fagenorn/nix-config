@@ -56,7 +56,7 @@ JUDGED = ("preflight", "implement", "implemented", "lite-group", "lite-review", 
           "full-review", "full-independent", "lite-tally", "escalated", "escalated-tally", "full-tally", "lite-fix",
           "escalated-fix", "full-fix", "lite-fixed", "escalated-fixed", "full-fixed", "lite-rereview",
           "escalated-rereview", "full-rereview", "lite-settled", "escalated-settled", "full-settled",
-          "escalated-repush", "full-repush")
+          "escalated-repush", "full-repush", "escalated-reprove", "full-reprove")
 STEPS = StepCoverage(PROCEDURES, ("direct",), only=JUDGED)
 
 

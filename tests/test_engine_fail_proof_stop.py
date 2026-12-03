@@ -16,12 +16,13 @@ import unittest
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import IMPLEMENTED as WALKED, PREFLIGHT, SHA, DirectWalk, Replayed, edges_of, reported
+from tests.engine_route_walk import (FINDING, FULL_CLEAN, IMPLEMENTED as WALKED, LITE_CLEAN, PREFLIGHT, SHA, UNMEASURED, DirectWalk,
+                                     Replayed, edges_of, fixed, reported)
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Landing
 from tests.engine_stubbed_world import IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
-from tests.test_engine_check import SHIPPED_INPUTS
+from tests.test_engine_check import SHIPPED_INPUTS, load
 from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT as BUILT_SLICE, to_the_implement
 
 TIER = "integration"  # the stubbed delivery builds a repository and runs the engine as a child process
@@ -150,6 +151,62 @@ class ProveAnswerRouteTests(DirectWalk):
         for name, replay in self.each("direct-review", reported("prove", "passing", PASSING)).items():
             with self.subTest(procedure=name):
                 self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
+
+
+class ReproveRouteTests(DirectWalk):
+    """The proof of a review fix's head (issue 2139): a fix commit may add or weaken a test, so the re-review reads a proof
+    taken after the fix, and a proof that still passes or fails ends the run instead of reaching the re-review."""
+
+    ERRORED = {"verdict": "error", "measured": False, "reason": "no results", "tests": [], "passing": []}
+
+    def after_fix(self, route: str, outcome: str, result: dict):
+        if route == "lite":
+            before = self.built() + self.lite_group({**LITE_CLEAN, "verdict": "findings", "findings": [FINDING]})
+        else:
+            before = self.built(sensitive=True) + self.full_group({**FULL_CLEAN, "verdict": "findings", "findings": [FINDING]})
+        return self.direct(before, reported(f"{route}-fix", "done", fixed()), self.published_again(route),
+                           reported(f"{route}-reprove", outcome, result))
+
+    @staticmethod
+    def published_again(route: str) -> list[dict]:
+        return reported(f"{route}-repush", "done", Replayed.ended("done"))
+
+    def test_the_re_review_reads_the_proof_taken_after_the_fix(self):
+        for route in ("lite", "full"):
+            for outcome, result in (("proved", PROVED), ("unmeasured", UNMEASURED)):
+                with self.subTest(route=route, outcome=outcome):
+                    replay = self.after_fix(route, outcome, result)
+                    self.assertEqual(replay.action.step, f"{route}-rereview")
+                    args = dict(replay.action.args)
+                    self.assertEqual(args[f"{route}-reprove.tests"], result["tests"])
+                    self.assertEqual(args[f"{route}-reprove.reason"], result["reason"])
+                    self.assertFalse([path for path in args if path.startswith("prove.")], sorted(args))
+                    self.assertEqual(edges_of(replay)[-3:], [(f"{route}-fixed", "done"), (f"{route}-repush", "done"),
+                                                             (f"{route}-reprove", outcome)])
+
+    def test_a_proof_after_the_fix_that_still_passes_or_fails_ends_at_prove_unresolved(self):
+        for route in ("lite", "full"):
+            for outcome, result in (("passing", PASSING), ("error", self.ERRORED)):
+                with self.subTest(route=route, outcome=outcome):
+                    replay = self.after_fix(route, outcome, result)
+                    self.assertEqual(replay.action, Stop("prove-unresolved", "owner-decision", "implemented"))
+                    self.assertEqual(edges_of(replay)[-1], (f"{route}-reprove", outcome))
+
+    def test_every_route_of_both_procedures_proves_the_fixed_head_before_its_re_review(self):
+        for name in ("direct", "outline-build"):
+            steps = {step["id"]: step for step in load(PROCEDURES, name)["steps"]}
+            for route in ("lite", "escalated", "full"):
+                with self.subTest(procedure=name, route=route):
+                    self.assertEqual(steps[f"{route}-repush"]["on"], {"done": f"{route}-reprove",
+                                                                      "exhausted": f"{route}-reprove"})
+                    self.assertEqual(steps[f"{route}-reprove"]["command"], "fail-proof")
+                    self.assertEqual(steps[f"{route}-reprove"]["in"], steps["prove"]["in"])
+                    self.assertEqual(steps[f"{route}-reprove"]["on"]["proved"], f"{route}-rereview")
+                    self.assertEqual({steps[f"{route}-reprove"]["on"][outcome]
+                                      for outcome in ("passing", "error", "refused", "exhausted")}, {"prove-unresolved"})
+                    self.assertTrue({f"{route}-reprove.tests", f"{route}-reprove.measured", f"{route}-reprove.reason"}
+                                    <= set(steps[f"{route}-rereview"]["in"]))
+                    self.assertFalse([path for path in steps[f"{route}-rereview"]["in"] if path.startswith("prove.")])
 
 
 if __name__ == "__main__":
