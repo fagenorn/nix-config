@@ -123,7 +123,9 @@ counts nothing, #1424: only an open permission card does), else
 project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
 A tracker item that is not ready (`inbox.is_not_ready`) counts nowhere and is listed in `inbox.coming_up`, a waiting check
 (`is_waiting`) that is also not ready included: its `not_ready` then carries `wait`, the wait entry's text, and its wait line
-stays as it was.
+stays as it was. Its `not_ready` is `{"text", "issues", "elsewhere"}`: `issues` this repository's open blockers,
+`elsewhere` the other repositories' (`<owner/repo>#<n>`), and only this repository's can name a running sprint
+in `text` (`inbox.not_ready_reason`).
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
 stale, else `BRIEF_SENTENCE` when any brief is open, else `MANAGER_SENTENCE` when a sprint is
 stalled, else `FAILED_START_SENTENCE` when a manager failed to start, else `PROGRESS_SENTENCE`

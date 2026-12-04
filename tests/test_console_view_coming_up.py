@@ -36,7 +36,8 @@ class ComingUpViewTest(unittest.TestCase):
         self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["ready"])
         self.assertEqual([e["key"] for e in view["inbox"]["coming_up"]], ["later"])
         self.assertEqual(view["inbox"]["coming_up"][0]["not_ready"],
-                         {"text": "Not ready yet; the .NET sprint will tell you.", "issues": [BLOCKER]})
+                         {"text": "Not ready yet; the .NET sprint will tell you.", "issues": [BLOCKER],
+                          "elsewhere": []})
         alone = self.view(blocked_item("later", 22, [BLOCKER]))
         self.assertEqual(alone["statement"]["headline"], "You're done for now")
         self.assertEqual(alone["statement"]["inbox_items"], 0)
@@ -45,7 +46,21 @@ class ComingUpViewTest(unittest.TestCase):
     def test_a_blocker_no_sprint_names_reads_as_coming_first(self):
         view = self.view(blocked_item("later", 22, [55, 41]), sprints={})
         self.assertEqual(view["inbox"]["coming_up"][0]["not_ready"],
-                         {"text": "Not ready yet; #41 comes first.", "issues": [41, 55]})
+                         {"text": "Not ready yet; #41 comes first.", "issues": [41, 55], "elsewhere": []})
+
+    def test_a_card_blocked_only_by_another_repositorys_issue_is_coming_up_and_names_it(self):
+        text = "Not ready yet; other/repo#7 comes first."
+        sprint = dotnet(((7, "building"),))
+        view = self.view(READY, blocked_item("later", 22, [], blocked_elsewhere=["other/repo#7"]),
+                         sprints={A: sprint})
+        self.assertEqual(view["statement"]["inbox_items"], 1)
+        self.assertEqual([e["key"] for e in view["inbox"]["open"]], ["ready"])
+        (entry,) = view["inbox"]["coming_up"]
+        self.assertEqual(entry["not_ready"], {"text": text, "issues": [], "elsewhere": ["other/repo#7"]})
+        both = self.view(blocked_item("later", 22, [55, 41], blocked_elsewhere=["other/repo#7"]), sprints={})
+        self.assertEqual(both["inbox"]["coming_up"][0]["not_ready"],
+                         {"text": "Not ready yet; #41 comes first.", "issues": [41, 55],
+                          "elsewhere": ["other/repo#7"]})
 
     def test_a_card_without_blockers_or_with_the_member_missing_stays_a_card(self):
         bare = InboxRecord({**item("p00", "bare"), "issue": 23}, "t3", "u3")
@@ -72,7 +87,7 @@ class ComingUpViewTest(unittest.TestCase):
         self.assertEqual(entry["key"], "later")
         self.assertEqual(entry["not_ready"],
                          {"text": "Not ready yet; the .NET sprint will tell you.", "issues": [BLOCKER],
-                          "wait": "after 10:00"})
+                          "elsewhere": [], "wait": "after 10:00"})
         plain = self.view(blocked_item("later", 22, [BLOCKER]))
         self.assertNotIn("wait", plain["inbox"]["coming_up"][0]["not_ready"])
 

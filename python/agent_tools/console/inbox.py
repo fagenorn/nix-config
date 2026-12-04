@@ -173,11 +173,14 @@ what the desk does not (`split_not_ready` splits inbox records into the ready an
 
 The view keeps a not-ready item out of `inbox_items`, the headline, every sentence branch, `inbox.open`, the
 project entries' open records and so every sprint's `waiting` and `ball`, and lists it in `inbox.coming_up`,
-ordered like the open tracker items, each entry the item's inbox entry plus `"not_ready": {"text", "issues"}`
-(`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are the blockers ascending, and `text` is
+ordered like the open tracker items, each entry the item's inbox entry plus `"not_ready": {"text", "issues",
+"elsewhere"}` (`not_ready_reason`; the page reads `item.not_ready.text`): `issues` are this repository's blockers
+ascending, `elsewhere` the other repositories' blockers (`<owner/repo>#<n>`), and `text` is
 `NOT_READY_SPRINT_TEXT`, "Not ready yet; the <sprint title> sprint will tell you.", naming the first live drafted
-sprint of the item's project whose report names a blocker, else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
-first.", with the smallest blocker; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
+sprint of the item's project whose report names one of this repository's blockers (a blocker of another
+repository never matches a local sprint), else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
+first.", with the smallest of this repository's blockers, else `NOT_READY_ELSEWHERE_TEXT`, "Not ready yet;
+<owner/repo>#<n> comes first.", with the first blocker of another repository; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
 `"wait"`, the wait's text, so the row keeps what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
 drops the line on the next tracker read.
 
@@ -1200,6 +1203,7 @@ DONE_ONE_TEXT = "1 sprint is working"
 DONE_MANY_TEXT = "{n} sprints are working"
 NOT_READY_SPRINT_TEXT = "Not ready yet; the {title} sprint will tell you."
 NOT_READY_ISSUE_TEXT = "Not ready yet; #{issue} comes first."
+NOT_READY_ELSEWHERE_TEXT = "Not ready yet; {blocker} comes first."
 
 
 def open_blockers(item: Mapping) -> list[int]:
@@ -1232,13 +1236,16 @@ def split_not_ready(records: Iterable) -> tuple[list, list]:
 
 
 def not_ready_reason(item: Mapping, drafted: Iterable[SprintState], named: Callable[[SprintState], set]) -> dict:
-    """The not-ready line of `item`: the first live sprint of `drafted` whose `named` issues hold a blocker is the
-    one that will tell the owner, else the smallest blocker comes first."""
+    """The not-ready line of `item`: the first live sprint of `drafted` whose `named` issues hold one of this
+    repository's blockers is the one that will tell the owner, else the smallest such blocker comes first, else
+    the first blocker of another repository does. `elsewhere` lists the other repositories' blockers."""
     found = open_blockers(item)
+    elsewhere = elsewhere_blockers(item)
     sprint = next((s for s in drafted if ended_at(s) is None and not named(s).isdisjoint(found)), None)
     text = (NOT_READY_SPRINT_TEXT.format(title=sprint_title(sprint)) if sprint is not None
-            else NOT_READY_ISSUE_TEXT.format(issue=found[0]))
-    return {"text": text, "issues": found}
+            else NOT_READY_ISSUE_TEXT.format(issue=found[0]) if found
+            else NOT_READY_ELSEWHERE_TEXT.format(blocker=elsewhere[0]))
+    return {"text": text, "issues": found, "elsewhere": elsewhere}
 
 
 def _sprints(projects: Iterable[Mapping]) -> list[Mapping]:
