@@ -19,12 +19,30 @@ public sealed partial class ForgeLand
     /// <summary>A lease whose since or beat is this far ahead of the forge's clock is not trusted (<c>QUEUE_SKEW</c>).</summary>
     public const int QueueSkew = 60;
 
+    /// <summary>The waiters' registrations of a branch live under <c>refs/agent-locks/land-wait/&lt;branch&gt;/</c> (D12).</summary>
+    public const string WaitPrefix = "refs/agent-locks/land-wait/";
+
+    /// <summary>A registration whose beat is this far behind the forge's clock is dead (<c>QUEUE_LIVE</c>, three polls and a margin).</summary>
+    public const int QueueLive = (3 * 120) + 30;
+
+    /// <summary>A registration is rewritten at most this often, in seconds (<c>QUEUE_REFRESH</c>, half a poll).</summary>
+    public const int QueueRefresh = 120 / 2;
+
     public static string LeasePrefixOf(string branch) => LeasePrefix + branch + "/";
 
+    public static string WaitPrefixOf(string branch) => WaitPrefix + branch + "/";
+
     /// <summary>D13: every lease of <paramref name="branch"/> in the forge, as it is named.</summary>
-    public async Task<IReadOnlyList<Waiter>> ReadLeasesAsync(string slug, string branch, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<Waiter>> ReadLeasesAsync(string slug, string branch, CancellationToken cancellationToken) =>
+        ReadNamedAsync(slug, LeasePrefixOf(branch), cancellationToken);
+
+    /// <summary>D12: every waiter's registration of <paramref name="branch"/> in the forge, as it is named.</summary>
+    internal Task<IReadOnlyList<Waiter>> ReadWaitersAsync(string slug, string branch, CancellationToken cancellationToken) =>
+        ReadNamedAsync(slug, WaitPrefixOf(branch), cancellationToken);
+
+    // The refs under `prefix` named <since>-<pr>-<beat>; any other name is left out.
+    private async Task<IReadOnlyList<Waiter>> ReadNamedAsync(string slug, string prefix, CancellationToken cancellationToken)
     {
-        var prefix = LeasePrefixOf(branch);
         var found = new List<Waiter>();
         foreach (var (reference, oid) in await ForgeMarkers.MatchingRefsAsync(forge, slug, prefix, cancellationToken))
         {
