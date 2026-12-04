@@ -891,11 +891,29 @@ class RunTest(RunCase):
         return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
     def test_a_timed_out_command_that_ignores_sigterm_is_still_failed_as_timed_out(self):
-        ignore = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)"
+        ignore = ("print('marker one',flush=True);print('marker two',flush=True);"
+                  "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)")
         self.declare({"lint": ignore, "test": ""})
-        answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        real = os.killpg
+
+        def refused(pid, number):
+            real(pid, number)
+            raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        self.assertEqual(answer["verdict"], "failed")
         lint, test = answer["results"]
-        self.assertEqual((lint["status"], lint["summary"]), ("fail", "timed out after 1 s"))
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-last.json").read_text())["results"][0]
+        for result in (lint, stored):
+            self.assertEqual((result["status"], result["bound_seconds"]), ("fail", 1))
+            self.assertGreaterEqual(result["elapsed_seconds"], 1)
+            first, *tail = result["summary"].splitlines()
+            self.assertIn("timed out", first)
+            self.assertIn(f"{result['elapsed_seconds']} s", first)
+            self.assertIn("1 s", first)
+            self.assertEqual(tail, ["marker one", "marker two"])
         self.assertEqual(test["status"], "pass")
         self.assertLess(seconds, 20)
 

@@ -90,11 +90,15 @@ that is not clean before (`git status --porcelain` prints anything) runs nothing
 closed and output captured: stdout carries only the one line, and each command's captured output goes to stderr
 after it ends. Exit 75 retries, `SLOT_ATTEMPTS` runs in all, then `fail` with `no_slot` and
 summary `no verify slot came free in <SLOT_ATTEMPTS> attempts`; a run past
-`COMMAND_TIMEOUT_SECONDS` is terminated and is `fail` with summary `timed out after <N> s`
+`COMMAND_TIMEOUT_SECONDS` is terminated and is `fail` with `bound_seconds` (that bound) and
+`elapsed_seconds` (the timed attempt, to 0.1 s), and a summary whose first line is
+`timed out after <elapsed> s (bound <bound> s)` and whose next lines are the last `SUMMARY_LINES`
+non-blank output lines, so the reader sees what was running
 (`verify-slot` runs in its own session: the timeout sends SIGTERM to that whole process group,
 then SIGKILL to it after `TERMINATE_GRACE_SECONDS`, so a command that ignores SIGTERM or leaves
 descendants cannot outlive it; output is captured in a file, never a pipe, so a descendant
-that outlives the command and keeps its stdout open delays nothing);
+that outlives the command and keeps its stdout open delays nothing; a group that refuses the signal,
+as macOS does one holding only zombies, is gone and not an error);
 any other exit is the command's own (0 `pass`, else `fail` whose summary is the last
 `SUMMARY_LINES` non-blank output lines). Every id runs even after an earlier one failed.
 
@@ -271,6 +275,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 
 from agent_tools.project_contract import resolve_project
@@ -657,10 +662,11 @@ def _output_summary(output: str) -> str:
 
 
 def _signal_group(child: subprocess.Popen, number: int) -> None:
-    """Send `number` to the whole process group `child` leads (it was started in its own session)."""
+    """Send `number` to the whole process group `child` leads (it was started in its own session).
+    A group already gone is not an error, and neither is the refusal macOS answers a group of only zombies."""
     try:
         os.killpg(child.pid, number)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -781,10 +787,13 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
     code: int | None = None
     reports: list[dict | None] = []
     selection: dict | None = None
+    elapsed = 0.0
     for _ in range(SLOT_ATTEMPTS):
         with tempfile.TemporaryDirectory() as scratch:
             report_path, selection_path = Path(scratch) / "report.json", Path(scratch) / "selection.json"
+            began = time.monotonic()
             code, output = _slotted(command["argv"], command["cwd"], report_path, selection_path, base, members)
+            elapsed = time.monotonic() - began
             reports.append(_read_report(report_path))
             selection = _read_json_object(selection_path)
         if output:
@@ -795,8 +804,10 @@ def _run_command(verification_id: str, command: Mapping, changed: Sequence[str] 
             break
     waited, held = _slot_seconds(reports)
     if code is None:
-        result = {"id": verification_id, "status": "fail",
-                  "summary": f"timed out after {COMMAND_TIMEOUT_SECONDS} s"}
+        elapsed = round(elapsed, 1)
+        headline = f"timed out after {elapsed} s (bound {COMMAND_TIMEOUT_SECONDS} s)"
+        result = {"id": verification_id, "status": "fail", "bound_seconds": COMMAND_TIMEOUT_SECONDS,
+                  "elapsed_seconds": elapsed, "summary": "\n".join(filter(None, [headline, _output_summary(output)]))}
     elif code == NO_SLOT_EXIT:
         result = {"id": verification_id, "status": "fail", "exit": code, "no_slot": True,
                   "summary": f"no verify slot came free in {SLOT_ATTEMPTS} attempts"}
