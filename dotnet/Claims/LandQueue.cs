@@ -25,6 +25,9 @@ public sealed class LandQueue(ForgeLand land, Forge forge, ILandClock clock, str
     /// <summary>The caller's place: the <c>since</c> it registers with and its pull request; null before the first look.</summary>
     public (BigInteger Since, BigInteger Pr)? Key { get; private set; }
 
+    /// <summary>The forge's clock, in seconds, as the last look read it.</summary>
+    public BigInteger Now => now;
+
     /// <summary>One more than the waiters ahead; null while the queue cannot be read.</summary>
     public int? Position { get; private set; }
 

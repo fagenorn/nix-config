@@ -54,6 +54,9 @@ public sealed partial class ForgeLand
         private double graceLeft; // seconds a poll held back by the queue has left of its grace; 0 for none
         private string? closedLock; // a lock seen closed with a waiter ahead
         private double closedAt;
+        private IReadOnlyList<Waiter>? leases; // D13: the poll's one read of the leases; null when unread or failed
+        private bool leasesRead;
+        private IReadOnlyList<Waiter> taken = []; // the leases of the holder whose lapsed or bound lock was taken
 
         public LandWait(ForgeLand land, Forge forge, ILandClock clock, LandRequest request)
         {
@@ -75,6 +78,7 @@ public sealed partial class ForgeLand
                     var led = first;
                     first = false;
                     (queueRead, graceLeft) = (false, 0);
+                    (leasesRead, leases) = (false, null);
                     AcquireOutcome? outcome = null;
                     try
                     {
@@ -87,7 +91,7 @@ public sealed partial class ForgeLand
                         var sha = mine[0].HeadSha;
                         mine = [.. mine.Where(pull => pull.HeadSha == sha)];
                         (pollPr, pollSha) = (mine.Min(pull => pull.Number), sha);
-                        outcome = await land.AcquireOnceAsync(request.Repo, request.Branch, sha, mine, Node, null, cancellationToken, Seen, IdleAsync, BehindAsync);
+                        outcome = await land.AcquireOnceAsync(request.Repo, request.Branch, sha, mine, Node, null, cancellationToken, Seen, IdleAsync, BehindAsync, OverdueAsync, LiveAsync);
                     }
                     catch (ForgeError error)
                     {
@@ -114,7 +118,19 @@ public sealed partial class ForgeLand
                                 // ADR-claims-013: it lapses by itself
                             }
 
-                            return Result(outcome.Verdict, outcome, start, ForgeClaimExit.Ok);
+                            if (outcome.TookOver is "lapsed" or "bound")
+                            {
+                                await land.DropLeasesAsync(request.Repo, Node, taken, cancellationToken);
+                            }
+
+                            var won = Result(outcome.Verdict, outcome, start, ForgeClaimExit.Ok);
+                            if (request.Lease)
+                            {
+                                var lease = await land.LeaseAsync(request, Node, outcome.Verdict, outcome.LockSha!, outcome.Pr!.Value, cancellationToken);
+                                won = won with { Result = won.Result with { Extras = new Dictionary<string, object?>(won.Result.Extras!) { ["lease"] = lease } } };
+                            }
+
+                            return won;
                         }
 
                         await ConsultAsync(cancellationToken);
@@ -262,6 +278,86 @@ public sealed partial class ForgeLand
 
             graceLeft = Math.Max(0, since + grace - clock.Now);
             return graceLeft > 0;
+        }
+
+        // D13: the leases of the branch, read once a poll so live and overdue agree; null when the read failed, which takes
+        // nothing over in that poll.
+        private async Task<IReadOnlyList<Waiter>?> ListedAsync(CancellationToken cancellationToken)
+        {
+            if (!leasesRead)
+            {
+                leasesRead = true;
+                try
+                {
+                    leases = await land.ReadLeasesAsync(request.Repo, request.Branch, cancellationToken);
+                }
+                catch (ForgeError)
+                {
+                    leases = null;
+                }
+            }
+
+            return leases;
+        }
+
+        // D13: lapsed or bound for a lock whose holder's lease ran out, asked only of the first in line by this poll's own queue
+        // read; a read that fails takes nothing over.
+        private async Task<string?> OverdueAsync(string lockSha, BigInteger? pr, CancellationToken cancellationToken)
+        {
+            await ConsultAsync(cancellationToken);
+            if (queue.Position != 1 || pr is null || await ListedAsync(cancellationToken) is not { } listed)
+            {
+                return null;
+            }
+
+            if (LeaseAt(listed, lockSha, queue.Now) is not { } lease)
+            {
+                return null;
+            }
+
+            if (LeaseLate(lease, queue.Now) is { } late)
+            {
+                taken = [.. listed.Where(other => other.Oid == lockSha || other.Pr == lease.Pr)];
+                return late;
+            }
+
+            var wake = (double)BigInteger.Max(1, BigInteger.Min(lease.Beat + LeaseLapse + 1, lease.Since + HoldBound) - queue.Now);
+            graceLeft = graceLeft == 0 ? wake : Math.Min(graceLeft, wake);
+            return null;
+        }
+
+        // D4, D13: true for a lock whose holder's lease at it still beats within its bound, which restarts the watch; a failed
+        // read of the leases or of this poll's queue is true as well.
+        private async Task<bool> LiveAsync(string lockSha, BigInteger? pr, CancellationToken cancellationToken)
+        {
+            if (pr is null)
+            {
+                return false;
+            }
+
+            if (await ListedAsync(cancellationToken) is not { } listed)
+            {
+                return true;
+            }
+
+            if (!listed.Any(lease => lease.Oid == lockSha))
+            {
+                return false;
+            }
+
+            await ConsultAsync(cancellationToken);
+            if (queue.Position is null)
+            {
+                return true;
+            }
+
+            if (LeaseAt(listed, lockSha, queue.Now) is not { } lease || LeaseLate(lease, queue.Now) is not null)
+            {
+                return false;
+            }
+
+            watchedAt = clock.Now;
+            return true;
         }
 
         private async Task<string> Node(CancellationToken cancellationToken) =>

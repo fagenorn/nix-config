@@ -91,7 +91,11 @@ public sealed partial class ForgeLand
     /// A waiter's <paramref name="behind"/> (D12) makes the attempt read the lock before it writes. It is asked with null before a
     /// free lock is created and with the lock before a closed one is taken over; true means another waiter is first, and nothing is
     /// written (<c>queued</c> for a free lock, <c>held_by</c> for a closed one). A lock at the caller's own sha or pull request never
-    /// asks, and neither does an idle one.</summary>
+    /// asks, and neither does an idle one. A first-in-line waiter's <paramref name="overdue"/> (D13) is asked with the lock and its
+    /// holder's pull request of a <c>held</c> lock <paramref name="idle"/> did not take: <c>lapsed</c> or <c>bound</c> takes it over,
+    /// null leaves it held. A waiter's <paramref name="live"/> is asked, with the same two arguments, of a <c>held</c> lock
+    /// <paramref name="idle"/> would take: true, a holder's lease still beating within its bound, leaves it held and
+    /// <paramref name="overdue"/> decides.</summary>
     public async Task<AcquireOutcome> AcquireOnceAsync(
         string slug,
         string branch,
@@ -102,7 +106,9 @@ public sealed partial class ForgeLand
         CancellationToken cancellationToken,
         Action<string?>? seen = null,
         Func<string, CancellationToken, Task<bool>>? idle = null,
-        Func<string?, CancellationToken, Task<bool>>? behind = null)
+        Func<string?, CancellationToken, Task<bool>>? behind = null,
+        Func<string, BigInteger?, CancellationToken, Task<string?>>? overdue = null,
+        Func<string, BigInteger?, CancellationToken, Task<bool>>? live = null)
     {
         var reference = LockRef(branch);
         string? lockSha = null;
@@ -146,12 +152,20 @@ public sealed partial class ForgeLand
         var (kind, pr) = Kind(lockSha, await OnBranchAsync(slug, lockSha, branch, cancellationToken), [.. mine.Select(pull => pull.Number)], branch);
         if (kind == "held")
         {
-            if (idle is null || !await idle(lockSha, cancellationToken))
+            if (idle is not null && await idle(lockSha, cancellationToken) && (live is null || !await live(lockSha, pr, cancellationToken)))
             {
-                return new("held_by", lockSha, pr, null);
+                kind = "idle";
             }
+            else
+            {
+                var late = overdue is null ? null : await overdue(lockSha, pr, cancellationToken);
+                if (late is null)
+                {
+                    return new("held_by", lockSha, pr, null);
+                }
 
-            kind = "idle";
+                kind = late;
+            }
         }
 
         if (kind == "closed" && behind is not null && await behind(lockSha, cancellationToken))

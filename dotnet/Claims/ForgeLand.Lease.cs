@@ -74,6 +74,16 @@ public sealed partial class ForgeLand
         return best;
     }
 
+    /// <summary>D13: the effective lease among the trusted ones at <paramref name="lockSha"/>, whichever pull request owns it, which is
+    /// the one <c>hold</c> renews, so a waiter and <c>hold</c> always read the same lease; null for none.</summary>
+    public static Waiter? LeaseAt(IEnumerable<Waiter> leases, string lockSha, BigInteger now) =>
+        Effective(Trusted(leases.Where(lease => lease.Oid == lockSha), now));
+
+    /// <summary>D13: <c>lapsed</c> when the lease's beat is more than <see cref="LeaseLapse"/> behind the forge's clock
+    /// <paramref name="now"/>, else <c>bound</c> when its since is <see cref="HoldBound"/> old, else null.</summary>
+    public static string? LeaseLate(Waiter lease, BigInteger now) =>
+        now - lease.Beat > LeaseLapse ? "lapsed" : now - lease.Since >= HoldBound ? "bound" : null;
+
     /// <summary>D13: deletes leases by compare-and-swap and returns those still there. An applied deletion reads nothing back;
     /// one that failed or raised is read back, and the lease is returned when its ref is there or the read fails. It never raises.</summary>
     public async Task<IReadOnlyList<Waiter>> DropLeasesAsync(
