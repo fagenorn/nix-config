@@ -437,6 +437,20 @@ class LaunchTest(unittest.TestCase):
                 self.assertIn(word, diagnostic(launched.stderr))
                 self.assertEqual(started, [])
 
+    def test_ending_a_session_group_that_refuses_the_signal_is_not_an_error(self):
+        refused = PermissionError(1, "Operation not permitted")
+        sites = {
+            "_reap": engine_session._reap,
+            "_kill_group": lambda: engine_session._kill_group(4242, signal.SIGTERM),
+            "_group_alive": lambda: self.assertFalse(engine_session._group_alive(4242)),
+        }
+        for name, site in sites.items():
+            with self.subTest(name), mock.patch.object(
+                    engine_session.os, "killpg", side_effect=refused), mock.patch.object(
+                    engine_session, "_live", {4242}), mock.patch.object(
+                    engine_session, "_closed", False):
+                site()
+
     def test_a_sigterm_during_the_spawn_still_ends_the_launchers_group_and_restores_the_handler(self):
         real = subprocess.Popen
         pids: list[int] = []
