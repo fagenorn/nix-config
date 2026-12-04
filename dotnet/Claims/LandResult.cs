@@ -5,7 +5,7 @@ using global::System.Numerics;
 namespace AgentTools.Claims;
 
 /// <summary>The keys of one <c>forge-claim land</c> answer: the eleven every answer carries, then the action's own
-/// <paramref name="Extras"/> (a string, bool, integer, null or a nested map of those), printed as Python's
+/// <paramref name="Extras"/> (a string, bool, integer, null, or a nested map or list of those), printed as Python's
 /// <c>json.dumps(result, sort_keys=True)</c> and a newline.</summary>
 public sealed record LandResult(
     string? Action,
