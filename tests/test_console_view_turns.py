@@ -7,8 +7,11 @@ from agent_tools.console.sprints import LiveFault
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_sprint_engine import LIVE, engine_state
+from agent_tools.console.view import derive_view
+
 from .test_console_view import (
-    A, MIN, R, U, entry, idle_session, iso, line, moving, open_item, out, reported, started, with_manager)
+    A, MIN, R, U, entry, idle_session, iso, line, moving, open_item, out, reported, sprint, started, state,
+    with_manager)
 
 TIER = "fast"
 
@@ -71,3 +74,45 @@ class SprintTurnTest(unittest.TestCase):
                                     ("withdrawn", (one, gone), "1 problem users are hitting")):
             with self.subTest(label):
                 self.assertEqual(shown(faulted(*faults))["faults_text"], text)
+
+
+def running(sid, seq, issue, **changes):
+    """A reported sprint of its own, `sid` ending in its letter, listed by `seq` (newest first) and owning `issue`."""
+    began = started(sid)
+    listed = dataclasses.replace(began, stated_seq=seq)
+    return dataclasses.replace(reported(listed, R, issues=((issue, "building"),)), **changes)
+
+
+def refused(sprint_state):
+    return reported(sprint_state, R, issues=sprint_state.report.issues, status="merge refused: the checks failed")
+
+
+def paused_until(sprint_state, at_ms):
+    return dataclasses.replace(sprint_state, report=dataclasses.replace(sprint_state.report, wait_until=iso(at_ms)))
+
+
+class DeskCountTest(unittest.TestCase):
+    IDS = {name: name * 16 for name in "abcdefg"}
+
+    def desk(self, sprints, records=None):
+        return derive_view([state("p00", 1)], records, sprints={s.sprint_id: s for s in sprints}, now_ms=NOW)
+
+    def seven(self, paused_at=R + 120 * MIN):
+        """Project order, newest first: paused a, moving b and c, owner d, refused e, moving f and g."""
+        ids = self.IDS
+        return (paused_until(running(ids["a"], 7, 10), paused_at), running(ids["b"], 6, 11),
+                running(ids["c"], 5, 12), running(ids["d"], 4, 13), refused(running(ids["e"], 3, 14)),
+                running(ids["f"], 2, 15), running(ids["g"], 1, 16))
+
+    def test_seven_sprints_order_by_whose_turn_under_one_count_line(self):
+        ids = self.IDS
+        got = self.desk(self.seven(), {("p00", "k1"): open_item("p00", "k1", 13)})
+        self.assertEqual(got["turns"], {
+            "text": "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until",
+            "until": iso(R + 120 * MIN),
+            "order": [ids[c] for c in "debcfga"]})
+        two = self.desk((paused_until(running(ids["a"], 3, 10), R + 180 * MIN),
+                         paused_until(running(ids["b"], 2, 11), R + 120 * MIN), running(ids["c"], 1, 12)))
+        self.assertEqual(two["turns"], {
+            "text": "1 moving on its own, 2 paused, the first until", "until": iso(R + 120 * MIN),
+            "order": [ids[c] for c in "cab"]})

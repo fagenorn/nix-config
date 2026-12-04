@@ -15,7 +15,13 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
 
 The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order
 the turn is decided in. An ended sprint has no turn.
+
+`count_line` and `order` read the running sprints' entries (each with its `turn`, `turn_until` and `sprint_id`): the count
+line says how many sprints wait on each turn, in rank order and leaving out an empty turn, and `order` lists their ids by
+rank, keeping the given order within a rank.
 """
+from collections.abc import Iterable, Mapping
+from datetime import datetime
 from typing import NamedTuple
 
 from .sprints import BALL_NOBODY
@@ -73,3 +79,34 @@ def faults_text(count: int) -> str | None:
     if count == 0:
         return None
     return f"{count} problem{'' if count == 1 else 's'} users are hitting"
+
+
+def _count(turn: str, n: int, earliest: str | None) -> str:
+    """One turn's part of the count line: its number and the words for that many sprints."""
+    one = n == 1
+    if turn == OWNER:
+        return f"{n} {'waits' if one else 'wait'} on you"
+    if turn == LEAD:
+        return f"{n} on the lead"
+    if turn == MOVING:
+        return f"{n} moving on {'its' if one else 'their'} own"
+    return f"{n} paused" + ("" if earliest is None else " until" if one else ", the first until")
+
+
+def count_line(sprints: Iterable[Mapping]) -> tuple[str, str | None] | None:
+    """The desk's count line over the running `sprints` (the entries with a turn) and the earliest time a pause ends, which
+    the line says without writing; None with no running sprint. The pause time is named only when one exists."""
+    running = [s for s in sprints if s.get("turn") is not None]
+    if not running:
+        return None
+    times = [s["turn_until"] for s in running if s["turn"] == PAUSED and s.get("turn_until") is not None]
+    earliest = min(times, key=datetime.fromisoformat, default=None)
+    parts = [_count(turn, n, earliest) for turn in sorted(RANK, key=RANK.__getitem__)
+             if (n := sum(1 for s in running if s["turn"] == turn))]
+    return ", ".join(parts), earliest
+
+
+def order(sprints: Iterable[Mapping]) -> list[str]:
+    """The ids of the running `sprints` by rank (owner, lead, moving, paused), in the given order within a rank."""
+    running = [s for s in sprints if s.get("turn") is not None]
+    return [s["sprint_id"] for s in sorted(running, key=lambda s: RANK[s["turn"]])]

@@ -54,6 +54,7 @@ Wire format, one object:
      "capacity": {"tight": <bool>, "all_out": <bool>, "resumes_at": <ISO time> | null,
                   "no_reading": "<n> with no reading yet" | null,
                   "profiles": [<profile capacity>, ...]},
+     "turns": {"text": "<count line>", "until": "<ISO time>" | null, "order": ["<sprint id>", ...]} | null,
      "inbox": {"open": [<inbox item>, ...], "answered": [<inbox item>, ...]},
      "project_count": <int>,
      "entries": [<project entry> | <group entry>, ...],
@@ -737,6 +738,11 @@ usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`), `lea
 (`sprints.merge_refused`; a refusal under a quota reads paused, a refusal beside a usage limit reads lead, as the sentence does),
 else `moving`. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
 "paused" or, with a `turn_until`, "paused until". A host-slot wait, CI, the land lock and an idle sprint are all moving.
+`turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
+`text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
+"2 wait on you", "1 on the lead", "4 moving on their own", "1 paused until", "<n> paused, the first until" when several are
+paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
+and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
@@ -896,7 +902,9 @@ from agent_tools.console.turns import (
     RULE_REFUSED,
     RULE_STOPPING,
     RULE_WAIT_UNTIL,
+    count_line,
     faults_text,
+    order as turn_order,
     sprint_turn,
 )
 from agent_tools.console.sessions import (
@@ -2639,9 +2647,13 @@ def derive_view(
             "count": len(quiet_entries),
             "projects": quiet_entries,
         })
+    running = [sprint for entry in entries for project in entry.get("projects", (entry,))
+               for sprint in project["sprints"]]
+    counted = count_line(running)
     return {
         "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},
+        "turns": None if counted is None else {"text": counted[0], "until": counted[1], "order": turn_order(running)},
         "next_expected": next_expected,
         "new_replies": new_replies,
         "new_replies_text": (None if not new_replies else
