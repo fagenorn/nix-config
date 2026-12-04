@@ -194,6 +194,8 @@ public sealed class ForgeLandReleaseWaitTests
         world.Pulls(D, LandPull(13, sha: D));
         var waiter = $"refs/agent-locks/land-wait/main/{1793959200 - 100}-13-1793959200";
         world.Refs.Set(waiter, D); // lander 13 waits, ahead of the release
+        world.Refs.Scripted.Respond(ForgeClaimWorld.Now, stdout: $"HTTP/2.0 200 OK\r\nDate: {DateTimeOffset.FromUnixTimeSeconds(1793959200):R}\r\n\r\n{{}}");
+        world.Refs.Scripted.Respond(["api", $"repos/{Slug}/pulls/13"], stdout: new JsonObject { ["number"] = 13, ["state"] = "open" }.ToJsonString()); // the queue reads: 13 is live and ahead
 
         var (exit, answer) = await Wait(world.Refs, new FakeLandClock(), null, "--release", "--follow-head");
 
