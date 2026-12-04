@@ -5261,7 +5261,7 @@ function comingLines(into, items, guest) {
     const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
     // A check that also waits keeps its wait-only line: nobody answers it until it is due, blocked or not.
     const state = answerable(item) && item.not_ready.wait === undefined ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
-    if (item.not_ready.wait) fold.appendChild(el("p", "wait", item.not_ready.wait));
+    if (item.not_ready.wait) fold.appendChild(waitLine(item.not_ready.wait, "p"));
     if (isOwnerCheck(item)) checkHead(fold, item);
     if (state === null) appendDetail(fold, item);
     else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));

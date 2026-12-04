@@ -122,8 +122,8 @@ counts nothing, #1424: only an open permission card does), else
 `ALL_OUT_HEADLINE` when every profile is out of usage, else `STALE_HEADLINE` when a registered
 project's tracker cannot be read, else `inbox.DONE_HEADLINE` when a project is registered, else "Nothing needs you".
 A tracker item that is not ready (`inbox.is_not_ready`) counts nowhere and is listed in `inbox.coming_up`, a waiting check
-(`is_waiting`) that is also not ready included: its `not_ready` then carries `wait`, the wait entry's text, and its wait line
-stays as it was. Its `not_ready` is `{"text", "issues", "elsewhere"}`: `issues` this repository's open blockers,
+(`is_waiting`) that is also not ready included: its `not_ready` then carries `wait`, the whole wait entry (`_wait_entry`: key, issue, url, until, text), which the
+page draws as the ordinary dated wait line. Its `not_ready` is `{"text", "issues", "elsewhere"}`: `issues` this repository's open blockers,
 `elsewhere` the other repositories' (`<owner/repo>#<n>`), and only this repository's can name a running sprint
 in `text` (`inbox.not_ready_reason`).
 The sentence is `ALL_OUT_SENTENCE` when every profile is out of usage, else `STALE_SENTENCE` naming those projects when any is
@@ -2625,7 +2625,7 @@ def derive_view(
                   "answered": [_inbox_entry(r, health) for r in answered] + answered_prompts,
                   "coming_up": [{**_inbox_entry(r, health), "not_ready": {
                       **inbox.not_ready_reason(r.item, drafted.get(r.item["project_id"], ()), sprint_issue_numbers),
-                      **({"wait": _wait_entry(r)["text"]} if is_waiting(r.item) else {})}} for r in coming]},
+                      **({"wait": _wait_entry(r)} if is_waiting(r.item) else {})}} for r in coming]},
         "signin_runs": signin_runs,
         "accounts_added": sorted(set(accounts_added)),
         "registration": shown_registration,

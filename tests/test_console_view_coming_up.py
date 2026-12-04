@@ -87,7 +87,9 @@ class ComingUpViewTest(unittest.TestCase):
         self.assertEqual(entry["key"], "later")
         self.assertEqual(entry["not_ready"],
                          {"text": "Not ready yet; the .NET sprint will tell you.", "issues": [BLOCKER],
-                          "elsewhere": [], "wait": "after 10:00"})
+                          "elsewhere": [],
+                          "wait": {"key": "later", "issue": 22, "url": "https://example.test/later",
+                                   "until": "2026-11-12T10:00:00+00:00", "text": "after 10:00"}})
         plain = self.view(blocked_item("later", 22, [BLOCKER]))
         self.assertNotIn("wait", plain["inbox"]["coming_up"][0]["not_ready"])
 

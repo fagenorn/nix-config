@@ -17,6 +17,10 @@ LATER = check_item("owner/p00#31/9002", "manual-check", project_id="owner/p00", 
                    not_ready={"text": NOT_READY, "issues": [40]})
 VIEW = {**frame([ANSWERABLE]), "inbox": {"open": [ANSWERABLE], "answered": [], "coming_up": [LATER]}}
 KEY = "coming:owner/p00#owner/p00#31/9002"
+WAIT = {"key": "owner/p00#31/9002", "issue": 31, "url": "https://github.com/owner/p00/issues/31#issuecomment-9002",
+        "until": "2026-11-12T10:00:00+00:00", "text": "Read the hourly rows at 10:00."}
+WAITS = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "elsewhere": [], "wait": WAIT}}
+WAITS_VIEW = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [WAITS]}}
 
 
 def lines(snap: dict) -> list:
@@ -75,17 +79,20 @@ class PageComingUpTest(unittest.TestCase):
         self.assertEqual(role(chosen["active"]), "opt", "the chosen option keeps the focus through the redraw")
         self.assertEqual(answers(later), [], "Enter sent no answer: the ready card is not the one the owner chose in")
 
-    def test_a_row_that_also_waits_shows_its_wait_once_it_opens(self) -> None:
-        waits = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "wait": "Waits until 10:00."}}
-        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [waits]}}
-        (opened,) = render([START, {"frame": view}, {"open": KEY}, {"snapshot": True}])
+    def test_a_row_that_also_waits_shows_its_dated_wait_line_and_offers_no_answer(self) -> None:
+        (opened,) = render([START, {"frame": WAITS_VIEW}, {"open": KEY}, {"snapshot": True}])
         (shown,) = lines(opened)
-        self.assertIn("Waits until 10:00.", [n["text"] for c in shown["children"] if c["tag"] != "summary" for n in visible(c)])
+        (line,) = [n for n in nodes(shown) if has_class(n, "wait")]
+        self.assertEqual(line["tag"], "p")
+        text = full(line)
+        self.assertIn("Waiting until", text)
+        self.assertIn("Thu 12 Nov", text)
+        self.assertIn("Read the hourly rows at 10:00.", text)
+        self.assertEqual([n for n in nodes(shown) if n["tag"] in ("button", "input", "textarea", "select")], [],
+                         "a waiting check is answered by nobody until it is due, blocked or not")
 
     def test_a_check_that_also_waits_offers_no_answer_in_its_row(self) -> None:
-        waits = {**LATER, "not_ready": {"text": NOT_READY, "issues": [40], "wait": "Waits until 10:00."}}
-        view = {**VIEW, "inbox": {**VIEW["inbox"], "coming_up": [waits]}}
-        (opened,) = render([START, {"frame": view}, {"open": KEY}, {"snapshot": True}])
+        (opened,) = render([START, {"frame": WAITS_VIEW}, {"open": KEY}, {"snapshot": True}])
         (shown,) = lines(opened)
         self.assertEqual([n for n in nodes(shown) if n["tag"] in ("button", "input", "textarea", "select")], [],
                          "a waiting check is answered by nobody until it is due, blocked or not")

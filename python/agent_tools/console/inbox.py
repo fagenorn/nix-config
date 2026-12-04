@@ -181,7 +181,7 @@ sprint of the item's project whose report names one of this repository's blocker
 repository never matches a local sprint), else `NOT_READY_ISSUE_TEXT`, "Not ready yet; #<n> comes
 first.", with the smallest of this repository's blockers, else `NOT_READY_ELSEWHERE_TEXT`, "Not ready yet;
 <owner/repo>#<n> comes first.", with the first blocker of another repository; an item that also waits (a `wait` member) is listed too, its `not_ready` adding
-`"wait"`, the wait's text, so the row keeps what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
+`"wait"`, the whole wait entry (key, issue, url, until, text), so the row draws what the ordinary wait line says. Nothing is stored: the list is derived on each read, so a blocker that closes
 drops the line on the next tracker read.
 
 `read_items` makes at most `MAX_CALLS` calls for each of its two searches and asks `cancelled()` before
