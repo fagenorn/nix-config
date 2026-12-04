@@ -782,7 +782,7 @@ def run_in_own_group(argv: list[str], *, timeout: float, check: bool = False,
 
 
 def _kill_group(process: subprocess.Popen) -> None:
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # gone, or only zombies left (macOS)
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
 

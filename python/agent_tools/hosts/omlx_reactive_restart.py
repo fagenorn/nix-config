@@ -96,7 +96,7 @@ def run_gate(argv: list[str], timeout: float) -> Gate:
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # gone, or only zombies left (macOS)
             pass
         try:
             proc.communicate(timeout=REAP_SECONDS)

@@ -101,7 +101,7 @@ def _run_cancellable(command: list[str], timeout: float, env: dict[str, str],
         while True:
             left = end - time.monotonic()
             if cancelled() or left <= 0:
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):  # gone, or only zombies left (macOS)
                     os.killpg(process.pid, signal.SIGKILL)
                 process.communicate()
                 if cancelled():
