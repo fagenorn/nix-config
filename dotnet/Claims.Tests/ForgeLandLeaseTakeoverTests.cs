@@ -71,6 +71,47 @@ public sealed class ForgeLandLeaseTakeoverTests
     }
 
     [Fact]
+    public async Task TheFirstInLineWakesAtTheSecondTheLeaseLapsesNotAtThePollAfter()
+    {
+        // The holder's last beat was at the forge's second 0, so the lease lapses at 181: the poll at 120 finds it beating and
+        // sleeps the 61 s that are left, and the poll that follows takes the lock over, where the 120-second rate would wait until 240.
+        var world = Prepare(B);
+        ForgeTime(world, 0);
+        world.Refs.Set($"{Leasing}{Epoch - 300}-12-{Epoch}", B);
+        var clock = new FakeLandClock(elapsed => ForgeTime(world, elapsed));
+
+        var (exit, answer) = await Wait(world.Refs, clock);
+
+        Assert.Equal((0, "acquired", "lapsed", 181), (exit, answer["verdict"]!.GetValue<string>(), answer["took_over"]!.GetValue<string>(), answer["waited_s"]!.GetValue<int>()));
+        Assert.Equal(A, world.Refs.Refs()[Ref]);
+        Assert.Empty(Named(world, Leasing)); // the lapsed holder's lease is deleted
+    }
+
+    [Fact]
+    public async Task ALeaseBeatingToTheEndIsTakenOverAsBoundAtTwoThousandFourHundredSeconds()
+    {
+        // The holder beats at every step, so its lease never lapses and the lock is never idle; its since is 2400 s old at the
+        // poll of 2400, which takes the lock over as bound, where nothing else would before 2760 (an idle lock) or the bound.
+        var world = Prepare(B);
+        ForgeTime(world, 0);
+        var lease = $"{Leasing}{Epoch}-12-{Epoch}";
+        world.Refs.Set(lease, B);
+        var clock = new FakeLandClock(elapsed =>
+        {
+            ForgeTime(world, elapsed);
+            world.Refs.Set(lease, null);
+            lease = $"{Leasing}{Epoch}-12-{Epoch + (long)elapsed}";
+            world.Refs.Set(lease, B);
+        });
+
+        var (exit, answer) = await Wait(world.Refs, clock);
+
+        Assert.Equal((0, "acquired", "bound", 2400), (exit, answer["verdict"]!.GetValue<string>(), answer["took_over"]!.GetValue<string>(), answer["waited_s"]!.GetValue<int>()));
+        Assert.Equal(A, world.Refs.Refs()[Ref]);
+        Assert.Empty(Named(world, Leasing));
+    }
+
+    [Fact]
     public async Task TheLeaseIsWrittenOnlyAfterTheWaitLeftTheQueue()
     {
         // The Python writes the lease of a won wait once wait_acquire has returned, so its registration is already deleted.
