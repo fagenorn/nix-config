@@ -376,7 +376,7 @@ _REFUSAL = (f"{GOAL}::GoalRefusalStyleTest::"
 PLACEHOLDER_VIA = "the placeholder is read through its ::placeholder pseudo-element"
 INLINE_BLOCK_PROPS = ("display", "max-width", "overflow", "text-overflow", "white-space",
                       "vertical-align")
-_FIT = "top-fit-width", "top-fit-min-width", "top-fit-flex-basis"
+_FIT = "top-fit-width", "top-fit-min-width"
 
 MOVED += (
     # The 480 rule of the top bar and the statement.
@@ -416,8 +416,8 @@ MOVED += (
     moved(_TOP_BAR, ".nav", "white-space", BOTH, "nav-nowrap"),
     *(moved(_TOP_BAR, selector, prop, NARROW, *_FIT,
             via="no top bar rule asks for more than the 480 column: its widths are read rendered")
-      for selector in (".top", ".conn", ".cap", ".goal-bar", ".nav", ".brand")
-      for prop in ("width", "min-width", "flex-basis")),
+      for selector in (".top", ".conn", ".cap", ".nav", ".brand")
+      for prop in ("width", "min-width")),
     # The notices.
     moved(_NOTICE_BLOCKS, ".notice + .notice", "margin-top", BOTH, "notice-margin-top"),
     moved(_NOTICE_BLOCKS, ".notice-head", "display", BOTH, "notice-head-display"),
@@ -559,6 +559,11 @@ MOVED += (
           "top-wrap-column-gap"),
     moved(_STRIP_NEVER, ".goal-bar", "flex", NARROW, "goal-bar-flex-480"),
     moved(_STRIP_NEVER, ".goal-bar", "max-width", NARROW, "goal-bar-max-width-480"),
+    # The goal box moved into the main column and is centred by its auto inline margins (#2244).
+    *(moved(f"{PAGE}::PageGoalTest::test_the_goal_field_sits_in_the_top_bar",
+            ".goal-bar", prop, BOTH, f"goal-bar-{prop}-1440", f"goal-bar-{prop}-480",
+            via="the margin is read as declared: a computed auto margin is a pixel length")
+      for prop in ("margin-inline-start", "margin-inline-end")),
     *(moved(_STRIP_THREE, ".cap", prop, WIDE, *rows)
       for prop, rows in (
           ("flex-wrap", ("cap-flex-wrap",)), ("white-space", ("cap-white-space",)),
@@ -3559,6 +3564,31 @@ class ScreenshotStyleTest(unittest.TestCase):
             self.on_the_page(body, names, extra=".brief-row { padding: 12px 24px }"),
             tuple(f"row-gap-padding-{side}{kind}: .brief-row padding-{side} is 24px"
                   for kind in ("", "-same") for side in ("left", "right")))
+
+    def test_the_goal_bar_rows_read_the_centred_column_box(self) -> None:
+        body = '<main><div class="goal-bar" id="goal"></div></main>'
+        names = [f"goal-bar-{read}-{at}" for at in (1440, 480)
+                 for read in ("flex", "min-width", "max-width", "margin-inline-start",
+                              "margin-inline-end") if not (at == 480 and read == "min-width")]
+        for at in (1440, 480):
+            mine = [name for name in names if name.endswith(f"-{at}")]
+            with self.subTest(width=at):
+                self.assertEqual(self.on_the_page(body, mine, width=at), ())
+                self.assertEqual(
+                    self.on_the_page(body, [f"goal-bar-max-width-{at}"], width=at,
+                                     change=(("max-width: 720px;", "max-width: 440px;"),)),
+                    (f"goal-bar-max-width-{at}: .goal-bar max-width is 440px",))
+        top = ('<div class="top-in"><button class="cap">a</button>'
+               '<div class="goal-bar" id="goal"></div></div>')
+        fit = [row.name for row in shots.STYLE_CHECKS if row.name.startswith("top-fit-")]
+        self.assertEqual(fit, ["top-fit-width", "top-fit-min-width"])
+        for row in shots.STYLE_CHECKS:
+            if row.name.startswith("top-fit-"):
+                self.assertNotIn(".goal-bar", row.selector)
+        self.assertEqual(self.on_the_page(top, fit, width=480), ())
+        # no top-fit row names the goal box's min-width: `.cap` is the one subject that row reads
+        self.assertEqual(self.on_the_page(top, ["top-fit-min-width"], width=480,
+                                          extra=".goal-bar { min-width: 600px }"), ())
 
     def test_each_answer_list_kind_is_read_on_a_rendered_list_of_its_kind(self) -> None:
         body = '<div id="reading"><div class="ask-answer"><p>x</p></div></div>'
