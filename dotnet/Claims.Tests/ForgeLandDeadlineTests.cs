@@ -26,7 +26,7 @@ public sealed class ForgeLandDeadlineTests
 
         Assert.True(clock.Now - FakeLandClock.Start > 3000, "the jump fell before the last sleep");
         Assert.Equal((3, "land-contended", 3005), (exit, answer["verdict"]!.GetValue<string>(), answer["waited_s"]!.GetValue<int>()));
-        Assert.Equal(calibrated.Calls.Count(IsCreate) - 1, world.Calls.Count(IsCreate)); // the poll at the bound is not made: no create of the free lock after it
+        Assert.DoesNotContain(world.Calls, call => IsCreate(call) && call.Contains("ref=" + Ref)); // the poll at the bound is not made: no create of the free lock after it
         Assert.Empty(Swaps(world));
         Assert.Empty(world.Refs.Refs());
     }

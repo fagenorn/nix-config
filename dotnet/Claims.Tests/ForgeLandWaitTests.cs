@@ -239,7 +239,9 @@ public sealed class ForgeLandWaitTests
         var world = Prepare(B);
         var polls = 0;
         var flaky = new Around(world.Refs, async (argv, next) =>
-            IsCreate(argv) && ++polls % 3 != 0 ? new ProcessResult(1, "", "gh: boom", false) : await next());
+            argv is ["api", var path] && path.StartsWith($"repos/{Slug}/commits/{A}/pulls", StringComparison.Ordinal) && ++polls % 3 != 0
+                ? new ProcessResult(1, "", "gh: boom", false)
+                : await next());
         var clock = new FakeLandClock();
 
         var (exit, answer) = await Wait(flaky, clock);

@@ -87,7 +87,11 @@ public sealed partial class ForgeLand
     /// finds there: its own sha is <c>moved</c> or <c>acquired</c> (the swap may have applied while reporting failure), a
     /// third sha is <c>lost_to</c>, and the lock unchanged after a reported failure raises that failure's own code. A waiter's
     /// <paramref name="seen"/> is told every sha the lock is read at (null for none), and its <paramref name="idle"/> is asked of a
-    /// <c>held</c> lock (D4, D11): true takes it over, <c>took_over</c> <c>idle</c>.</summary>
+    /// <c>held</c> lock (D4, D11): true takes it over, <c>took_over</c> <c>idle</c>.
+    /// A waiter's <paramref name="behind"/> (D12) makes the attempt read the lock before it writes. It is asked with null before a
+    /// free lock is created and with the lock before a closed one is taken over; true means another waiter is first, and nothing is
+    /// written (<c>queued</c> for a free lock, <c>held_by</c> for a closed one). A lock at the caller's own sha or pull request never
+    /// asks, and neither does an idle one.</summary>
     public async Task<AcquireOutcome> AcquireOnceAsync(
         string slug,
         string branch,
@@ -97,11 +101,22 @@ public sealed partial class ForgeLand
         LandAttempts? attempts,
         CancellationToken cancellationToken,
         Action<string?>? seen = null,
-        Func<string, CancellationToken, Task<bool>>? idle = null)
+        Func<string, CancellationToken, Task<bool>>? idle = null,
+        Func<string?, CancellationToken, Task<bool>>? behind = null)
     {
         var reference = LockRef(branch);
         string? lockSha = null;
-        for (var round = 0; round < CreateRounds; round++)
+        if (behind is not null)
+        {
+            lockSha = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
+            seen?.Invoke(lockSha);
+            if (lockSha is null && await behind(null, cancellationToken))
+            {
+                return new("queued", null, null, null);
+            }
+        }
+
+        for (var round = 0; round < CreateRounds && lockSha is null; round++)
         {
             attempts?.Wrote = true;
             if (await ForgeMarkers.CreateRefAsync(forge, slug, reference, sha, cancellationToken))
@@ -137,6 +152,11 @@ public sealed partial class ForgeLand
             }
 
             kind = "idle";
+        }
+
+        if (kind == "closed" && behind is not null && await behind(lockSha, cancellationToken))
+        {
+            return new("held_by", lockSha, pr, null);
         }
 
         attempts?.Wrote = true;

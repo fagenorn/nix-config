@@ -14,17 +14,33 @@ public sealed partial class ForgeLand
     /// <summary>How many polls in a row may fail before the wait raises the failure (<c>FAILED_POLLS</c>, D8).</summary>
     public const int FailedPolls = 3;
 
+    /// <summary>How often the first in line reads the lock ref between two polls (<c>FAST_POLL</c>, D12).</summary>
+    public static readonly TimeSpan FastPoll = TimeSpan.FromSeconds(20);
+
+    /// <summary>How long a lock watched free is left to the waiter ahead before one that is not first tries it (<c>FREE_GRACE</c>, D12), in seconds.</summary>
+    public const double FreeGrace = 60;
+
+    /// <summary>The same for a lock seen closed (<c>CLOSED_GRACE</c>, a poll and a margin: the first in line sees it in a whole poll), in seconds.</summary>
+    public const double ClosedGrace = 120 + 30;
+
     /// <summary><c>acquire --wait</c> (D4, D8): polls <see cref="AcquireOnceAsync"/> until it succeeds, the bound passes or polls
     /// keep failing. It runs once, never retried whole.</summary>
     private Task<LandOutcome> WaitAsync(LandRequest request, CancellationToken cancellationToken) =>
         new LandWait(this, forge, clock, request).RunAsync(cancellationToken);
 
     /// <summary>One wait and what it remembers between its polls: the idle watch and the beat it reads (D4, D11), the failed
-    /// polls in a row (D8), the last attempt that found a holder and the pull requests it held the lock (D7).</summary>
-    private sealed class LandWait(ForgeLand land, Forge forge, ILandClock clock, LandRequest request)
+    /// polls in a row (D8), the last attempt that found a holder and the pull requests it held the lock (D7), and the waiters'
+    /// queue (D12) with the one read it makes a poll.</summary>
+    private sealed class LandWait
     {
+        private readonly ForgeLand land;
+        private readonly Forge forge;
+        private readonly ILandClock clock;
+        private readonly LandRequest request;
+        private readonly LandQueue queue;
         private readonly SortedSet<BigInteger> waitedOn = [];
-        private readonly string beatRef = BeatRef(request.Branch);
+        private readonly HashSet<BigInteger> noticed = []; // issue 1204: holders seen closed by a short read, which polled once for each
+        private readonly string beatRef;
         private bool watching;
         private string? watched;
         private double watchedAt;
@@ -32,68 +48,220 @@ public sealed partial class ForgeLand
         private string? beat;
         private AcquireOutcome? last;
         private string? cachedNode;
+        private BigInteger pollPr;
+        private string pollSha = "";
+        private bool queueRead; // the poll's one read of the queue
+        private double graceLeft; // seconds a poll held back by the queue has left of its grace; 0 for none
+        private string? closedLock; // a lock seen closed with a waiter ahead
+        private double closedAt;
+
+        public LandWait(ForgeLand land, Forge forge, ILandClock clock, LandRequest request)
+        {
+            (this.land, this.forge, this.clock, this.request) = (land, forge, clock, request);
+            beatRef = BeatRef(request.Branch);
+            queue = new LandQueue(land, forge, clock, request.Repo, request.Branch, Node);
+        }
 
         public async Task<LandOutcome> RunAsync(CancellationToken cancellationToken)
         {
-            var start = clock.Now;
-            var failures = 0;
-            while (true)
+            var keep = false; // D12: a land-contended answer leaves the registration to the next wait
+            try
             {
-                AcquireOutcome? outcome = null;
-                try
+                var start = clock.Now;
+                var failures = 0;
+                var first = false;
+                while (true)
                 {
-                    var mine = await land.EligibleAsync(request, cancellationToken);
-                    if (mine.Count == 0)
+                    var led = first;
+                    first = false;
+                    (queueRead, graceLeft) = (false, 0);
+                    AcquireOutcome? outcome = null;
+                    try
                     {
-                        return NoOpenPr();
+                        var mine = await land.EligibleAsync(request, cancellationToken);
+                        if (mine.Count == 0)
+                        {
+                            return NoOpenPr();
+                        }
+
+                        var sha = mine[0].HeadSha;
+                        mine = [.. mine.Where(pull => pull.HeadSha == sha)];
+                        (pollPr, pollSha) = (mine.Min(pull => pull.Number), sha);
+                        outcome = await land.AcquireOnceAsync(request.Repo, request.Branch, sha, mine, Node, null, cancellationToken, Seen, IdleAsync, BehindAsync);
+                    }
+                    catch (ForgeError error)
+                    {
+                        failures++;
+                        if (error.Code is not ("gh_failed" or "gh_timeout") || failures >= FailedPolls)
+                        {
+                            throw;
+                        }
+
+                        first = led && failures == 1; // issue 1018: one fast retry, then the 120-second rate (D8)
                     }
 
-                    var sha = mine[0].HeadSha;
-                    mine = [.. mine.Where(pull => pull.HeadSha == sha)];
-                    outcome = await land.AcquireOnceAsync(request.Repo, request.Branch, sha, mine, Node, null, cancellationToken, Seen, IdleAsync);
-                }
-                catch (ForgeError error)
-                {
-                    failures++;
-                    if (error.Code is not ("gh_failed" or "gh_timeout") || failures >= FailedPolls)
+                    if (outcome is not null)
                     {
-                        throw;
-                    }
-                }
+                        failures = 0;
+                        if (outcome.Verdict is "acquired" or "already_held" or "moved")
+                        {
+                            try
+                            {
+                                await queue.GiveUpReturnAsync(cancellationToken);
+                            }
+                            catch (ForgeError)
+                            {
+                                // ADR-claims-013: it lapses by itself
+                            }
 
-                if (outcome is not null)
-                {
-                    failures = 0;
-                    if (outcome.Verdict is "acquired" or "already_held" or "moved")
+                            return Result(outcome.Verdict, outcome, start, ForgeClaimExit.Ok);
+                        }
+
+                        await ConsultAsync(cancellationToken);
+                        try
+                        {
+                            if (queue.Position is not null)
+                            {
+                                await queue.StayAsync(cancellationToken);
+                            }
+                        }
+                        catch (ForgeError)
+                        {
+                            // D12: unregistered or unrefreshed, the wait goes on
+                        }
+
+                        first = queue.Position == 1;
+                        if (outcome.LockSha is not null)
+                        {
+                            last = outcome;
+                        }
+
+                        if (outcome.Pr is { } holder)
+                        {
+                            waitedOn.Add(holder);
+                        }
+                    }
+
+                    if (clock.Now - start >= Bound)
                     {
-                        return Result(outcome.Verdict, outcome, start, ForgeClaimExit.Ok);
+                        keep = true;
+                        return await ContendedAsync(start, cancellationToken);
                     }
 
-                    if (outcome.LockSha is not null)
+                    var until = Math.Min(clock.Now + (graceLeft != 0 ? Math.Min(Poll.TotalSeconds, graceLeft) : Poll.TotalSeconds), start + Bound);
+                    while (true)
                     {
-                        last = outcome;
+                        // D12: the first in line reads the lock ref between two polls. A deadline that passed since the check above
+                        // leaves nothing to sleep, and no poll starts after it: the poll at exactly the bound is the last one.
+                        await clock.SleepAsync(TimeSpan.FromSeconds(Math.Max(0, Math.Min((first ? FastPoll : Poll).TotalSeconds, until - clock.Now))), cancellationToken);
+                        if (!first || clock.Now >= until)
+                        {
+                            break;
+                        }
+
+                        try
+                        {
+                            var lockSha = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
+                            if (lockSha is null || lockSha != watched)
+                            {
+                                break; // issue 1018: free is reason enough, also when the poll itself left it free
+                            }
+
+                            if (last is { LockSha: { } at, Pr: { } holder } && at == lockSha && !noticed.Contains(holder))
+                            {
+                                bool held;
+                                try
+                                {
+                                    held = await ForgeMarkers.PullOpenAsync(forge, request.Repo, holder, cancellationToken);
+                                }
+                                catch (ForgeError)
+                                {
+                                    noticed.Add(holder); // issue 1204: a failed read is not asked again, and no poll
+                                    continue;
+                                }
+
+                                if (!held)
+                                {
+                                    noticed.Add(holder); // issue 1204: a merge leaves the lock's oid as it was
+                                    break;
+                                }
+                            }
+                        }
+                        catch (ForgeError)
+                        {
+                            if (failures > 0)
+                            {
+                                continue; // after a failed poll the polls keep their 120-second rate (D8)
+                            }
+
+                            break; // the poll that follows counts the failure
+                        }
                     }
 
-                    if (outcome.Pr is { } holder)
+                    if (clock.Now - start > Bound)
                     {
-                        waitedOn.Add(holder);
+                        keep = true;
+                        return await ContendedAsync(start, cancellationToken);
                     }
-                }
-
-                if (clock.Now - start >= Bound)
-                {
-                    return await ContendedAsync(start, cancellationToken);
-                }
-
-                // A deadline that passed since the check above leaves nothing to sleep, and no poll starts after it: the poll at
-                // exactly the bound is the last one.
-                var until = Math.Min(clock.Now + Poll.TotalSeconds, start + Bound);
-                await clock.SleepAsync(TimeSpan.FromSeconds(Math.Max(0, Math.Min(Poll.TotalSeconds, until - clock.Now))), cancellationToken);
-                if (clock.Now - start > Bound)
-                {
-                    return await ContendedAsync(start, cancellationToken);
                 }
             }
+            finally
+            {
+                if (!keep)
+                {
+                    await queue.LeaveAsync(cancellationToken);
+                }
+            }
+        }
+
+        // D12: the queue is read once a poll; a failed read leaves the poll unordered.
+        private async Task ConsultAsync(CancellationToken cancellationToken)
+        {
+            if (queueRead)
+            {
+                return;
+            }
+
+            queueRead = true;
+            try
+            {
+                await queue.LookAsync(pollPr, pollSha, cancellationToken);
+            }
+            catch (ForgeError)
+            {
+                queue.Lost();
+            }
+        }
+
+        // D12: true while another waiter is first and the lock is still within its grace (nothing is written then).
+        private async Task<bool> BehindAsync(string? lockSha, CancellationToken cancellationToken)
+        {
+            Seen(lockSha);
+            await ConsultAsync(cancellationToken);
+            if (queue.Ahead.Count == 0)
+            {
+                return false;
+            }
+
+            if (lockSha is null && queue.Returns.Count > 0)
+            {
+                graceLeft = (double)BigInteger.Max(1, queue.Returns.Values.Min()); // ADR-claims-013: no grace creates the lock a returning landing frees
+                return true;
+            }
+
+            var (since, grace) = (watchedAt, FreeGrace);
+            if (lockSha is not null)
+            {
+                if (closedLock != lockSha)
+                {
+                    (closedLock, closedAt) = (lockSha, clock.Now);
+                }
+
+                (since, grace) = (closedAt, ClosedGrace);
+            }
+
+            graceLeft = Math.Max(0, since + grace - clock.Now);
+            return graceLeft > 0;
         }
 
         private async Task<string> Node(CancellationToken cancellationToken) =>
@@ -156,18 +324,18 @@ public sealed partial class ForgeLand
                 ForgeClaimExit.Contended);
         }
 
-        // The wait's own keys: no queue yet, so no place in line (position null, ahead empty, since null).
+        // The wait's own keys: the place in line the queue read (position null and ahead empty when it could not be read).
         private Dictionary<string, object?> Extras(bool withSince)
         {
             var extras = new Dictionary<string, object?>
             {
                 ["waited_on"] = waitedOn.Select(number => (object?)number).ToList(),
-                ["position"] = null,
-                ["ahead"] = new List<object?>(),
+                ["position"] = queue.Position,
+                ["ahead"] = queue.Ahead.Select(number => (object?)number).ToList(),
             };
             if (withSince)
             {
-                extras["since"] = null;
+                extras["since"] = queue.Key?.Since;
             }
 
             return extras;
