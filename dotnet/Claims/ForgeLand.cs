@@ -60,7 +60,7 @@ public sealed partial class ForgeLand(Forge forge, ILandClock clock, ILandProces
             return await AcquireAsync(request, attempts, cancellationToken);
         }
 
-        if (request.Action == "acquire" && request.Wait && !request.Release)
+        if (request.Action == "acquire" && request.Wait)
         {
             return await WaitAsync(request, cancellationToken);
         }

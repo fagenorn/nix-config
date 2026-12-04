@@ -1,4 +1,5 @@
 using global::System.Numerics;
+using global::System.Runtime.CompilerServices;
 using AgentTools.System;
 
 namespace AgentTools.Claims;
@@ -41,6 +42,7 @@ public sealed partial class ForgeLand
         private readonly SortedSet<BigInteger> waitedOn = [];
         private readonly HashSet<BigInteger> noticed = []; // issue 1204: holders seen closed by a short read, which polled once for each
         private readonly string beatRef;
+        private readonly StrongBox<string?> defaultBranch = new(); // D6: the default branch, read once a wait
         private bool watching;
         private string? watched;
         private double watchedAt;
@@ -82,7 +84,7 @@ public sealed partial class ForgeLand
                     AcquireOutcome? outcome = null;
                     try
                     {
-                        var mine = await land.EligibleAsync(request, cancellationToken);
+                        var mine = await land.EligibleAsync(request, cancellationToken, defaultBranch);
                         if (mine.Count == 0)
                         {
                             return NoOpenPr();
@@ -92,6 +94,18 @@ public sealed partial class ForgeLand
                         mine = [.. mine.Where(pull => pull.HeadSha == sha)];
                         (pollPr, pollSha) = (mine.Min(pull => pull.Number), sha);
                         outcome = await land.AcquireOnceAsync(request.Repo, request.Branch, sha, mine, Node, null, cancellationToken, Seen, IdleAsync, BehindAsync, OverdueAsync, LiveAsync);
+                        if (outcome is { Verdict: "held_by" } && outcome.LockSha == request.Sha && request.Sha != sha
+                            && !await HeadedByAnotherAsync(mine.Select(pull => pull.Number).ToHashSet(), cancellationToken))
+                        {
+                            // D5: the release's own lock at the head it started from; release it, try again. D12: unqueued,
+                            // so the lock just given up is not left free behind a waiter.
+                            var failure = await ForgeMarkers.CasRefAsync(forge, request.Repo, await Node(cancellationToken), LockRef(request.Branch), request.Sha, ForgeMarkers.ZeroOid, cancellationToken);
+                            outcome = await land.AcquireOnceAsync(request.Repo, request.Branch, sha, mine, Node, null, cancellationToken, Seen, IdleAsync, live: LiveAsync);
+                            if (failure is not null && outcome.Verdict == "held_by" && outcome.LockSha == request.Sha)
+                            {
+                                throw new ForgeError(failure.Code, "compare-and-swap delete not applied and the lock is unchanged", failure.Transient);
+                            }
+                        }
                     }
                     catch (ForgeError error)
                     {
@@ -360,6 +374,17 @@ public sealed partial class ForgeLand
             return true;
         }
 
+        // D5: an open pull request outside `mine` has its head at --sha, so it holds a lock there. Read as the eligibility
+        // reads it: the commit lookup, then the open listing of the branch when the lookup lists no such head (issue 905).
+        private async Task<bool> HeadedByAnotherAsync(ISet<BigInteger> mine, CancellationToken cancellationToken)
+        {
+            var heads = (await ForgeMarkers.CommitPullsAsync(forge, request.Repo, request.Sha, cancellationToken))
+                .Where(pull => pull.State == "open" && pull.HeadSha == request.Sha)
+                .ToList();
+            IReadOnlyList<Pull> found = heads.Count > 0 ? heads : await ForgeMarkers.OpenPullsHeadedAsync(forge, request.Repo, request.Branch, request.Sha, cancellationToken);
+            return found.Any(pull => !mine.Contains(pull.Number));
+        }
+
         private async Task<string> Node(CancellationToken cancellationToken) =>
             cachedNode ??= await ForgeMarkers.RepoNodeIdAsync(forge, request.Repo, cancellationToken);
 
@@ -387,8 +412,15 @@ public sealed partial class ForgeLand
             return clock.Now - watchedAt >= IdleAfter;
         }
 
-        private LandOutcome Result(string verdict, AcquireOutcome outcome, double start, int exit) =>
-            new(
+        private LandOutcome Result(string verdict, AcquireOutcome outcome, double start, int exit)
+        {
+            var extras = Extras(withSince: true);
+            if (request.FollowHead)
+            {
+                extras["head_moved"] = pollSha != request.Sha; // D6: the lock was taken at a head other than --sha
+            }
+
+            return new(
                 new LandResult(
                     request.Action,
                     request.Repo,
@@ -399,8 +431,9 @@ public sealed partial class ForgeLand
                     outcome.Pr,
                     TookOver: outcome.TookOver,
                     WaitedS: (int)(clock.Now - start),
-                    Extras: Extras(withSince: true)),
+                    Extras: extras),
                 exit);
+        }
 
         private async Task<LandOutcome> ContendedAsync(double start, CancellationToken cancellationToken)
         {
@@ -448,7 +481,11 @@ public sealed partial class ForgeLand
                     Extras: new Dictionary<string, object?>
                     {
                         ["error"] = "no_open_pr",
-                        ["detail"] = $"no open pull request on {request.Branch} has head {request.Sha}",
+                        ["detail"] = !request.Release
+                            ? $"no open pull request on {request.Branch} has head {request.Sha}"
+                            : request.FollowHead
+                                ? $"no open release pull request from {request.Branch} into the default branch"
+                                : $"no open release pull request from {request.Branch} has head {request.Sha}",
                     }),
                 ForgeClaimExit.Usage);
     }
