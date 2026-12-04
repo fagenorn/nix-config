@@ -416,6 +416,46 @@ class GoalPlaceChromiumTest(unittest.TestCase):
                 self.assertEqual(cleared["height"], rest["height"])
                 self.assertEqual(errors, [])
 
+    def test_the_picker_opens_under_the_box_and_the_phone_page_keeps_its_gutter(self):
+        browser = self.chromium()
+        measure = """() => {
+          const bar = document.getElementById("goal").getBoundingClientRect();
+          const box = document.querySelector(".goal-box");
+          const b = box.getBoundingClientRect();
+          const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+          return { barLeft: bar.left, barWidth: bar.width, barBottom: bar.bottom,
+                   top: b.top, left: b.left, right: b.right, bottom: b.bottom,
+                   covered: hit === null || hit.closest(".goal-box") === null,
+                   scroll: document.documentElement.scrollWidth, inner: innerWidth,
+                   high: innerHeight };
+        }"""
+        for width in (1440, 480):
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.route(f"{CONSOLE_URL}/**", served)
+                page.add_init_script(PAGE_STUBS)
+                page.clock.set_fixed_time(NOW_MS)
+                page.goto(CONSOLE_URL + "/")
+                page.evaluate(SETTLE)
+                page.evaluate("(step) => window.__step(step)", {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                page.evaluate("(step) => window.__step(step)", {"key": "g"})
+                page.evaluate(SETTLE)
+                seen = page.evaluate(measure)
+                page.close()
+                self.assertAlmostEqual(seen["top"], seen["barBottom"] + 6, delta=1)
+                self.assertAlmostEqual(seen["left"], seen["barLeft"], delta=1)
+                self.assertFalse(seen["covered"])
+                self.assertLessEqual(seen["right"], seen["inner"])
+                self.assertLessEqual(seen["bottom"], seen["high"])
+                if width == 480:
+                    self.assertAlmostEqual(seen["barWidth"], seen["inner"] - 32, delta=1)
+                    self.assertAlmostEqual(seen["barLeft"], 16, delta=1)
+                self.assertEqual(seen["scroll"], seen["inner"])
+                self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
