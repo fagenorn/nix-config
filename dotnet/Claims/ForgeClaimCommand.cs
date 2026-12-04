@@ -18,7 +18,7 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
 
     private readonly Func<TimeSpan, CancellationToken, Task> pause = sleep ?? Task.Delay;
 
-    private readonly ForgeLand landLock = land ?? new ForgeLand(claim.Forge, sleep);
+    private readonly ForgeLand landLock = land ?? new ForgeLand(claim.Forge, new LandClock(Environment.GetEnvironmentVariable));
 
     public async Task<int> RunAsync(IReadOnlyList<string> argv, TextWriter output, CancellationToken cancellationToken)
     {

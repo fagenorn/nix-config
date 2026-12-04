@@ -29,7 +29,8 @@ public sealed class ForgeLandRetryTests
             {
                 slept.Add(span);
                 return Task.CompletedTask;
-            });
+            },
+            new ForgeLand(forge, new FakeLandClock()));
         var output = new StringWriter();
         var exit = await command.RunAsync(["land", action, "--repo", Slug, "--branch", Branch, "--sha", sha], output, Token);
         var text = output.ToString();

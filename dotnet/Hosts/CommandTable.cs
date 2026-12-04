@@ -22,7 +22,7 @@ public static class CommandTable
                 return new ForgeClaimCommand(
                     new ForgeClaim(forge, new ClaimHost()),
                     loggers.CreateLogger<ForgeClaimCommand>(),
-                    land: new ForgeLand(forge, null, new LandProcesses(Environment.GetEnvironmentVariable))).RunAsync(rest, output, cancellationToken);
+                    land: new ForgeLand(forge, new LandClock(Environment.GetEnvironmentVariable), new LandProcesses(Environment.GetEnvironmentVariable))).RunAsync(rest, output, cancellationToken);
             },
         };
 

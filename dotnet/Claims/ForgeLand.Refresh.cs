@@ -81,7 +81,7 @@ public sealed partial class ForgeLand
                 break;
             }
 
-            await pause(ReadbackDelay, cancellationToken);
+            await clock.SleepAsync(ReadbackDelay, cancellationToken);
             after = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
         }
 
