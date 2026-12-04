@@ -631,7 +631,7 @@ def _reap() -> None:
     global _closed
     with _registry:
         _closed = True
-        live = list(_live.items())
+        live = [(pid, entry) for pid, entry in _live.items() if not entry.claimed]  # a second call ends nothing twice
         for _, entry in live:
             entry.claimed = True
 

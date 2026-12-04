@@ -103,6 +103,8 @@ class ReapingTest(unittest.TestCase):
         closed_at_spawn: list[bool] = []
 
         def popen(*args, **kwargs):
+            if closers:  # only the session's own spawn: the process-table read of an ended tree is a spawn too
+                return real(*args, **kwargs)
             # A shutdown reaching the registry just as a worker is about to spawn its session.
             closer = threading.Thread(target=engine_session._reap)
             closers.append(closer)
