@@ -261,6 +261,29 @@ public sealed class LandQueueTests
         Assert.DoesNotContain(deadFreed, rig.Names(Returning));
     }
 
+    [Theory]
+    [InlineData(-200, true)] // its beat lapsed
+    [InlineData(0, false)] // its free time is not written
+    public async Task AReturnRegistrationThatIsNotLiveGivesNoPriorityOnEqualSince(long beat, bool withFreeTime)
+    {
+        var rig = new Rig();
+        rig.Register(9, 0, 0);
+        rig.Open(9);
+        rig.Return(11, 0, beat);
+        if (withFreeTime)
+        {
+            rig.Freed(11, 0);
+        }
+
+        var queue = rig.Queue();
+
+        await queue.LookAsync(11, A, Token);
+
+        Assert.Equal(Epoch, (long)queue.Key!.Value.Since);
+        Assert.Equal<BigInteger>([9], queue.Ahead); // the smaller number goes first: the caller's return counts for nothing
+        Assert.Equal(2, queue.Position);
+    }
+
     [Fact]
     public async Task GivingUpTheReturnDeletesTheCallersReturnRegistrationAndFreeTimeAndNothingElse()
     {

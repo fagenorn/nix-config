@@ -18,7 +18,7 @@ public sealed class LandQueue(ForgeLand land, Forge forge, ILandClock clock, str
     private string sha = "";
     private BigInteger now;
     private double beaten;
-    private bool returning; // the first read found a return registration of the caller's pull request
+    private bool returning; // the first read found a return registration of the caller's pull request, to delete when it holds the lock; its priority is the poll's live one
     private IReadOnlyList<BigInteger> ahead = [];
     private IReadOnlyDictionary<BigInteger, BigInteger> returns = new Dictionary<BigInteger, BigInteger>();
 
@@ -113,7 +113,7 @@ public sealed class LandQueue(ForgeLand land, Forge forge, ILandClock clock, str
         // one without (it asked first, before the other registered), and the smaller number goes first otherwise.
         (BigInteger Since, int Return, BigInteger Pr) Order(BigInteger number) => (place[number], wake.ContainsKey(number) ? 0 : 1, number);
 
-        var self = (Key!.Value.Since, returning ? 0 : 1, pr);
+        var self = (Key!.Value.Since, wake.ContainsKey(pr) ? 0 : 1, pr); // only a live return registration asks first, as the poll reads it
         var queue = place.Keys.Where(number => Order(number).CompareTo(self) < 0).OrderBy(Order).ToList();
         while (queue.Count > 0 && !await ForgeMarkers.PullOpenAsync(forge, slug, queue[0], cancellationToken))
         {
