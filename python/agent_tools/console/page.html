@@ -186,11 +186,12 @@ summary { min-height: 24px; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
 .opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
-.goal-bar { position: relative; flex: 1 1 12rem; min-width: 12rem; max-width: 440px; }
+.goal-bar { position: relative; width: 100%; max-width: 720px; margin-inline: auto; margin-bottom: 24px; }
+.goal-bar[hidden] { display: none; }
 .goal-in { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px 0 12px; background: var(--mantle); border: 1px solid var(--s0); border-radius: 12px; transition: border-color .16s; }
 .goal-in:hover { border-color: var(--s1); }
 .goal-in:focus-within { border-color: var(--lav); }
-.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 38px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
+.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 82px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
 .goal-in .goal-text::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal-key { margin-top: 9px; }
 .goal-bar.open .goal-in { padding-bottom: 20px; background: var(--base); border-color: var(--lav); }
@@ -540,7 +541,6 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
-  .goal-bar { order: 3; flex: 1 0 100%; max-width: none; }
   .side { margin-top: 48px; }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
@@ -568,9 +568,10 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="desk-grid">
 <main>
+<div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div>
 <div class="statement" id="statement"></div>
 <section id="promoted" aria-label="Capacity"></section>
 <section class="reading" id="reading" aria-label="Question" hidden></section>

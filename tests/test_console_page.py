@@ -4447,13 +4447,14 @@ def with_check(open_items: list) -> dict:
 
 
 class PageGoalTest(unittest.TestCase):
-    def test_the_goal_field_sits_in_the_top_bar(self) -> None:
+    def test_the_goal_field_sits_in_main_before_the_headline(self) -> None:
         html = PAGE.read_text(encoding="utf-8")
         header = html[html.index('<header class="top">'):html.index("</header>")]
         main = html[html.index("<main>"):html.index("</main>")]
         (snap,) = render([START, {"frame": GOAL_FRAME}, {"snapshot": True}])
-        self.assertIn('id="goal"', header)
-        self.assertNotIn('id="goal"', main)
+        self.assertNotIn('id="goal"', header)
+        self.assertIn('id="goal"', main)
+        self.assertLess(main.index('id="goal"'), main.index('id="statement"'))
         self.assertNotIn("goal-open", html)
         self.assertNotIn("State a goal", html)
         (field,) = goal_named(snap, "goal-text")

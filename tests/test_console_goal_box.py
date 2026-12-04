@@ -327,5 +327,48 @@ class GoalRefusalChromiumTest(unittest.TestCase):
                 self.assertEqual(errors, [])
 
 
+class GoalPlaceChromiumTest(unittest.TestCase):
+    chromium = GoalRefusalChromiumTest.chromium
+
+    def test_the_box_sits_centred_before_the_headline_three_lines_tall_at_rest(self):
+        browser = self.chromium()
+        measure = """() => {
+          const goal = document.getElementById("goal"), main = document.querySelector("main");
+          const text = document.querySelector("textarea.goal-text");
+          const g = goal.getBoundingClientRect(), m = main.getBoundingClientRect();
+          const cs = getComputedStyle(text);
+          const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+          return { before: goal.nextElementSibling !== null && goal.nextElementSibling.id === "statement",
+                   inMain: goal.parentElement === main, inTop: goal.closest("header.top") !== null,
+                   gCentre: (g.left + g.right) / 2, mCentre: (m.left + m.right) / 2,
+                   gWidth: g.width, mWidth: m.width, shown: g.width > 0 && g.height > 0,
+                   content: text.clientHeight - pad, line: parseFloat(cs.lineHeight),
+                   scroll: document.documentElement.scrollWidth, inner: innerWidth };
+        }"""
+        for width in (1440, 480):
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.route(f"{CONSOLE_URL}/**", served)
+                page.add_init_script(PAGE_STUBS)
+                page.clock.set_fixed_time(NOW_MS)
+                page.goto(CONSOLE_URL + "/")
+                page.evaluate(SETTLE)
+                page.evaluate("(step) => window.__step(step)", {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                seen = page.evaluate(measure)
+                page.close()
+                self.assertTrue(seen["shown"])
+                self.assertTrue(seen["before"])
+                self.assertTrue(seen["inMain"])
+                self.assertFalse(seen["inTop"])
+                self.assertAlmostEqual(seen["gCentre"], seen["mCentre"], delta=1)
+                self.assertAlmostEqual(seen["gWidth"], min(seen["mWidth"], 720), delta=1)
+                self.assertGreaterEqual(seen["content"], 3 * seen["line"])
+                self.assertEqual(seen["scroll"], seen["inner"])
+                self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
