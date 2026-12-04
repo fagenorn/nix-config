@@ -69,4 +69,28 @@ public sealed class ForgeLandLeaseTakeoverTests
         Assert.DoesNotContain(Swaps(other), swap => swap.Contains("name=" + Ref));
         Assert.Contains(lease, Named(other, Leasing));
     }
+
+    [Fact]
+    public async Task TheLeaseIsWrittenOnlyAfterTheWaitLeftTheQueue()
+    {
+        // The Python writes the lease of a won wait once wait_acquire has returned, so its registration is already deleted.
+        var world = Prepare(B);
+        ForgeTime(world, 0);
+        var clock = new FakeLandClock(elapsed =>
+        {
+            ForgeTime(world, elapsed);
+            if (elapsed == 120)
+            {
+                world.Refs.Set(Ref, null); // 12 lets go
+            }
+        });
+
+        var (exit, answer) = await Wait(world.Refs, clock, null, "--lease");
+
+        Assert.Equal((0, "acquired", 120), (exit, answer["verdict"]!.GetValue<string>(), answer["waited_s"]!.GetValue<int>()));
+        var calls = world.Calls.Select((call, index) => (call, index)).ToList();
+        var left = calls.Single(entry => IsSwap(entry.call) && entry.call.Contains("name=" + Waiting + $"{Epoch}-11-{Epoch}")).index;
+        var written = calls.Single(entry => IsCreate(entry.call) && entry.call.Any(part => part.StartsWith("ref=" + Leasing, StringComparison.Ordinal))).index;
+        Assert.True(left < written, "the registration is deleted before the lease is created");
+    }
 }

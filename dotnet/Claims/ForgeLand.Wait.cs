@@ -67,7 +67,20 @@ public sealed partial class ForgeLand
             queue = new LandQueue(land, forge, clock, request.Repo, request.Branch, Node);
         }
 
+        // D13: `--lease` writes the caller's lease after the wait has ended and left the queue, as the Python does.
         public async Task<LandOutcome> RunAsync(CancellationToken cancellationToken)
+        {
+            var won = await LoopAsync(cancellationToken);
+            if (won.Exit != ForgeClaimExit.Ok || !request.Lease)
+            {
+                return won;
+            }
+
+            var lease = await land.LeaseAsync(request, Node, won.Result.Verdict, won.Result.LockSha!, won.Result.Pr!.Value, cancellationToken);
+            return won with { Result = won.Result with { Extras = new Dictionary<string, object?>(won.Result.Extras!) { ["lease"] = lease } } };
+        }
+
+        private async Task<LandOutcome> LoopAsync(CancellationToken cancellationToken)
         {
             var keep = false; // D12: a land-contended answer leaves the registration to the next wait
             try
@@ -123,6 +136,11 @@ public sealed partial class ForgeLand
                         failures = 0;
                         if (outcome.Verdict is "acquired" or "already_held" or "moved")
                         {
+                            if (outcome.TookOver is "lapsed" or "bound")
+                            {
+                                await land.DropLeasesAsync(request.Repo, Node, taken, cancellationToken);
+                            }
+
                             try
                             {
                                 await queue.GiveUpReturnAsync(cancellationToken);
@@ -132,19 +150,7 @@ public sealed partial class ForgeLand
                                 // ADR-claims-013: it lapses by itself
                             }
 
-                            if (outcome.TookOver is "lapsed" or "bound")
-                            {
-                                await land.DropLeasesAsync(request.Repo, Node, taken, cancellationToken);
-                            }
-
-                            var won = Result(outcome.Verdict, outcome, start, ForgeClaimExit.Ok);
-                            if (request.Lease)
-                            {
-                                var lease = await land.LeaseAsync(request, Node, outcome.Verdict, outcome.LockSha!, outcome.Pr!.Value, cancellationToken);
-                                won = won with { Result = won.Result with { Extras = new Dictionary<string, object?>(won.Result.Extras!) { ["lease"] = lease } } };
-                            }
-
-                            return won;
+                            return Result(outcome.Verdict, outcome, start, ForgeClaimExit.Ok);
                         }
 
                         await ConsultAsync(cancellationToken);
