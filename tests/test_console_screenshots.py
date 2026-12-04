@@ -559,11 +559,6 @@ MOVED += (
           "top-wrap-column-gap"),
     moved(_STRIP_NEVER, ".goal-bar", "flex", NARROW, "goal-bar-flex-480"),
     moved(_STRIP_NEVER, ".goal-bar", "max-width", NARROW, "goal-bar-max-width-480"),
-    # The goal box moved into the main column and is centred by its auto inline margins (#2244).
-    *(moved(f"{PAGE}::PageGoalTest::test_the_goal_field_sits_in_the_top_bar",
-            ".goal-bar", prop, BOTH, f"goal-bar-{prop}-1440", f"goal-bar-{prop}-480",
-            via="the margin is read as declared: a computed auto margin is a pixel length")
-      for prop in ("margin-inline-start", "margin-inline-end")),
     *(moved(_STRIP_THREE, ".cap", prop, WIDE, *rows)
       for prop, rows in (
           ("flex-wrap", ("cap-flex-wrap",)), ("white-space", ("cap-white-space",)),
