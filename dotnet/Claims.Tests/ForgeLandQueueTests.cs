@@ -1,4 +1,5 @@
 using global::System.Text.Json.Nodes;
+using AgentTools.System;
 using Xunit;
 using static AgentTools.Claims.Tests.ForgeLandWaitTests;
 using static AgentTools.Claims.Tests.ForgeLandWorld;
@@ -84,6 +85,31 @@ public sealed class ForgeLandQueueTests
         }
 
         public int LockCreates() => World.Calls.Count(call => IsCreate(call) && call.Contains("ref=" + Ref));
+    }
+
+    [Fact]
+    public async Task AnAbsenceSeenByTheFirstInLinesShortReadRestartsTheWatchBeforeThePollThatFollows()
+    {
+        // The first in line reads the lock ref every 20 s. At 2700 s its short read finds the lock gone, and the holder takes it
+        // again at B before the poll the read calls: the poll must not find B idle from the watch that started at 0.
+        var rig = new Rig();
+        var clock = new FakeLandClock();
+        var gone = false;
+        var reading = new Around(rig.World.Refs, async (argv, next) =>
+        {
+            if (argv is ["api", var path] && path == $"repos/{Slug}/git/ref/agent-locks/land/main" && clock.Now - FakeLandClock.Start >= 2700 && !gone)
+            {
+                gone = true;
+                return new ProcessResult(1, "", "gh: Not Found (HTTP 404)", false); // the short read sees it released; B is back for the poll
+            }
+
+            return await next();
+        });
+
+        var (exit, answer) = await Wait(reading, clock);
+
+        Assert.Equal((3, "land-contended", B, 3000, 1), (exit, answer["verdict"]!.GetValue<string>(), answer["lock_sha"]!.GetValue<string>(), answer["waited_s"]!.GetValue<int>(), answer["position"]!.GetValue<int>()));
+        Assert.Empty(Swaps(rig.World)); // B's watch restarted at 2700, so it is not idle before the bound
     }
 
     [Fact]

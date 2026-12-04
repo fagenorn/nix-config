@@ -201,6 +201,7 @@ public sealed partial class ForgeLand
                             var lockSha = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
                             if (lockSha is null || lockSha != watched)
                             {
+                                Seen(lockSha); // what the short read saw counts before the poll it calls: the holder may take the lock again first
                                 break; // issue 1018: free is reason enough, also when the poll itself left it free
                             }
 
