@@ -622,7 +622,7 @@ def _reap() -> None:
     for pid in live:
         try:
             os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
 
 
@@ -697,9 +697,10 @@ def own_worktree(path: object, branch: object, root: str) -> str | None:
 
 
 def _group_alive(pid: int) -> bool:
+    """False once the group is gone; macOS refuses a signal to a group of only zombies, which is gone too."""
     try:
         os.killpg(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
@@ -707,7 +708,7 @@ def _group_alive(pid: int) -> bool:
 def _kill_group(pid: int, signum: int) -> None:
     try:
         os.killpg(pid, signum)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
