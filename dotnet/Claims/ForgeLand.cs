@@ -6,7 +6,7 @@ namespace AgentTools.Claims;
 public sealed record LandOutcome(LandResult Result, int Exit);
 
 /// <summary>The cross-host land lock of <c>agent_tools.claims.forge_land_lock</c>. It answers <c>status</c>, the one-shot
-/// <c>acquire</c> (with <c>--release</c>, ADR-claims-009, and the <c>--lease</c> write, D13), <c>release</c> (with <c>--keep-place --since</c>, ADR-claims-013, which starts its keeper through <see cref="ILandProcesses"/>), <c>refresh</c> (D11) and the two usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
+/// <c>acquire</c> (with <c>--release</c>, ADR-claims-009, and the <c>--lease</c> write, D13; with <c>--wait</c>, D4, without the queue or the lease or release waits), <c>release</c> (with <c>--keep-place --since</c>, ADR-claims-013, which starts its keeper through <see cref="ILandProcesses"/>), <c>refresh</c> (D11) and the two usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
 /// land-shaped usage line. A <see cref="ForgeError"/> is the caller's to answer.</summary>
 public sealed partial class ForgeLand(Forge forge, ILandClock clock, ILandProcesses? processes = null)
 {
@@ -28,6 +28,9 @@ public sealed partial class ForgeLand(Forge forge, ILandClock clock, ILandProces
 
     /// <summary>The wait between two read-backs (<c>READBACK_DELAY</c>, one second).</summary>
     public static readonly TimeSpan ReadbackDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>How often a wait polls (the Python's <c>POLL</c>).</summary>
+    public static readonly TimeSpan Poll = TimeSpan.FromSeconds(120);
 
     public static string LockRef(string branch) => LockPrefix + branch;
 
@@ -55,6 +58,11 @@ public sealed partial class ForgeLand(Forge forge, ILandClock clock, ILandProces
         if (request.Action == "acquire" && !request.Wait)
         {
             return await AcquireAsync(request, attempts, cancellationToken);
+        }
+
+        if (request.Action == "acquire" && request.Wait && !request.Release && !request.Lease)
+        {
+            return await WaitAsync(request, cancellationToken);
         }
 
         if (request.Action == "release")

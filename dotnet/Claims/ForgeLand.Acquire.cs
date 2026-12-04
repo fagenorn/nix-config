@@ -85,7 +85,9 @@ public sealed partial class ForgeLand
     /// through <paramref name="node"/>, the repository's node id. A lock held by another open pull request is
     /// <c>held_by</c>. After a swap it reads the lock back, repeating while the old sha still shows, and answers by what it
     /// finds there: its own sha is <c>moved</c> or <c>acquired</c> (the swap may have applied while reporting failure), a
-    /// third sha is <c>lost_to</c>, and the lock unchanged after a reported failure raises that failure's own code.</summary>
+    /// third sha is <c>lost_to</c>, and the lock unchanged after a reported failure raises that failure's own code. A waiter's
+    /// <paramref name="seen"/> is told every sha the lock is read at (null for none), and its <paramref name="idle"/> is asked of a
+    /// <c>held</c> lock (D4, D11): true takes it over, <c>took_over</c> <c>idle</c>.</summary>
     public async Task<AcquireOutcome> AcquireOnceAsync(
         string slug,
         string branch,
@@ -93,7 +95,9 @@ public sealed partial class ForgeLand
         IReadOnlyList<Pull> mine,
         Func<CancellationToken, Task<string>> node,
         LandAttempts? attempts,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string?>? seen = null,
+        Func<string, CancellationToken, Task<bool>>? idle = null)
     {
         var reference = LockRef(branch);
         string? lockSha = null;
@@ -107,6 +111,7 @@ public sealed partial class ForgeLand
 
             attempts?.Wrote = false;
             lockSha = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
+            seen?.Invoke(lockSha);
             if (lockSha is not null)
             {
                 break;
@@ -126,12 +131,17 @@ public sealed partial class ForgeLand
         var (kind, pr) = Kind(lockSha, await OnBranchAsync(slug, lockSha, branch, cancellationToken), [.. mine.Select(pull => pull.Number)], branch);
         if (kind == "held")
         {
-            return new("held_by", lockSha, pr, null);
+            if (idle is null || !await idle(lockSha, cancellationToken))
+            {
+                return new("held_by", lockSha, pr, null);
+            }
+
+            kind = "idle";
         }
 
         attempts?.Wrote = true;
         var failure = await ForgeMarkers.CasRefAsync(forge, slug, await node(cancellationToken), reference, lockSha, sha, cancellationToken);
-        var after = await ReadBackAsync(slug, reference, lockSha, failure, cancellationToken); // an applied swap whose read-back still shows the old sha is waited out (issue 816)
+        var after = await ReadBackAsync(slug, reference, lockSha, failure, cancellationToken, seen); // an applied swap whose read-back still shows the old sha is waited out (issue 816)
 
         if (after == sha)
         {

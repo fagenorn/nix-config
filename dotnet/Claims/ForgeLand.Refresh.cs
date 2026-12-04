@@ -71,9 +71,10 @@ public sealed partial class ForgeLand
     }
 
     // The ref after a write; an applied write whose read-back still shows `before` is waited out (issue 816).
-    private async Task<string?> ReadBackAsync(string slug, string reference, string? before, ForgeError? failure, CancellationToken cancellationToken)
+    private async Task<string?> ReadBackAsync(string slug, string reference, string? before, ForgeError? failure, CancellationToken cancellationToken, Action<string?>? seen = null)
     {
         var after = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
+        seen?.Invoke(after);
         for (var retry = 0; retry < ReadbackRetries; retry++)
         {
             if (failure is not null || after != before)
@@ -83,6 +84,7 @@ public sealed partial class ForgeLand
 
             await clock.SleepAsync(ReadbackDelay, cancellationToken);
             after = await ForgeMarkers.ReadRefAsync(forge, slug, reference, cancellationToken);
+            seen?.Invoke(after);
         }
 
         return after;

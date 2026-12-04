@@ -13,6 +13,9 @@ internal sealed class FakeLandClock(Action<double>? onSleep = null, int? jumpAt 
     /// <summary>How many times <see cref="Now"/> was read.</summary>
     public int Reads { get; private set; }
 
+    /// <summary>For every sleep, how many times <see cref="Now"/> had been read when it was asked (the Python <c>before_sleep</c>).</summary>
+    public List<int> ReadsBeforeSleep { get; } = [];
+
     /// <summary>Every sleep asked of the clock, in order.</summary>
     public List<TimeSpan> Slept { get; } = [];
 
@@ -35,6 +38,7 @@ internal sealed class FakeLandClock(Action<double>? onSleep = null, int? jumpAt 
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
+        ReadsBeforeSleep.Add(Reads);
         Slept.Add(delay);
         now += delay.TotalSeconds;
         onSleep?.Invoke(now - Start);

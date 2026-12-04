@@ -65,6 +65,7 @@ public sealed record LandResult(
         long number => number.ToString(CultureInfo.InvariantCulture),
         BigInteger number => number.ToString(CultureInfo.InvariantCulture),
         IDictionary<string, object?> map => "{" + string.Join(", ", map.OrderBy(member => member.Key, StringComparer.Ordinal).Select(member => PythonJson.Quote(member.Key) + ": " + Render(member.Value))) + "}",
+        IReadOnlyList<object?> list => "[" + string.Join(", ", list.Select(Render)) + "]",
         IReadOnlyDictionary<string, object?> map => Render(map.ToDictionary(member => member.Key, member => member.Value)),
         _ => throw new ArgumentException($"cannot print {value.GetType().Name} as JSON", nameof(value)),
     };
