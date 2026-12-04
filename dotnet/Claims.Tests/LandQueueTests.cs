@@ -213,6 +213,32 @@ public sealed class LandQueueTests
     }
 
     [Fact]
+    public async Task ARefusedRegistrationKeepsThePreviousOneAndIsTriedAgainAtTheNextStay()
+    {
+        // Two waits of one pull request refresh in the same forge second: the name the caller means to write is taken by the other,
+        // so the create is refused, and the caller's earlier registration must not be deleted behind it.
+        var rig = new Rig();
+        var queue = rig.Queue();
+        await queue.LookAsync(11, A, Token);
+        await queue.StayAsync(Token);
+        rig.ForgeTime(60);
+        await rig.Clock.SleepAsync(TimeSpan.FromSeconds(60), Token);
+        var taken = rig.Register(11, 0, 60, A);
+        await queue.LookAsync(11, A, Token);
+
+        await queue.StayAsync(Token);
+
+        Assert.Equal(new[] { Named(0, 11, 0), taken }.Order(StringComparer.Ordinal), rig.Names(Waiting));
+        Assert.DoesNotContain(rig.QueueCalls(), call => call.Op == "delete");
+
+        rig.ForgeTime(61);
+        await queue.LookAsync(11, A, Token);
+        await queue.StayAsync(Token); // not counted as written: this stay writes again, under the new second's name
+
+        Assert.Equal(new[] { Named(0, 11, 61), taken }.Order(StringComparer.Ordinal), rig.Names(Waiting));
+    }
+
+    [Fact]
     public async Task ALiveReturnRegistrationAheadCountsAtItsSinceFirstOnEqualSinceAndWakesWhenItLapses()
     {
         var rig = new Rig();

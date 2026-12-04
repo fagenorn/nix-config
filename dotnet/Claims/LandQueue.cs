@@ -165,7 +165,11 @@ public sealed class LandQueue(ForgeLand land, Forge forge, ILandClock clock, str
         var old = mine;
         if (old is null || old.Value.Ref != name)
         {
-            await ForgeMarkers.CreateRefAsync(forge, slug, name, sha, cancellationToken);
+            if (!await ForgeMarkers.CreateRefAsync(forge, slug, name, sha, cancellationToken))
+            {
+                return; // refused: the name is another wait's of this pull request in the same second, and the registration kept stands
+            }
+
             mine = (name, sha);
             if (old is { } replaced)
             {
