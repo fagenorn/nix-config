@@ -228,10 +228,14 @@ public sealed class ForgeLandReleaseWaitTests
         var failing = new Around(world.Refs, async (argv, next) =>
             IsSwap(argv) ? new AgentTools.System.ProcessResult(1, "", "gh: boom", false) : await next());
 
-        var (exit, answer) = await Wait(failing, new FakeLandClock(), null, "--release", "--follow-head");
+        var clock = new FakeLandClock();
 
-        // A failed poll is skipped (D8): the lock is still at A each time, so the third poll raises.
+        var (exit, answer) = await Wait(failing, clock, null, "--release", "--follow-head");
+
+        // A failed poll is skipped (D8): the lock is still at A each time, so the third poll raises, after two sleeps; a failed
+        // poll never counts as a good one that resets the count.
         Assert.Equal((1, "error", "gh_failed"), (exit, Verdict(answer), answer["error"]!.GetValue<string>()));
+        Assert.Equal(2, clock.Slept.Count);
         Assert.Equal(new Dictionary<string, string> { [Ref] = A }, world.Refs.Refs());
     }
 

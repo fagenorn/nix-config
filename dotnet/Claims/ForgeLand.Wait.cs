@@ -123,6 +123,7 @@ public sealed partial class ForgeLand
                     catch (ForgeError error)
                     {
                         failures++;
+                        outcome = null; // a poll that failed is not one that read the lock, whatever its first attempt saw
                         if (error.Code is not ("gh_failed" or "gh_timeout") || failures >= FailedPolls)
                         {
                             throw;
