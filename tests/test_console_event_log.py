@@ -1036,9 +1036,14 @@ class RetentionTest(unittest.TestCase):
         log.append([row("inbox.gone", "o/a", "k3")])
         log.append([row("inbox.seen", "o/b", "k4", blocked_by=[40])])
         log.append([("project.unregistered", "o/b", {})])
-        self.assertEqual(self.retain_at(log, NOW), 7)
-        self.assertEqual([(r[0], r[2], r[3]) for r in rows(self.store)], [(2, "inbox.changed", "o/a")])
+        log.append([row("inbox.seen", "o/a", "k5", blocked_elsewhere=["other/repo#7"])])
+        log.append([row("inbox.seen", "o/a", "k6", blocked_elsewhere=["other/repo#7"])])
+        log.append([row("inbox.changed", "o/a", "k6", blocked_elsewhere=[])])
+        self.assertEqual(self.retain_at(log, NOW), 9)
+        self.assertEqual([(r[0], r[2], r[3]) for r in rows(self.store)],
+                         [(2, "inbox.changed", "o/a"), (9, "inbox.seen", "o/a")])
         self.assertEqual(json.loads(rows(self.store)[0][4])["blocked_by"], [40, 41])
+        self.assertEqual(json.loads(rows(self.store)[1][4])["blocked_elsewhere"], ["other/repo#7"])
         self.assertEqual(self.retain_at(log, NOW), 0)
 
     def test_a_pass_keeps_the_assignment_in_force_of_a_session_with_a_hook_in_the_window(self):

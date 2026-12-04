@@ -132,7 +132,7 @@ def expected(issue, comment_id, reason, **fields):
             "comment_id": comment_id, "url": f"https://github.com/{SLUG}/issues/{issue}#issuecomment-{comment_id}",
             "reason": reason, "kind": reason, "question": foa.SENTENCES.get(reason), "detail": "",
             "questions": [], "items": [], "answers": [], "paid": False, "confirm": "",
-            "answered": False, "blocking": [], "blocked_by": [], **fields}
+            "answered": False, "blocking": [], "blocked_by": [], "blocked_elsewhere": [], **fields}
 
 
 MERGE = "a" * 40
@@ -635,7 +635,7 @@ class HeldReviewTest(unittest.TestCase):
                 "detail": text,
                 "check_id": "", "reading": "", "questions": [], "items": [], "answers": ["passed", "note"],
                 "paid": False, "confirm": "", "answered": False, "held_work": held_work, "blocking": [],
-                "blocked_by": [], "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
+                "blocked_by": [], "blocked_elsewhere": [], "version": canonical.telemetry_digest({"issue": issue, "index": index, "kind": "human",
                                                        "text": text}),
                 "criterion": index}
 
@@ -1070,7 +1070,7 @@ class WaitingCheckTest(unittest.TestCase):
             "url": f"https://github.com/{SLUG}/issues/7#issuecomment-10", "reason": "verify-wait",
             "kind": "waiting", "question": "Read the hourly rows.", "detail": "", "questions": [], "items": [],
             "answers": [], "paid": False, "confirm": "", "answered": False, "held_work": 1,
-            "blocking": [], "blocked_by": [],
+            "blocking": [], "blocked_by": [], "blocked_elsewhere": [],
             "wait": {"reason": "not_before", "until": "2026-11-18T10:00:00+00:00", "what": "Read the hourly rows."}})
 
     def test_a_live_command_with_no_text_waits_for_approval(self):
@@ -1205,6 +1205,33 @@ class WaitingCheckTest(unittest.TestCase):
                 with self.assertRaises(ForgeError) as raised:
                     read(page([node]), now=lambda: NOW)
                 self.assertEqual(raised.exception.code, "payload_invalid")
+
+
+class ItemsFromNodeTest(unittest.TestCase):
+    """An item keeps the open blockers of other repositories as `blocked_elsewhere` and reads as not ready (#1806)."""
+
+    def test_a_blocker_of_another_repository_makes_the_item_not_ready(self):
+        other = {"number": 7, "state": "OPEN", "repository": {"nameWithOwner": "other/repo"}}
+        node = issue_node(7, [comment_node(C1, decision_body())], blockers=[other])
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual(item["blocked_by"], [])
+        self.assertEqual(item["blocked_elsewhere"], ["other/repo#7"])
+        self.assertTrue(inbox.is_not_ready(item))
+
+    def test_blockers_of_other_repositories_are_sorted_and_stay_out_of_blocked_by(self):
+        def blocker(number, state, repo):
+            return {"number": number, "state": state, "repository": {"nameWithOwner": repo}}
+        node = issue_node(7, [comment_node(C1, decision_body())], blockers=[
+            blocker(9, "OPEN", "z/last"), blocker(7, "OPEN", "other/repo"), blocker(7, "OPEN", "other/repo"),
+            blocker(8, "CLOSED", "other/repo"), blocker(12, "OPEN", SLUG)])
+        (item,) = inbox.items_from_node(PROJECT, SLUG, node)
+        self.assertEqual((item["blocked_by"], item["blocked_elsewhere"]), ([12], ["other/repo#7", "z/last#9"]))
+
+    def test_a_malformed_blocked_elsewhere_reads_as_ready(self):
+        for found in (None, "other/repo#7", [7], ["other/repo#7", 7]):
+            with self.subTest(found=found):
+                self.assertFalse(inbox.is_not_ready({"blocked_by": [], "blocked_elsewhere": found}))
+        self.assertFalse(inbox.is_not_ready({"blocked_by": []}))
 
 
 class LongIssueTest(unittest.TestCase):
