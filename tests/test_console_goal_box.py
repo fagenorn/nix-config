@@ -369,6 +369,53 @@ class GoalPlaceChromiumTest(unittest.TestCase):
                 self.assertEqual(seen["scroll"], seen["inner"])
                 self.assertEqual(errors, [])
 
+    def test_the_box_grows_while_typing_and_stops_at_its_cap(self):
+        browser = self.chromium()
+        measure = """() => {
+          const t = document.querySelector("textarea.goal-text");
+          return { height: t.getBoundingClientRect().height, scroll: t.scrollHeight,
+                   client: t.clientHeight, cap: parseFloat(getComputedStyle(t).maxHeight),
+                   line: parseFloat(getComputedStyle(t).lineHeight) };
+        }"""
+        step = "(step) => window.__step(step)"
+        six = "\n".join(f"line {i}" for i in range(1, 7))
+        for width in (1440, 480):
+            with self.subTest(width=width):
+                page = browser.new_page(viewport={"width": width, "height": 900})
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.route(f"{CONSOLE_URL}/**", served)
+                page.add_init_script(PAGE_STUBS)
+                page.clock.set_fixed_time(NOW_MS)
+                page.goto(CONSOLE_URL + "/")
+                page.evaluate(SETTLE)
+                page.evaluate(step, {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                rest = page.evaluate(measure)
+                for move in ({"key": "g"}, {"input": {"cls": "goal-text", "value": six}}):
+                    page.evaluate(step, move)
+                    page.evaluate(SETTLE)
+                grown = page.evaluate(measure)
+                page.evaluate(step, {"frame": MANY_FRAME})
+                page.evaluate(SETTLE)
+                redrawn = page.evaluate(measure)
+                page.evaluate(step, {"input": {"cls": "goal-text", "value": "x" * 1800}})
+                page.evaluate(SETTLE)
+                capped = page.evaluate(measure)
+                page.evaluate(step, {"input": {"cls": "goal-text", "value": ""}})
+                page.evaluate(SETTLE)
+                cleared = page.evaluate(measure)
+                page.close()
+                self.assertGreater(grown["height"], rest["height"])
+                self.assertEqual(grown["scroll"], grown["client"])
+                self.assertEqual(redrawn["height"], grown["height"])
+                self.assertGreater(capped["cap"], grown["height"])
+                self.assertGreaterEqual(capped["cap"], 8 * capped["line"])
+                self.assertEqual(capped["height"], capped["cap"])
+                self.assertGreater(capped["scroll"], capped["client"])
+                self.assertEqual(cleared["height"], rest["height"])
+                self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
