@@ -9,13 +9,16 @@ namespace AgentTools.Claims;
 
 /// <summary>The <c>owner-action</c> verbs of <c>agent_tools.claims.forge_owner_action</c> over <see cref="ForgeMarkers"/> and
 /// <see cref="Forge"/>: the decision, conflict and needs-label markers a batch posts for the owner. <c>post</c> reads and
-/// validates its files before any gh call, and runs once. A <see cref="ForgeError"/> is the caller's to answer.</summary>
+/// validates its files before any gh call; <c>end</c> resolves what is live; <c>status</c> only reads. A <see cref="ForgeError"/> is
+/// the caller's to answer (and to retry, for <c>status</c> alone).</summary>
 public sealed class OwnerAction(Forge forge)
 {
     public async Task<OwnerActionOutcome> RunAsync(OwnerActionRequest request, CancellationToken cancellationToken) => request.Action switch
     {
         "post" => await PostAsync(request, cancellationToken),
-        _ => throw new ArgumentException($"owner-action {request.Action} is not built here", nameof(request)),
+        "end" => await EndAsync(request, cancellationToken),
+        "status" => await StatusAsync(request, cancellationToken),
+        _ => throw new ArgumentException($"unknown owner-action {request.Action}", nameof(request)),
     };
 
     private static KeyValuePair<string, string> F(string key, string value) => KeyValuePair.Create(key, value);
@@ -31,6 +34,9 @@ public sealed class OwnerAction(Forge forge)
 
     private static OwnerActionOutcome Posted(OwnerActionRequest request, string verdict, BigInteger? commentId) =>
         new(new OwnerActionResult(request.Action, request.Repo, request.Issue, request.Reason, verdict, commentId, request.Holder), ForgeClaimExit.Ok);
+
+    private static OwnerActionOutcome Read(OwnerActionRequest request, string verdict, BigInteger? commentId, Func<OwnerActionResult, OwnerActionResult> shape) =>
+        new(shape(new OwnerActionResult(request.Action, request.Repo, request.Issue, request.Reason, verdict, commentId)), ForgeClaimExit.Ok);
 
     private async Task LabelAsync(OwnerActionRequest request, CancellationToken cancellationToken)
     {
@@ -166,6 +172,73 @@ public sealed class OwnerAction(Forge forge)
 
         await LabelAsync(request, cancellationToken);
         return Posted(request, verdict, commentId);
+    }
+
+    // End: every live marker of the reason is ended as resolved. A decision reads trusted markers only and always removes
+    // owner-answered, then owner-action when no other live owner-action remains, nothing live included, so a retry after an
+    // interrupted removal repairs both (D21). Any other reason with nothing live mutates nothing.
+    private async Task<OwnerActionOutcome> EndAsync(OwnerActionRequest request, CancellationToken cancellationToken)
+    {
+        var decision = request.Reason == "decision";
+        var markers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, decision ? OwnerActionPrompt.Trusted : null, cancellationToken);
+        var named = ForgeMarkers.Contest(markers, OwnerActionPrompt.Kind, Match(request)).Select(marker => marker.CommentId).ToList();
+        foreach (var commentId in named)
+        {
+            await ForgeMarkers.EndAsync(forge, request.Repo, request.Issue, commentId, OwnerActionPrompt.Resolved, cancellationToken: cancellationToken);
+        }
+
+        if (named.Count == 0 && !decision)
+        {
+            return Read(request, "none", null, result => result with { Ended = [] });
+        }
+
+        if (decision)
+        {
+            await forge.RemoveLabelAsync(request.Repo, request.Issue, OwnerActionPrompt.AnsweredLabel.Key, cancellationToken);
+        }
+
+        if (!markers.Any(marker => marker.Kind == OwnerActionPrompt.Kind && !named.Contains(marker.CommentId) && ForgeMarkers.IsLive(marker, markers)))
+        {
+            await forge.RemoveLabelAsync(request.Repo, request.Issue, OwnerActionPrompt.Label.Key, cancellationToken);
+        }
+
+        return named.Count == 0
+            ? Read(request, "none", null, result => result with { Ended = [] })
+            : Read(request, "ended", named[0], result => result with { Ended = named });
+    }
+
+    // Status only reads. A decision reports the verified questions of every live prompt and, once every live one is answered,
+    // what the owner chose; the other reasons report the bullet items of the smallest live marker.
+    private async Task<OwnerActionOutcome> StatusAsync(OwnerActionRequest request, CancellationToken cancellationToken)
+    {
+        var decision = request.Reason == "decision";
+        var markers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, decision ? OwnerActionPrompt.Trusted : null, cancellationToken);
+        var live = ForgeMarkers.Contest(markers, OwnerActionPrompt.Kind, Match(request));
+        if (!decision)
+        {
+            return live.Count == 0
+                ? Read(request, "none", null, result => result with { Items = [] })
+                : Read(request, "open", live[0].CommentId, result => result with { Items = OwnerActionPrompt.MarkerItems(live[0]) });
+        }
+
+        if (live.Count == 0)
+        {
+            return Read(request, "none", null, result => result with { Questions = [], Decisions = "" });
+        }
+
+        var questions = live
+            .SelectMany(marker => OwnerActionPrompt.VerifiedQuestions(marker).Select(question => new OwnerActionQuestion(question.Question, question.Options, question.Chosen, marker.CommentId)))
+            .ToList();
+        var done = live.All(OwnerActionPrompt.Answered);
+        return Read(
+            request,
+            done ? "answered" : "open",
+            live[0].CommentId,
+            result => result with
+            {
+                Questions = questions,
+                Decisions = done ? OwnerActionPrompt.DecisionsText(questions.Select(question => new PromptQuestion(question.Question, question.Options, null, question.Chosen))) : "",
+            });
     }
 
     private static (string Verdict, BigInteger? CommentId) Settled(WriteResult written) =>

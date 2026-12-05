@@ -32,12 +32,8 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
                 return ForgeClaimExit.Usage;
             case ClaimParsed parsed:
                 return await RunVerbAsync(parsed.Request, output, cancellationToken);
-            case OwnerActionParsed { Request.Action: "post" } post:
-                return await RunOwnerActionAsync(post.Request, output, cancellationToken);
             case OwnerActionParsed owner:
-                // The grammar of end and status is read; they run from a later slice on. Until then they are a usage refusal.
-                await output.WriteAsync(UsageLine(argv, $"forge-claim owner-action {owner.Request.Action} is not available here"));
-                return ForgeClaimExit.Usage;
+                return await RunOwnerActionAsync(owner.Request, output, cancellationToken);
             default:
                 throw new InvalidOperationException("unknown parsed arguments");
         }
@@ -67,19 +63,29 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         }
     }
 
-    // owner-action runs once here: only `status` is retried whole, and it is not built yet. A forge error is its error line, exit 1.
+    // Only `status` is retried whole, as a claim verb is; `post` and `end` run once. A forge error is its error line, exit 1.
     private async Task<int> RunOwnerActionAsync(OwnerActionRequest request, TextWriter output, CancellationToken cancellationToken)
     {
-        try
+        var tries = request.Action == "status" ? Tries : 1;
+        for (var attempt = 0; ; attempt++)
         {
-            var outcome = await claim.RunOwnerActionAsync(request, cancellationToken);
-            await output.WriteAsync(OwnerActionLine(outcome.Result));
-            return outcome.Exit;
-        }
-        catch (ForgeError error)
-        {
-            await output.WriteAsync(OwnerActionErrorLine(request, error));
-            return ForgeClaimExit.ForgeError;
+            try
+            {
+                var outcome = await claim.RunOwnerActionAsync(request, cancellationToken);
+                await output.WriteAsync(OwnerActionLine(outcome.Result));
+                return outcome.Exit;
+            }
+            catch (ForgeError error)
+            {
+                if (!error.Transient || attempt + 1 >= tries)
+                {
+                    await output.WriteAsync(OwnerActionErrorLine(request, error));
+                    return ForgeClaimExit.ForgeError;
+                }
+
+                logger.LogWarning("forge-claim owner-action {Action} try {Attempt} failed with {Code}; retrying", request.Action, attempt + 1, error.Code);
+                await pause(Backoff[attempt], cancellationToken);
+            }
         }
     }
 
@@ -88,6 +94,17 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         "{" + string.Join(", ", members.OrderBy(member => member.Key, StringComparer.Ordinal).Select(member => PythonJson.Quote(member.Key) + ": " + member.Value)) + "}\n";
 
     private static string Text(string? value) => value is null ? "null" : PythonJson.Quote(value);
+
+    private static string TextList(IEnumerable<string> values) => "[" + string.Join(", ", values.Select(Text)) + "]";
+
+    // One question of a status line: its keys in code point order, as sort_keys writes the nested object.
+    private static string Question(OwnerActionQuestion question) =>
+        Join([
+            KeyValuePair.Create("question", Text(question.Question)),
+            KeyValuePair.Create("options", TextList(question.Options)),
+            KeyValuePair.Create("chosen", Text(question.Chosen)),
+            KeyValuePair.Create("comment_id", Number(question.CommentId)),
+        ]).TrimEnd('\n');
 
     private static string Number(BigInteger? value) => value is { } number ? number.ToString(CultureInfo.InvariantCulture) : "null";
 
@@ -179,6 +196,22 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
         {
             members.Add(KeyValuePair.Create("error", Text(result.Error)));
             members.Add(KeyValuePair.Create("detail", Text(result.Detail)));
+        }
+
+        if (result.Ended is not null)
+        {
+            members.Add(KeyValuePair.Create("ended", "[" + string.Join(", ", result.Ended.Select(id => Number(id))) + "]"));
+        }
+
+        if (result.Items is not null)
+        {
+            members.Add(KeyValuePair.Create("items", TextList(result.Items)));
+        }
+
+        if (result.Questions is not null)
+        {
+            members.Add(KeyValuePair.Create("questions", "[" + string.Join(", ", result.Questions.Select(Question)) + "]"));
+            members.Add(KeyValuePair.Create("decisions", Text(result.Decisions)));
         }
 
         return Join(members);
