@@ -360,6 +360,17 @@ class TouchedTestsTest(FixtureRepoCase):
                          [["just", "build"], [*RUNNER, "tests/test_beta.py"]])
         self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_beta.py"])
 
+    def test_a_missing_or_malformed_online_only_file_is_a_usage_error(self):
+        self.write("list.json", "{")
+        self.write("object.json", "{}")
+        for name in ("absent.json", "list.json", "object.json"):
+            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD~1", "--root", str(self.root), "--online-only-file", name])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--online-only-file", err.getvalue())
+            self.assertIn(name, err.getvalue())
+
     def test_main_writes_the_selection_to_the_file_the_variable_names(self):
         out = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):

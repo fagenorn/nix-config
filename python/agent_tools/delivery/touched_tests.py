@@ -64,7 +64,7 @@ the selection is the rules above. `--build-when` without `--build-command` is a 
 
 Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) and the entries of each `--online-only-file PATH`
 (repeatable; a JSON list of globs read by `local_suite.load_online_only`, `PATH` resolved against the root, a
-`ValueError` for a file that is not one; the recipe passes `python/agent_tools/delivery/online_only.json`) name suite
+usage error (exit 2) naming the option and path for a file that is missing or not one; the recipe passes `python/agent_tools/delivery/online_only.json`) name suite
 members that `test-touched` leaves to the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
 full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
 an online-only member in what each side picks, because the landing freshness decision needs the combination of a
@@ -836,7 +836,12 @@ def main(argv: Sequence[str] | None = None, *,
     run = execute or default_execute
     capture_output = capture or default_capture
     root = Path(args.root) if args.root else Path.cwd()
-    online_only = [*args.online_only, *(g for f in args.online_only_file for g in load_online_only(root / f))]
+    online_only = list(args.online_only)
+    for file in args.online_only_file:
+        try:
+            online_only += load_online_only(root / file)
+        except (OSError, UnicodeDecodeError, ValueError) as error:
+            parser.error(f"--online-only-file {file!r}: {error}")
     base = os.environ.get(BASE_ENV) or args.base
     added: list[str] | None = None
     if os.environ.get(MEMBERS_ENV):
