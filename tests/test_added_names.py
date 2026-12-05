@@ -276,12 +276,31 @@ class ClassMethodFactoryTests(unittest.TestCase):
 
                 self.assertEqual(reached, ["Other.test_b"])
 
-    def test_a_classmethod_that_builds_nothing_does_not_reach_the_edited_member(self):
-        text = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    @classmethod\n    def create(cls):\n"
-                "        return 1\n\n    def compute(self):\n        return 1\n\n    def test_a(self):\n        pass\n\n\n"
-                "class Other(unittest.TestCase):\n    def test_b(self):\n        self.assertEqual(Walk.create(), 1)\n")
+    def test_a_classmethod_that_passes_cls_on_as_a_value_reaches_the_edited_member(self):
+        template = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    @classmethod\n    def create(cls):\n"
+                    "        {body}\n\n    def compute(self):\n        return 1\n\n    def test_a(self):\n        pass\n\n\n"
+                    "class Other(unittest.TestCase):\n    def test_b(self):\n"
+                    "        self.assertEqual(Walk.create().compute(), 1)\n\n    def test_c(self):\n        pass\n")
+        bodies = ("return cls.__new__(cls)", "return object.__new__(cls)", "return super().__new__(cls)",
+                  "return [*map(cls, ['test_a'])][0]", "return functools.partial(cls, 'test_a')()",
+                  "make = cls\n        return make('test_a')", "return (lambda make: make('test_a'))(cls)",
+                  "return type(cls('test_a')).__call__(cls, 'test_a')", "return map(type(cls('test_a')), ['test_a'])",
+                  "return cls.__call__('test_a')")
 
-        self.assertEqual(reach(text, set(), {"Other": ["test_b"]}, {"Walk": {"compute"}}), [])
+        for body in bodies:
+            with self.subTest(body=body):
+                reached = reach(template.format(body=body), set(), {"Other": ["test_b", "test_c"]}, {"Walk": {"compute"}})
+
+                self.assertEqual(reached, ["Other.test_b"])
+
+    def test_a_classmethod_that_builds_nothing_does_not_reach_the_edited_member(self):
+        template = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    @classmethod\n    def create(cls):\n"
+                    "        return {body}\n\n    def compute(self):\n        return 1\n\n    def test_a(self):\n        pass\n\n\n"
+                    "class Other(unittest.TestCase):\n    def test_b(self):\n        self.assertEqual(Walk.create(), 1)\n")
+
+        for body in ("1", "cls.__name__", "type(cls).__name__", "len(cls.__mro__)"):
+            with self.subTest(body=body):
+                self.assertEqual(reach(template.format(body=body), set(), {"Other": ["test_b"]}, {"Walk": {"compute"}}), [])
 
 
 class SubscriptedBaseTests(unittest.TestCase):
@@ -304,6 +323,37 @@ class SubscriptedBaseTests(unittest.TestCase):
                 self.assertEqual(changed, frozenset({"Helper"}))
                 self.assertEqual(reach(work, changed, {"T": ["test_registry", "test_other"]}),
                                  ["T.test_registry", "T.test_other"])
+
+
+class SubscriptAtImportTests(unittest.TestCase):
+    TEMPLATE = ("import unittest\n\nREGISTRY = {{}}\n\n\nclass Helper:\n    def __class_getitem__(cls, item):\n"
+                "        REGISTRY[item] = {value}\n        return cls\n\n\n{use}\n\n\nclass T(unittest.TestCase):\n"
+                "    def test_a(self):\n        self.assertEqual(REGISTRY[int], 1)\n\n    def test_b(self):\n        pass\n")
+
+    def test_a_subscript_of_a_class_outside_a_class_header_runs_it_at_import(self):
+        uses = ("ALIAS = Helper[int]", "x: Helper[int] = 0", "def f(a: Helper[int]):\n    return a",
+                "def g() -> Helper[int]:\n    return None", "class C:\n    field: Helper[int]",
+                "class C:\n    ALIAS = Helper[int]", "Same = Helper\nALIAS = Same[int]", "ALIAS = (Helper)[int]")
+
+        for use in uses:
+            with self.subTest(use=use):
+                base = self.TEMPLATE.format(value=1, use=use)
+                work = self.TEMPLATE.format(value=2, use=use)
+
+                changed = changed_names(base, work, ("T",))
+
+                self.assertEqual(changed, frozenset({"Helper"}))
+                self.assertEqual(reach(work, changed, {"T": ["test_a", "test_b"]}), ["T.test_a", "T.test_b"])
+
+    def test_a_subscript_of_a_name_that_is_no_class_of_the_file_does_not_reach_every_test(self):
+        base = ("import unittest\n\nTABLE = {1: 1}\n\n\nvalue = 1\nALIAS = TABLE[1]\n\n\nclass T(unittest.TestCase):\n"
+                "    def test_a(self):\n        self.assertEqual(value, 1)\n\n    def test_b(self):\n        pass\n")
+        work = base.replace("TABLE = {1: 1}", "TABLE = {1: 2}")
+
+        changed = changed_names(base, work, ("T",))
+
+        self.assertEqual(changed, frozenset({"TABLE"}))
+        self.assertEqual(reach(work, changed, {"T": ["test_a", "test_b"]}), [])
 
 
 class MetaclassTests(unittest.TestCase):

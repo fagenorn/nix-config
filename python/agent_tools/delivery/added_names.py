@@ -36,10 +36,11 @@ subclass that overrides it without `super()` is not reached, and a `<Class>.<nam
 `<Class>.<name>` call runs read `cls` as that class. A statement that binds no name of its own (an `if`, a `try`) is the
 statement of every name bound inside it; a statement that binds no name at all, and a statement that calls or decorates
 (`RESULT = register()`, a `for` loop, a `@register` def, a mutation such as `cache.append(value())`) whether or not it also
-binds a name, runs at import, as does a class header with keywords (`metaclass=Meta`) or a subscripted base (`Helper[int]`), so it is a root of every test, as are the module fixtures and each member of the test's class
+binds a name, runs at import, as does a class header with keywords (`metaclass=Meta`) or a subscript of a class of the file (`Helper[int]`, or of a name bound to one) in a base, an alias, an annotation or a class-level statement, so it is a root of every test, as are the module fixtures and each member of the test's class
 that `unittest.TestCase` names or that is a dunder (`run`, `debug`, `__call__`, `__init__`, the hooks), which the framework
 calls with no reference in a test body. An edited member of a helper class, or of a test class, is reached by a load of the
-class name, a call of `cls`, `type(self)` or `self.__class__` in a member that runs for that class, or of a class that inherits it in the file (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
+class name, a use of `cls`, `type(self)` or `self.__class__` as a value (a call, `cls.__new__(cls)`, `map(cls, ...)`, not
+`cls.attr`) in a member that runs for that class, or of a class that inherits it in the file (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
 a lookup of another member. `inheritors(work_text, owner, test, tests)` lists
 the copies of an edited or added test method of `owner` that its in-file descendants run: those that inherit it, and those
 that override it and call `super().<test>` (the lookup goes on down the lineage) or `<Class>.<test>` (it runs what `<Class>`
@@ -77,6 +78,7 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import NamedTuple
 
 MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished", "load_tests")
+BUILDERS = ("__new__", "__call__")
 HOOKS = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
 DEFINITIONS = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
@@ -243,6 +245,44 @@ def _is_self(owner: ast.expr) -> bool:
     return False
 
 
+def _names_class(node: ast.AST) -> bool:
+    """`cls`, `type(self)` or `self.__class__`: an expression that is the class a member runs for."""
+    if isinstance(node, ast.Name):
+        return node.id == "cls" and isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Attribute):
+        return node.attr == "__class__" and isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "type" and len(node.args) == 1 \
+        and isinstance(node.args[0], ast.Name) and node.args[0].id == "self"
+
+
+def _subscripts_a_class(piece: ast.AST, classlike: Collection[str]) -> bool:
+    """Whether a piece subscripts a class of the file (`Helper[int]`, `Helper.Inner[int]`, or an alias of one), which runs
+    its `__class_getitem__` with no call node."""
+    for inner in ast.walk(piece):
+        if isinstance(inner, ast.Subscript):
+            owner = inner.value
+            while isinstance(owner, ast.Attribute):
+                owner = owner.value
+            if isinstance(owner, ast.Name) and owner.id in classlike:
+                return True
+    return False
+
+
+def _class_aliases(tree: ast.Module, classes: Collection[str]) -> set[str]:
+    """The classes of the file and the module-level names bound to one (`Same = Helper`), to a fixed point."""
+    found = set(classes)
+    grew = True
+    while grew:
+        grew = False
+        for node in tree.body:
+            if isinstance(node, ast.Assign | ast.AnnAssign) and isinstance(node.value, ast.Name) and node.value.id in found:
+                for name in _stores(node):
+                    if name not in found:
+                        found.add(name)
+                        grew = True
+    return found
+
+
 def _members(node: ast.ClassDef) -> dict[str, list[ast.AST]]:
     found: dict[str, list[ast.AST]] = {}
     for member in node.body:
@@ -263,8 +303,16 @@ class _Reads:
         self.attributes: set[str] = set()
         self.supers: set[str] = set()
         self.qualified: set[tuple[str, str]] = set()
-        # A call of `cls`, `type(self)` or `self.__class__` builds an instance of the class the node runs for.
-        self.built = any(isinstance(inner, ast.Call) and _is_self(inner.func) for inner in ast.walk(node))
+        # `cls`, `type(self)` or `self.__class__` used as a value (called, passed to `cls.__new__(cls)`, `map(cls, ...)`,
+        # `partial(cls)`, bound to a name) can build an instance of the class the node runs for; used only as the owner
+        # of an attribute (`cls.attr`), it builds nothing, except `cls.__new__` and `cls.__call__`.
+        nodes = list(ast.walk(node))
+        receivers = {id(inner.value) for inner in nodes if isinstance(inner, ast.Attribute) and inner.attr not in BUILDERS}
+        # `type(cls)` is the metaclass, not an instance of the class.
+        receivers |= {id(argument) for inner in nodes if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
+                      and inner.func.id == "type" for argument in inner.args}
+        self.built = any((isinstance(inner, ast.Call) and _is_self(inner.func)) or (_names_class(inner) and id(inner) not in receivers)
+                         for inner in nodes)
         qualified_owners: set[int] = set()
         for inner in ast.walk(node):
             if not isinstance(inner, ast.Attribute):
@@ -381,6 +429,7 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
     # that calls or decorates (`RESULT = register()`, a `for` loop, a `@register` def, a mutation such as
     # `cache.append(value())`), whether or not it also binds a name: a test reaches it only by loading what it binds.
     imported = [_Walk(node, None, None) for name in MODULE_FIXTURES for node in statements.get(name, [])]
+    classlike = _class_aliases(tree, classes)
     for node in tree.body:
         if isinstance(node, ast.Import | ast.ImportFrom):
             continue
@@ -391,11 +440,11 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         else:
             pieces = [(node, None)]
         # A class header with keywords (`metaclass=Meta`) runs the metaclass at import with no call node, and so does a
-        # subscripted base (`Helper[int]` runs `Helper.__class_getitem__`, then the `__init_subclass__` of what it returns).
+        # subscript of a class of the file wherever it is evaluated at import (a base, an alias, an annotation, a class-level
+        # statement: `Helper[int]` runs `Helper.__class_getitem__`, then the `__init_subclass__` of what it returns).
         runs = (not bound_units(node) and not _hidden(node)) or (
             bool(getattr(node, "decorator_list", ())) or (isinstance(node, ast.ClassDef) and bool(node.keywords))
-            or (isinstance(node, ast.ClassDef) and any(isinstance(inner, ast.Subscript) for base in node.bases
-                                                       for inner in ast.walk(base)))
+            or any(_subscripts_a_class(piece, classlike) for piece, _ in pieces)
             or any(isinstance(inner, ast.Call) for piece, _ in pieces for inner in ast.walk(piece)))
         imported += [_Walk(piece, owner, owner) for piece, owner in pieces] if runs else []
     wanted = members or {}
