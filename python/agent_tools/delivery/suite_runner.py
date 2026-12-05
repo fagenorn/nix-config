@@ -170,8 +170,8 @@ variable. An unwritable path raises, and an empty or unset value writes nothing.
 Results file (issue 2139). `--results <path>`, relative to the working directory, writes the common results
 form of the fail proof, `{"tests": [{"name", "passed", "seconds"}]}`, after the report: one entry per run member, its
 name the member as given (a case keeps its `::`), `passed` its verdict and `seconds` its full-precision wall time.
-A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof reads as an error
-naming the member, never as a failing test; it is written only when false, so every other entry keeps exactly those three.
+A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof records as unmeasured,
+naming the member, never as a passing or a failing test; it is written only when false, so every other entry keeps exactly those three.
 Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
 with nothing changed) writes `{"tests": []}`; an interrupted run writes none.
 

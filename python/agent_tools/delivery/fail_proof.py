@@ -54,10 +54,12 @@ step reported is model text, which never rides this command's line.
    Run two is the same command on a second, clean checkout of the head, so nothing run one built or edited reaches it.
 5. A run whose results cannot be read as the common form (no file, no tests, a malformed entry, a duplicate name),
    whatever its exit status, a run that reports no tests but exits otherwise than 0, or whose run without the change
-   does (the error names the test paths the run was given), a row
-   marked `"ran": false` (the error names its target), a test that does not pass with the change, and a test of run
-   one that run two does not report, are an `error`: a target in which no test ran is never read as failing without the
-   change; a command that fails to start, or a run cut short, can never read as a proof. A results
+   does (the error names the test paths the run was given), a test that does not pass with the change, and a test of
+   run one that run two does not report, are an `error`; a command that fails to start, or a run cut short, can never
+   read as a proof. A row marked `"ran": false` in either run is no error and no verdict: it is unmeasured, never
+   passing and never failing with the change, left out of `tests`, `passing` and every stop, listed in the result's
+   `unmeasured` (written only when not empty) and named by `reason` (`no test ran in <names>`); a proof whose every row
+   ran no test is `unmeasured` (issue 2262). A results
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
@@ -97,6 +99,7 @@ CHUNK = 200
 HEAD = re.compile(r"[0-9a-f]{40}")
 NO_DECLARATION = "no tests declaration"
 NO_CHANGED_TEST = "no changed test"
+NO_TEST_RAN = "no test ran in"
 
 
 class ProofError(Exception):
@@ -269,7 +272,7 @@ def run_command(checkout: Path, root: Path, entry: dict, extra: list[str],
 
 def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> dict[str, dict]:
     """The tests of the common form by name; anything else is a `ProofError`. `test_paths` are the paths the run was
-    given: an empty list of tests names them, and a row with `ran` false names its target."""
+    given: an empty list of tests names them. A row keeps its `ran`, false for a target in which no test ran."""
     try:
         form = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -286,11 +289,9 @@ def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> d
                 and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
                 and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)):
             raise ProofError(f"{what} reported a test that is not name, passed and seconds")
-        if entry.get("ran", True) is False:
-            raise ProofError(f"{what} ran no tests in {entry['name']} (exit {exit_code})")
         if entry["name"] in found:
             raise ProofError(f"{what} reported {entry['name']} twice")
-        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds}
+        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds, "ran": entry.get("ran", True)}
     return found
 
 
@@ -407,7 +408,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
         except NoTestsSelected:
             return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
-        failing = sorted(name for name, row in with_change.items() if not row["passed"])
+        failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
         if failing:
             raise ProofError(f"{', '.join(failing)} does not pass with the change")
         # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
@@ -421,6 +422,8 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
         unreported = sorted(set(with_change) - set(without))
         if unreported:
             raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
+        ran_nothing = sorted(name for name, row in with_change.items()
+                             if not row["ran"] or not without[name]["ran"])
     finally:
         remove_checkout(root, checkout)
         try:
@@ -429,7 +432,10 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
             pass
     tests = [{"name": name, "passes_with_change": True,
               "fails_without_change": not without[name]["passed"],
-              "seconds": row["seconds"]} for name, row in sorted(with_change.items())]
+              "seconds": row["seconds"]} for name, row in sorted(with_change.items())
+             if name not in ran_nothing]
+    if len(ran_nothing) == len(with_change):
+        return {**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing}
     for row in tests:
         if not row["fails_without_change"] and row["name"] in documented:
             row["documents"] = documented[row["name"]]
@@ -438,6 +444,9 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
               "tests": tests, "passing": passing}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
+    if ran_nothing:
+        result["unmeasured"] = ran_nothing
+        result["reason"] = f"{NO_TEST_RAN} {', '.join(ran_nothing)}"
     if keep_for is not None:
         try:
             suite_record.write_proof(proof_path(root, keep_for), head, result)

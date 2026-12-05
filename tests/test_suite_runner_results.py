@@ -73,8 +73,6 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         rows = [
             ("an empty list names the paths it was given", {"tests": []},
              ["tests/test_a.py", "tests/test_b.py"], ["tests/test_a.py", "tests/test_b.py", "reported no tests"]),
-            ("a ran false row names its target", {"tests": [{**lone, "ran": False}]}, ["tests/test_lone.py"],
-             ["tests/test_lone.py::Lone", "ran no tests"]),
             ("a ran that is not a boolean is not the form", {"tests": [{**lone, "ran": "no"}]}, ["tests/test_lone.py"],
              ["is not name, passed and seconds"]),
         ]
@@ -83,6 +81,11 @@ class SuiteRunnerResultsTests(unittest.TestCase):
                 fail_proof.read_form(json.dumps(form).encode(), "the run", 5, paths)
             for word in words:
                 self.assertIn(word, str(refused.exception))
+
+        read = fail_proof.read_form(json.dumps({"tests": [{**lone, "ran": False}]}).encode(), "the run", 5,
+                                    ["tests/test_lone.py"])
+        self.assertIs(read["tests/test_lone.py::Lone"]["ran"], False)
+        self.assertIs(read["tests/test_lone.py::Lone"]["passed"], False)
 
         # Each run overwrites the file.
         self.run_runner("--jobs", "1", "--results", "out/results.json", "good.py")
