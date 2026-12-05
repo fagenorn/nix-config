@@ -14,17 +14,18 @@ public delegate int DetachedStart(IReadOnlyList<string> arguments);
 /// and answers the pid 4242. Otherwise it finds the owner through <paramref name="ps"/> and starts <c>forge-claim</c> with the argv
 /// and <c>--owner P --owner-start S</c> through <paramref name="start"/> (python's <c>_spawn</c>). A keeper whose start fails answers
 /// null, as the Python does when its spawn raises <see cref="IOException"/>: the registration lapses after <c>LEASE_LAPSE</c> instead.
-/// A beater's failed start is thrown, as the Python's <c>spawn_beater</c> lets it rise.</summary>
-public sealed class LandProcesses(Func<string, string?> environment, PsRunner? ps = null, DetachedStart? start = null) : ILandProcesses
+/// A beater's failed start is thrown, as the Python's <c>spawn_beater</c> lets it rise. An owner pid that <paramref name="probe"/> finds missing is
+/// gone even when ps cannot be run.</summary>
+public sealed class LandProcesses(Func<string, string?> environment, PsRunner? ps = null, DetachedStart? start = null, Func<int, ProcessState>? probe = null) : ILandProcesses
 {
     public const string SpawnedEnv = "CLAIMS_PARITY_SPAWNED";
     public const string OwnerEnv = "CLAIMS_PARITY_OWNER";
     public const string OwnerAboveEnv = "CLAIMS_PARITY_OWNER_ABOVE";
     public const int ReplayPid = 4242;
 
-    /// <summary>Whether the owner still runs, read through ps; with no ps given (replay) every owner is alive.</summary>
+    /// <summary>Whether the owner still runs, read through the probe and ps; with no ps given (replay) every owner is alive.</summary>
     public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) =>
-        ps is null ? Task.FromResult(true) : new LandOwner(ps).AliveAsync(pid, start, cancellationToken);
+        ps is null ? Task.FromResult(true) : new LandOwner(ps, probe).AliveAsync(pid, start, cancellationToken);
 
     public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
     {

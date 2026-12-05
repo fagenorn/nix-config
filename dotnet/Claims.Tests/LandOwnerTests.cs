@@ -137,6 +137,22 @@ public sealed class LandOwnerTests
     }
 
     [Fact]
+    public async Task AnOwnerTheProbeFindsMissingIsGoneWhateverPsAnswers()
+    {
+        // AC2: ps that did not start, timed out or failed says nothing, but a pid that does not exist is gone (python's kill(pid, 0)).
+        Assert.False(await new LandOwner((_, _, _) => throw new ProcessNotStarted("no ps"), _ => ProcessState.Missing).AliveAsync(100, Started, Token));
+        Assert.False(await new LandOwner((_, _, _) => Task.FromResult(new ProcessResult(-1, "", "", true)), _ => ProcessState.Missing).AliveAsync(100, Started, Token));
+        Assert.False(await new LandOwner((_, _, _) => Task.FromResult(new ProcessResult(2, "", "usage", false)), _ => ProcessState.Missing).AliveAsync(100, null, Token));
+    }
+
+    [Fact]
+    public async Task AnOwnerTheProbeFindsAliveStillCountsAsAliveWhenPsSaysNothing()
+    {
+        Assert.True(await new LandOwner((_, _, _) => throw new ProcessNotStarted("no ps"), _ => ProcessState.Alive).AliveAsync(100, Started, Token));
+        Assert.False(await new LandOwner(new FakePs(new() { [100] = (50, "claude") }, lstart: "Fri Nov 27 07:28:26 2026").Run, _ => ProcessState.Alive).AliveAsync(100, Started, Token));
+    }
+
+    [Fact]
     [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public async Task TheProductionPsIsRunFromPathAndNotFromAFixedDirectory()
     {

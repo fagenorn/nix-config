@@ -112,4 +112,12 @@ public sealed class LandProcessesTests
 
         Assert.Empty(starts.Argvs);
     }
+
+    [Fact]
+    public async Task AnOwnerTheProbeFindsMissingIsGoneEvenWhenPsCannotBeRun()
+    {
+        var processes = new LandProcesses(_ => null, (_, _, _) => throw new ProcessNotStarted("no ps"), null, _ => ProcessState.Missing);
+
+        Assert.False(await processes.OwnerAliveAsync(100, Started, Token));
+    }
 }

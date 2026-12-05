@@ -29,7 +29,8 @@ public static class CommandTable
                     new ForgeLand(forge, clock, new LandProcesses(
                         environment,
                         LandOwner.PsOnPath(runner),
-                        arguments => runner.StartDetached(arguments, "/dev/null", new Dictionary<string, string>())))).RunAsync(rest, output, cancellationToken);
+                        arguments => runner.StartDetached(arguments, "/dev/null", new Dictionary<string, string>()),
+                        new HostSystem().Probe))).RunAsync(rest, output, cancellationToken);
             },
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
                 new OwnerActionsCommand(

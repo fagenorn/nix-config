@@ -8,11 +8,11 @@ namespace AgentTools.Claims;
 public delegate Task<ProcessResult> PsRunner(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken);
 
 /// <summary>
-/// The session that runs a land step, found and checked through <c>ps -o ppid=,lstart=,comm= -p &lt;pid&gt;</c> alone (python's
-/// <c>_proc</c>, <c>find_owner</c> and <c>owner_alive</c>, which also tries <c>kill(pid, 0)</c>): a beater or keeper ends as
+/// The session that runs a land step, found through <c>ps -o ppid=,lstart=,comm= -p &lt;pid&gt;</c> and checked through the process
+/// <paramref name="probe"/> (python's <c>kill(pid, 0)</c>) and then ps (python's <c>_proc</c>, <c>find_owner</c> and <c>owner_alive</c>): a beater or keeper ends as
 /// abandoned when its owner is gone, so a dead lander's lease lapses instead of being beaten on.
 /// </summary>
-public sealed class LandOwner(PsRunner ps)
+public sealed class LandOwner(PsRunner ps, Func<int, ProcessState>? probe = null)
 {
     /// <summary>The ancestors looked through for an owner that is not a shell.</summary>
     public const int OwnerDepth = 16;
@@ -73,11 +73,17 @@ public sealed class LandOwner(PsRunner ps)
 
     /// <summary>
     /// Whether the process <paramref name="pid"/> that started at <paramref name="start"/> still runs; a pid another process now
-    /// has is not it. Only ps exiting 1 with no line says it is gone: a ps that did not start, timed out or failed otherwise
-    /// says nothing, and the owner counts as alive, as does one given no start time.
+    /// has is not it. A pid the probe finds missing is gone whatever ps would say; otherwise only ps exiting 1 with no line says it is
+    /// gone: a ps that did not start, timed out or failed otherwise says nothing, and the owner counts as alive, as does one given no
+    /// start time.
     /// </summary>
     public async Task<bool> AliveAsync(int pid, string? start, CancellationToken cancellationToken)
     {
+        if (probe?.Invoke(pid) == ProcessState.Missing)
+        {
+            return false;
+        }
+
         var reading = await ReadAsync(pid, cancellationToken);
         return reading.State switch
         {
