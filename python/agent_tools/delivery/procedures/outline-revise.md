@@ -5,6 +5,8 @@ The outline as the reviewer read it:
 The findings:
 {{open-findings.findings}}
 Each slice may carry depends (optional, an array of slice numbers): a slice that needs an earlier slice's code must name it in depends, and leaving it out means the slice builds side by side with any slice it shares no file with. Keep the depends of every slice and fix it when a finding names it.
+Name for each part where its decision is made (decided_in), the existing test it extends or replaces or the word none (extends), and a reason when it adds a test at the level the project's testing standard calls expensive (expensive_reason, else an empty string).
+Keep the three fields of every slice and fix them when a finding names them.
 Fix each finding in the outline. When a defect needs a decision only the owner can make, return status blocked with each question and its options in questions, and empty strings or lists for the other members.
 The issue, with its comments:
 {{plan-preflight.issue_text}}

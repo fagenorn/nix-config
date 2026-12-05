@@ -4182,6 +4182,41 @@ class PageRowTest(unittest.TestCase):
         self.assertTrue([n for n in nodes(rows[2]) if has_class(n, "ans-passed")])
 
 
+class ProjectSuiteTimeTest(unittest.TestCase):
+    """A project's `suite_time` reading (issue 2140) is drawn on its row: the week's change in words and one figure per week."""
+
+    SENTENCE = "Suite time 20 min 40 s, 35 s slower than a week ago"
+
+    def rows(self, *projects: dict) -> list:
+        (snap,) = render([START, {"frame": view(list(projects))}, {"snapshot": True}])
+        return [n for n in nodes(snap["projects"]) if n["tag"] == "li" and has_class(n, "project")]
+
+    def test_a_project_row_shows_its_suite_seconds_over_time_and_the_weeks_change(self) -> None:
+        reading = {"weeks": [1000.0, 1205.0, 1240.0], "text": self.SENTENCE}
+        rows = self.rows(
+            {**project(0, [], quiet=True), "suite_time": reading},
+            {**project(1, []), "suite_time": reading},
+            project(2, [], quiet=True))
+        self.assertEqual(len(rows), 3)
+        shown, drawn_alone, bare = rows
+        for row in (shown, drawn_alone):
+            (block,) = nodes_of_class(row, "suite-time")
+            self.assertIn(self.SENTENCE, full(block))
+            self.assertEqual([full(n) for n in nodes_of_class(block, "suite-fig")],
+                             ["1000 s", "1205 s", "1240 s"])
+            (line,) = [n for n in nodes(block) if n["tag"] == "polyline"]
+            self.assertEqual(line["points"], "2.0,18.0 48.0,4.3 94.0,2.0")
+        self.assertEqual(nodes_of_class(bare, "suite-time") + nodes_of_class(bare, "suite-fig"), [])
+        self.assertNotIn("Suite time", full(bare))
+
+    def test_the_suite_time_takes_its_own_row_so_a_narrow_screen_never_squeezes_the_name_or_the_buttons(self) -> None:
+        style = re.search(r"(?s)<style>(.*?)</style>", PAGE.read_text(encoding="utf-8")).group(1)
+        row = re.search(r"\.line\.project \{([^}]*)\}", style).group(1)
+        block = re.search(r"\.line\.project > \.suite-time \{([^}]*)\}", style).group(1)
+        self.assertIn("flex-wrap: wrap", row)
+        self.assertIn("flex: 1 1 100%", block)
+
+
 class PageOptionTest(unittest.TestCase):
     @staticmethod
     def three(chosen=None) -> dict:
@@ -4412,13 +4447,14 @@ def with_check(open_items: list) -> dict:
 
 
 class PageGoalTest(unittest.TestCase):
-    def test_the_goal_field_sits_in_the_top_bar(self) -> None:
+    def test_the_goal_field_sits_in_main_before_the_headline(self) -> None:
         html = PAGE.read_text(encoding="utf-8")
         header = html[html.index('<header class="top">'):html.index("</header>")]
         main = html[html.index("<main>"):html.index("</main>")]
         (snap,) = render([START, {"frame": GOAL_FRAME}, {"snapshot": True}])
-        self.assertIn('id="goal"', header)
-        self.assertNotIn('id="goal"', main)
+        self.assertNotIn('id="goal"', header)
+        self.assertIn('id="goal"', main)
+        self.assertLess(main.index('id="goal"'), main.index('id="statement"'))
         self.assertNotIn("goal-open", html)
         self.assertNotIn("State a goal", html)
         (field,) = goal_named(snap, "goal-text")
@@ -7986,7 +8022,7 @@ class StripPageTest(unittest.TestCase):
         budget = 1360 - 2 * 48 - 7 * 9 - 192 - len("Reconnecting…") * 7 - 3 * 28
         self.assertLessEqual(used, budget)
 
-    def test_at_1440_the_rendered_strip_is_one_unclipped_line_beside_the_goal_bar(self) -> None:
+    def test_at_1440_the_rendered_strip_is_one_unclipped_line_above_the_goal_box(self) -> None:
         # Real geometry in headless Chromium; skipped where Playwright or its browser is not installed.
         try:
             from playwright.sync_api import Error, sync_playwright
@@ -8005,6 +8041,7 @@ class StripPageTest(unittest.TestCase):
         measure = """() => {
           const cap = document.getElementById('capacity');
           const bar = document.getElementById('goal').getBoundingClientRect();
+          const top = document.querySelector('header.top').getBoundingClientRect();
           const box = cap.getBoundingClientRect();
           const kids = [...cap.children].map((e) => e.getBoundingClientRect());
           return {
@@ -8014,7 +8051,9 @@ class StripPageTest(unittest.TestCase):
             flush: kids.length === 2 && Math.abs(kids[1].left - kids[0].right) < 1,
             inside: kids.every((r) => r.left >= box.left && r.right <= box.right),
             fits: cap.scrollWidth <= cap.clientWidth,
-            beside: box.top < bar.bottom && bar.top < box.bottom,
+            inTop: cap.closest('header.top') !== null,
+            shown: bar.width > 0 && bar.height > 0,
+            below: bar.top >= top.bottom,
           };
         }"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
@@ -8040,7 +8079,9 @@ class StripPageTest(unittest.TestCase):
         self.assertEqual(got["tops"], 1, got)
         self.assertTrue(got["inside"], got)
         self.assertTrue(got["fits"], got)
-        self.assertTrue(got["beside"], got)
+        self.assertTrue(got["inTop"], got)
+        self.assertTrue(got["shown"], got)
+        self.assertTrue(got["below"], got)
 
     def test_an_empty_strip_still_opens_the_panel(self) -> None:
         snap = opened({**view([]), "capacity": console_capacity.EMPTY})

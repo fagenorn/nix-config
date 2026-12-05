@@ -7,11 +7,13 @@ never-rise enforcer, must have an entry, so a cap or enforcer cannot change unli
 
 import ast
 import importlib
+import json
 import re
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import rule_ids, size_rules
+from agent_tools.delivery import rule_ids, size_lint, size_rules
+from agent_tools.delivery.never_rise import Snapshot, Violation
 from agent_tools.delivery.size_rules import SizeRule
 from agent_tools.project_contract import conformance_checks
 
@@ -147,6 +149,21 @@ class SizeRulesTest(unittest.TestCase):
         self.assertEqual(len(engine), 6)
         for rule in engine:
             self.assertEqual(rule.treatment, "report", rule.constant)
+
+
+class SizeLintTest(unittest.TestCase):
+    CONTRACT = ".agents/project.json"
+    LONG = size_lint.BUDGET + 1
+
+    def snapshot(self, declared):
+        contract = {"bindings": {"workflow": {"tests": {"paths": ["tests/test_*.py"]}} if declared else {}}}
+        counts = {"tests/test_big.py": self.LONG, "src/big.py": self.LONG}
+        return Snapshot("a" * 40, counts, contents={self.CONTRACT: json.dumps(contract).encode()})
+
+    def test_a_declared_test_file_over_the_line_budget_reports_no_finding_and_a_source_file_still_does(self):
+        self.assertEqual(size_lint.find(self.snapshot(True)), [Violation("B17", "src/big.py", self.LONG)])
+        self.assertEqual([v.path for v in size_lint.find(self.snapshot(False))],
+                         ["src/big.py", "tests/test_big.py"])
 
 
 if __name__ == "__main__":

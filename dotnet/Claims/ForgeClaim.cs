@@ -10,6 +10,9 @@ namespace AgentTools.Claims;
 /// caller's to answer; every reading of the machine goes through <see cref="IClaimHost"/>.</summary>
 public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
 {
+    /// <summary>The forge this claim runs against, shared with the land lock of the same command.</summary>
+    public Forge Forge => forge;
+
     public const string ClaimKind = "claim";
     public const string OwnerActionKind = "owner-action";
     public const string Stopped = ClaimTakeover.StoppedField;

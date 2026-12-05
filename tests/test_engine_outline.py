@@ -26,7 +26,7 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 FIXTURES = AdoptedFixtures()
 
 JUDGED = ("outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
-          "outline.outline-proven", "outline.outline-read", "outline.design-review", "outline.design-graded",
+          "outline.outline-proven", "outline.outline-tested", "outline.outline-read", "outline.design-review", "outline.design-graded",
           "outline.outline-note", "outline.build", "outline.verification", "outline.landing", "outline.closing",
           "outline-build.preflight", "outline-build.build-slices", "outline-build.implement",
           "outline-build.implemented", "outline-build.lite-group", "outline-build.lite-review",

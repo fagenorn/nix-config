@@ -975,6 +975,50 @@ class PrepareFindingsTest(SharedLandingWorld, unittest.TestCase):
                                                     "prompt oversize.md 8193 of 8192 bytes")])
 
 
+class PrepareBodyTest(SharedLandingWorld, unittest.TestCase):
+    """The pull request body's suite line (issue 2140), from the declared timings record of the merge base and the head."""
+
+    TIMINGS, CATCHES = "suite_timings.json", "suite_catches.json"
+    world_options = {"extra_files": {TIMINGS: '{"chg.py": 20.0, "gone.py": 3.0, "same.py": 10.0}\n'}}
+
+    def declared(self, snapshot, timings):
+        """The contract as the resolver gives it, its tests member now declaring a record at `timings`."""
+        tests = {"paths": ["*.py"], "run": "test-proof", "results": {"file": "out/results.json"},
+                 "record": {"timings": timings, "catches": self.CATCHES, "case_separator": "::"}}
+        return {**snapshot, "bindings": {**snapshot["bindings"], "workflow": {
+            **snapshot["bindings"]["workflow"], "tests": tests}}}
+
+    def prepare_declaring(self, timings):
+        resolve, worktree = landing._resolve, os.path.realpath(self.shared_worktree)
+
+        def declared_in_the_worktree(root):  # the primary checkout's contract has no record: the delivery adds it
+            found = resolve(root)
+            return self.declared(found, timings) if os.path.realpath(root) == worktree else found
+
+        with mock.patch.object(landing, "_resolve", declared_in_the_worktree):
+            code, answer = self.shared.prepare()
+        self.assertEqual(code, 0, answer)
+        return answer["body"]
+
+    def test_the_body_carries_the_suite_seconds_before_and_after_and_the_added_changed_and_removed_tests_seconds(self):
+        land, worktree = self.shared, self.shared_worktree
+        self.assertEqual(self.prepare_declaring(self.TIMINGS),
+                         f"Closes #41. Delivered by the engine. Suite time: 33.0 s before, 33.0 s after; "
+                         f"tests added 0.0 s, changed 0.0 s, removed 0.0 s. Accepted head: "
+                         f"{land.world.git(worktree, 'rev-parse', 'HEAD').strip()}")
+        land.commit_files(worktree, {self.TIMINGS: '{"chg.py": 21.5, "new.py": 0.5, "same.py": 10.0}\n',
+                                     "chg.py": "changed\n"}, "change a test, add one and remove one")
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.prepare_declaring(self.TIMINGS),
+                         "Closes #41. Delivered by the engine. Suite time: 33.0 s before, 32.0 s after; "
+                         f"tests added 0.5 s, changed 21.5 s, removed 3.0 s. Accepted head: {head}")
+        land.commit_files(worktree, {"other.json": '{"new.py": 0.5}\n'}, "a record the base lacks")
+        self.assertIn("Suite time: no record at the merge base; 0.5 s after. Accepted head:",
+                      self.prepare_declaring("other.json"))
+        code, plain = land.prepare()
+        self.assertNotIn("Suite time", plain["body"])
+
+
 class PushedTest(unittest.TestCase):
     def test_pushed_compares_origins_branch_with_the_head(self):
         land = LandingWorld(self, fixtures=FIXTURES)

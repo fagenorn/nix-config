@@ -58,10 +58,10 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-from agent_tools.claims import forge_markers, owner_actions
+from agent_tools.claims import forge_markers
 from agent_tools.console import inbox
 from agent_tools.delivery import look_marker
-from agent_tools.system import forge_api
+from agent_tools.system import forge_api, github_remote
 from agent_tools.system.forge_api import ForgeError
 
 DEFAULT_URL = "http://127.0.0.1:27184"
@@ -303,7 +303,7 @@ def main(argv=None, *, get=None, comments=None, state=None, activated_at=None,
     state = state or default_state
     activated_at = activated_at or default_activated_at
     fixed_activation = fixed_activation or default_fixed_activation
-    slug_of = slug_of or owner_actions.checkout_slug
+    slug_of = slug_of or github_remote.checkout_slug
     try:
         args = _parse(sys.argv[1:] if argv is None else argv)
     except Usage as error:

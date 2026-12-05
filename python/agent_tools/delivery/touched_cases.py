@@ -28,6 +28,9 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 - a file that is new at the base (added or untracked), read as changed in every line;
 - a file that does not parse on either side, or cannot be read.
 
+`cases` gives such a file whole. `proof_cases` reads a file whose only reasons are module-level statements or helper
+classes by name, with `added_names` (issue 2232, ADR-delivery-039).
+
 Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
 is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
 `python/agent_tools/delivery/step_covers.json` select for it (`fnmatch`, members only, read through
@@ -48,19 +51,20 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import os
 import re
 import subprocess
 from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
+from agent_tools.delivery.added_names import MODULE_FIXTURES, added_members, added_names, reach
 from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES, added_since, adds_test_file, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
-from agent_tools.delivery.suite_runner import suite_members
+from agent_tools.delivery.suite_runner import suite_members, test_classes
 from agent_tools.delivery.touched_tests import parse_cover_table
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
 STEP_MAP = "python/agent_tools/delivery/step_covers.json"
 DIFF = ("-c", "core.quotepath=off", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff")
 
@@ -92,6 +96,28 @@ class Touch(NamedTuple):
     name: str | None
     owner: str | None
     reason: str | None
+    narrowable: bool = False
+
+
+class Mapped(NamedTuple):
+    names: list[str]
+    reasons: list[str]
+    narrowable: bool
+    touched: tuple[str, ...] = ()
+
+
+class Narrowable(NamedTuple):
+    """A changed file that `added_names` or `added_members` may still narrow: its texts, the names its lines touch before a
+    class that holds a touched name is dropped for its tests, and whether it is given whole for a module-level reason."""
+    base_text: str
+    work_text: str
+    touched: tuple[str, ...]
+    module: bool
+
+
+class Selection(NamedTuple):
+    entries: list[Entry]
+    narrowable: dict[str, Narrowable]
 
 
 class Ranges(NamedTuple):
@@ -223,43 +249,56 @@ def line_touch(side: Side, number: int) -> Touch | None:
     if owner is None:
         node = next((node for node in side.others if number in _span(node)), None)
         if node is not None:
-            return Touch(None, None, f"{module_item(node)} changed outside every class")
-        return None if blank else Touch(None, None, f"module-level text at line {number} changed")
+            return Touch(None, None, f"{module_item(node)} changed outside every class", True)
+        return None if blank else Touch(None, None, f"module-level text at line {number} changed", True)
     if number in owner.decorators:
         return Touch(None, owner.name, f"decorator of class `{owner.name}` changed")
     if not owner.is_test and not blank:
-        return Touch(None, owner.name, f"helper class `{owner.name}` changed, it holds no test")
+        return Touch(None, owner.name, f"helper class `{owner.name}` changed, it holds no test", True)
     if method is not None:
         return Touch(method.name if method.is_test else owner.name, owner.name, None)
     return None if blank else Touch(owner.name, owner.name, None)
 
 
-def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> tuple[list[str], list[str]]:
-    """The case names of one file that its changed ranges touch, in working-text line order, and the reasons
-    its cases cannot be named (empty when they can)."""
+def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mapped:
+    """The case names of one file that its changed ranges touch, in working-text line order, the reasons
+    its cases cannot be named (empty when they can), and whether every reason is a module-level statement or
+    a helper class (`narrowable`: `added_names` may still name the cases)."""
     if base_text is None:
-        return [], ["new test file"]
+        return Mapped([], ["new test file"], False)
     base, work = parse_side(base_text), parse_side(work_text)
     unparsed = [f"does not parse on the {label} side" for label, side in (("base", base), ("working", work))
                 if side is None]
     if base is None or work is None:
-        return [], unparsed
+        return Mapped([], unparsed, False)
     subclassed = {**base.subclassed, **work.subclassed}
     existing = {item.name: item for item in work.items}
     reasons: list[str] = []
+    narrowable: set[str] = set()
     names: set[str] = set()
     for touch in [*touches(work, ranges.work), *touches(base, ranges.base)]:
         reason = touch.reason
+        narrow = touch.narrowable
         if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
+            narrow = False
         if reason is None:
             names.add(touch.name)
         elif reason not in reasons:
             reasons.append(reason)
+        if narrow and reason is not None:
+            narrowable.add(reason)
     names &= existing.keys()
+    touched = sorted(names, key=lambda name: existing[name].first)
+    return Mapped(drop_covered(touched), reasons, bool(reasons) and all(reason in narrowable for reason in reasons),
+                  tuple(touched))
+
+
+def drop_covered(names: Iterable[str]) -> list[str]:
+    """`names` without the methods of a class that `names` holds whole."""
+    names = list(names)
     classes = {name for name in names if "." not in name}
-    kept = [name for name in names if "." not in name or name.split(".")[0] not in classes]
-    return sorted(kept, key=lambda name: existing[name].first), reasons
+    return [name for name in names if "." not in name or name.split(".")[0] not in classes]
 
 
 class _Refusing(argparse.ArgumentParser):
@@ -282,6 +321,12 @@ def cases(root: Path, base: str, only: Collection[str] | None = None) -> list[En
     """The suite runner targets of the changed paths: `<file>::<Class>.<method>` or `<file>::<Class>` for a
     case, `{"target": <file>, "reason": <text>}` for a whole file. With `only`, just the test files among those
     paths: every `.py` of them is a test file, and neither the step map nor the new test judges add a member."""
+    return select_cases(root, base, only).entries
+
+
+def select_cases(root: Path, base: str, only: Collection[str] | None = None) -> Selection:
+    """`cases` and, for each file given whole only because of module-level statements or helper classes, its texts
+    and line-based case names, from which `proof_cases` narrows it to the cases that reach an added name."""
     ranges = changed_ranges(root, base)
     if only is not None:
         ranges = {path: found for path, found in ranges.items() if path in only}
@@ -294,6 +339,7 @@ def cases(root: Path, base: str, only: Collection[str] | None = None) -> list[En
     all_members = suite_member_paths(root, root)
     wholes: dict[str, list[str]] = {}
     found: dict[str, list[str]] = {}
+    narrowable: dict[str, Narrowable] = {}
     for path in sorted(ranges):
         if not (path.endswith(".py") if only is not None else is_test_file(path, members)):
             for member, name in ([] if only is not None else step_members(root, path, all_members)):
@@ -314,11 +360,15 @@ def cases(root: Path, base: str, only: Collection[str] | None = None) -> list[En
             continue
         if path in untracked:
             ranges[path].work.append(range(1, 1 + len(work_text.splitlines())))
-        names, reasons = file_entries(base_text, work_text, ranges[path])
-        if reasons:
-            wholes.setdefault(path, []).extend(reasons)
+        mapped = file_entries(base_text, work_text, ranges[path])
+        if mapped.reasons:
+            wholes.setdefault(path, []).extend(mapped.reasons)
+            if mapped.narrowable and base_text is not None:
+                narrowable[path] = Narrowable(base_text, work_text, mapped.touched, True)
         else:
-            found[path] = names
+            found[path] = mapped.names
+            if base_text is not None and any("." not in name for name in mapped.touched):
+                narrowable[path] = Narrowable(base_text, work_text, mapped.touched, False)
     list_path = root / NEW_TEST_JUDGES
     new_files = sorted({*added_since(root, base), *untracked}) if list_path.is_file() and only is None else []
     listed = parse_judges(_Refusing(), str(list_path)) if new_files else []
@@ -337,7 +387,7 @@ def cases(root: Path, base: str, only: Collection[str] | None = None) -> list[En
             targets.append({"target": path, "reason": "; ".join(wholes[path])})
         else:
             targets.extend(f"{path}::{name}" for name in found[path])
-    return targets
+    return Selection(targets, narrowable)
 
 
 def class_tests(tree: ast.Module) -> dict[str, list[str] | None]:
@@ -372,6 +422,68 @@ def class_tests(tree: ast.Module) -> dict[str, list[str] | None]:
             if name in case_class_names(tree) and (collected(name, frozenset()) or methods(name, frozenset()) is None)}
 
 
+def stood_for(tree: ast.Module, tests: dict[str, list[str] | None]) -> dict[str, list[str]]:
+    """The classes of `tree` that are never their own target (issue 2232, ADR-delivery-039), each with the in-file classes
+    that stand for it: a class whose tests cannot be listed, that holds no test method of its own and that another class
+    of the file subclasses. Run alone it would find no test; its subclasses run what it prepares, and the tests it
+    inherits. The stand-ins are its subclasses, direct or not, that are not themselves stood for, in file order."""
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+    children: dict[str, list[str]] = {name: [] for name in classes}
+    for name, node in classes.items():
+        for base in node.bases:
+            if _base_name(base) in classes and _base_name(base) != name:
+                children[_base_name(base)].append(name)
+    dropped = {name for name, listed in tests.items() if listed is None and children.get(name)
+               and not any(isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name.startswith("test")
+                           for member in classes[name].body)}
+
+    def below(name: str, seen: frozenset[str]) -> list[str]:
+        found: list[str] = []
+        for child in children[name]:
+            if child in seen:
+                continue
+            found += [child] if child not in dropped else below(child, seen | {name})
+        return [item for item in found if item in tests]
+
+    stands = {name: list(dict.fromkeys(below(name, frozenset({name})))) for name in dropped}
+    return {name: found for name, found in stands.items() if found}
+
+
+def line_measured(base_tree: ast.Module, work_tree: ast.Module) -> set[str]:
+    """The classes that `cases` measures by line, `added_names` leaving them out: the case classes of both sides, a class
+    that only one side has included, but never a class that is a case on one side alone."""
+    base_cases, work_cases = class_tests(base_tree), class_tests(work_tree)
+    base_classes = {node.name for node in base_tree.body if isinstance(node, ast.ClassDef)}
+    work_classes = {node.name for node in work_tree.body if isinstance(node, ast.ClassDef)}
+    return {name for name in {*base_cases, *work_cases}
+            if (name in base_cases or name not in base_classes) and (name in work_cases or name not in work_classes)}
+
+
+def narrowed(path: str, narrowable: Narrowable, tests: dict[str, list[str] | None]) -> list[str] | None:
+    """The cases of a changed file read by name: its line-based case names, with each class that `added_members` finds only
+    added members in (and whose tests can be listed) replaced by its tests that reach them, and, for a file given whole
+    for module-level statements and helper classes, the tests that reach a name it adds. None when `added_names` gives a
+    reason, and the file stays whole."""
+    try:
+        base_tree, work_tree = ast.parse(narrowable.base_text), ast.parse(narrowable.work_text)
+    except SyntaxError:
+        return None
+    added: frozenset[str] = frozenset()
+    if narrowable.module:
+        found = added_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, work_tree))
+        if isinstance(found, str):
+            return None
+        added = found
+    base_cases = class_tests(base_tree)
+    members: dict[str, frozenset[str]] = {}
+    for owner in (name for name in narrowable.touched if "." not in name):
+        found_members = added_members(narrowable.base_text, narrowable.work_text, owner)
+        if not isinstance(found_members, str) and base_cases.get(owner) is not None and tests.get(owner) is not None:
+            members[owner] = found_members
+    kept = drop_covered(name for name in narrowable.touched if name not in members)
+    return [f"{path}::{name}" for name in [*kept, *reach(narrowable.work_text, added, tests, members)]]
+
+
 def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     """The suite runner targets that the fail proof (issue 2139) runs for the test `paths` (changed since `base` in the
     working tree), one per test case, so that each case has its own verdict and seconds: `<file>::<Class>.<method>`, or
@@ -379,24 +491,58 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
 
     Only `paths` are read: no other changed path and no judge adds a target, so the same paths give the same targets
     in the working tree before and after the change's non-test part is removed. `cases` names what changed in a
-    file; a class or a whole file is expanded to its test methods, a file that does not parse stays whole."""
+    file; a class or a whole file is expanded to its test methods, a file that does not parse stays whole.
+
+    A class of which only non-test members are added (a helper method, a class attribute) is read by name too: it is
+    measured as its added or edited tests plus the tests that reach an added member through `self`, `cls`, `<Class>` or
+    another member (`added_members`). An added member that `unittest.TestCase` names (`setUp` and the like) or a dunder,
+    an edit or removal of a member of the base, an added member that a base of the class in the file defines or that the
+    base text already reaches, and a class whose tests cannot be listed keep the whole class.
+
+    A file that `cases` gives whole only for module-level statements, or for helper classes that hold no test, is read
+    by name (issue 2232, ADR-delivery-039): when its changes only add names (an import alias, a constant, a def, a
+    helper class), it is measured as its line-based cases plus the tests that reach an added name (`added_names`), and
+    the file's other tests are not run. When a changed statement binds no name, a base name is edited, removed or
+    rebound, a star import, `setUpModule`, a `global` or a name that the base text already loads is involved, or an
+    added class is subclassed or decorated, the file is measured whole as before. A test that reaches an added name only
+    dynamically (`getattr`, a `mock.patch` string, `importlib`) is not measured.
+
+    A base class is never its own target when its tests cannot be listed (an imported base that is neither `*TestCase`
+    nor `object`), it holds no test method of its own and another class of the file subclasses it: run alone it would
+    find no test and end the run as not passing. Its in-file subclasses stand for it, listed or as class targets
+    (`stood_for`), and still run the tests it inherits from a mixin. A base that the unittest loader lists (`suite_part
+    --list`, read where the proof runs) collects a test from its imported base, which a subclass may override, so it is
+    its own target as well; a listing that fails keeps the stand-ins alone. The file stays whole when such a class is
+    touched."""
     targets: list[str] = []
-    entries = cases(root, base, paths)
+    selection = select_cases(root, base, paths)
+    entries = selection.entries
     for path in sorted({*paths}):
         if not path.endswith(".py"):
             targets.append(path)
             continue
         mine = [entry for entry in entries if (entry if isinstance(entry, str) else entry["target"]).partition("::")[0] == path]
         try:
-            tests = class_tests(ast.parse((root / path).read_text(encoding="utf-8")))
+            tree = ast.parse((root / path).read_text(encoding="utf-8"))
+            tests = class_tests(tree)
         except (OSError, ValueError, SyntaxError):
             targets += [path] if mine else []
             continue
+        by_name = narrowed(path, selection.narrowable[path], tests) if path in selection.narrowable else None
+        if by_name is not None:
+            mine = by_name
+        stand_ins = stood_for(tree, tests)
+        # The loader decides what a class with an imported base collects: a base it lists has a test of its own to measure.
+        collected = {name for name, _count in test_classes(path, dict(os.environ), root)} if stand_ins else set()
         for entry in mine:
             target = entry if isinstance(entry, str) else entry["target"]
             _file, _, name = target.partition("::")
             wanted = [name] if name else list(tests)
             for item in wanted:
+                if item in stand_ins:
+                    targets += [f"{path}::{item}"] if item in collected else []
+                    targets += [f"{path}::{owner}" for owner in stand_ins[item]]
+                    continue
                 owner, _, method = item.partition(".")
                 listed = tests.get(owner)
                 if method:

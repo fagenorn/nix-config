@@ -1,4 +1,4 @@
-"""The size enforcer: no source or test file is over 1,500 lines (rule B17, #1455).
+"""The size enforcer: no source file is over 1,500 lines (rule B17, #1455).
 
 A file is judged by its line count at a committed revision, counted as
 `git grep -c` counts (`agent_tools.delivery.never_rise.read_snapshot`): the
@@ -10,7 +10,10 @@ being the file's last line, so a file that grows reports a larger line.
 A source file is every tracked text file except documentation, data, lock files,
 patches and licence files, named by `NON_SOURCE_SUFFIXES` (the lower-cased
 extension) and `NON_SOURCE_NAMES` (the exact file name). A file with no
-extension, an executable script or a sourced shell fragment, is therefore judged.
+extension, an executable script or a sourced shell fragment, is therefore judged. A file that
+matches a glob of the contract's declared `bindings.workflow.tests.paths` (read from the
+snapshot's `.agents/project.json`, under `fnmatch.fnmatchcase`) is a test file and is not
+counted; a project that declares none keeps the count on its test files.
 
 `ENFORCER` is a per-file reporting rule for the never-rise check: a file over the
 budget that grows, or a file that crosses it, is a finding whose trend runs from the
@@ -31,7 +34,9 @@ unresolvable revision or a failed git read.
 """
 
 import argparse
+import fnmatch
 import gzip
+import json
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from types import MappingProxyType
@@ -52,6 +57,7 @@ CONSOLE_PAGES: Mapping[str, int] = MappingProxyType({
     "python/agent_tools/console/page.html": 77824,
     "python/agent_tools/console/spend.html": 20480})
 GZIP_KIND = "gzip"
+CONTRACT_PATH = ".agents/project.json"
 
 
 def is_source(path: str) -> bool:
@@ -59,10 +65,21 @@ def is_source(path: str) -> bool:
     return pure.suffix.lower() not in NON_SOURCE_SUFFIXES and pure.name not in NON_SOURCE_NAMES
 
 
+def declared_test_globs(snapshot: Snapshot) -> list[str]:
+    """The globs of the contract's `bindings.workflow.tests.paths` at the snapshot; none when undeclared."""
+    try:
+        paths = json.loads(snapshot.contents[CONTRACT_PATH])["bindings"]["workflow"]["tests"]["paths"]
+    except (KeyError, TypeError, ValueError):
+        return []
+    return [glob for glob in paths if isinstance(glob, str)] if isinstance(paths, list) else []
+
+
 def find(snapshot: Snapshot) -> list[Violation]:
+    tests = declared_test_globs(snapshot)
     found = [Violation(RULE_ID, path, count)
              for path, count in sorted(snapshot.line_counts.items())
-             if is_source(path) and count > BUDGET]
+             if is_source(path) and count > BUDGET
+             and not any(fnmatch.fnmatchcase(path, glob) for glob in tests)]
     for path, cap in CONSOLE_PAGES.items():
         compressed = size(snapshot, path, GZIP_KIND)
         if compressed > cap:

@@ -235,9 +235,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from agent_tools.claims import owner_actions
 from agent_tools.console import permission as permissions
 from agent_tools.console import permit
+from agent_tools.system import github_remote
 from agent_tools.console.event_log import Event
 from agent_tools.console.sessions import DEFAULT_PROFILE, GONE, HOOK, PROFILE, SEEN, account_name
 
@@ -677,7 +677,7 @@ def allow_rules(slug: str | None, strategy: str | None, delete_branch: bool) -> 
     and the permit hook decides every text a rule matches. A slug `SLUG_PATTERN` does not fullmatch, or
     another strategy, is never interpolated.
     """
-    valid = isinstance(slug, str) and owner_actions.SLUG_PATTERN.fullmatch(slug) is not None
+    valid = isinstance(slug, str) and github_remote.SLUG_PATTERN.fullmatch(slug) is not None
     prefixes = ("", *ENV_SPELLINGS)
     rules: list[str] = []
     if valid and strategy == MERGE_STRATEGY:

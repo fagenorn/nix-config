@@ -2733,7 +2733,7 @@ class SprintEndViewTest(unittest.TestCase):
         self.assertEqual(shown["closing"], {
             "at": iso(C), "summary": SUMMARY, "first_line": "Importer resumes after a crash",
             "differently": "cut smaller slices", "landed": [12], "held": [14], "dropped": [13],
-            "counts_text": "1 went in, 1 merged, not yet proven, 1 dropped"})
+            "counts_text": "1 went in, 1 merged, not yet proven, 1 dropped", "missed_needs": []})
         self.assertIs(shown["stoppable"], False)
         self.assertEqual(shown["ended_at"], iso(C))
         self.assertIsNone(shown["stop_text"])

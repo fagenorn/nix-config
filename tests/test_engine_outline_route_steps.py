@@ -38,7 +38,7 @@ from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.system import forge_api
 from tests.engine_look_support import read_argv
 from tests.engine_outline_fixtures import (CARRIES, CARRIES_FINDINGS, DESIGN_FINDINGS, DESIGN_PASS, OUTLINE, SLICE_ONE,
-                                           SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED)
+                                           SLICE_TWO, STATED, TWO_SLICES, UNPROVEN, UNSTATED, UNTESTED)
 from tests.engine_plan_fixtures import NOHUP_PLAN_TEXT
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import UNMEASURED
@@ -51,7 +51,7 @@ from tests.test_landing import SLUG
 
 TIER = "fast"  # the shipped procedure is replayed in this process; no repository is built and no child runs
 
-JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.outline-reread",
+JUDGED = ("outline.open-findings", "outline.outline-revise", "outline.revise-mapped", "outline.revise-proven", "outline.revise-tested", "outline.outline-reread",
           "outline.design-rereview", "outline.design-regraded", "outline.outline-revised-note",
           "outline-build.full-group", "outline-build.full-review", "outline-build.full-independent",
           "outline-build.escalated", "outline-build.escalated-tally", "outline-build.full-tally",
@@ -77,8 +77,8 @@ SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_ro
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
 BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "rounds": [], "answers": []}
 SHA = "a" * 40
-BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": BODY,
-                   "plan": "", "slices": [1]}
+BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "base": "origin/main",
+                   "issue_text": BODY, "plan": "", "slices": [1]}
 GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
 FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
 BUILT = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [], "ineligible": False,
@@ -104,6 +104,11 @@ def reported(step: str, outcome: str, result: dict | None = None) -> list[dict]:
 def called(step: str, end: str) -> list[dict]:
     """A call step's entry and the outcome of its one child run that ended at `end`."""
     return reported(step, end, {"items": [{"end": end}]})
+
+
+def synced(step: str = "stack-sync-verify") -> list[dict]:
+    """The sync before the verification (or before the build), of a run that is not stacked."""
+    return reported(step, "free", {"verdict": "free"})
 
 
 def planned(outline: dict) -> list[dict]:
@@ -190,15 +195,27 @@ class OutlineRouteTest(Replayed):
         self.assertEqual(edges[-2:], [("design-rereview", "findings"), ("design-regraded", "findings")])
         self.assertNotIsInstance(replay.action, RunCall)
 
+    def test_a_revision_that_drops_a_plan_field_ends_at_plan_refused_before_the_rereview_although_the_outline_held_them(self):
+        replay = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),
+                             reported("outline-revise", "planned", UNTESTED))
+
+        self.assertEqual(replay.action, Stop("plan-refused", "owner-decision", "open-findings"))
+        self.assertEqual(self.edges(replay)[-1], ("revise-tested", "untested"))
+        self.assertNotIn("design-rereview", [step for step, _ in self.edges(replay)])
+
     def test_a_revision_the_rereview_passes_is_posted_and_built(self):
         replay = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),
                              revised(OUTLINE), rereviewed(DESIGN_PASS), reported("outline-revised-note", "posted"))
 
         self.assertEqual(self.edges(replay)[-3:], [("design-rereview", "pass"), ("design-regraded", "clean"),
                                                    ("outline-revised-note", "posted")])
-        self.assertEqual(replay.action.step, "build")
-        self.assertIsInstance(replay.action, RunCall)
-        self.assertEqual(replay.action.procedure, "outline-build")
+        self.assertEqual(replay.action.step, "stack-sync-build", "the blocker is synced in before the build starts")
+        built = self.replay(to_the_design_review(OUTLINE), reviewed(DESIGN_FINDINGS), opened(DESIGN_FINDINGS, OUTLINE),
+                            revised(OUTLINE), rereviewed(DESIGN_PASS), reported("outline-revised-note", "posted"),
+                            synced("stack-sync-build"))
+        self.assertEqual(built.action.step, "build")
+        self.assertIsInstance(built.action, RunCall)
+        self.assertEqual(built.action.procedure, "outline-build")
 
     def test_a_design_review_flagging_a_slice_that_persists_state_with_empty_carries_goes_to_the_revise_and_rereview(
             self):
@@ -212,7 +229,7 @@ class OutlineRouteTest(Replayed):
                          [("design-graded", "findings"), ("open-findings", "read"), ("outline-revise", "planned"),
                           ("revise-mapped", "mapped")])
         self.assertIn(("design-rereview", "pass"), edges)
-        self.assertEqual(replay.action.step, "build")
+        self.assertEqual(replay.action.step, "stack-sync-build")
 
     def entries(self, edges: list[tuple[str, str]], step: str) -> int:
         return sum(1 for name, _ in edges if name == step)
@@ -506,11 +523,12 @@ class OutlineSliceStepTest(OutlineRunTest, Replayed):
                   + reported("plan-preflight", "clear", preflight) + planned(free)
                   + reported("outline-read", "read", FIRST_READ))
 
-        replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), called("build", "done"),
-                             called("verification", "done"), called("landing", "done"), called("closing", "hold"))
+        replay = self.replay(design, reviewed(DESIGN_PASS), reported("outline-note", "posted"), synced("stack-sync-build"),
+                             called("build", "done"), synced(), called("verification", "done"), called("land-gate", "free"), called("landing", "done"),
+                             called("closing", "hold"))
 
-        self.assertEqual(self.edges(replay)[-5:], [("build", "done"), ("verification", "done"),
-                                                   ("look-gate", "unmarked"), ("landing", "done"),
+        self.assertEqual(self.edges(replay)[-7:], [("build", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
+                                                   ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
                                                    ("closing", "hold")])
         self.assertEqual(replay.action, Stop("hold", "owner-decision", "closing"))
 

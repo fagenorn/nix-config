@@ -1420,6 +1420,14 @@ merges with no session reading (the kept associations are not refreshed and age 
 and local halves are unaffected). The sessions half is memory only. Its cost is one
 transcript-tree walk per sprint session and one `/proc` scan per project per `MOVEMENT_SECONDS`.
 
+Suite time (issue 2140, `suite_time.py`): with a `suite_time_reader` (`suite_time.read`), a thread, `SUITE_TIME_THREAD`, started
+by `start()`, calls `poll_suite_time()` at once and then every `suite_time_seconds` (`SUITE_TIME_SECONDS`, fifteen minutes). One
+poll reads, project after project and never inside the ingest lock, `suite_time_reader(root, clock())` of every registered project:
+a local git read that calls no forge. The reading is kept per project in memory only, replaced on each poll, published as the
+project's `suite_time` and never appended to the log; a project whose reading is None (no record declared) has none. A reader that
+raises prints `console: suite_time_read_failed <project_id> <Type>: <message>` and the last reading is kept; one that escapes a round
+prints `console: suite_time_poll_failed <Type>: <message>`.
+
 Answers (#862, ADR-console-010): `answer(project_id, key, choices)` ticks one option under each
 question of a decision item on the tracker, through `tick` (default `answer.tick_on_tracker`;
 `tick(slug, issue, comment_id, questions, choices)`), and marks the item answered at once. It
@@ -1973,11 +1981,11 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from agent_tools.claims import owner_actions
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.hosts import host_alerts_panel
+from agent_tools.system import github_remote
 from agent_tools.console.action_permit import PERMIT_LANDED_SECONDS, ActionPermit
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
@@ -2212,6 +2220,8 @@ ADOPTION_SECONDS = 120.0
 ADOPTION_THREAD = "console-adoption-poll"
 MOVEMENT_SECONDS = 120.0
 MOVEMENT_THREAD = "console-movement-poll"
+SUITE_TIME_SECONDS = 900.0
+SUITE_TIME_THREAD = "console-suite-time-poll"
 RETENTION_SECONDS = 86400.0
 RETENTION_THREAD = "console-retention"
 DIGEST_SECONDS = 60.0
@@ -4537,10 +4547,12 @@ class ConsoleService(ActionPermit):
                  session_reader: Callable[[Sequence[Path], Sequence[movement.SessionTarget]],
                                           tuple[movement.SessionReading, ...]] = movement.read_sessions,
                  movement_seconds: float = MOVEMENT_SECONDS,
+                 suite_time_reader: Callable[[str, float], suite_time.SuiteTime | None] | None = None,
+                 suite_time_seconds: float = SUITE_TIME_SECONDS,
                  activation_reader: Callable[[Iterable[str]], activation.Activation | None] | None = None,
                  activation_seconds: float = ACTIVATION_SECONDS,
                  activator: activation_run.Activator | None = None,
-                 slug_of: Callable[[str], str | None] = owner_actions.checkout_slug,
+                 slug_of: Callable[[str], str | None] = github_remote.checkout_slug,
                  branch_pattern_of: Callable[[str], str | None] = deliveries.configured_branch_pattern,
                  permit_forge: permit.Forge = permit.FORGE,
                  merge_binding_of: Callable[[str], tuple[str | None, bool]] = permit.merge_binding,
@@ -4780,6 +4792,10 @@ class ConsoleService(ActionPermit):
         self._movement_seconds = movement_seconds
         self._movement: dict[str, movement.ProjectMovement] = {}
         self._movement_thread: threading.Thread | None = None
+        self._suite_time_reader = suite_time_reader
+        self._suite_time_seconds = suite_time_seconds
+        self._suite_time: dict[str, suite_time.SuiteTime] = {}
+        self._suite_time_thread: threading.Thread | None = None
         self._activation_reader = activation_reader
         self._activation_seconds = activation_seconds
         self._activation: activation.Activation | None = None
@@ -5179,7 +5195,7 @@ class ConsoleService(ActionPermit):
                 cap, self._use.last, None, self._waiting_logins())),
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
-            nudges=self._nudger is not None, looked=self._looked, movement=self._movement, engine_runs=self._engine_states,
+            nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
             moves=self._move_notes, issue_titles=self._titles, host_alerts=self._host_alerts_entry)
         return inputs
 
@@ -9837,6 +9853,8 @@ class ConsoleService(ActionPermit):
             self._guest_refusal(by, project_id)
             self._steered(by, project_id, sprint_id)
             sprint, asked = self._open_question(project_id, sprint_id, round_id, index)
+            if text is not None and asked.need is not None and asked.need.get("credential") is True:
+                raise sprints.Refused(sprints.CREDENTIAL_ANSWER)
             words = None
             if choice is not None:
                 if not 0 <= choice < len(asked.options):
@@ -11222,6 +11240,39 @@ class ConsoleService(ActionPermit):
                     locking=locking, live=live)
                 self._publish()
 
+    def poll_suite_time(self) -> None:
+        """One local read of the suite time of every registered project; see the module docstring."""
+        if self._suite_time_reader is None:
+            return
+        with self._ingest:
+            roots = {project_id: state.root for project_id, state in self._states.items()}
+        for project_id, root in sorted(roots.items()):
+            if self._stop.is_set():
+                return
+            try:
+                reading = self._suite_time_reader(root, self._clock())
+                failed = False
+            except Exception as error:
+                print(f"console: suite_time_read_failed {project_id} {type(error).__name__}: {error}",
+                      file=sys.stderr)
+                reading, failed = None, True
+            with self._ingest:
+                if project_id not in self._states or self._closed:
+                    continue
+                if failed or self._suite_time.get(project_id) == reading:
+                    continue
+                if reading is None:
+                    del self._suite_time[project_id]
+                else:
+                    self._suite_time[project_id] = reading
+                self._publish()
+        with self._ingest:
+            dropped = [project_id for project_id in self._suite_time if project_id not in roots]
+            for project_id in dropped:
+                del self._suite_time[project_id]
+            if dropped and not self._closed:
+                self._publish()
+
     def _forge_read(self, project_id: str, line: str, read: Callable[[], object]) -> tuple[bool, object]:
         """`read()` with retries: (True, None) when the poll ended, (False, None) on a failure, else (False, answer)."""
         try:
@@ -11279,6 +11330,15 @@ class ConsoleService(ActionPermit):
             except Exception as error:
                 print(f"console: movement_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
             if self._stop.wait(self._movement_seconds):
+                return
+
+    def _suite_times(self) -> None:
+        while True:
+            try:
+                self.poll_suite_time()
+            except Exception as error:
+                print(f"console: suite_time_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
+            if self._stop.wait(self._suite_time_seconds):
                 return
 
     def _track(self) -> None:
@@ -11354,6 +11414,10 @@ class ConsoleService(ActionPermit):
             self._movement_thread = threading.Thread(
                 target=self._move, name=MOVEMENT_THREAD, daemon=True)
             self._movement_thread.start()
+        if self._suite_time_reader is not None:
+            self._suite_time_thread = threading.Thread(
+                target=self._suite_times, name=SUITE_TIME_THREAD, daemon=True)
+            self._suite_time_thread.start()
         self._retention_thread = threading.Thread(
             target=self._retain_loop, name=RETENTION_THREAD, daemon=True)
         self._retention_thread.start()
@@ -11401,7 +11465,7 @@ class ConsoleService(ActionPermit):
             activate = self._activate_thread
         for thread in (
             self._watcher, self._session_poller, self._tracker_thread, self._activation_thread, activate,
-            self._adoption_thread, self._movement_thread, self._retention_thread, self._digest_thread,
+            self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
             self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,
         ):

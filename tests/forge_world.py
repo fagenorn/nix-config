@@ -984,6 +984,17 @@ def sync_pull(**overrides) -> dict:
             "head": {"ref": SYNC["branch"], "sha": CANONICAL["merge_commit"]}, **overrides}
 
 
+def checkout(root: Path, slug: str | None, *, remote: str = "origin", url: str | None = None) -> Path:
+    """A plain checkout at `root`: a `.git/config` whose `remote` names `slug` on github.com."""
+    (root / ".git").mkdir(parents=True)
+    lines = ["[core]", "\tbare = false"]
+    if slug is not None or url is not None:
+        lines += [f'[remote "{remote}"]', f"\turl = {url or f'git@github.com:{slug}.git'}",
+                  "\tfetch = +refs/heads/*:refs/remotes/origin/*"]
+    (root / ".git" / "config").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root
+
+
 @contextlib.contextmanager
 def host_clock(instant: datetime, *modules):
     """Make every host-clock read return `instant`: `time.time`, and `now`/`utcnow`/`today`

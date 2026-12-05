@@ -43,7 +43,8 @@ def ended(end: str, **returned) -> dict:
 # a direct-lane delivery up to its landing, which a red check stopped at `checks-fix`
 STOPPED = [("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w")),
            ("issue", "read", {"body": BODY, "marked": False, "lane_paths": {"s": ["secrets/"]}}), ("direct-lane", "done", ended("done")),
-           ("verification", "done", ended("done")), ("landing", "checks-fix", ended("checks-fix"))]
+           ("stack-sync-verify", "free", {"verdict": "free"}), ("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
+           ("landing", "checks-fix", ended("checks-fix"))]
 SKIPPED = [{"id": "lint", "status": "skipped", "reason": "no change"}, {"id": "test", "status": "skipped", "reason": "no change"}]
 
 
@@ -87,11 +88,12 @@ class VerifyTest(Verification, Replayed):
         reverified = engine_core.replay(DELIVER, HOLDER, [*events, *events_of(moved)])
         self.assertEqual(reverified.action.step, "verification")
         self.assertIsInstance(reverified.action, RunCall)
-        landing = [("verification", "done", ended("done")), ("landing", "done", ended("done"))]
+        landing = [("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
+                   ("landing", "done", ended("done"))]
         landed = engine_core.replay(DELIVER, HOLDER, [*events, *events_of([*moved, *landing])])
         self.assertEqual(landed.action.step, "closing")
-        self.assertEqual(edges_of(landed)[-4:], [("reverified", "moved"), ("verification", "done"), ("look-gate", "unmarked"),
-                                                 ("landing", "done")])
+        self.assertEqual(edges_of(landed)[-5:], [("reverified", "moved"), ("verification", "done"), ("look-gate", "unmarked"),
+                                                 ("land-gate", "free"), ("landing", "done")])
 
 
 if __name__ == "__main__":

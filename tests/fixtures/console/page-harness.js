@@ -308,7 +308,9 @@ for (const m of markup.matchAll(/<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*?\bid="([^"]+)"[
   if (m[1] === "template") {
     templates.set(node.id, node);
     node.content = new Elem("fragment");
-    node.content.appendChild(new Elem("svg"));
+    const svg = node.content.appendChild(new Elem("svg"));
+    // A template whose markup has a polyline gives its svg that child, so a page that sets its points can be read.
+    if (/<polyline\b/.test(markup.slice(m.index, markup.indexOf("</template>", m.index)))) svg.appendChild(new Elem("polyline"));
   } else {
     root.appendChild(node);
   }
@@ -460,6 +462,7 @@ function node(n) {
     placeholder: n.attributes.placeholder === undefined ? null : n.attributes.placeholder,
     href: n.tagName === "A" && n.href ? n.href : null,
     label: n.attributes["aria-label"] === undefined ? null : n.attributes["aria-label"],
+    points: n.attributes.points === undefined ? null : n.attributes.points,
     width: n.style.width === undefined ? null : n.style.width,
     open: n.open,
     hidden: n.hidden === true,

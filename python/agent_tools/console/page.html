@@ -186,15 +186,16 @@ summary { min-height: 24px; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
 .opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
-.goal-bar { position: relative; flex: 1 1 12rem; min-width: 12rem; max-width: 440px; }
+.goal-bar { position: relative; width: 100%; max-width: 720px; margin-inline: auto; margin-bottom: 24px; }
+.goal-bar[hidden] { display: none; }
 .goal-in { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px 0 12px; background: var(--mantle); border: 1px solid var(--s0); border-radius: 12px; transition: border-color .16s; }
 .goal-in:hover { border-color: var(--s1); }
 .goal-in:focus-within { border-color: var(--lav); }
-.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 38px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
+.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 82px; min-height: 82px; max-height: 234px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
 .goal-in .goal-text::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal-key { margin-top: 9px; }
 .goal-bar.open .goal-in { padding-bottom: 20px; background: var(--base); border-color: var(--lav); }
-.goal-bar.open .goal-text { height: 82px; overflow: auto; }
+.goal-bar.open .goal-text { overflow: auto; }
 .goal-box { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 14rem); overflow-y: auto; padding: 12px; background: var(--base); border: 1px solid var(--lav); border-radius: 12px; box-shadow: 0 28px 48px -24px rgba(8, 9, 16, .9); }
 .goal-filter { min-width: 0; }
 .goal-filter, .reply-text { width: 100%; }
@@ -351,7 +352,7 @@ summary { min-height: 24px; }
 .line summary::-webkit-details-marker { display: none; }
 .line summary:hover { background: rgba(202, 211, 245, .05); }
 .line summary > .sess-sum, .line summary > .run-sum { flex-basis: 100%; }
-.line.project { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 4px 10px; }
+.line.project { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .line.project > details { flex: 1 1 0; min-width: 0; }
 .line-acts { flex: none; margin-left: auto; display: inline-flex; gap: 8px; }
 .run-sum { font-size: .8125rem; color: var(--sub0); }
@@ -445,6 +446,9 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .quietfold summary b { font-weight: 600; color: var(--sub0); }
 .quietfold ul { margin-top: 4px; padding: 0 0 0 22px; }
 .line .untouched { font-size: .8125rem; }
+.line.project > .suite-time { flex: 1 1 100%; order: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--ov2); }
+.spark { flex: none; width: 96px; height: 20px; fill: none; stroke: var(--lav); stroke-width: 1.5; stroke-linejoin: round; }
+.suite-figs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; padding: 0; list-style: none; }
 .outside { font-size: .8125rem; margin-top: 4px; }
 .outside h3 { font-size: .8125rem; font-weight: 600; color: var(--sub0); }
 .outside ul { margin-top: 2px; padding: 0 0 0 16px; }
@@ -537,7 +541,6 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
-  .goal-bar { order: 3; flex: 1 0 100%; max-width: none; }
   .side { margin-top: 48px; }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
@@ -565,9 +568,10 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="desk-grid">
 <main>
+<div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div>
 <div class="statement" id="statement"></div>
 <section id="promoted" aria-label="Capacity"></section>
 <section class="reading" id="reading" aria-label="Question" hidden></section>
@@ -596,6 +600,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <template id="stop-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect class="f" x="3.5" y="3.5" width="9" height="9" rx="2"/></svg></template>
 <template id="tick-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.6l3.2 3.1L13 4.4"/></svg></template>
 <template id="lines-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg></template>
+<template id="suite-icon"><svg class="spark" viewBox="0 0 96 20" aria-hidden="true"><polyline/></svg></template>
 <template id="label-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h5.2l5.8 5.8-4.2 4.2-6.8-6.8z"/><circle cx="5.4" cy="6.2" r=".9"/></svg></template>
 <script>
 "use strict";
@@ -2203,6 +2208,23 @@ function signinCard(item) {
   card.appendChild(signinAct(item));
   return card;
 }
+// The project's suite time (issue 2140): the week's change in words, a line of its weekly seconds, and the figures as text for a screen reader.
+function suiteTime(reading) {
+  if (reading === undefined || reading === null || !Array.isArray(reading.weeks) || reading.weeks.length === 0 || typeof reading.text !== "string") return null;
+  const weeks = reading.weeks;
+  const low = Math.min(...weeks);
+  const high = Math.max(...weeks);
+  const block = el("span", "suite-time");
+  block.appendChild(el("span", "", reading.text));
+  const spark = icon("suite-icon");
+  const point = (week, i) => (weeks.length < 2 ? 48 : 2 + i * 92 / (weeks.length - 1)).toFixed(1) + "," + (high === low ? 10 : 18 - (week - low) / (high - low) * 16).toFixed(1);
+  spark.firstElementChild.setAttribute("points", weeks.map(point).join(" "));
+  block.appendChild(spark);
+  const figures = el("ul", "suite-figs");
+  for (const week of weeks) figures.appendChild(el("li", "suite-fig", Math.round(week) + " s"));
+  block.appendChild(figures);
+  return block;
+}
 function projectLine(entry) {
   const line = el("li", entry.quiet ? "line project quiet" : "line project");
   line.dataset.project = entry.project_id;
@@ -2231,6 +2253,8 @@ function projectLine(entry) {
     acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(entry.project_id)));
     buttons += 1;
   }
+  const suite = suiteTime(entry.suite_time);
+  if (suite !== null) line.appendChild(suite);
   if (buttons > 0) line.appendChild(acts);
   return line;
 }
@@ -3464,6 +3488,8 @@ const TOP_PANELS = {
 function openTop(name) {
   if (lastView === null) return;
   for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
+  // The goal picker sits in main, outside the sticky header's stacking context, so it would lie over this panel.
+  if (draft.open) closeGoal();
   const panel = TOP_PANELS[name];
   panel.back = document.activeElement;
   panel.set(true);
@@ -5120,7 +5146,7 @@ function answerBox(item, state, lead) {
     if (held !== null) box.appendChild(held);
   }
   const card = { send: null };
-  if (isQuestion(item)) wordsBox(item, state, box, card);
+  if (isQuestion(item) && item.credential !== true) wordsBox(item, state, box, card);
   if (textCard(item)) draftBox(item, state, box);
   box.appendChild(actionLine(item, state, lead, card));
   return box;
@@ -5601,6 +5627,10 @@ function closingReport(sprint) {
       box.appendChild(el("p", "closing-" + key, label + ": " + numbers.map((n) => "#" + n).join(", ")));
     }
   }
+  for (const need of Array.isArray(closing.missed_needs) ? closing.missed_needs : []) {
+    if (need === null || typeof need !== "object" || typeof need.question !== "string") continue;
+    box.appendChild(el("p", "closing-missed", "Needs the start missed: #" + need.issue + " " + need.question));
+  }
   const mode = permissionNote(sprint);
   if (mode !== null) box.appendChild(mode);
   const tracker = trackerLink(sprint);
@@ -5878,7 +5908,7 @@ function drawProjects(view) {
       list.appendChild(item);
     } else {
       const waits = Array.isArray(entry.waits) ? entry.waits : [];
-      const drawn = entry.quiet === true || entry.outside_sprints.sessions.length > 0 || waits.length > 0 || (entry.engine_runs || []).length > 0;
+      const drawn = entry.quiet === true || entry.outside_sprints.sessions.length > 0 || waits.length > 0 || (entry.engine_runs || []).length > 0 || entry.suite_time !== undefined;
       if (drawn) list.appendChild(projectLine(entry));
       for (const wait of waits) list.appendChild(waitLine(wait, "li"));
       const notices = noticeFold(entry, drawn);
@@ -6038,6 +6068,7 @@ async function sendGoal() {
       draft.filter = "";
       draft.text = "";
       goalText.value = "";
+      growGoal();
       showGoalLimit();
       draft.project = null;
       if (draft.open) closeGoal();
@@ -6052,16 +6083,28 @@ goalText.setAttribute("rows", "1");
 goalText.setAttribute("placeholder", "Tell a manager what you want next\u2026");
 goalText.setAttribute("aria-label", "Tell a manager what you want next");
 goalText.setAttribute("aria-keyshortcuts", "g");
+// The field grows with its text between its CSS floor and cap (min-height, max-height); past the cap it scrolls.
+function growGoal() {
+  goalText.style.height = "auto";
+  goalText.style.height = (goalText.scrollHeight + goalText.offsetHeight - goalText.clientHeight) + "px";
+}
+// A narrower or wider page rewraps the text, so the height follows the width and not only the edits.
+if (typeof ResizeObserver === "function") {
+  let goalWidth = null;
+  new ResizeObserver((entries) => {
+    const width = entries[entries.length - 1].contentRect.width;
+    if (width !== goalWidth && goalWidth !== null) growGoal();
+    goalWidth = width;
+  }).observe(goalText);
+}
 goalText.addEventListener("input", (event) => {
   draft.text = event.target.value;
+  growGoal();
   goalEdited();
   showGoalLimit();
 });
 goalText.addEventListener("focus", () => {
-  if (!draft.open) {
-    draft.open = true;
-    renderGoal();
-  }
+  if (!draft.open) openGoal();
 });
 const goalIn = el("div", "goal-in");
 goalIn.appendChild(goalText);
@@ -6608,12 +6651,18 @@ function buildGoalBox() {
   showGoalLimit();
   return box;
 }
+// A header panel closes as the picker opens, for the same reason openTop closes the picker.
+function closeTopPanels() {
+  for (const [name, shown] of Object.entries(TOP_PANELS)) if (shown.isOpen()) closeTop(name);
+}
 function openGoal() {
+  closeTopPanels();
   draft.open = true;
   renderGoal();
   goalText.focus();
 }
 function openGoalFor(projectId) {
+  closeTopPanels();
   draft.filter = "";
   draft.project = projectId;
   goalEdited();
@@ -6627,12 +6676,14 @@ function goalFromAnswer(projectId, question) {
   const text = question.question + "\n\n" + question.answer;
   draft.text = text;
   goalText.value = text;
+  growGoal();
   openGoalFor(projectId);
   showGoalLimit();
 }
 function renderGoal() {
   const bar = document.getElementById("goal");
   bar.className = draft.open ? "goal-bar open" : "goal-bar";
+  growGoal();
   if (draft.open) {
     if (goalPanel === null) bar.appendChild(buildGoalBox());
     else refreshGoalList();

@@ -24,6 +24,12 @@ old run is ended; a continued run checks its own staged copy only and is not jud
 inputs, each only to a procedure that declares it: `issue` (the issue number), `repo` (the tracker's repository slug),
 `repo_root` (the project root) and `holder` (`<host>/<run id>` of the root run, which a child run inherits); a declared one with no value in the project is refused.
 
+A new root run of a `--batch` child copies the batch's `stacks/<issue>.json`, when the file exists, into its directory as
+`stack.json` (issue 2176; ADR-delivery-040) through `stacked_branch.write` (synced before the run is published), refusing a
+path that exists and is not a stack record file (only an absent one means unstacked); a continued run keeps the copy it has,
+whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
+with a sentence naming the run's blocker.
+
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
 (`engine_slots`; the slots of the root run's directory, or of the batch directory `deliver` was given, ADR-delivery-031)
@@ -206,10 +212,10 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from agent_tools.delivery import (
-    cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping, engine_ledger,
-    engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs, engine_session,
-    engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms, rule_reader,
-    session_spend,
+    brief_evidence, cut_save, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
+    engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
+    rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -233,6 +239,7 @@ SUPPLIED_INPUTS = ("holder", "issue", "repo", "repo_root")
 QUOTA_NEED = "retry"
 ABSENT = "absent"
 REPOSITORY_ENV = engine_session.REPOSITORY_ENV
+STANDARDS_ROLES = frozenset({"planner", "implementer", "reviewer", "reviewer-lite"})  # the roles that write or review tests
 NO_TOKENS = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
 
 
@@ -456,6 +463,12 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             engine_ledger.append_event(staged, {"event": "issue_read", "at": _now(),
                                                 "state": reading.state, "digest": reading.digest})
         held.append(_take_run_lock(staged, holder["started"]))
+        stacked = None if batch is None else Path(batch) / "stacks" / f"{issue}.json"
+        if stacked is not None and os.path.lexists(stacked):  # only an absent file means unstacked (issue 2176)
+            try:  # a new root run of a stacked issue records its blocker, durably, through the one writer
+                stacked_branch.write(staged, stacked_branch.read_file(stacked))
+            except stacked_branch.StackError as error:
+                raise Refused(f"{stacked}: {error}") from error
         if replaced is not None:
             # The replacement is judged on the bytes it publishes, before the
             # unreadable-format run it replaces is ended.
@@ -555,7 +568,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                                       tracker=tracker_factory, identity=identity)
         return _parked(table, guard, run_dir, supplied["repo"], issue,
                        _walk_recorded(run_dir, table,
-                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch)),
+                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
+                                              tuple(snapshot["bindings"]["paths"]["standards"])),
                                       clock, renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
@@ -747,6 +761,7 @@ class _Scope:
     slots: int
     installed: Mapping[str, str | None]
     slot_root: Path  # whose `slots/` the sessions hold: the root run's directory, or a batch's directory
+    standards: tuple[str, ...] = ()  # the contract's `paths.standards`, as the run resolved it
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -849,7 +864,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with "
                          f"{action.name}, which needs {action.need}."
-                         + engine_rounds.named_sentence(named), stop, named, look)
+                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look)
         _refuse_when_ending(run_dir, action.step)
         if (now := installed_fingerprint()) != scope.installed:
             return _engine_updated(run_dir, action.step, scope, now)
@@ -947,6 +962,21 @@ def _record_core_transitions(run_dir: Path, ledger: list[dict], walk: engine_cor
                 "visit": transition.visit, "outcome": transition.outcome, "to": transition.target,
                 **({"dropped": list(transition.dropped)} if transition.dropped else {}),
                 **({"named": list(transition.named)} if transition.named else {})})
+
+
+def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
+    """The sentence a `blocker-dropped` stop closes its detail with, naming the blocker of the run's `stack.json` so a
+    batch row identifies it; empty at any other stop and for a run with no readable record (issue 2176)."""
+    if stop_name != "blocker-dropped":
+        return ""
+    try:
+        stack = stacked_branch.read(run_dir)
+    except stacked_branch.StackError:
+        return ""
+    if stack is None:
+        return ""
+    return (f" Blocker #{stack.blocker} was dropped: its branch {stack.branch} is gone or was reset, so the head "
+            f"{stack.head[:12]} this issue started from is not on it.")
 
 
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
@@ -1378,6 +1408,8 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                                              "visit": visit, "stage": step["stage"]})
         template = (staged / action.prompt).read_text(encoding="utf-8")
         prompt, answered = engine_rounds.with_standing(run_dir, template, engine_session.render_prompt(template, action.args))
+        if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
+            prompt += "\n\n" + brief_evidence.standards_section(scope.standards)
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md",
                                                   role.body.encode("utf-8"))

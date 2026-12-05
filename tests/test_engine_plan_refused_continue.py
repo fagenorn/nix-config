@@ -10,10 +10,11 @@ import sys
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import issue_setup
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import DESIGN_FINDINGS, FINDING, OUTLINE, UNMAPPED
 from tests.engine_outline_scenario import STANDARD, OutlineScenario
-from tests.engine_plan_fixtures import PLAN_FINDING, REFUSED_REPLIES, REVISED_ENTRY
+from tests.engine_plan_fixtures import PLAN_FINDING, REFUSED_REPLIES, REVISED_ENTRY, UNTESTED_PLAN_ENTRY
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
@@ -89,6 +90,20 @@ class PlanRefusedContinueTest(OutlineScenario):
             self.assertNotIn(SECOND, prompt)
             self.assertEqual(len(self.launched(run, "outline")), 1)
 
+    def test_a_blueprint_refused_before_any_review_is_revised_from_one_finding_naming_the_task_and_the_field(self):
+        blueprint = self.stubbed(body=STANDARD, replies={**REFUSED_REPLIES, "plan": UNTESTED_PLAN_ENTRY,
+                                                         "plan-revise": REVISED_ENTRY})
+        self.stopped(blueprint, blueprint.deliver(plan="blueprint"), "plan-refused", "owner-decision")
+        self.assertEqual(self.launched(blueprint, "plan-review"), [])
+
+        self.check_entered(self.answered(blueprint, "blueprint"), "blueprint")
+
+        (prompt,) = self.revisions(blueprint, "plan-revise")
+        self.assertIn("task 1 lacks decided_in", prompt)
+        self.assertIn(issue_setup.NO_PLAN_REVIEW, prompt)
+        (rereview,) = self.revisions(blueprint, "plan-rereview")
+        self.assertIn(issue_setup.NO_PLAN_REVIEW, rereview)
+
     def test_an_outline_refused_at_its_mapping_with_no_review_is_revised_from_one_finding_naming_the_refusal(self):
         run = self.outlined({"outline": UNMAPPED, "outline-fix": UNMAPPED, "outline-revise": dict(OUTLINE, approach=FIRST),
                              "design-rereview": DESIGN_FINDINGS})
@@ -101,6 +116,11 @@ class PlanRefusedContinueTest(OutlineScenario):
         self.assertIn("refused", prompt)
         self.assertIn(ANSWER, prompt)
         self.assertIn(UNMAPPED["approach"], prompt)
+        self.assertIn(issue_setup.NO_DESIGN_REVIEW, prompt)
+        (rereview,) = self.revisions(run, "design-rereview")  # the re-review is told no design review read the outline
+        self.assertIn(issue_setup.NO_DESIGN_REVIEW, rereview)
+        self.assertIn("unless an earlier finding says no design review has read an outline of this issue yet",
+                      (PROCEDURES / "design-rereview.md").read_text("utf-8"))
 
     def test_an_outline_revision_refused_at_its_mapping_after_a_review_is_revised_from_the_review_and_a_finding_naming_the_refusal(self):
         run = self.outlined({"outline": OUTLINE, "design-review": DESIGN_FINDINGS,
@@ -115,6 +135,7 @@ class PlanRefusedContinueTest(OutlineScenario):
         self.assertIn(FINDING["failing_input"], prompt)  # the review's finding the first revision answered
         self.assertIn("refused", prompt)  # and the refusal of that revision
         self.assertIn(REFUSED, prompt)
+        self.assertNotIn(issue_setup.NO_DESIGN_REVIEW, prompt)  # a review did read an outline before
 
 
 if __name__ == "__main__":

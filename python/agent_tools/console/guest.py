@@ -84,7 +84,7 @@ arrived), how many of each arrived, and counts and flags only for the logins, ne
 
 A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects, own_sprints)`
 takes the keyword inputs of `view.derive_view` and a guest's project ids and returns inputs that
-hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `sprints` and
+hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `suite_time`, `sprints` and
 `pending` keep the members of a listed project; `sessions` keep only those whose repository is a
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
@@ -274,7 +274,7 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
-                             "prompted_sprints"})
+                             "prompted_sprints", "suite_time"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -674,6 +674,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     keep("movement", lambda key, _: key in projects)
     keep("owner_notices", lambda key, _: key in projects)
     keep("issue_titles", lambda key, _: key in projects)
+    keep("suite_time", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
     keep("deliveries", lambda _, value: value.session_id in session_ids)

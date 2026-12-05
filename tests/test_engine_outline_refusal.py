@@ -11,9 +11,9 @@ import unittest
 
 from agent_tools.delivery import engine_session, issue_setup
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_outline_fixtures import NO_CARRIES, OUTLINE, TWO_CRITERIA_BODY, UNMAPPED, UNPROVEN
-from tests.engine_outline_scenario import OutlineScenario, procedure_document
-from tests.engine_plan_fixtures import REFUSED_REPLIES
+from tests.engine_outline_fixtures import NO_CARRIES, OUTLINE, TWO_CRITERIA_BODY, UNMAPPED, UNPROVEN, UNTESTED
+from tests.engine_outline_scenario import STANDARD, OutlineScenario, procedure_document
+from tests.engine_plan_fixtures import REFUSED_REPLIES, UNTESTED_PLAN_ENTRY
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
@@ -30,7 +30,8 @@ PLAIN_BODY = ("Add a greet() function to the fixture module, next to `secrets/x.
               "- AC3: greet() is documented\n")
 
 JUDGED = ("outline.criteria", "default.criteria", "outline.start", "outline.plan-preflight", "outline.outline", "outline.outline-mapped",
-          "outline.outline-proven", "outline.outline-fix", "outline.fix-mapped", "outline.fix-proven",
+          "outline.outline-proven", "outline.outline-tested", "outline.outline-fix", "outline.fix-mapped", "outline.fix-proven",
+          "outline.fix-tested",
           "outline.outline-read", "outline.design-review", "outline.design-graded", "outline.outline-note")
 STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build", "outline-slice", "default"), only=JUDGED)
 
@@ -79,6 +80,47 @@ class OutlineRefusalTest(OutlineScenario):
 
         self.assertIn(("outline-proven", "unproven"), run.transitions(run.runs()[0]))
 
+    def test_a_slice_missing_a_plan_field_is_refused_before_design_review_on_the_outline_route(self):
+        run = self.refused({"outline": UNTESTED, "outline-fix": UNTESTED})
+
+        transitions = run.transitions(run.runs()[0])
+        self.assertLess(transitions.index(("outline-tested", "untested")), transitions.index(("fix-tested", "untested")))
+        fixes = self.launched(run, "outline-fix")
+        self.assertEqual(len(fixes), 1)
+        for field in ("decided_in", "extends", "expensive_reason"):
+            self.assertIn(field, fixes[0]["prompt"])
+        mended = self.outlined({"outline": UNTESTED, "outline-fix": OUTLINE})
+
+        self.finish(mended, "done")
+
+        self.assertIn(("fix-tested", "tested"), mended.transitions(mended.runs()[0]))
+        self.assertEqual(len(self.launched(mended, "design-review")), 1)
+
+    def test_a_slice_missing_a_plan_field_is_refused_before_design_review_on_the_default_route(self):
+        run = self.outlined({"outline": UNTESTED, "outline-fix": UNTESTED})
+
+        self.stopped(run, run.deliver(plan=None), "plan-refused", "owner-decision")
+
+        transitions = run.transitions(run.runs()[0])
+        self.assertLess(transitions.index(("outline-tested", "untested")), transitions.index(("fix-tested", "untested")))
+        self.assertEqual(self.launched(run, "design-review"), [])
+        self.assertEqual(len(self.launched(run, "outline-fix")), 1)
+        mended = self.outlined({"outline": UNTESTED, "outline-fix": OUTLINE})
+
+        done = mended.deliver(plan=None)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(("fix-tested", "tested"), mended.transitions(mended.runs()[0]))
+        self.assertEqual(len(self.launched(mended, "design-review")), 1)
+
+    def test_a_blueprint_task_missing_a_plan_field_is_refused_before_plan_review(self):
+        run = self.stubbed(body=STANDARD, replies={**REFUSED_REPLIES, "plan": UNTESTED_PLAN_ENTRY})
+
+        self.stopped(run, run.deliver(plan="blueprint"), "plan-refused", "owner-decision")
+
+        self.assertIn(("plan-tested", "untested"), run.transitions(run.runs()[0]))
+        self.assertEqual(self.launched(run, "plan-review"), [])
+
     def test_an_issue_with_plain_ac_lines_stops_at_setup_on_the_outline_routes_before_any_session_and_passes_on_the_blueprint_route(self):
         for route, plan in (("outline", "outline"), ("default", None)):
             with self.subTest(route=route):
@@ -111,7 +153,9 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions"})
         self.assertEqual(properties["status"], {"enum": ["planned", "blocked"]})
         slice_schema = properties["slices"]["items"]
-        self.assertEqual(set(slice_schema["properties"]), {"n", "change", "files", "test", "assertion", "carries", "depends"})
+        self.assertEqual(set(slice_schema["properties"]), {
+            "n", "change", "files", "test", "assertion", "carries", "depends", "decided_in", "extends",
+            "expensive_reason"})
         self.assertEqual(slice_schema["properties"]["carries"], {"type": "string"})
         self.assertEqual(slice_schema["properties"]["files"], {"type": "array", "items": {"type": "string"}})
         criterion = properties["criteria"]["items"]
@@ -119,7 +163,7 @@ class OutlineRefusalTest(OutlineScenario):
         self.assertEqual(criterion["properties"]["kind"], {"enum": ["code", "evidence", "human", "note"]})
         for node in (schema, slice_schema, criterion):
             self.assertIs(node["additionalProperties"], False)
-            optional = {"depends"} if node is slice_schema else set()
+            optional = {"depends", "decided_in", "extends", "expensive_reason"} if node is slice_schema else set()
             self.assertEqual(set(node["required"]), set(node["properties"]) - optional)
         self.assertEqual(properties["risks"], {"type": "array", "items": {"type": "string"}})
         self.assertEqual(properties["questions"], {"type": "array", "items": {"type": "string"}})

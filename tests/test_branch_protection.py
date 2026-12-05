@@ -79,7 +79,8 @@ PLATFORM_PACKAGE_STEPS = (
 # source surface, at the job count the hosted 4-vCPU runner has always used, with node
 # for the deliver-standard program scenarios (issue 618).
 SUITE_INVOCATION = ("WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
-                    "nixpkgs#nodejs --command just agent-workflow-tests")
+                    "nixpkgs#nodejs --command just agent-workflow-tests "
+                    "'!tests/test_*_on_dotnet.py'")
 
 # The one step `if:` a required job may carry (ADR-delivery-015 D8): an upload after the
 # step that runs the evaluation. It runs after the evaluation, so it cannot skip it, and

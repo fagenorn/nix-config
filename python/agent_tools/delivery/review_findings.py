@@ -42,7 +42,7 @@ NON_CODE_KINDS: tuple[str, ...] = ("evidence", "human", "note")
 
 KINDS: tuple[str, ...] = (
     "edge-or-failure-path", "weak-test", "missing-test", "contract-mismatch", "stale-docs", "security",
-    "concurrency", "plan-step-not-executable", "other")
+    "concurrency", "plan-step-not-executable", "costly-test", "other")
 
 # Re-review steps of a route that stops on `findings` (the landing route) instead of looping on a usable reply.
 LANDING_REREVIEWS: frozenset[str] = frozenset({"merge-rereview"})

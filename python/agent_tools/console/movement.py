@@ -147,14 +147,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent_tools.claims import owner_actions
 from agent_tools.claims.forge_land_lock import LOCK_PREFIX, WAIT_PREFIX, WAITER
 from agent_tools.console import sprints
 from agent_tools.console.deliveries import branch_issue
 from agent_tools.console.sessions import at_ms
 from agent_tools.release.transaction_history import STATES, TERMINALS
 from agent_tools.release.transaction_storage import is_id
-from agent_tools.system import forge_api
+from agent_tools.system import forge_api, github_remote
 from agent_tools.system.forge_api import ForgeError
 
 MAX_PULLS = 50
@@ -572,7 +571,7 @@ def _last_reflog_ms(path: Path) -> int | None:
 
 def branch_updates(root: str, pattern: str | None) -> tuple[tuple[int, int], ...]:
     """`(issue, newest branch update ms)` of the branches the reflogs name, ascending by issue."""
-    common = owner_actions.git_common_dir(root)
+    common = github_remote.git_common_dir(root)
     if common is None or pattern is None:
         return ()
     heads = common / "logs" / "refs" / "heads"
@@ -601,7 +600,7 @@ def _state_of(path: Path) -> str | None:
 
 def release_reading(root: str) -> tuple[bool, tuple[str, ...]]:
     """Whether a release transaction is in progress, and the ids whose state is unreadable."""
-    common = owner_actions.git_common_dir(root)
+    common = github_remote.git_common_dir(root)
     if common is None:
         return (False, ())
     store = common / "agent-release" / "store"

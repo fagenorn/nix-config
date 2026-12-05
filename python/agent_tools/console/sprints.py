@@ -337,7 +337,8 @@ console did about a look card's approval:
                                       "line": <str>, "pair"?: "before" | "after"}],
                                       "look"?: {"issue": <int>, "pr": <int>, "head": <40 hex>,
                                                 "approve": <str>},
-                                      "replaces"?: {"round": <int>, "index": <int>}}]}
+                                      "replaces"?: {"round": <int>, "index": <int>},
+                                      "need"?: {"issue": <int>, "credential"?: true, "start"?: true}}]}
     question.withdrawn {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
                         "question": <str>}
     question.answered {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
@@ -359,7 +360,8 @@ The round the manager sends (inside the ask request) and the owner's answer (the
                     "needs_words": ["<exact text of an option>", ...],
                     "pictures": [{"picture": "<id>", "line": "<one line>",
                                   "pair": "before" | "after"}, ...],
-                    "replaces": {"round": <int >= 1>, "index": <int >= 0>}}, ...],
+                    "replaces": {"round": <int >= 1>, "index": <int >= 0>},
+                    "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true}}, ...],
      "blocker": true | false}                   (blocker optional, default false)
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "choice": <int >= 0>}
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "text": "<words>"}
@@ -372,9 +374,12 @@ lines, is the why; each option is at most `MAX_OPTION_CHARS`. `checked_round(rou
 `Refused` the first failure, in this order: `NO_QUESTIONS` (`questions` not a list, or empty), `TOO_MANY_QUESTIONS`,
 `BAD_BLOCKER` (`blocker` present and not a bool); then, per question (`n` counts from 1): `QUESTION_SHAPE` (not an
 object, or a key outside `question, context, blocks, options, recommended, needs_words, owner_only, consequential,
-pictures, look, replaces, action`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
+pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
 `ASK_TOO_LONG`, `QUESTION_MEMBER` for `context` (present and not a string non-empty after stripping),
-`CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), `OPTION_COUNT`, `QUESTION_MEMBER` for `options` (an
+`CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), (#2175) `NEED_SHAPE` (`need` present and not an object of `issue`, an int that is not a bool
+and at least 1, and optionally `credential` and `start`, each `true`) and `CREDENTIAL_WORDS` (a `need` with
+`credential` on a question that has `needs_words`), `OPTION_COUNT` (two to four options, exactly one when the need is a
+credential), `QUESTION_MEMBER` for `options` (an
 option not a string non-empty after stripping), `OPTION_TOO_LONG`, `QUESTION_MEMBER` for `options` again (an option
 with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal after stripping) and
 `NO_RECOMMENDATION` (`recommended` not a string whose strip equals one stripped option), then (#1260) `LOOK_SHAPE`
@@ -415,7 +420,7 @@ gave one, `"needs_words"` (the stripped option texts, in the given order) only w
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
 it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped) only when it gave one, and
 `"pictures"` (`{"picture", "line"}` plus `"pair"` when given) only when it gave a non-empty list, and `"replaces"`
-(`{"round", "index"}`) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
+(`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
 (exactly those keys, plus an optional `"dry_run"` that must be `true`) and returns `(sprint_id, secret, round,
@@ -434,7 +439,7 @@ round gave none) and `owner_only` (`Question.owner_only`, false unless the round
 console's owner or the colleague who started the sprint answers, #1263) and `consequential`
 (`Question.consequential`, false unless the round marked it: the
 page opens its card with nothing picked, #1265) and `action` (`Question.action`, None when the round gave none) and
-`action_used_at` (`action_card.folded_use`). Each checked question's pictures become `Question.pictures`,
+`action_used_at` (`action_card.folded_use`) and `need` (`Question.need`, the checked mark, None when the round gave none, #2175). Each checked question's pictures become `Question.pictures`,
 `QuestionPicture`s in order. A `picture.stored` row adds its `picture` to `SprintState.pictures` when its
 `sprint_id` is folded and `picture` fully matches `PICTURE_ID`; any other such row changes nothing. A
 `questions.asked`, `brief.sent` or `sprint.reported` row of a folded sprint adds the members of its top-level
@@ -935,6 +940,10 @@ OPTION_COUNT = "question {n} needs two to four options"
 OPTION_TWICE = "question {n} offers one option twice"
 NO_RECOMMENDATION = "question {n} recommends none of its options"
 NEEDS_WORDS_SHAPE = "question {n}'s needs_words must list some of its options, each once"
+NEED_SHAPE = ("question {n}'s need is not an object of issue (a whole number of at least 1), "
+              "and credential and start, each true when given")
+CREDENTIAL_WORDS = "question {n} is a credential need and takes no needs_words: its one option is the answer"
+CREDENTIAL_ANSWER = "this card only asks whether the key is in place: pick its option and type nothing"
 OWNER_ONLY_SHAPE = "question {n}'s owner_only must be true when given"
 CONSEQUENTIAL_SHAPE = "question {n}'s consequential must be true when given"
 WORDS_NEEDED = "say what to change"
@@ -1194,6 +1203,7 @@ class Question:
     consequential: bool = False
     action: QuestionAction | None = None
     action_used_at: str | None = None
+    need: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -1730,7 +1740,8 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                                                                 "options", "recommended",
                                                                 "needs_words", "owner_only",
                                                                 "consequential", "pictures",
-                                                                "look", "replaces", "action"}:
+                                                                "look", "replaces", "action",
+                                                                "need"}:
         raise Refused(QUESTION_SHAPE.format(n=n))
     text, blocks = question.get("question"), question.get("blocks")
     if not _text(text):
@@ -1749,8 +1760,15 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
             raise Refused(QUESTION_MEMBER.format(n=n, member="context"))
     if not _line(blocks):
         raise Refused(QUESTION_MEMBER.format(n=n, member="blocks"))
+    need = question.get("need")
+    if "need" in question and not _need_mark(need):
+        raise Refused(NEED_SHAPE.format(n=n))
+    credential = "need" in question and need.get("credential") is True
+    if credential and "needs_words" in question:
+        raise Refused(CREDENTIAL_WORDS.format(n=n))
     options = question.get("options")
-    if not isinstance(options, list) or not MIN_OPTIONS <= len(options) <= MAX_OPTIONS:
+    if (not isinstance(options, list)
+            or (len(options) != 1 if credential else not MIN_OPTIONS <= len(options) <= MAX_OPTIONS)):
         raise Refused(OPTION_COUNT.format(n=n))
     if not all(_text(option) for option in options):
         raise Refused(QUESTION_MEMBER.format(n=n, member="options"))
@@ -1816,10 +1834,18 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                              "approve": question["action"]["approve"].strip()}
     if "replaces" in question:
         checked["replaces"] = {"round": replaces["round"], "index": replaces["index"]}
+    if "need" in question:
+        checked["need"] = dict(need)
     return checked
 
 
 HEAD = re.compile(r"[0-9a-f]{40}")
+
+
+def _need_mark(need: object) -> bool:
+    return (isinstance(need, dict) and "issue" in need and set(need) <= {"issue", "credential", "start"}
+            and _id(need["issue"]) and need["issue"] >= 1
+            and all(need[key] is True for key in ("credential", "start") if key in need))
 
 
 def _look_mark(look: object) -> bool:
@@ -2776,6 +2802,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                owner_only=row.get("owner_only", False) is True,
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
+                               need=row.get("need"),
                                pictures=tuple(QuestionPicture(p["picture"], p["line"],
                                                               p.get("pair"))
                                               for p in row.get("pictures", ())))

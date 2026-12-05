@@ -7,7 +7,8 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import acceptance_criteria, lane_rule
+from agent_tools.claims import issue_body as parser
+from agent_tools.delivery import lane_rule
 from agent_tools.delivery.engine_graders import GRADERS, NON_CODE_KINDS, dropped
 
 TIER = "fast"
@@ -101,6 +102,8 @@ COLON_ISSUE = "# t\n\nbody\n\n## Acceptance criteria:\n\n- [ ] [code] one\n"
 TITLED_ISSUE = "# Acceptance criteria\n\nbody\n\n## Acceptance criteria\n\n- [ ] [code] one\n"
 S1 = {"n": 1, "change": "c", "files": ["a.py"], "test": "t", "assertion": "a"}
 S2 = dict(S1, n=2, change="d")
+T1 = dict(S1, decided_in="the shell", extends="none", expensive_reason="")
+TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "the shell", "extends": "t.py T.t", "expensive_reason": "r"}
 
 
 def mapping(slices, criteria, issue=OUTLINE_ISSUE, step="outline"):
@@ -126,6 +129,26 @@ class GraderTest(unittest.TestCase):
         ("prove-gate", {"run.stopped": "prove-unresolved", "prove.named": []}, "answer"),
         ("outline-proven", {"outline.slices": [S1]}, "proven"),
         ("outline-proven", {"outline.slices": []}, "unproven"),
+        ("outline-tested", {"outline.slices": [T1]}, "tested"),
+        ("outline-tested", {"outline-fix.slices": [T1, dict(T1, n=2, expensive_reason="a run shows it")]}, "tested"),
+        ("outline-tested", {"outline.slices": [dict(T1, decided_in="")]}, "untested"),
+        ("outline-tested", {"outline.slices": [{k: v for k, v in T1.items() if k != "extends"}]}, "untested"),
+        ("outline-tested", {"outline.slices": [dict(T1, extends="  ")]}, "untested"),
+        ("outline-tested", {"outline.slices": [{k: v for k, v in T1.items() if k != "expensive_reason"}]}, "untested"),
+        ("outline-tested", {"outline.slices": [dict(T1, expensive_reason=None)]}, "untested"),
+        ("outline-tested", {"outline.slices": [T1, S2]}, "untested"),
+        ("outline-tested", {"outline.slices": None}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK], "plan.task_numbers": [1]}, "tested"),
+        ("plan-tested", {"plan-revise.tasks": [], "plan-revise.task_numbers": []}, "tested"),
+        ("plan-tested", {"plan.tasks": [], "plan.task_numbers": [1]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK], "plan.task_numbers": [2]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK], "plan.task_numbers": [1, 2]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK]}, "untested"),
+        ("plan-tested", {"plan.tasks": [{k: v for k, v in TASK.items() if k != "decided_in"}],
+                         "plan.task_numbers": [1]}, "untested"),
+        ("plan-tested", {"plan.tasks": [TASK, dict(TASK, n=2, extends=" ")], "plan.task_numbers": [1, 2]}, "untested"),
+        ("plan-tested", {"plan.tasks": [dict(TASK, expensive_reason=3)], "plan.task_numbers": [1]}, "untested"),
+        ("plan-tested", {"plan.tasks": "none", "plan.task_numbers": []}, "untested"),
         ("toy-tally", {"review-a.verdict": "approve", "review-b.verdict": "approve"}, "accept"),
         ("toy-tally", {"review-a.verdict": "approve", "review-b.verdict": "revise"}, "revise"),
         ("review-capability", {"contract.capabilities": {
@@ -309,8 +332,8 @@ class GraderTest(unittest.TestCase):
         for heading in ("## Acceptance criteria:", "### acceptance criteria :", "## Acceptance criteria: ##"):
             with self.subTest(heading=heading):
                 body = f"## Problem\n\nx\n\n{heading}\n\n- [ ] [human] One\n"
-                self.assertEqual([c.text for c in acceptance_criteria.acceptance_criteria(body)], ["One"])
-        self.assertEqual(acceptance_criteria.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
+                self.assertEqual([c.text for c in parser.acceptance_criteria(body)], ["One"])
+        self.assertEqual(parser.acceptance_criteria("## Acceptance criteria: none\n\n- [ ] One\n"), [])
 
     def test_a_measure_that_asks_for_a_post_deploy_figure_is_not_a_posted_measure_but_a_posted_result_is(self):
         cases = {"[code] latency, measured: post-deploy latency is below 50 ms": False,
@@ -321,7 +344,7 @@ class GraderTest(unittest.TestCase):
         for text, asked in cases.items():
             with self.subTest(text=text):
                 body = f"## Acceptance criteria\n\n- [ ] {text}\n"
-                found = acceptance_criteria.posted_measures(acceptance_criteria.acceptance_criteria(body))
+                found = parser.posted_measures(parser.acceptance_criteria(body))
                 self.assertEqual(len(found), 1 if asked else 0)
 
     def test_the_lite_tally_counts_an_ungraded_code_criterion_as_a_finding(self):
@@ -792,6 +815,8 @@ class OutlineGraderTest(unittest.TestCase):
     def test_the_outline_graders_declare_their_outcomes(self):
         self.assertEqual(GRADERS["outline-mapped"].outcomes, ("mapped", "unmapped"))
         self.assertEqual(GRADERS["outline-proven"].outcomes, ("proven", "unproven"))
+        self.assertEqual(GRADERS["outline-tested"].outcomes, ("tested", "untested"))
+        self.assertEqual(GRADERS["plan-tested"].outcomes, ("tested", "untested"))
 
 
 if __name__ == "__main__":

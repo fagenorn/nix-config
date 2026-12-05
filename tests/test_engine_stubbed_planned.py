@@ -17,9 +17,9 @@ import unittest
 
 from agent_tools.delivery.engine_core import RunCall, Stop
 from tests.engine_fixture import AdoptedFixtures
-from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TEXT,
-                                        PLANNED_REPLIES, REVISED_PLAN_TEXT)
-from tests.engine_planned_support import Planned, PlannedWalk, asked, revised
+from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TASK, PLAN_TEXT,
+                                        PLANNED, PLANNED_REPLIES, REVISED_PLAN_TEXT)
+from tests.engine_planned_support import Planned, PlannedWalk, asked, planning_setup, revised
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
@@ -44,9 +44,9 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], (Scenario, Replayed))
 
 
-JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-read", "plan-review", "plan-graded",
-          "plan-revise", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
-          "direct-lane", "verification", "look-gate", "looking", "landing", "closing")
+JUDGED = ("start", "issue", "lane", "plan-preflight", "plan", "plan-tested", "plan-read", "plan-review",
+          "plan-graded", "plan-revise", "replan-tested", "plan-reread", "plan-rereview", "plan-regraded", "plan-note", "plan-revised-note",
+          "direct-lane", "verification", "look-gate", "looking", "land-gate", "landing", "closing")
 STEPS = StepCoverage(PROCEDURES, ("deliver",), only=JUDGED)
 
 
@@ -58,9 +58,10 @@ class PlannedRouteTest(Planned):
 
         self.assertEqual(run.transitions(run.runs()[0]),
                          [("start", "done"), ("issue", "read"), ("lane", "standard"), ("plan-preflight", "clear"),
-                          ("plan", "planned"), ("plan-read", "read"), ("plan-review", "pass"),
-                          ("plan-graded", "clean"), ("plan-note", "posted"), ("direct-lane", "done"),
-                          ("verification", "done"), ("look-gate", "unmarked"), ("landing", "done"),
+                          ("plan", "planned"), ("plan-tested", "tested"), ("plan-read", "read"),
+                          ("plan-review", "pass"),
+                          ("plan-graded", "clean"), ("plan-note", "posted"), ("stack-sync-build", "free"),
+                          ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
                           ("closing", "done")])
         self.assertEqual(self.keys(run), ["applies", "plan", "plan-review", "implement", "lite-review"])
         self.assertIn(str(run.worktree_path), self.launch(run, "plan")["prompt"])
@@ -80,15 +81,18 @@ class PlannedBranchTest(PlannedWalk):
     def test_a_plan_review_with_findings_gets_exactly_one_revise_and_the_revised_plan_briefs_the_implementer(self):
         review = asked(PLAN_FINDINGS)
         opened = reported("open-findings", "read", {"findings": [PLAN_FINDINGS["findings"][0]]})
-        revise = reported("plan-revise", "planned", {"task_numbers": [1], "declines": []})
+        revise = reported("plan-revise", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK], "declines": []})
         reread = reported("plan-reread", "read", {"text": REVISED_PLAN_TEXT, "digest": "d2"})
 
-        replay = self.deliver(review, revised(PLAN_PASS), reported("plan-revised-note", "posted"))
+        synced = self.deliver(review, revised(PLAN_PASS), reported("plan-revised-note", "posted"))
+        self.assertEqual(synced.action.step, "stack-sync-build", "the blocker is synced in before the lane starts")
+        replay = self.deliver(review, revised(PLAN_PASS), reported("plan-revised-note", "posted"),
+                              reported("stack-sync-build", "free", {"verdict": "free"}))
 
-        self.assertEqual(self.edges(replay)[3:14],
-                         [("plan-preflight", "clear"), ("plan", "planned"), ("plan-read", "read"),
-                          ("plan-review", "findings"), ("plan-graded", "findings"), ("open-findings", "read"),
-                          ("plan-revise", "planned"),
+        self.assertEqual(self.edges(replay)[3:16],
+                         [("plan-preflight", "clear"), ("plan", "planned"), ("plan-tested", "tested"),
+                          ("plan-read", "read"), ("plan-review", "findings"), ("plan-graded", "findings"),
+                          ("open-findings", "read"), ("plan-revise", "planned"), ("replan-tested", "tested"),
                           ("plan-reread", "read"), ("plan-rereview", "pass"), ("plan-regraded", "clean"),
                           ("plan-revised-note", "posted")])
         self.assertIn("task 1 names no proving test", self.prompt_of(self.deliver(review, opened), "plan-revise"))
@@ -107,6 +111,19 @@ class PlannedBranchTest(PlannedWalk):
         self.assertNotIn(("plan-note", "posted"), edges)
         self.assertIn(("plan-revised-note", "posted"), edges)
 
+    def test_a_plan_whose_task_numbers_pick_a_task_its_tasks_do_not_hold_is_refused_before_each_review(self):
+        stopped = Stop("plan-refused", "owner-decision", "open-findings")
+        first = self.deliver(planning_setup() + reported("plan", "planned", dict(PLANNED, task_numbers=[1], tasks=[])))
+
+        self.assertEqual(first.action, stopped)
+        self.assertEqual(self.edges(first)[-1], ("plan-tested", "untested"))
+
+        revised_mismatch = reported("plan-revise", "planned", dict(PLANNED, task_numbers=[1], tasks=[], declines=[]))
+        second = self.deliver(asked(PLAN_FINDINGS), reported("open-findings", "read", {"findings": []}), revised_mismatch)
+
+        self.assertEqual(second.action, stopped)
+        self.assertEqual(self.edges(second)[-1], ("replan-tested", "untested"))
+
     def test_a_pass_re_review_carrying_a_blocking_finding_is_refused_and_builds_nothing(self):
         replay = self.deliver(asked(PLAN_FINDINGS), revised(PLAN_PASS_BLOCKED))
 
@@ -115,7 +132,9 @@ class PlannedBranchTest(PlannedWalk):
 
     def test_a_marked_issue_plans_on_the_standard_lane_and_stops_at_awaiting_look(self):
         replay = self.deliver(asked(PLAN_PASS, marked=True), reported("plan-note", "posted"),
+                              reported("stack-sync-build", "free", {"verdict": "free"}),
                               reported("direct-lane", "done", self.ended("done")),
+                              reported("stack-sync-verify", "free", {"verdict": "free"}),
                               reported("verification", "done", self.ended("done")),
                               reported("looking", "awaiting-look", self.ended("awaiting-look")))
 
