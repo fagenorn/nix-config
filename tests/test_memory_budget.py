@@ -390,7 +390,7 @@ class GuideTest(unittest.TestCase):
         kinds = re.findall(r"^- `([a-z_]+)`:", self.alerts, re.MULTILINE)
         self.assertEqual(kinds, [
             "jetsam", "low_memory", "fseventsd_restarted", "fseventsd_held", "fseventsd_restart_failed",
-            "memory_kill", "floor_unmet", "jetsam_priority_unset", "unowned_memory", "verify_tree",
+            "memory_kill", "floor_unmet", "jetsam_priority_unset", "jetsam_priority_mismatch", "unowned_memory", "verify_tree",
             "omlx_restarted"])
 
     def test_the_guide_states_the_reactive_restart(self):

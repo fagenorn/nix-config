@@ -380,7 +380,10 @@ a successful set (`omlx_priority_resets`). The read-back in the log line shows
 the set took; the record's value is what the kernel held between samples. The
 sampler puts the record's value in `omlx_jetsam_priority`, so the day line shows
 whether the kernel kept it, and queues `jetsam_priority_unset` when the call
-failed or the resets are above zero.
+failed or the resets are above zero. That record is the only source: the sampler never reads launchctl's
+`jetsam priority` field (it showed 40 while the kernel held 190), so a missing record, or one naming another
+pid or a reset count above zero, leaves the day line's `omlx_jetsam_priority` null, which `omlx-memory-day` does
+not judge.
 
 ### Unowned memory
 
@@ -493,6 +496,8 @@ The kinds:
   workload it may end that would bring it over (once per episode).
 - `jetsam_priority_unset`: `memory-floor` could not set oMLX's kernel jetsam
   priority, or the value did not hold after a set (once per episode).
+- `jetsam_priority_mismatch`: the kernel priority the floor record read for oMLX differs from
+  `omlxJetsamPriority`; the text names both values (once per episode, closed by a matching reading).
 - `unowned_memory`: unowned memory passed `unownedAlertGiB` (once per episode).
 - `verify_tree`: a verify run's whole process tree passed `verifyAlertGiB`; one
   alert per run, sent once its history line is read, naming its command

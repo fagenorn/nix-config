@@ -58,14 +58,14 @@ Auxiliary data:
 """
 
 
-def launchctl(runs, reason):
+def launchctl(runs, reason, priority=40):
     return (
         "system/org.nixos.omlx = {\n"
         "\tstate = running\n"
         f"\truns = {runs}\n"
         "\tpid = 73552\n"
         f"\tlast exit reason = {reason}\n"
-        "\tjetsam priority = 40\n"
+        f"\tjetsam priority = {priority}\n"
         "\tproperties = {\n\t\truns = 99\n\t}\n"
         "}\n"
     )
@@ -275,7 +275,7 @@ class SampleTest(WatchCase):
         self.assertEqual(self.log_json_at(self.peaks_file), [DAY_LINE])
         saved = self.read_state()
         self.assertEqual((saved["day"], saved["since"], saved["jetsam_exits"]), ("2026-11-24", "2026-11-22", 0))
-        self.assertEqual((saved["samples"], saved["omlx_jetsam_priority"]), (1, 40))
+        self.assertEqual((saved["samples"], saved["omlx_jetsam_priority"]), (1, None))
         self.assertIsNone(saved["peak_others_bytes"])
 
     def log_json_at(self, path):
@@ -391,7 +391,7 @@ class ParseTest(unittest.TestCase):
     def test_launchctl_reads_only_top_level_fields(self):
         self.assertEqual(
             omlx_memory_watch.parse_launchctl(launchctl(7, "OS_REASON_JETSAM")),
-            {"runs": 7, "pid": 73552, "jetsam_priority": 40, "last_exit_reason": "OS_REASON_JETSAM"})
+            {"runs": 7, "pid": 73552, "last_exit_reason": "OS_REASON_JETSAM"})
 
 
     def test_compressions_are_read_when_vm_stat_prints_them(self):
@@ -730,28 +730,53 @@ class FloorRecordTest(WatchCase):
             "eleven-m5: the memory floor ended _github-runner's workload cargo test (9 processes, "
             "31.0 GiB, over the 24 GiB run bound). Available 0.2 GiB before, 140.3 GiB after. " + SEE])
 
-    def test_the_kernel_priority_replaces_launchctls_only_for_the_same_pid_and_no_reset(self):
+    def test_the_kernel_priority_is_the_only_source_and_only_for_the_same_pid_and_no_reset(self):
         self.settings_on()
-        for pid, resets, expected in ((73552, 0, 100), (999, 0, 40), (73552, 3, 40)):
+        for pid, resets, expected in ((73552, 0, 100), (999, 0, None), (73552, 3, None)):
             with self.subTest(pid=pid, resets=resets):
                 self.put_state(state(floor_kills_seen=0))
                 self.floor(omlx_pid=pid, omlx_priority_resets=resets, omlx_kernel_priority=100)
                 self.assertEqual(self.sample().returncode, 0)
                 self.assertEqual(self.read_state()["omlx_jetsam_priority"], expected)
 
+    def test_a_kernel_priority_of_40_against_the_declared_190_is_reported_once(self):
+        self.settings_on()
+        self.launchctl(launchctl(7, "(none)", priority=190))
+        self.floor(omlx_kernel_priority=40, declared_priority=190)
+        for _ in range(2):
+            self.assertEqual(self.sample("--omlx-jetsam-priority", "190").returncode, 0)
+        self.assertEqual(self.read_state()["omlx_jetsam_priority"], 40)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: oMLX's kernel jetsam priority is 40, not the declared 190. " + SEE])
+        # A matching reading closes the episode; a later mismatch reports again.
+        self.floor(omlx_kernel_priority=190, declared_priority=190)
+        self.assertEqual(self.sample("--omlx-jetsam-priority", "190").returncode, 0)
+        self.assertFalse(self.read_state()["priority_mismatch_open"])
+        self.floor(omlx_kernel_priority=40, declared_priority=190)
+        self.assertEqual(self.sample("--omlx-jetsam-priority", "190").returncode, 0)
+        self.assertEqual(len(self.texts()), 2)
+        # launchctl's own 40 with no floor record is no reading at all.
+        (self.d / "floor.json").unlink()
+        self.put_state(state())
+        self.launchctl(launchctl(7, "(none)", priority=40))
+        self.assertEqual(self.sample("--omlx-jetsam-priority", "190").returncode, 0)
+        self.assertIsNone(self.read_state()["omlx_jetsam_priority"])
+        self.assertEqual(self.texts()[2:], [])
+
     def test_an_unset_priority_alerts_once_per_episode(self):
         self.settings_on()
         self.floor(omlx_priority_error="EPERM", omlx_kernel_priority=40)
         for _ in range(2):
             self.assertEqual(self.sample().returncode, 0)
-        self.assertEqual(self.texts(), [
+        unset = [text for text in self.texts() if "could not be set" in text]
+        self.assertEqual(unset, [
             "eleven-m5: oMLX's jetsam priority could not be set to 100 (EPERM); it is 40. " + SEE])
         self.floor()
         self.assertEqual(self.sample().returncode, 0)
         self.assertFalse(self.read_state()["priority_unset_open"])
         self.floor(omlx_priority_resets=2, omlx_kernel_priority=40)
         self.assertEqual(self.sample().returncode, 0)
-        self.assertEqual(self.texts()[1:], [
+        self.assertEqual([text for text in self.texts() if "could not be set" in text][1:], [
             "eleven-m5: oMLX's jetsam priority could not be set to 100 (put back 2 times); it is 40. " + SEE])
 
 
