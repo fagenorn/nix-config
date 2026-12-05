@@ -82,6 +82,12 @@ trigger has not fired (`not_yet`, exit 75). The pass writes the one `verify-due`
 follow-up, so the next pass runs the check again. A pass of a check is a `verify-result` and the close, and posts
 no owner prompt.
 
+An unattended assert check that fails counts as failed only when three passes agree (issue 2275): each of the
+first two failing runs writes a `verify-fail-run` note and a `pending` line (`fail_1_of_3`, `fail_2_of_3`), and the
+third records the `fail`, labels and prompts as before. A pass settles the check, so no later failure counts; a
+`could_not_run` run, like a `timeout` or an interruption, neither adds a note nor clears them. An observation
+(`mode: observe`) is judged on its first run.
+
 A run a signal ended is `interrupted`, never a result: the pass starts that check once more after the
 back-off `verify_interrupt` computes, still under the lease, and a second interruption holds the check
 `interrupted_twice` until the next pass, whose back-off is longer. Any run that ends without a signal
@@ -629,6 +635,11 @@ class _Pass:
             "hit" if outcome == "met" else "miss")
         if state == prev:
             return self.line(index, ac, state, "unchanged")
+        if state == "fail":
+            seen = self.fail_runs(index) + 1
+            if seen < verify_issues.FAIL_RUNS:
+                self.write_fail_run(index, ac, key, seen)
+                return self.line(index, ac, "pending", f"fail_{seen}_of_{verify_issues.FAIL_RUNS}")
         facts = {**due.facts, **facts}
         if state == "fail" and check.get("on_fail", "label") == "ask":
             posted = self.record(index, ac, state, code, facts, command, output)
@@ -641,6 +652,19 @@ class _Pass:
         self.line(index, ac, state, "changed")
         if state == "miss":
             self.follow_up(index, ac, key, posted, _fenced_of(posted.body))
+
+    def fail_runs(self, index: int) -> int:
+        """The failing runs of check `index` noted so far: a result of the check is final or a counted failure,
+        so the notes of a check that has none are all of its streak, and a pass ends it by settling the check."""
+        return sum(1 for m in self.markers if m.kind == verify_issues.FAIL_RUN
+                   and m.fields.get("block") == self.block_key and m.fields.get("check") == str(index)
+                   and forge_markers.is_live(m, self.markers))
+
+    def write_fail_run(self, index: int, ac: str, key: Mapping[str, str], seen: int) -> None:
+        """Note one failing run of the check, which no result records until the last one agrees."""
+        forge_markers.post(self.slug, self.number, forge_markers.render(
+            verify_issues.FAIL_RUN, {**key, "ac": ac, "host": self.host},
+            f"{ac} failed on {self.host}: {seen} of {verify_issues.FAIL_RUNS} passes."))
 
     # --- running ---------------------------------------------------------------
 

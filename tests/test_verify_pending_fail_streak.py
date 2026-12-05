@@ -1,0 +1,66 @@
+"""A failing unattended check counts as failed only after three passes agree (issue 2275).
+
+Runner passes over a held issue against ForgeWorld, the check's command answering a scripted sequence: the
+first two failing runs are only noted, the third records the failure; a pass in between settles the check
+and no later failure counts; a pass that could not run neither counts toward the streak nor clears it.
+Run: just agent-workflow-tests
+"""
+from .test_verify_pending import PassBase, check, line
+
+TIER = "integration"  # its pass cases run PassBase passes against ForgeWorld and spawn real children
+
+RATE_LIMITED = "gh: API rate limit exceeded for user ID 1 (HTTP 429)\n"
+
+
+class FailStreakTest(PassBase):
+    def hold_bad(self):
+        """A failing check beside one that never settles, so a pass of the first leaves the issue open."""
+        self.hold(check(run={"command": "check-bad"}), check(ac="AC2", run={"command": "check-later"}))
+
+    def script(self, outcome):
+        """Make the command of AC1 answer `outcome`: fail, pass or limited."""
+        exit_code, stderr = {"fail": (1, ""), "pass": (0, ""), "limited": (1, RATE_LIMITED)}[outcome]
+        self.world.respond("verify-bad", [], exit=exit_code, stderr=stderr)
+
+    def ac1(self, outcome):
+        """One pass with AC1 answering `outcome`: the line of AC1."""
+        self.script(outcome)
+        return self.run_pass()[0]
+
+    def recorded(self):
+        return [m.fields["state"] for m in self.markers("verify-result")]
+
+    def failed(self):
+        return "verification-failed" in self.world.issue()["labels"]
+
+    def test_three_failing_passes_in_a_row_count_as_failed(self):
+        self.hold_bad()
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_1_of_3"))
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_2_of_3"))
+        self.assertEqual((self.recorded(), self.failed()), ([], False))
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "fail", "changed"))
+        self.assertEqual((self.recorded(), self.failed()), (["fail"], True))
+
+    def test_a_pass_in_between_clears_the_streak(self):
+        self.hold_bad()
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_1_of_3"))
+        self.assertEqual(self.ac1("pass"), line(0, "AC1", "pass", "changed"))
+        for _ in range(2):
+            self.assertEqual(self.ac1("fail"), line(0, "AC1", "pass", "resolved"))
+        self.assertEqual((self.recorded(), self.failed()), (["pass"], False))
+
+    def test_a_run_that_could_not_run_neither_counts_nor_clears(self):
+        self.hold_bad()
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_1_of_3"))
+        self.assertEqual(self.ac1("limited"), line(0, "AC1", "could_not_run", "rate_limited"))
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "pending", "fail_2_of_3"))
+        self.assertEqual(self.ac1("limited"), line(0, "AC1", "could_not_run", "rate_limited"))
+        self.assertEqual((self.recorded(), self.failed()), ([], False))
+        self.assertEqual(self.ac1("fail"), line(0, "AC1", "fail", "changed"))
+        self.assertEqual((self.recorded(), self.failed()), (["fail"], True))
+
+    def test_the_streak_of_one_check_is_not_the_streak_of_another(self):
+        self.hold(check(run={"command": "check-bad"}), check(ac="AC2", run={"command": "check-bad"}))
+        self.assertEqual([entry["reason"] for entry in self.run_pass()], ["fail_1_of_3", "fail_1_of_3"])
+        self.assertEqual([entry["reason"] for entry in self.run_pass()], ["fail_2_of_3", "fail_2_of_3"])
+        self.assertEqual([entry["reason"] for entry in self.run_pass()], ["changed", "changed"])
