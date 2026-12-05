@@ -59,7 +59,7 @@ Contract:
   `goal-picture` is `goal-open` with a small PNG pasted into the goal field by a paste event dispatched in the page
   (`PASTE_PICTURE`), so the box shows its removable preview, and `sprint-goal-picture` is `sprint-fold-open` whose seeded
   `goal.stated` row lists one stored picture, so the sprint's goal fold shows its thumbnail; the base console without
-  them is the before picture (#2245);
+  them is the before picture;
   `inbox-card` is `owner/web`'s question card with
   two options and an owner check beside it, and `owner/api`'s question as the second row; `question-words` and `question-refused` are
   `owner/web`'s look-check question card (Approve, Approve with one fix, Ask for changes, the last

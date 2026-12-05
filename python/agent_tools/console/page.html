@@ -4726,15 +4726,6 @@ function sprintOf(sprintId) {
   }
   return null;
 }
-function sprintGoal(sprintId) {
-  const sprint = sprintOf(sprintId);
-  return sprint === null ? null : sprint.goal;
-}
-// The goal's pictures from the sprint entry, beside `sprintGoal`: the brief card's goal fold shows them (#2245).
-function sprintGoalPictures(sprintId) {
-  const sprint = sprintOf(sprintId);
-  return sprint === null ? null : pictureGallery("brief-goal/" + sprintId, sprint.goal_pictures);
-}
 function briefRecord(sprintId) {
   let rec = briefCards.get(sprintId);
   if (rec === undefined) {
@@ -4804,9 +4795,10 @@ function drawBrief(rec, item, lead) {
   }
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
-  const goal = sprintGoal(item.sprint_id);
+  const sprint = sprintOf(item.sprint_id);
+  const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
-  const goalGallery = sprintGoalPictures(item.sprint_id);
+  const goalGallery = sprint === null ? null : pictureGallery("brief-goal/" + item.sprint_id, sprint.goal_pictures);
   rec.goalPictures.replaceChildren(...(goalGallery === null ? [] : [goalGallery]));
   rec.goalSlot.replaceChildren(...(goal === null ? [] : [rec.goalFold]));
   const gallery = pictureGallery(briefId(item), item.pictures);
@@ -5991,7 +5983,7 @@ const GOAL_SPACE = /^[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029
 function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
-// `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box (#2245); `note` is the reason a picture was refused.
+// `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box; `note` is the reason a picture was refused.
 // `landed` is every picture that landed in this draft, in landing order, and Remove never takes one out; `batch` counts the batches the owner added.
 const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", refusals: [], queue: Promise.resolve(), gen: 0 };
 const MAX_GOAL_PICTURES = 8;
@@ -6196,7 +6188,7 @@ async function sendGoal() {
     showGoalReason();
     return;
   }
-  const sent =pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
+  const sent = pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
   // Removing a preview after the press frees a slot for a later landing, so the Send can carry more than the box ever showed.
   if (sent.length > MAX_GOAL_PICTURES && stopped("a goal has at most " + MAX_GOAL_PICTURES + " pictures; previews removed while Send waited still counted, press Send again")) return;
   let reason = null;
@@ -6264,7 +6256,7 @@ goalText.addEventListener("input", (event) => {
 goalText.addEventListener("focus", () => {
   if (!draft.open) openGoal();
 });
-// Image files pasted into the field or dropped on the box or the field become the goal's pictures (#2245).
+// Image files pasted into the field or dropped on the box or the field become the goal's pictures.
 function imageFiles(list) {
   return Array.from(list || []).filter((file) => typeof file.type === "string" && file.type.startsWith("image/"));
 }

@@ -290,7 +290,7 @@ note, confirm)`; an `answer.Refused` or a `verify_answer.Refused` is the same st
 appends to the event log. `POST /api/goal` and `POST /api/withdraw` carry one JSON body each and run the same
 checks, in the same order and with the same statuses and texts as the answer route (one helper
 serves the three), with the limits `MAX_GOAL_BYTES` (16384 plus eight base64 2 MiB pictures; the guest door runs the same helper with the
-same limit) and `MAX_WITHDRAW_BYTES` (4096). The goal body may carry `"pictures": [<base64 PNG>, ...]` (#2245); under
+same limit) and `MAX_WITHDRAW_BYTES` (4096). The goal body may carry `"pictures": [<base64 PNG>, ...]`; under
 the ingest lock `state_goal` refuses with 409 and stores nothing, makes no secret and appends no row
 (its docstring gives the order of the refusals). A body
 `sprints.parse_goal` does not accept is 400 `bad goal`; `sprints.Refused` is one stderr line
@@ -1475,10 +1475,10 @@ Goals (#886, ADR-console-011): `state_goal(project_id, goal, pictures=())`, unde
 `sprints.Refused` with `UNREGISTERED` when the project is not in the folded states, then applies
 `sprints.checked_goal` (`EMPTY`, `TOO_LONG`); it then makes a new sprint id, creates the sprint's
 secret (`sprints.create_secret`) in `sprint-secrets/` beside the event log (`sprint_secrets`, like
-`page-token`), stores each of `pictures` (a sequence of PNG bytes, #2245) with `pictures.store` into `pictures_dir`,
-then appends exactly one `goal.stated` row `{"sprint_id", "goal"}` (the stripped goal) plus `"pictures": [<sha256 ids in
-the order sent>]` only when there are pictures, so a goal with none keeps the old row shape; the fold reads the ids into
-`SprintState.goal_pictures`. It removes the secret and re-raising when the append fails, then folds and publishes; it returns the
+`page-token`), stores each of `pictures` (PNG bytes) into `pictures_dir`, appends exactly one
+`goal.stated` row `{"sprint_id", "goal"}` (the stripped goal) plus `"pictures": [<sha256 ids in the order sent>]`
+only when there are any (the fold reads them into `SprintState.goal_pictures`),
+removing the secret and re-raising when the append fails, then folds and publishes; it returns the
 id. `withdraw_goal(project_id, sprint_id)`, under the lock, raises `Refused(NOT_OPEN)` unless the
 folded sprint exists and belongs to that project (registration is not checked: a sprint of a project
 that left the registry is hidden, and withdrawing it is harmless), appends exactly one
@@ -1522,7 +1522,7 @@ short_id?}` or `manager.failed {sprint_id, reason}` is appended (the reason of a
 settings file. The sprint's secret appears in no row, view or stderr line. `_prepared_launch`
 passes `manager.new_launch` `sprints.notice_block` of the project's open notices for the sprint
 (every other sprint's, never its own, #1118), so a first launch, an owner retry and a takeover
-all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`). It also passes `goal_pictures`, `str(pictures_dir / id)` for each id of the sprint's `goal_pictures`, which the prompt ends with after the goal (#2245).
+all carry the block before the goal; a wake does not (the manager reads it with `sprint inbox`). It also passes `goal_pictures`, `str(pictures_dir / id)` for each id of the sprint's `goal_pictures`, which the prompt ends with after the goal.
 
 Profile choice (#1011, ADR-console-023): `GET /api/profile` answers the profile a new session should
 use, `manager.session_profile` over `capacity.capacity_view` of the profile directories read at that
@@ -5626,7 +5626,7 @@ class ConsoleService(ActionPermit):
         """Append one `goal.stated` event for a registered project and return the new sprint id.
 
         Each of `pictures` is stored with `store_png` (`pictures.store`) before the row, whose `pictures` member lists
-        their ids in the order sent, only when there are any (#2245). Before anything is stored, a secret made or a row
+        their ids in the order sent, only when there are any. Before anything is stored, a secret made or a row
         appended it refuses with `sprints.Refused`: a goal holding the pictures header line
         (`GOAL_HOLDS_PICTURES_HEADER`, right after `checked_goal`), then more than `sprints.MAX_PICTURES` (`GOAL_TOO_MANY_PICTURES`), then
         picture m over `MAX_PICTURE_BYTES` (`GOAL_PICTURE_BIG`), then picture m failing `checked_png`

@@ -102,7 +102,7 @@ a blank line, the blocks separated by blank lines, a blank line, then `The goal:
 With none the prompt is the lead and the goal as before. In either form the goal is the text after
 the first `The goal: ` that is not on a line beginning with `- ` (a notice line may quote
 `The goal: `) and runs to the end of the prompt, except that a launch given `goal_pictures` (the
-absolute paths of the goal's pictures, #2245) ends its prompt, in every form (fresh, retry, takeover,
+absolute paths of the goal's pictures) ends its prompt, in every form (fresh, retry, takeover,
 resume and the fallback), with the goal, a blank line, `GOAL_PICTURES_HEADER` and one `<n>. <path>` line
 for each path in the order sent: then the goal ends before that final block. The console writes that
 header last, after the goal: for a goal with pictures, and for a stored goal that holds the header line

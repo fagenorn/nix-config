@@ -268,7 +268,7 @@ def desk_scenarios() -> list:
         [begin, {"frame": view([own_notice])}, {"open": "notices:owner/p00"}, snapshot],
         # the goal box open with projects, and a quiet project's Give it a goal
         [START, {"frame": GOAL_FRAME}, {"key": "g"}, snapshot],
-        # the goal box holding a pasted picture's preview and its Remove (#2245)
+        # the goal box holding a pasted picture's preview and its Remove
         [START, {"frame": GOAL_FRAME}, {"key": "g"},
          {"paste": {"cls": "goal-text", "files": [{"type": "image/png", "data": base64.b64encode(support.PIXEL).decode()}]}},
          snapshot],

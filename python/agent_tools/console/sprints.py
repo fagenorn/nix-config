@@ -46,12 +46,11 @@ The goal is the sent text with `str.strip()` applied (`checked_goal`). The refus
 service applies them: `UNREGISTERED` (the service's check, not made here), `EMPTY` after stripping,
 `TOO_LONG` over `MAX_GOAL_CHARS` code points after stripping, then `GOAL_HOLDS_PICTURES_HEADER` for a goal
 holding the manager's pictures header line (`manager.holds_pictures_header`). The stored goal is the stripped text.
-`Refused` carries the one-line reason as `str(error)`. A goal's pictures are refused by the service, in this order
-(#2245): `GOAL_TOO_MANY_PICTURES` over `MAX_PICTURES`, `GOAL_PICTURE_BIG` for picture `m` over 2 MiB and
-`GOAL_PICTURE_BAD` for picture `m` that `pictures.checked_png` rejects (with its reason).
+`Refused` carries the one-line reason as `str(error)`. The service refuses a goal's pictures after these, in the
+order its `state_goal` docstring gives.
 
 `parse_goal(body)` reads the body of the goal write and returns `(project_id, goal, pictures)`; the goal may
-be empty so the service can give the plain reason (#2245). The keys are `project_id` and `goal`, and
+be empty so the service can give the plain reason. The keys are `project_id` and `goal`, and
 optionally `pictures`: a list of strings, each decoded with strict base64 (`validate=True`) into the
 bytes returned, in order, as a tuple (empty without the key; at most `MAX_PICTURES + 1` are decoded, the extra one
 being how the service sees a list over the limit); anything else is a `ValueError`:

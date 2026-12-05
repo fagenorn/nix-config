@@ -185,7 +185,7 @@ counts in `inbox_items` and the headline. Its entry is
 
 `started_by` is the login of the guest who stated the sprint's goal, null for the owner (#1263).
 
-A sprint entry's `goal_pictures` (#2245) is one `{id, line, pair}` per id of `SprintState.goal_pictures`, in order: the
+A sprint entry's `goal_pictures` is one `{id, line, pair}` per id of `SprintState.goal_pictures`, in order: the
 line is `Picture <n> of the goal` (`GOAL_PICTURE_LINE`, n from 1) and `pair` is null; it is `[]` for a goal with none.
 
 `pictures` is `_picture_entries(brief.pictures)`, `[]` for a brief with none, each line cut to
