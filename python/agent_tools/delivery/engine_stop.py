@@ -38,6 +38,17 @@ survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of on
 poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
 caller's end of a child it owns: `end_tree`, then the leader's reap and the pipes' close, returning the ended pids.
 
+The walk and the grace are shared. `end_trees(roots)` freezes each root on the caller's thread and hands it to the one
+poller thread, started when work arrives and gone when it has none (at most one is ever alive, under a lock), then waits
+on a per-root event for at most `END_SECONDS` plus `WAIT_SLACK_SECONDS`; it returns {root: sorted pids signalled}. Each
+poll reads the process table once for every root in hand, and each root counts its own `GRACE_POLLS` from the walk it
+joined at (a root that joins between polls is first walked at the next one, up to `POLL_SECONDS` later), so the
+signals and the grace are those described above. A failure inside the poller SIGKILLs the known pids of every root in
+hand and wakes every waiter. `end_tree(root)` is `end_trees([root])[root]`, so every caller shares the poller. The
+poller holds at most `MAX_ROOTS` roots; a root offered past that gets `killpg` SIGKILL to its group and SIGKILL to
+itself at once and returns just itself, with no walk, no wait and no thread, so a pile-up is bounded and a descendant
+of that root in a session of its own is missed. A root already in hand is shared, not added twice.
+
 `began_by` is the looser reading `engine_shell._adopt_started` uses: the pid is alive and began no later than the
 recorded `started` plus the slack, however long before it.
 
@@ -57,7 +68,7 @@ import threading
 import time
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Callable, Iterator, Mapping
+from typing import Callable, Iterable, Iterator, Mapping
 
 from agent_tools.canonical import (
     parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal,
@@ -71,6 +82,8 @@ START_SLACK_SECONDS = 5
 GRACE_POLLS = 10
 WALK_SECONDS = 1
 END_SECONDS = (GRACE_POLLS + 2) * WALK_SECONDS + GRACE_POLLS * POLL_SECONDS
+WAIT_SLACK_SECONDS = 3
+MAX_ROOTS = 64
 
 
 class Stopped(Exception):
@@ -254,39 +267,122 @@ def _send(pids, signum: int) -> None:
             os.kill(pid, signum)
 
 
-def end_tree(root: int) -> tuple[int, ...]:
-    """End `root`, its group and every descendant of either, whatever session each runs in.
+class _Root:
+    """One root in the poller's hand: the pids it knows, how many walks it has had and the event its waiter sleeps on."""
 
-    Returns the sorted pids signalled; the module docstring describes the walk, the grace and `END_SECONDS`."""
-    known: set[int] = set()
+    def __init__(self, root: int) -> None:
+        self.root = root
+        self.known: set[int] = set()
+        self.walks = 0
+        self.done = threading.Event()
+
+    def ended(self) -> tuple[int, ...]:
+        return tuple(sorted(self.known))
+
+
+_poll_lock = threading.Lock()
+_roots: list[_Root] = []
+_poller: threading.Thread | None = None
+
+
+def _step(job: _Root, table: dict[int, tuple[int, int]] | None) -> bool:
+    """Advance one root by one walk of the shared table; True when the root is done."""
+    known = job.known
+    fresh = set() if table is None else _tree(table, job.root, known) - known
+    known.update(fresh)
+    first = job.walks == 0
+    job.walks += 1
+    if first:
+        if not known:  # nothing of the tree is left: a step that ended by itself without a trace
+            return True
+        _send(known, signal.SIGTERM)
+        _send(known, signal.SIGCONT)
+        return False
+    _send(fresh, signal.SIGTERM)
+    _send(fresh, signal.SIGCONT)
+    if table is not None and not any(pid in table for pid in known):
+        return True
+    if job.walks > GRACE_POLLS:  # the grace is over: every survivor of this walk gets SIGKILL
+        _send([pid for pid in known if table is None or pid in table], signal.SIGKILL)
+        return True
+    return False
+
+
+def _poll() -> None:
+    """The poller thread: one walk per cycle for every root in hand, until none is left."""
+    global _poller
     try:
-        os.kill(root, signal.SIGSTOP)
-        known.add(root)
-    except (ProcessLookupError, PermissionError):  # gone, or a leader left unreaped as a zombie (macOS)
-        pass
+        while True:
+            with _poll_lock:
+                hand = list(_roots)
+            table = _walk()
+            for job in hand:
+                if _step(job, table):
+                    with _poll_lock:
+                        _roots.remove(job)
+                    job.done.set()
+            with _poll_lock:
+                if not _roots:  # decided under the lock that `end_trees` adds roots under, so none is stranded
+                    _poller = None
+                    return
+            time.sleep(POLL_SECONDS)
+    except BaseException:  # a failure wakes every waiter, the roots' known pids killed as the last resort
+        with _poll_lock:
+            stranded = list(_roots)
+            _roots.clear()
+            _poller = None
+        for job in stranded:
+            _send(job.known, signal.SIGKILL)
+            job.done.set()
+        raise
 
-    def grow(table: dict[int, tuple[int, int]] | None) -> set[int]:
-        fresh = set() if table is None else _tree(table, root, known) - known
-        known.update(fresh)
-        return fresh
 
-    grow(_walk())
-    if not known:  # nothing of the tree is left: a step that ended by itself without a trace
-        return ()
-    for signum in (signal.SIGTERM, signal.SIGCONT):
-        _send(known, signum)
-    for _ in range(GRACE_POLLS):
-        time.sleep(POLL_SECONDS)
-        table = _walk()
-        fresh = grow(table)
-        for signum in (signal.SIGTERM, signal.SIGCONT):
-            _send(fresh, signum)
-        if table is not None and not any(pid in table for pid in known):
-            return tuple(sorted(known))
-    table = _walk()
-    grow(table)
-    _send([pid for pid in known if table is None or pid in table], signal.SIGKILL)
-    return tuple(sorted(known))
+def _overflow(root: int) -> tuple[int, ...]:
+    """A root past `MAX_ROOTS`: SIGKILL to its group and to itself at once, with no walk and no wait."""
+    for send in (lambda: os.killpg(root, signal.SIGKILL), lambda: os.kill(root, signal.SIGKILL)):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            send()
+    return (root,)
+
+
+def end_trees(roots: Iterable[int]) -> dict[int, tuple[int, ...]]:
+    """End each root, its group and every descendant of either, whatever session each runs in.
+
+    Returns {root: the sorted pids signalled}; the module docstring describes the poller, the grace, the cap and
+    `END_SECONDS`."""
+    global _poller
+    held: dict[int, _Root] = {}
+    ended: dict[int, tuple[int, ...]] = {}
+    for root in dict.fromkeys(roots):
+        with _poll_lock:
+            job = next((one for one in _roots if one.root == root), None)  # a root already in hand is shared
+            if job is None and len(_roots) >= MAX_ROOTS:
+                overflow = True
+            else:
+                overflow = False
+                if job is None:
+                    job = _Root(root)
+                    with contextlib.suppress(ProcessLookupError, PermissionError):  # gone, or a zombie (macOS)
+                        os.kill(root, signal.SIGSTOP)
+                        job.known.add(root)
+                    _roots.append(job)
+                    if _poller is None:
+                        _poller = threading.Thread(target=_poll, name="end-trees", daemon=True)
+                        _poller.start()
+        if overflow:
+            ended[root] = _overflow(root)
+        else:
+            held[root] = job
+    deadline = time.monotonic() + END_SECONDS + WAIT_SLACK_SECONDS
+    for root, job in held.items():
+        job.done.wait(max(0.0, deadline - time.monotonic()))
+        ended[root] = job.ended()
+    return ended
+
+
+def end_tree(root: int) -> tuple[int, ...]:
+    """End `root`'s tree through the shared poller; the sorted pids signalled."""
+    return end_trees([root])[root]
 
 
 def end_leftover(pid: int) -> None:

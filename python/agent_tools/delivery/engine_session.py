@@ -63,7 +63,10 @@ past it is ended through `engine_stop.end_tree` (its group and every descendant,
 grace counted in polls, then SIGKILL to each survivor); the call returns with `timed_out` set within `timeout +
 engine_stop.END_SECONDS + DRAIN_SECONDS`. `Launched.ended` holds the pids that ended, and the exception `launch` re-raises
 after it ended the session carries them as `ended`. A session `reaping` ended off the main thread carries the pids `reaping`
-ended of it the same way: `launch` waits (bounded) for that end before it returns or re-raises. A `stop` that is true before the launcher starts, or turns true
+ended of it the same way: `launch` waits (bounded) for that end before it returns or re-raises. `reaping` ends every session it
+took with one `engine_stop.end_trees` call on the thread that closes the registry, so the sessions share the poller of
+`engine_stop` (one thread, at most `MAX_ROOTS` roots; a session past the cap gets an immediate SIGKILL of its group and of
+itself) and no thread is started for a session. A `stop` that is true before the launcher starts, or turns true
 while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). A launcher that
 cannot start gives exit 127 and the `OSError` text as its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
 gives the last line of it for the engine's one fault line. A given `env` is the launcher's whole environment, without one it
@@ -627,25 +630,20 @@ def ending() -> bool:
 
 
 def _reap() -> None:
-    """Close the registry and end every registered session's tree, the sessions in parallel."""
+    """Close the registry and end every session it took, with one `end_trees` call on this thread."""
     global _closed
     with _registry:
         _closed = True
         live = [(pid, entry) for pid, entry in _live.items() if not entry.claimed]  # a second call ends nothing twice
         for _, entry in live:
             entry.claimed = True
-
-    def end(pid: int, entry: _Registered) -> None:
-        try:
-            entry.ended = engine_stop.end_tree(pid)
-        finally:
+    try:
+        ended = engine_stop.end_trees([pid for pid, _ in live])
+        for pid, entry in live:
+            entry.ended = ended.get(pid, ())
+    finally:
+        for _, entry in live:
             entry.done.set()
-
-    threads = [threading.Thread(target=end, args=item) for item in live]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
 
 
 @contextlib.contextmanager

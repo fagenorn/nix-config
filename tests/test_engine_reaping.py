@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,10 @@ from agent_tools.delivery.engine_session import launch
 TIER = "integration"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+SESSIONS = 20
+THREAD_CEILING = 8
+TRAPPING_SHELL = "trap '' TERM; echo ready; while :; do sleep 1 >/dev/null; done"
 
 
 class ReapingTest(unittest.TestCase):
@@ -120,4 +125,47 @@ class ReapingTest(unittest.TestCase):
             for closer in closers:
                 closer.join(30)
         self.assertEqual(closed_at_spawn, [False])
-        self.assertEqual(launched.exit_code, -signal.SIGKILL)
+        self.assertEqual(launched.exit_code, -signal.SIGTERM)  # `sleep` takes the first signal of `end_tree`
+
+    def test_ending_twenty_sessions_at_once_uses_one_poller_and_few_threads(self):
+        processes = [subprocess.Popen(["sh", "-c", TRAPPING_SHELL], start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                     for _ in range(SESSIONS)]
+
+        def kill_all():
+            for process in processes:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                process.wait()
+                process.stdout.close()
+
+        self.addCleanup(kill_all)
+        for process in processes:  # the trap is installed before the end begins
+            self.assertEqual(process.stdout.readline(), b"ready\n")
+        entries = {process.pid: engine_session._Registered() for process in processes}
+        counts: list[int] = []
+        sampling = threading.Event()
+
+        def sample():
+            while not sampling.is_set():
+                counts.append(threading.active_count())
+                time.sleep(0.005)
+
+        sampler = threading.Thread(target=sample)
+        with mock.patch.object(engine_session, "_closed", False), \
+                mock.patch.dict(engine_session._live, entries, clear=True):
+            sampler.start()
+            try:
+                engine_session._reap()
+            finally:
+                sampling.set()
+                sampler.join()
+        self.assertGreater(len(counts), 0)
+        self.assertLessEqual(max(counts), THREAD_CEILING, f"{max(counts)} threads at the peak")
+        for process in processes:
+            process.wait(timeout=10)
+            self.assertEqual(process.returncode, -signal.SIGKILL)  # it trapped SIGTERM, so only SIGKILL ended it
+            self.assertIn(process.pid, entries[process.pid].ended)
+            self.assertTrue(entries[process.pid].done.is_set())
