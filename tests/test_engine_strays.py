@@ -365,5 +365,73 @@ class ActiveRunTest(unittest.TestCase):
             os.close(engine_ledger.take_run_lock(run, AT))
 
 
+class IdentityTest(unittest.TestCase):
+    """A recorded worktree matches as recorded, and only while it is still its own real directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()  # real on macOS, where /var is a link
+        self.root = self.base / "runs"
+        self.root.mkdir()
+        self.trees = self.base / "trees"
+        self.trees.mkdir()
+        self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=lambda pid: (pid,)).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def recorded(self, name: str, worktree: Path) -> Path:
+        run = self.root / name
+        run.mkdir()
+        line = json.dumps({"event": "process_started", "at": AT, "step": "draft", "visit": 1, "pid": 1001,
+                           "started": AT, "cwd": str(worktree)})
+        (run / "events.jsonl").write_text(line + "\n", encoding="utf-8")
+        return run
+
+    def reading(self, read: dict[int, str]):
+        return mock.patch.object(engine_strays, "_reading", return_value=(read, {pid: 1 for pid in read}))
+
+    def stopped(self, run: Path) -> list[dict]:
+        return [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]
+
+    def test_a_recorded_worktree_replaced_by_a_symlink_is_neither_reported_nor_swept(self):
+        worktree = self.trees / "wt"
+        other = self.trees / "other"
+        worktree.mkdir()
+        other.mkdir()
+        a = self.recorded("2224-20260101T000000Z-aaaa", worktree)
+        os.rmdir(worktree)
+        os.symlink(other, worktree)
+        with self.reading({910001: str(worktree), 910002: str(other)}):
+            self.assertEqual(engine_strays.sweep(self.root), ())
+            self.assertEqual(engine_strays.strays(a), [])
+        self.ended.assert_not_called()
+        self.assertEqual(self.stopped(a), [])
+
+    def test_a_recorded_worktree_under_a_parent_replaced_by_a_symlink_matches_nothing(self):
+        parent = self.trees / "parent"
+        (parent / "wt").mkdir(parents=True)
+        worktree = parent / "wt"
+        a = self.recorded("2224-20260101T000000Z-aaaa", worktree)
+        moved = self.trees / "moved"
+        os.rename(parent, moved)
+        os.symlink(moved, parent)
+        self.assertTrue(worktree.is_dir())  # still there through the link
+        read = {910001: str(worktree), 910002: str(moved / "wt")}
+        with self.reading(read):
+            self.assertEqual(engine_strays.in_worktrees([str(worktree)], read), {str(worktree): []})
+            self.assertEqual(engine_strays.sweep(self.root), ())
+        self.ended.assert_not_called()
+        self.assertEqual(self.stopped(a), [])
+
+    def test_an_intact_worktree_matches_its_own_and_deeper_cwds_only_under_the_key_it_was_given(self):
+        worktree = self.trees / "wt"
+        (worktree / "sub").mkdir(parents=True)
+        path = str(worktree)
+        read = {910001: path, 910002: path + "/sub", 910003: path + "-sibling"}
+        expected = [{"pid": 910001, "cwd": path}, {"pid": 910002, "cwd": path + "/sub"}]
+        self.assertEqual(engine_strays.in_worktrees([path], read)[path], expected)
+        self.assertEqual(engine_strays.in_worktrees([Path(path)], read), {Path(path): expected})
+
+
 if __name__ == "__main__":
     unittest.main()

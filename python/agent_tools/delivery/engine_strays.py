@@ -13,9 +13,10 @@ bounded by `LSOF_SECONDS`, not the uid-wide `-u <uid>` listing, and elsewhere `/
 timed out is read as none.
 
 `in_worktrees(paths)` matches every worktree of `paths` against that one reading and returns `{path: [{pid, cwd}, ...]}`,
-each list sorted by pid, of the processes whose cwd is the path's real path or below it; `in_worktree(path)` is that for
-one path. `end_in_worktree(path)` ends each of them through `engine_stop.end_tree` (a process an earlier tree took is not
-signalled again) and returns the sorted pids signalled.
+each list sorted by pid, of the processes whose cwd is the path as recorded or below it, and only while the path is
+still its own real path and a directory (a link at it or a parent, or a path gone, matches none); `in_worktree(path)` is
+that for one path. `end_in_worktree(path)` ends each of them through `engine_stop.end_tree` (a process an earlier tree
+took is not signalled again) and returns the sorted pids signalled.
 
 `strays(run_dir)` is `in_worktrees` over every worktree the run's ledger recorded, each process once, answered only when
 the run's issue has no live run (`_live`: a run whose lock is held, with the children its `call` events name) and a
@@ -152,8 +153,16 @@ def reading() -> dict[int, str]:
     return _reading()[0]
 
 
+def _intact(path: str) -> bool:
+    """Whether `path` is still its own real path (no link at it or a parent) and a directory."""
+    return os.path.isabs(path) and os.path.realpath(path) == path and os.path.isdir(path)
+
+
 def _within(read: dict[int, str], path: str | Path) -> list[dict]:
-    base = os.path.realpath(path)
+    """The `{pid, cwd}` of `read` with a cwd at or under `path` as recorded; none unless `path` is `_intact`."""
+    base = str(path)
+    if not _intact(base):
+        return []
     return [{"pid": pid, "cwd": cwd} for pid, cwd in sorted(read.items())
             if cwd == base or cwd.startswith(base.rstrip(os.sep) + os.sep)]
 
