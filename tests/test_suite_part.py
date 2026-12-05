@@ -236,6 +236,7 @@ class SuitePartTest(unittest.TestCase):
         env["PYTHONPATH"] = PYTHON_PATH + (os.pathsep + inherited if inherited else "")
         env["SUITE_PART_RECORD"] = str(record or self.record)
         env.pop("SUITE_PART_FAIL", None)
+        env.pop("SUITE_PART_MEASURED", None)
         env.update(extra or {})
         return env
 
@@ -412,6 +413,36 @@ class SuitePartTest(unittest.TestCase):
         self.assertIn("steps no run visited: ['p.s2']", failed.stderr)
         lines = [line for line in failed.stderr.splitlines() if line.strip()]
         self.assertEqual(lines[-1], "suite-part: failed classes part_finished")
+
+    def test_a_class_whose_fixture_skips_runs_no_test_and_exits_5_only_when_the_runner_asks_for_a_measured_run(self):
+        (self.work / "test_skip.py").write_text(
+            "import unittest\n\n\nclass Skipped(unittest.TestCase):\n"
+            "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no fixture')\n\n"
+            "    def test_one(self):\n        pass\n")
+        rows = (({}, 0), ({"SUITE_PART_MEASURED": ""}, 0), ({"SUITE_PART_MEASURED": "1"}, 5))
+        for extra, expected in rows:
+            with self.subTest(extra=extra):
+                done = self.part("test_skip.py", "--only", "Skipped", extra=extra)
+                self.assertEqual(done.returncode, expected, done.stderr)
+
+    def test_a_measured_run_exits_5_when_every_test_was_skipped_by_a_decorator_or_in_its_body_but_not_when_one_ran(self):
+        (self.work / "test_skips.py").write_text(
+            "import unittest\n\n\n"
+            "@unittest.skip('all')\nclass Decorated(unittest.TestCase):\n    def test_one(self):\n        pass\n\n\n"
+            "class InBody(unittest.TestCase):\n    def test_one(self):\n        self.skipTest('no')\n\n\n"
+            "class Mixed(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.skipTest('no')\n\n    def test_two(self):\n        pass\n\n\n"
+            "class SubSkipped(unittest.TestCase):\n    def test_one(self):\n"
+            "        with self.subTest('a'):\n            self.skipTest('no')\n"
+            "        with self.subTest('b'):\n            pass\n\n\n"
+            "@unittest.skip('all')\nclass HasTestCaseMethod(unittest.TestCase):\n    def test_case(self):\n        pass\n")
+        rows = (("Decorated", 5, 0), ("InBody", 5, 0), ("Mixed", 0, 0), ("SubSkipped", 0, 0),
+                ("HasTestCaseMethod", 5, 0))
+        for name, measured, plain in rows:
+            for extra, expected in (({"SUITE_PART_MEASURED": "1"}, measured), ({}, plain)):
+                with self.subTest(name=name, extra=extra):
+                    done = self.part("test_skips.py", "--only", name, extra=extra)
+                    self.assertEqual(done.returncode, expected, done.stderr)
 
     def test_usage_errors_exit_2_before_any_test_runs(self):
         (self.work / "run.sh").write_text("true\n")

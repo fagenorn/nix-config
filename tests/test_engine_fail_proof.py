@@ -14,13 +14,17 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+import urllib.parse
+from pathlib import Path
 
+from agent_tools.verification import suite_record
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_route_walk import IMPLEMENTED, PREFLIGHT, UNMEASURED, DirectWalk, Replayed, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_stubbed_scenario import Landing
+from tests.engine_stubbed_world import IMPLEMENTED as STUBBED_IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_check import load
 from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT, to_the_implement
@@ -37,6 +41,11 @@ PROVED = {"verdict": "proved", "measured": True, "reason": "", "passing": [],
                      "fails_without_change": True, "seconds": 0.5}]}
 ERRORED = {"verdict": "error", "measured": False, "reason": "the run with the change wrote no readable results",
            "tests": [], "passing": []}
+
+
+CHANGED_TEST = "checks/check_farewell.py"
+BUILT_WITH_TEST = {**STUBBED_IMPLEMENTED, "reply": {**STUBBED_IMPLEMENTED["reply"], "tests": [CHANGED_TEST]},
+                   "commit_again": {"path": CHANGED_TEST, "text": "def check_farewell():\n    return True\n"}}
 
 
 def setUpModule() -> None:
@@ -84,6 +93,47 @@ class FailProofStepTests(Landing):
         stored = self.proved_by(run)
         self.assertEqual((stored["verdict"], stored["measured"], stored["reason"]),
                          ("unmeasured", False, "no changed test"))
+
+    def test_a_branch_behind_main_is_synced_before_its_proof_and_proved_at_the_synced_head(self):
+        upstream = {"path": "checks/check_upstream.py", "text": "def check_upstream():\n    return True\n"}
+        run = self.stubbed(tests="declared", replies={"implement": {**BUILT_WITH_TEST, "upstream": upstream}})
+
+        self.finish(run, "test-passes", "owner-decision")
+
+        direct = self.child(run, "direct")
+        self.assertEqual(run.transitions(direct)[:4], [("preflight", "clear"), ("implement", "done"),
+                                                       ("prove", "passing"), ("prove-gate", "stop")])
+        parents = run.world.git(run.worktree_path, "rev-list", "--parents", "-n", "1", "HEAD").split()
+        self.assertEqual(len(parents), 3)
+        self.assertEqual(parents[2], run.origin_tip("main"))
+        self.assertEqual(run.world.git(run.worktree_path, "log", "-1", "--format=%s").strip(),
+                         f"Merge origin/main into {run.branch}")
+        self.assertEqual([row["name"] for row in self.stored(direct, "prove")["tests"]], [CHANGED_TEST])
+        common = run.world.git(run.worktree_path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        kept = Path(common) / "agent-fail-proof" / f"{urllib.parse.quote(run.branch, safe='')}.json"
+        self.assertEqual(suite_record.read_proof(kept)["head"],
+                         run.world.git(run.worktree_path, "rev-parse", "HEAD").strip())
+
+    def test_a_sync_that_conflicts_stops_at_task_naming_the_files_before_any_proof(self):
+        upstream = {"path": "fixture/farewell.py", "text": "def farewell():\n    return 'bye'\n"}
+        run = self.stubbed(tests="declared", replies={"implement": {**BUILT_WITH_TEST, "upstream": upstream}})
+
+        line = self.finish(run, "task", "owner-decision")
+
+        self.assertIn("fixture/farewell.py", line["detail"])
+        direct = self.child(run, "direct")
+        self.assertEqual(run.transitions(direct)[:3][-1], ("prove", "error"))
+        stored = self.stored(direct, "prove")
+        self.assertEqual((stored["verdict"], stored["tests"], stored["files"]), ("error", [], ["fixture/farewell.py"]))
+        self.assertEqual(self.keys(run), ["applies", "implement"])
+        parents = run.world.git(run.worktree_path, "rev-list", "--parents", "-n", "1", "HEAD").split()
+        self.assertEqual(len(parents), 2)
+        self.assertEqual(run.world.git(run.worktree_path, "status", "--porcelain").strip(), "")
+        git_dir = Path(run.world.git(run.worktree_path, "rev-parse", "--absolute-git-dir").strip())
+        self.assertFalse((git_dir / "MERGE_HEAD").exists())
+        common = run.world.git(run.worktree_path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        kept = Path(common) / "agent-fail-proof" / f"{urllib.parse.quote(run.branch, safe='')}.json"
+        self.assertFalse(kept.exists())
 
 
 class ProveRouteTests(DirectWalk):

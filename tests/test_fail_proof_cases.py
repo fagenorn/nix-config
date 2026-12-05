@@ -323,7 +323,7 @@ class FailProofCasesTests(unittest.TestCase):
                          ("unmeasured", False, [], []), result)
         self.assertIn("tests/test_old.py", result["reason"])
 
-    def test_a_target_that_runs_no_tests_without_the_change_is_an_error_naming_it(self):
+    def test_a_target_that_runs_no_tests_without_the_change_is_unmeasured_naming_it(self):
         self.write("justfile", RECIPE)
         self.write("src/feature.py", CHECKS_BASE)
         self.write("README.md", "fixture\n")
@@ -333,11 +333,12 @@ class FailProofCasesTests(unittest.TestCase):
         self.write("tests/test_lone.py", LONE)
         self.head = self.commit("change")
 
-        result = self.prove(expect=1)
+        result = self.prove(expect=0)
 
-        self.assertEqual((result["verdict"], result["measured"]), ("error", False), result)
+        self.assertEqual((result["verdict"], result["measured"], result["tests"], result["passing"]),
+                         ("unmeasured", False, [], []), result)
+        self.assertEqual(result["unmeasured"], ["tests/test_lone.py::Lone"])
         self.assertIn("tests/test_lone.py::Lone", result["reason"])
-        self.assertIn("ran no tests", result["reason"])
 
 
 if __name__ == "__main__":
