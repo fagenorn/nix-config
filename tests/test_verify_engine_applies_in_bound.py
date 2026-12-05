@@ -101,6 +101,46 @@ class AppliesInBoundVerdictTest(unittest.TestCase):
         code, report = self.verdict()
         self.assertEqual((code, report["run"]), (0, rid("b")))
 
+    def test_a_delivery_paused_by_a_retry_need_stop_is_not_stood_in_for_by_a_later_one(self):
+        for stop in ("quota-wait", "tool-denied", "stopped-by-request"):
+            with self.subTest(stop):
+                paused = ("stop_reached", "applies", HOUR + 10 * MINUTE, {"stop": stop, "need": "retry"})
+                delivery(self.root, "a", HOUR, [paused])
+                delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+                code, report = self.verdict()
+                self.assertEqual((code, report["verdict"], report["run"], report["met"]),
+                                 (75, "pending", rid("a"), False))
+                shutil.rmtree(self.root / rid("a"))
+                shutil.rmtree(self.root / rid("a-s"))
+                shutil.rmtree(self.root / rid("b"))
+                shutil.rmtree(self.root / rid("b-s"))
+
+    def test_a_paused_delivery_that_later_stores_its_result_is_the_one_judged(self):
+        paused = ("stop_reached", "applies", HOUR + 10 * MINUTE, {"stop": "quota-wait", "need": "retry"})
+        resumed = ("run_continued", "applies", HOUR + 20 * MINUTE, {})
+        delivery(self.root, "a", HOUR, [paused, resumed, stored(HOUR + 30 * MINUTE, "applies", 950.0)])
+        delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+        code, report = self.verdict()
+        self.assertEqual((code, report["verdict"], report["run"]), (1, "over_bound", rid("a")))
+
+    def test_a_stop_that_a_continue_follows_does_not_end_a_delivery(self):
+        owner = ("stop_reached", "applies", HOUR + 10 * MINUTE, {"stop": "setup", "need": "owner-decision"})
+        resumed = ("run_continued", "applies", HOUR + 20 * MINUTE, {})
+        delivery(self.root, "a", HOUR, [owner, resumed])
+        delivery(self.root, "b", 2 * HOUR, [stored(2 * HOUR + 5 * MINUTE, "applies", 30.0)])
+        code, report = self.verdict()
+        self.assertEqual((code, report["verdict"], report["run"]), (75, "pending", rid("a")))
+
+    def test_a_delivery_started_in_the_activations_second_is_unresolved(self):
+        delivery(self.root, "a", timedelta(0), [stored(10 * MINUTE, "applies", 30.0)])
+        delivery(self.root, "b", HOUR, [stored(HOUR + 5 * MINUTE, "applies", 40.0)])
+        for anchor in (ANCHOR, ANCHOR + timedelta(milliseconds=400)):
+            code, report = engine_applies_check.verdict(self.root, anchor, 900)
+            self.assertEqual((code, report["verdict"], report["run"], report["met"]),
+                             (75, "unresolved", rid("a"), False), anchor)
+        code, report = engine_applies_check.verdict(self.root, ANCHOR + timedelta(seconds=1), 900)
+        self.assertEqual((code, report["run"]), (0, rid("b")))
+
     def test_a_delivery_with_no_setup_child_is_read_from_its_root(self):
         write_run(self.root, "a", HOUR, [entry(HOUR, step="start"),
                                          ("stop_reached", "start", 2 * HOUR,

@@ -645,9 +645,12 @@ def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE
     """Remove what a run killed before its cleanup left in `root`, within a time budget.
 
     One walk of `root` renames this user's `suite-runner-tmp-*` directories not modified for
-    `older_than` seconds to `suite-runner-swept-*` and queues them, with every
-    `suite-runner-swept-*` directory of this user it meets, whatever its age. Each queued tree
-    is then emptied depth first: a directory is made owner-readable, -writable and -searchable
+    `older_than` seconds to `suite-runner-swept-*`; each one it renames, and every
+    `suite-runner-swept-*` directory of this user it meets, whatever its age, is emptied at
+    once, before the walk goes on, so a walk that alone fills the budget still removes what it
+    found. A tree is emptied depth first through open directory descriptors: each directory is
+    opened with `O_NOFOLLOW` from its parent's descriptor, so a directory replaced by a link
+    after it was seen is never entered, and made owner-readable, -writable and -searchable
     before it is scanned (a copy of a Nix store tree is read-only), files and links are
     unlinked, never followed, and emptied directories are removed. `clock` (default
     `sweep_clock`) is read before each unit of work, and once it passes its entry reading plus
@@ -656,8 +659,7 @@ def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE
     clock = sweep_clock if clock is None else clock
     deadline = clock() + (SCRATCH_SWEEP_SECONDS if budget is None else budget)
     uid = os.getuid()
-    queue: list[str] = []
-    queued: set[str] = set()
+    emptied: set[str] = set()
     if clock() >= deadline:
         return
     try:
@@ -669,7 +671,7 @@ def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE
             try:
                 entry = next(walk)
             except (StopIteration, OSError):
-                break
+                return
             try:
                 if not entry.is_dir(follow_symlinks=False):
                     continue
@@ -686,79 +688,100 @@ def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE
                     continue
             except OSError:
                 continue
-            if path not in queued:
-                queued.add(path)
-                queue.append(path)
-        else:
-            return
-    for tree in queue:
-        if not _empty_tree(tree, deadline, clock):
-            return
+            if path not in emptied:
+                emptied.add(path)
+                if not _empty_tree(path, deadline, clock):
+                    return
 
 
 def _empty_tree(top: str, deadline: float, clock: Callable[[], float]) -> bool:
-    """Empty the directory `top` depth first with an explicit stack; False once the deadline
-    has passed. Entries that cannot be removed are skipped."""
+    """Empty the directory `top` depth first with an explicit stack of open directory
+    descriptors; False once the deadline has passed. Entries that cannot be removed are
+    skipped, and `top` and every directory below it is opened without following a link."""
     owner = stat.S_IRWXU
-    stack: list[tuple[str, os.scandir]] = []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    stack: list[tuple[str, int, os.scandir]] = []
 
-    def opened(path: str):
-        """The scan of directory `path`, or None when it could not be opened."""
+    def opened(name: str, parent: int | None):
+        """The (descriptor, scan) of directory `name` below descriptor `parent` (`top` itself
+        when None), or None when it could not be opened or is not a directory."""
         if clock() >= deadline:
             raise TimeoutError
         try:
-            if os.lstat(path).st_mode & owner != owner:
-                os.chmod(path, owner)
+            try:
+                descriptor = os.open(name, flags, dir_fd=parent)
+            except PermissionError:  # a directory with no read permission: grant it, then open again
+                os.chmod(name, owner, dir_fd=parent, follow_symlinks=False)
                 if clock() >= deadline:
                     raise TimeoutError
-            return os.scandir(path)
+                descriptor = os.open(name, flags, dir_fd=parent)
+        except TimeoutError:  # a subclass of OSError: the deadline is not an entry that failed
+            raise
+        except (OSError, NotImplementedError):
+            return None
+        try:
+            if os.fstat(descriptor).st_mode & owner != owner:
+                os.fchmod(descriptor, owner)
+                if clock() >= deadline:
+                    raise TimeoutError
+            return descriptor, os.scandir(descriptor)
+        except TimeoutError:
+            os.close(descriptor)
+            raise
         except OSError:
+            os.close(descriptor)
             return None
 
+    def close(descriptor: int, scan: os.scandir) -> None:
+        scan.close()
+        os.close(descriptor)
+
     try:
-        first = opened(top)
+        first = opened(top, None)
         if first is None:
             return True
-        stack.append((top, first))
+        stack.append((top, *first))
         while stack:
-            path, scan = stack[-1]
+            name, descriptor, scan = stack[-1]
             if clock() >= deadline:
                 raise TimeoutError
             try:
                 entry = next(scan)
             except StopIteration:
-                scan.close()
                 stack.pop()
+                parent = stack[-1][1] if stack else None
                 if clock() >= deadline:
+                    stack.append((name, descriptor, scan))
                     raise TimeoutError
                 try:
-                    os.rmdir(path)
+                    os.rmdir(name, dir_fd=parent)
                 except OSError:
                     pass
+                close(descriptor, scan)
                 continue
             except OSError:
-                scan.close()
                 stack.pop()
+                close(descriptor, scan)
                 continue
             try:
                 descend = entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue
             if descend:
-                child = opened(entry.path)
+                child = opened(entry.name, descriptor)
                 if child is not None:
-                    stack.append((entry.path, child))
+                    stack.append((entry.name, *child))
                 continue
             try:
-                os.unlink(entry.path)
+                os.unlink(entry.name, dir_fd=descriptor)
             except OSError:
                 pass
         return True
     except TimeoutError:
         return False
     finally:
-        for _, scan in stack:
-            scan.close()
+        for _, descriptor, scan in stack:
+            close(descriptor, scan)
 
 
 def validate_members(members: Sequence[str], cwd: Path) -> None:

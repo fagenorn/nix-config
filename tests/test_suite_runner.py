@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -1486,6 +1487,10 @@ class ParallelMemberTmpdirTest(RunnerCase):
             os.chdir(cwd)
         self.assertEqual(code, 0, out.getvalue().decode())
         self.assertLessEqual(fake.now, 0.51)
+        pending = [entry for entry in os.listdir(root)
+                   if entry.startswith(("suite-runner-tmp-old-", "suite-runner-swept-"))]
+        left = sum(len(files) for entry in pending for _, _, files in os.walk(root / entry))
+        self.assertTrue(0 < left < 40 * 50, left)  # swept before the member started, but not all of it
 
     def test_each_parallel_member_gets_its_own_empty_tmpdir_removed_after_it_ends(self):
         for name, extra, code in (("passing", {}, 0), ("failing", {"SUITE_RUNNER_TEST_FAIL": "1"}, 1)):
@@ -1595,6 +1600,55 @@ class ScratchRootTest(unittest.TestCase):
             untouched = [name for name in os.listdir(root)
                          if name.startswith("suite-runner-tmp-old-")]
             self.assertGreaterEqual(len(untouched), 200)
+
+    def test_a_walk_that_fills_the_budget_still_removes_the_trees_it_found(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = time.time()
+            for index in range(300):
+                directory = Path(root, f"suite-runner-tmp-old-{index}")
+                directory.mkdir()
+                (directory / "file").write_text("x")
+                os.utime(directory, (now - 90000, now - 90000))
+            suite_runner.sweep_stale_scratch(root, now, budget=1.0, clock=FakeClock())
+            self.assertLessEqual(len(os.listdir(root)), 290)
+
+    def test_a_directory_that_is_a_link_is_not_entered_and_nothing_behind_it_is_removed(self):
+        with tempfile.TemporaryDirectory() as parent:
+            outside = Path(parent, "outside")
+            (outside / "deeper").mkdir(parents=True)
+            (outside / "keep.txt").write_text("x")
+            (outside / "deeper" / "keep.txt").write_text("x")
+            link = Path(parent, "link")
+            link.symlink_to(outside, target_is_directory=True)
+            self.assertIs(suite_runner._empty_tree(str(link), math.inf, time.monotonic), True)
+            self.assertEqual(sorted(p.relative_to(outside).as_posix() for p in outside.rglob("*")),
+                             ["deeper", "deeper/keep.txt", "keep.txt"])
+
+    def test_a_directory_replaced_by_a_link_after_it_was_seen_is_not_entered(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root, outside = Path(parent, "root"), Path(parent, "outside")
+            root.mkdir()
+            outside.mkdir()
+            (outside / "keep.txt").write_text("x")
+            swept = root / "suite-runner-swept-abc"
+            (swept / "sub").mkdir(parents=True)
+            (swept / "sub" / "inner").write_text("x")
+            real_open = os.open
+
+            def replacing(path, flags, *args, **kwargs):
+                if path == "sub" and kwargs.get("dir_fd") is not None and not (swept / "sub").is_symlink():
+                    (swept / "sub" / "inner").unlink()
+                    (swept / "sub").rmdir()
+                    (swept / "sub").symlink_to(outside, target_is_directory=True)
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch.object(suite_runner.os, "open", replacing):
+                suite_runner.sweep_stale_scratch(str(root), time.time())
+            self.assertEqual(os.listdir(outside), ["keep.txt"])
+            self.assertTrue((swept / "sub").is_symlink())
+            suite_runner.sweep_stale_scratch(str(root), time.time())
+            self.assertEqual(os.listdir(root), [])
+            self.assertEqual(os.listdir(outside), ["keep.txt"])
 
     def test_a_read_only_tree_copied_from_the_nix_store_is_removed(self):
         with tempfile.TemporaryDirectory() as root:

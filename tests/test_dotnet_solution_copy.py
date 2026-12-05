@@ -171,6 +171,7 @@ class KilledRunTest(unittest.TestCase):
         )
         dotnet.chmod(0o755)
         self.outer = outer
+        self.copied = copied
         self.expected_bytes = sum(len(name) for name in copied) + len(b"temp\n")
         self.expected_files = len(copied) + 1
         self.child = subprocess.Popen(
@@ -207,6 +208,17 @@ class KilledRunTest(unittest.TestCase):
         scratch = self.outer / left[0]
         self.assertEqual(str(scratch / ".dotnet-tmp"), self.marker.read_text().strip())
         self.assertTrue((scratch / ".dotnet-tmp/dotnet-temp").is_file())
+        left_over = sorted(
+            (p.relative_to(self.outer).as_posix(),
+             "link" if p.is_symlink() else "directory" if p.is_dir() else "file")
+            for p in self.outer.rglob("*"))
+        folders = {parent.as_posix() for name in self.copied for parent in Path(name).parents
+                   if parent != Path(".")}
+        expected = ({(f"{scratch.name}/{folder}", "directory") for folder in folders}
+                    | {(f"{scratch.name}/{name}", "file") for name in self.copied}
+                    | {(scratch.name, "directory"), (f"{scratch.name}/.dotnet-tmp", "directory"),
+                       (f"{scratch.name}/.dotnet-tmp/dotnet-temp", "file")})
+        self.assertEqual(sorted(expected), left_over)
         files = [p for p in self.outer.rglob("*") if p.is_file()]
         self.assertEqual([], [p for p in files if ".devenv" in p.parts])
         self.assertEqual(self.expected_files, len(files), sorted(files))

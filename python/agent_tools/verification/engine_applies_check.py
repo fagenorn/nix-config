@@ -9,14 +9,19 @@ anchor is found as `console-manager-merge` finds it (the earliest ok `activation
 `--since` as an ancestor); with none the check is `not_yet` (75). The candidates are the runs under `--runs-root`
 (default the engine's runs root) whose `run.json` has procedure `deliver` or `default`, no `parent` and a
 `started` at or after the anchor's whole second, by `(started, id)`: a root started before the anchor ran the
-procedure copy it was started with, so it never counts, even when it stores its result after the anchor. The
+procedure copy it was started with, so it never counts, even when it stores its result after the anchor. A root
+started in the anchor's own second cannot be ordered against the activation (a run's start is kept to the second),
+so when it is the first candidate the check is `unresolved` (75), never a verdict. The
 first candidate is judged and no later candidate stands in for it, whatever order they finish in. Its setup child
 is the first run whose `parent` is the root and whose procedure is `setup`; the child's events (the root's, with
 no child) are read as the ledger reads them, and the first `result_stored` event of step `applies` decides:
 `applies` or `no-longer-applies` within the bound is met (0), the same outcomes past it are `over_bound` (1),
 any other outcome (`out-of-bounds`, `no-reply`) is `not_answered` (1). With no such result, a delivery whose setup
-child (its root, with no child) holds a `stop_reached` or `run_done` event ended before `applies` and is skipped,
-the next candidate being judged; any other is `pending` (75). No candidate is `not_yet` (75). The report is
+child (its root, with no child) ended before `applies` is skipped, the next candidate being judged: it ended when
+it holds a `run_done`, or its last `stop_reached` has a need other than `retry` and no `run_continued` or
+`run_reloaded` follows it. A delivery stopped by a retry-need stop (`quota-wait`, `tool-denied`,
+`stopped-by-request`) stays open, as does any other without such an end: it is `pending` (75), whatever a later
+delivery holds. No candidate is `not_yet` (75). The report is
 `{"met", "verdict", "anchor", "run", "child", "outcome", "wall_seconds"}`. A runs root that cannot be listed, a
 run named at or after the anchor's second that does not read as a run, or an event line the ledger refuses in
 a judged delivery is exit 2 (`runs_unreadable`, `run_unreadable`), never a verdict, even when a later candidate
@@ -36,7 +41,7 @@ from agent_tools.project_contract import agent_platform
 from agent_tools.verification import engine_run_evidence, verify_checks
 
 ANSWERS = ("applies", "no-longer-applies")
-ENDS = ("stop_reached", "run_done")
+RESUMES = ("run_continued", "run_reloaded")
 
 
 def _report(anchor: datetime | None, **members) -> dict:
@@ -52,6 +57,21 @@ def _events(run_dir: Path) -> list[dict]:
         raise engine_run_evidence.EvidenceError("run_unreadable", f"{run_dir.name}: {error}") from error
 
 
+def _ended(events: list[dict]) -> bool:
+    """Whether a run's events end it: a `run_done`, or a last `stop_reached` that no `run_continued` or
+    `run_reloaded` follows and whose need is not `retry`. A retry-need stop (`quota-wait`, `tool-denied`,
+    `stopped-by-request`) leaves the run open for a continue to rewind into a new visit."""
+    done = stopped = False
+    for event in events:
+        if event["event"] == "run_done":
+            done = True
+        elif event["event"] == "stop_reached":
+            stopped = event["need"] != "retry"
+        elif event["event"] in RESUMES:
+            stopped = False
+    return done or stopped
+
+
 def verdict(runs_root: Path, anchor: datetime, within: float) -> tuple[int, dict]:
     """The first delivery from `anchor` on that reached its `applies` step, judged against `within` seconds."""
     whole_second = anchor.replace(microsecond=0)  # the ledger keeps a run's start to the second
@@ -61,6 +81,8 @@ def verdict(runs_root: Path, anchor: datetime, within: float) -> tuple[int, dict
         if (document.get("procedure") not in verify_checks.DIRECT_ENTRIES or "parent" in document
                 or started < whole_second):
             continue
+        if started == whole_second:  # no evidence orders it against the activation inside that second
+            return 75, {**_report(anchor, run=run_id), "verdict": "unresolved"}
         child = next((run for run in runs if run[3].get("parent") == run_id and run[3].get("procedure") == "setup"),
                      None)
         events = _events(child[2] if child else run_dir)
@@ -75,7 +97,7 @@ def verdict(runs_root: Path, anchor: datetime, within: float) -> tuple[int, dict
             if wall > within:
                 return 1, {**report, "verdict": "over_bound"}
             return 0, {**report, "met": True, "verdict": "met"}
-        if any(event["event"] in ENDS for event in events):
+        if _ended(events):
             continue  # ended before `applies`: the next delivery is judged
         return 75, {**report, "verdict": "pending"}
     return 75, _report(anchor)
