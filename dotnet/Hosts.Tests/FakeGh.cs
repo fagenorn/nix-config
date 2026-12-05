@@ -11,6 +11,7 @@ public sealed class FakeGh : IDisposable
         #!/bin/sh
         here=$(dirname "$0")
         printf '%s\0' "$@" > "$here/calls/$$"
+        ps -o pgid= -p $$ | tr -d ' ' > "$here/group"
         if [ -f "$here/fail" ]; then
           echo "gh: Bad Gateway (HTTP 502)" >&2
           exit 1
@@ -56,6 +57,9 @@ public sealed class FakeGh : IDisposable
         .. Directory.GetFiles(Path.Combine(Folder, folder))
             .Select(file => (IReadOnlyList<string>)[.. Encoding.UTF8.GetString(File.ReadAllBytes(file)).Split('\0', StringSplitOptions.RemoveEmptyEntries)]),
     ];
+
+    /// <summary>The process group of the last call's process, as that process saw it.</summary>
+    public string Group => File.ReadAllText(Path.Combine(Folder, "group")).Trim();
 
     /// <summary>Answers a search with <paramref name="items"/> open owner-action items after <paramref name="seconds"/>.</summary>
     public void Answers(int items, int seconds)

@@ -124,6 +124,14 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         Assert.Empty(gh.GitCalls);
     }
 
+    private static async Task<string> GroupOfAsync(int process)
+    {
+        using var ps = Process.Start(new ProcessStartInfo("ps", ["-o", "pgid=", "-p", process.ToString(CultureInfo.InvariantCulture)]) { RedirectStandardOutput = true })!;
+        var text = await ps.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await ps.WaitForExitAsync(TestContext.Current.CancellationToken);
+        return text.Trim();
+    }
+
     private bool Refreshed() => File.ReadAllText(Entry).Contains("\"count\": 2", StringComparison.Ordinal) && ClaimFree();
 
     [Fact]
@@ -139,6 +147,7 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         Assert.Equal((0, Printed, ""), result);
         await WaitForAsync(Refreshed, "the detached refresh never rewrote the cache and released the claim");
         AssertOneSearch();
+        Assert.NotEqual(await GroupOfAsync(Environment.ProcessId), gh.Group); // the refresh has a session of its own
         Assert.Contains("\"refreshed\": [\"octo/widgets\"]", File.ReadAllText(Log));
     }
 
@@ -176,5 +185,19 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         AssertOneSearch();
         Assert.Equal(before, File.ReadAllBytes(Entry));
         Assert.Equal(log, File.ReadAllBytes(Log));
+    }
+
+    [Fact]
+    public async Task ALogThatCannotBeOpenedIsOneReportedSpawnFailure()
+    {
+        Directory.CreateDirectory(Log); // a directory where the log goes
+
+        var (code, output, error) = await FinishAsync(Start(), widgets);
+
+        Assert.Equal((0, Printed), (code, output));
+        Assert.StartsWith($"owner-actions: refresh spawn for {Slug} failed: ", error, StringComparison.Ordinal);
+        Assert.Single(error.TrimEnd('\n').Split('\n'));
+        Assert.Empty(gh.Calls);
+        Assert.True(ClaimFree());
     }
 }

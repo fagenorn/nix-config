@@ -92,19 +92,35 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
     /// <c>/</c> with stdin from <c>/dev/null</c> and its stdout and stderr in <paramref name="log"/>, which is opened
     /// truncating, so the file holds only this child's output. Its environment is this one plus
     /// <paramref name="environment"/> and <see cref="DetachedMarker"/>. A short <c>exec</c> wrapper opens those files,
-    /// because a started process cannot be given a file for its streams; the child it execs is the tool itself.
+    /// because a started process cannot be given a file for its streams; the child it execs is the tool itself. The wrapper
+    /// ignores a hang-up before it execs, and the disposition outlives the exec, so the child is safe from its caller's
+    /// process group until its host entry has made it a session of its own (<see cref="Session"/>). The log is created or
+    /// truncated here first and the tool's file is looked for, so a failure of either is this method's, not the wrapper's.
     /// </summary>
-    /// <exception cref="ProcessNotStarted">The start failed.</exception>
+    /// <exception cref="ProcessNotStarted">The tool is missing or the start failed.</exception>
+    /// <exception cref="IOException">The log could not be written.</exception>
+    /// <exception cref="UnauthorizedAccessException">The log could not be written.</exception>
     public void StartDetached(IReadOnlyList<string> arguments, string log, IReadOnlyDictionary<string, string> environment)
     {
         var command = self ?? SelfCommand();
+        if (!Exists(command[0]))
+        {
+            logger.LogWarning("{Program} was not found to start detached", command[0]);
+            throw new ProcessNotStarted($"{command[0]}: not found");
+        }
+
+        var logPath = Path.GetFullPath(log);
+        using (new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+        {
+        }
+
         var info = new ProcessStartInfo("/bin/sh")
         {
             WorkingDirectory = "/",
             UseShellExecute = false,
         };
         // $0 is a label, $1 the log, the rest the command: the log is opened once, truncating, before the exec.
-        foreach (var argument in (string[])["-c", "log=$1; shift; exec \"$@\" </dev/null >\"$log\" 2>&1", "detached", Path.GetFullPath(log), .. command, .. arguments])
+        foreach (var argument in (string[])["-c", "trap '' HUP; log=$1; shift; exec \"$@\" </dev/null >\"$log\" 2>&1", "detached", Path.GetFullPath(log), .. command, .. arguments])
         {
             info.ArgumentList.Add(argument);
         }
@@ -125,6 +141,14 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger, TimeSpan? drain
             throw new ProcessNotStarted(error.Message);
         }
     }
+
+    /// <summary>Whether <paramref name="program"/> is a file: as written when it has a directory part, else on the PATH.</summary>
+    private static bool Exists(string program) =>
+        program.Contains('/')
+            ? File.Exists(program)
+            : (Environment.GetEnvironmentVariable("PATH") ?? "")
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Any(folder => File.Exists(Path.Combine(folder, program)));
 
     /// <summary>This executable, and the entry assembly after it when the <c>dotnet</c> muxer hosts it.</summary>
     private static string[] SelfCommand()

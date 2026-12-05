@@ -119,4 +119,70 @@ public sealed class ProcessRunnerTests
             directory.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void StartDetachedFailsWhenTheLogCannotBeOpened()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-");
+        try
+        {
+            var log = Directory.CreateDirectory(Path.Combine(directory.FullName, "run.log")).FullName;
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: ["/bin/sh", "-c", "exit 0", "self"]);
+
+            var failure = Record.Exception(() => runner.StartDetached(["refresh"], log, new Dictionary<string, string>()));
+
+            // The statusline reports exactly these two kinds as a failed spawn, before any child is started.
+            Assert.True(failure is IOException or UnauthorizedAccessException, $"{failure}");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void StartDetachedFailsWhenTheToolIsMissing()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-");
+        try
+        {
+            var log = Path.Combine(directory.FullName, "run.log");
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: [Path.Combine(directory.FullName, "no-such-tool")]);
+
+            Assert.Throws<ProcessNotStarted>(() => runner.StartDetached(["refresh"], log, new Dictionary<string, string>()));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task StartDetachedChildSurvivesAHangUpBeforeItHasItsOwnSession()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-");
+        try
+        {
+            var log = Path.Combine(directory.FullName, "run.log");
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: ["/bin/sh", "-c", "kill -HUP $$; echo survived", "self"]);
+
+            runner.StartDetached([], log, new Dictionary<string, string>());
+
+            var seen = "";
+            for (var attempt = 0; attempt < 300 && seen != "survived\n"; attempt++)
+            {
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+                seen = await File.ReadAllTextAsync(log, TestContext.Current.CancellationToken);
+            }
+
+            Assert.Equal("survived\n", seen);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }

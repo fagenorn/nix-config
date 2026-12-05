@@ -11,6 +11,7 @@ public interface IRefreshStarter
     /// in its environment and takes that claim file's lock before it refreshes.</summary>
     /// <exception cref="ProcessNotStarted">The child did not start.</exception>
     /// <exception cref="IOException">The log could not be written.</exception>
+    /// <exception cref="UnauthorizedAccessException">The log could not be written.</exception>
     void Start(IReadOnlyList<string> arguments, string log, string claim);
 }
 
