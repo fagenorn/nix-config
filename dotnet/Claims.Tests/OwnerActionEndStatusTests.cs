@@ -112,6 +112,7 @@ public sealed class OwnerActionEndStatusTests
     public async Task EndEndsEveryLiveMarkerOfTheReasonAndDropsTheLabel()
     {
         var world = new ForgeClaimWorld(OwnerActionKit.Comment(30, OwnerActionKit.MarkerBody()));
+        world.Store.PostedAssociation = "OWNER"; // the end marker a decision end posts is a trusted one, as its fresh listing reads
 
         var (exit, line) = await Run(world, OwnerActionKit.Action("end"));
 
@@ -133,6 +134,30 @@ public sealed class OwnerActionEndStatusTests
         Assert.Equal(0, exit);
         Assert.Equal([30], Ids(line, "ended"));
         Assert.Equal([.. Ends((30, "resolved")), OwnerActionKit.AnsweredRemove], world.Mutations());
+    }
+
+    [Fact]
+    public async Task EndGivesTheLabelBackToAPromptPostedAfterItsListing()
+    {
+        // The listing shows one live marker; another post lands and labels, then end removes the label (the port of ForgeClaim's restore).
+        var world = new ForgeClaimWorld(OwnerActionKit.Comment(30, OwnerActionKit.MarkerBody("conflict")));
+        world.After(
+            argv => argv.SequenceEqual(ForgeMarkersWorld.List),
+            1,
+            async () =>
+            {
+                var match = new[] { KeyValuePair.Create("issue", Issue.ToString()), KeyValuePair.Create("reason", "needs-label") };
+                var written = await ForgeMarkers.WriteAsync(
+                    world.Store.Forge, Slug, Issue, "owner-action", [.. match, KeyValuePair.Create("holder", Other)], OwnerActionPrompt.Sentences["needs-label"], match, "- label it", cancellationToken: OwnerActionKit.Token);
+                Assert.True(written.Won);
+            });
+
+        var (exit, line) = await Run(world, OwnerActionKit.Action("end", "conflict"));
+
+        Assert.Equal(0, exit);
+        Assert.Equal([30], Ids(line, "ended"));
+        Assert.Equal([OwnerActionRemove, OwnerActionEnsure, OwnerActionAdd], world.Mutations().TakeLast(3));
+        Assert.Single(world.Live("owner-action"));
     }
 
     [Fact]
@@ -382,6 +407,7 @@ public sealed class OwnerActionEndStatusTests
         var world = new ForgeClaimWorld(
             OwnerActionKit.Comment(30, OwnerActionKit.BoxBody(ticks: [(0, 0), (1, 0)])),
             OwnerActionKit.Comment(31, OwnerActionKit.BoxBody(round: 2)));
+        world.Store.PostedAssociation = "OWNER";
 
         var (exit, line) = await Run(world, OwnerActionKit.Action("end"));
 

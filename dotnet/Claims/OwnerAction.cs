@@ -200,6 +200,13 @@ public sealed class OwnerAction(Forge forge)
         if (!markers.Any(marker => marker.Kind == OwnerActionPrompt.Kind && !named.Contains(marker.CommentId) && ForgeMarkers.IsLive(marker, markers)))
         {
             await forge.RemoveLabelAsync(request.Repo, request.Issue, OwnerActionPrompt.Label.Key, cancellationToken);
+
+            // A prompt posted after the listing above is live now and was labelled before this removal: a new listing puts the label back.
+            var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, decision ? OwnerActionPrompt.Trusted : null, cancellationToken);
+            if (again.Any(marker => marker.Kind == OwnerActionPrompt.Kind && ForgeMarkers.IsLive(marker, again)))
+            {
+                await LabelAsync(request, cancellationToken);
+            }
         }
 
         return named.Count == 0
@@ -259,9 +266,15 @@ public sealed class OwnerAction(Forge forge)
                 throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: [Errno 21] Is a directory: {PythonRepr.Of(ForgeIssueArguments.PosixText(path))}");
             }
 
-            raw = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(opened));
+            var bytes = File.ReadAllBytes(opened);
+            if (ForgeIssueArguments.Undecodable(bytes) is { } undecodable)
+            {
+                throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: {undecodable}");
+            }
+
+            raw = new UTF8Encoding(false, true).GetString(bytes);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or DecoderFallbackException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             var reason = error switch
             {
@@ -269,11 +282,9 @@ public sealed class OwnerAction(Forge forge)
                 NotADirectoryException => "[Errno 20] Not a directory",
                 SymbolicLinkLoopException => $"[Errno {(OperatingSystem.IsMacOS() ? 62 : 40)}] Too many levels of symbolic links",
                 UnauthorizedAccessException => "[Errno 13] Permission denied",
-                DecoderFallbackException => "'utf-8' codec can't decode the file",
                 _ => "[Errno 5] Input/output error",
             };
-            var named = error is DecoderFallbackException ? reason : $"{reason}: {PythonRepr.Of(ForgeIssueArguments.PosixText(path))}";
-            throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: {named}");
+            throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: {reason}: {PythonRepr.Of(ForgeIssueArguments.PosixText(path))}");
         }
 
         try

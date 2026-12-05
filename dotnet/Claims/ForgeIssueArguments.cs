@@ -265,7 +265,7 @@ public static class ForgeIssueArguments
     }
 
     /// <summary>Python's UnicodeDecodeError text for the first malformed byte, or null for UTF-8 bytes.</summary>
-    private static string? Undecodable(byte[] bytes)
+    internal static string? Undecodable(byte[] bytes)
     {
         for (var i = 0; i < bytes.Length;)
         {

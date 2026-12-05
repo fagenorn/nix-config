@@ -208,6 +208,23 @@ public sealed class OwnerActionPostTests : IDisposable
         Assert.Empty(world.Calls);
     }
 
+    [Theory]
+    [InlineData("conflict", "--items-file", "items")]
+    [InlineData("decision", "--questions-file", "questions")]
+    public async Task AFileThatIsNotUtf8IsUsageNamingTheByteAndPositionLikePython(string reason, string flag, string what)
+    {
+        var world = Store();
+        var path = File("");
+        global::System.IO.File.WriteAllBytes(path, [0xFF, (byte)'[']);
+
+        var (exit, line) = await Run(world, Action("post", reason, "--holder", Me, flag, path));
+
+        Assert.Equal(
+            (2, "usage", $"{what} file '{path}' is unreadable: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
+            (exit, Str(line, "error"), Str(line, "detail")));
+        Assert.Empty(world.Calls);
+    }
+
     [Fact]
     public async Task AQuestionKeyThatIsALoneSurrogateIsTheUnknownKeyUsageError()
     {
