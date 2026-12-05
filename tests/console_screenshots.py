@@ -8,7 +8,7 @@ Contract:
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `coming-up` is a ready check beside one not ready (`console_screenshot_coming_up`); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault (#1794); `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days; `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -299,7 +299,7 @@ from . import console_screenshot_held_check as held_shot
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_ROW, COMING_UP_STATE, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
-from .console_screenshot_desk_rows import DESK_MILESTONES, DESK_ROWS_STATE, seed_desk_rows
+from .console_screenshot_desk_rows import DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, seed_desk_row_open, seed_desk_rows
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
@@ -309,7 +309,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "owner-check-steps", "coming-up", DESK_ROWS_STATE, "spend-page", "notices-fold",
+          "owner-check", "owner-check-steps", "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, "spend-page", "notices-fold",
           "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
@@ -2547,6 +2547,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed_coming_up(seed, web)
     elif state == DESK_ROWS_STATE:
         seed_desk_rows(seed, web)
+    elif state == DESK_ROW_OPEN_STATE:
+        seed_desk_row_open(seed, web)
     elif state == "inbox-card":
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, asks=True)
         seed.check(web, 11, 3 * MINUTE)
@@ -2806,7 +2808,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         accounts=accounts, config=config, state=state_dir, projects=projects,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
-        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state == "live-several")
+        adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE))
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -3359,7 +3361,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             open_sprint_folds(page)
             if state != "desk-spend":
                 page.evaluate(OPEN_THREAD_FOLDS)
-        elif (state == "live-fault" and declares_live_faults()) or state == "tell-box-open":
+        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE):
             page.click(SPRINT_FOLD)
         if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):

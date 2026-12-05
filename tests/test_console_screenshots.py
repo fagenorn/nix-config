@@ -1082,8 +1082,8 @@ def shot_calls(state: str, present: set) -> list[tuple[str, tuple]]:
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_sixty_eight_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 68)
+    def test_the_set_is_sixty_nine_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 69)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1246,6 +1246,33 @@ class ScreenshotFixtureTest(unittest.TestCase):
                             self.assertLess(order.index(selector), order.index("shot"))
                         else:
                             self.assertNotIn(selector, page.waits)
+
+    def test_the_desk_row_open_state_seeds_a_five_task_report_a_thread_and_a_problem(self) -> None:
+        self.assertIn("desk-row-open", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "desk-row-open", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        (sprint,) = [s for s in all_sprints(view) if s["ended_at"] is None]
+        groups = sprint["report_groups"]
+        self.assertEqual([g["text"] for g in groups], ["Working now", "Next", "Done", "Waiting for proof it works"])
+        self.assertEqual([len(g["issues"]) for g in groups], [2, 1, 1, 1])
+        self.assertTrue(all(isinstance(i["title"], str) for g in groups for i in g["issues"]))
+        self.assertEqual(sprint["done_text"], "1 of 5 tasks done")
+        self.assertTrue(sprint["finished_text"].startswith("Just finished:"))
+        self.assertTrue(sprint["next_text"].startswith("Next:"))
+        self.assertGreaterEqual(len(sprint["messages"]), 2)
+        self.assertEqual(sprint["messages"][-1]["state"], "replied")
+        (fault,) = sprint["live_faults"]
+        self.assertEqual(fault["hit_text"], "Users hit: saving the settings form drops the billing address")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
 
     def test_the_desk_spend_shot_opens_every_sprint_fold_so_the_running_sprints_figure_shows(self) -> None:
         for state, opens in (("desk-spend", True), ("finished-list", False)):

@@ -7,6 +7,10 @@ console draws the same seven sprints as tall blocks: the before picture, where t
 Its sprints started ten hours ago, and the stated pause and wait were reported nine hours ago, so the digest above the rows
 stays short. Its issue 12 is the one `fixture.holding` puts in the merge lock, so the other sprints own other issues.
 
+`desk-row-open` (#1794) is one running sprint on `owner/web` whose row its shot opens: a report of five titled tasks (two in
+work, one queued, one landed and just finished, one held), a thread of two lead messages with a manager reply and one
+declared live fault. The shot leaves the Messages and Evidence folds closed. Its titles come from the stand-in tracker.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -19,6 +23,7 @@ if TYPE_CHECKING:
 
 MINUTE = 60.0  # console_screenshots' own constant: importing it at run time would be a cycle
 DESK_ROWS_STATE = "desk-rows"
+DESK_ROW_OPEN_STATE = "desk-row-open"
 SPRINT_COUNT = 7
 WAIT_AHEAD = 2 * 3600.0
 DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
@@ -67,3 +72,17 @@ def seed_desk_rows(seed: _Seed, web: str) -> None:
                 report_extra={"wait_until": datetime.fromtimestamp(seed.now_s + WAIT_AHEAD, timezone.utc).isoformat(
                     timespec="microseconds"), "wait_reason": "the daily verification workflow"},
                 issues=[{"issue": 71, "stage": "building"}])
+
+
+def seed_desk_row_open(seed: _Seed, web: str) -> None:
+    """One running sprint: five titled tasks (21 landed since the last report), a thread with a reply and one live fault."""
+    building = [{"issue": 41, "stage": "building"}, {"issue": 42, "stage": "building"},
+                {"issue": 23, "stage": "queued"}, {"issue": 21, "stage": "building"}, {"issue": 24, "stage": "held"}]
+    sid, goal = seed.sprint(web, "Fix the settings page", started=40 * MINUTE, report=10 * MINUTE, issues=building,
+                            then=(2 * MINUTE, [{**row, "stage": "landed"} if row["issue"] == 21 else row
+                                               for row in building]))
+    seed.message(web, sid, goal, sent=8 * MINUTE, read=7 * MINUTE, replied=6 * MINUTE)
+    seed.message(web, sid, goal, sent=4 * MINUTE, read=3 * MINUTE, replied=3 * MINUTE - 30)
+    seed.put(MINUTE, "fault.declared", web, {"sprint_id": sid, "goal": goal, "fault": {
+        "issue": 21, "observed": "saving the settings form drops the billing address", "when": "12:10 UTC today",
+        "proven": "a saved form read back from the production database"}})
