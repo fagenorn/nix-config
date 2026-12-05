@@ -1,5 +1,6 @@
 """The console's one control system: every desk control carries exactly one kind (#1137)."""
 
+import base64
 import html
 import json
 import re
@@ -8,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from . import console_test_support as support
 from .console_screenshots import CONTROL_SELECTOR
 from .test_console_spend_page import render_spend, spend_view_fixture
 from .test_console_page import (
@@ -63,7 +65,7 @@ DESK_CONTROLS: dict = {
         "detail-open", "kept-words-dismiss", "account-add-open", "account-add-send", "account-add-cancel",
         "account-code-send", "account-signin-cancel", "account-link-get", "register-open",
         "register-send", "register-cancel", "register-withdraw", "draft-send", "draft-option",
-        "draft-cancel", "draft-change", "goal-send", "goal-cancel", "viewer-prev", "viewer-next",
+        "draft-cancel", "draft-change", "goal-send", "goal-cancel", "goal-picture-remove", "viewer-prev", "viewer-next",
         "viewer-close", "cap", "pic-thumb", "sprint-check", "draft-pick", "activate",
         "share-open", "share-close", "share-on", "share-edit", "share-project",
         "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse",
@@ -266,6 +268,10 @@ def desk_scenarios() -> list:
         [begin, {"frame": view([own_notice])}, {"open": "notices:owner/p00"}, snapshot],
         # the goal box open with projects, and a quiet project's Give it a goal
         [START, {"frame": GOAL_FRAME}, {"key": "g"}, snapshot],
+        # the goal box holding a pasted picture's preview and its Remove (#2245)
+        [START, {"frame": GOAL_FRAME}, {"key": "g"},
+         {"paste": {"cls": "goal-text", "files": [{"type": "image/png", "data": base64.b64encode(support.PIXEL).decode()}]}},
+         snapshot],
         [START, {"frame": {**view([project(1, [], quiet=True, ago=timedelta(days=3))]),
                            "recent_projects": ["owner/p01"]}}, snapshot],
         # the picture viewer open

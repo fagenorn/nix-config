@@ -2944,7 +2944,7 @@ class SprintViewTest(unittest.TestCase):
             "sessions": [], "messages": [], "approval": None, "reach_text": None,
             "tell_text": "The manager picks it up at its next turn.",
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
-            "state_until": None, "pictures": [], "permission_text": None,
+            "state_until": None, "pictures": [], "goal_pictures": [], "permission_text": None,
         "movement": {"sessions": [], "nudged_at": None,
                      "base_at": "2026-11-12T10:00:00+00:00",
                      "issues": [], "engine": {"moving": False, "waits": []}, "engine_issues": [],

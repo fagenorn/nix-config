@@ -577,7 +577,7 @@ class GoalRouteTest(Case):
             "sessions": [], "messages": [], "approval": None,
             "tell_text": "The manager picks it up at its next turn.", "reach_text": None,
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
-            "state_until": None, "pictures": [], "checks": [], "waits": [],
+            "state_until": None, "pictures": [], "goal_pictures": [], "checks": [], "waits": [],
             "live_faults": [], "permission_text": None,
             "movement": {"sessions": [], "nudged_at": None,
                          "base_at": stated.replace(microsecond=stated.microsecond // 1000 * 1000).isoformat(),
