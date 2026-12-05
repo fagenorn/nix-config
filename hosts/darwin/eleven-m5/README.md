@@ -431,9 +431,11 @@ growth is real and the server is idle.
 - Gate: the watcher runs `omlx-restart --reactive`. It reads the API key like the server does, asks
   the authenticated `/api/status` for `active_requests` and `waiting_requests`, and restarts only
   when both are zero and no model but the pinned one is loaded or loading. It sends the key only
-  after `lsof` shows that this account's `omlx-server` is the listener on port 8000, because another
-  account could answer `/health` there while oMLX is down. A server that is gone
-  before the signal is a deferral, not a restart. Every state it cannot read defers. It never
+  after `lsof` gives the pid and uid of each listener on port 8000 and
+  `ps -o uid=,comm= -p <pid>` shows every one is this account's `omlx-server`, the name `pkill -x`
+  matches (lsof's own name for the server is the kernel's `Python`, so it does not decide), because another
+  account could answer `/health` there while oMLX is down. A ps that fails or a pid that has left defers.
+  A server that is gone before the signal is a deferral, not a restart. Every state it cannot read defers. It never
   uses `--now`, never reloads a held plist, and leaves the `.restart-needed` marker untouched.
 - Outcomes: a restarted or interrupted outcome ends the episode and sends `omlx_restarted` once. A
   deferred or failed one is only recorded, and the next due sample tries again.
