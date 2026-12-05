@@ -379,8 +379,11 @@ The `memory-census` daemon runs as root every minute and runs `footprint -a --sy
 Unowned memory is the `sys_footprint` of that report minus footprint's own `total footprint`, and may
 be negative. The watcher never adds up the processes' footprints itself, because that double-counts
 shared memory such as Postgres shared buffers. Each record carries `census_seconds`, the time
-`footprint -a` took. A report with a non-empty `errors` list is an incomplete census: it records an
-`error` and no figure, and so does a timeout, a failed run or output that is not parseable.
+`footprint -a` took. A report with a non-empty `errors` list (processes whose read failed) is kept when it
+has both totals and at least one process: the record carries `skipped_reads`, the number of errors, and
+the sample line `census_skipped_reads`. The unowned figure then includes the skipped processes' footprint,
+so it reads higher. A report with no totals or no process is an incomplete census: it records an `error`
+and no figure, and so does a timeout, a failed run or output that is not parseable.
 
 Each sample line also ends with `events`, what changed since the previous sample. `ram_disk_attached` and
 `ram_disk_detached` come from `hdiutil info -plist` (the `ram://` images, named by their whole disk and

@@ -39,7 +39,7 @@ Each successful sample also appends one line to `DIR/samples/<day>.jsonl` (direc
 `floor_kills` (the floor record's `kills`, null when the record was not read, so a line holds proof its floor
 events were collected), then
 `sys_footprint_bytes`, `process_footprint_bytes`, `unowned_bytes`, `top_owners`, `census_at` and
-`census_seconds`, which are null without a fresh census, and last `events`, the list of changes since the previous
+`census_seconds` and `census_skipped_reads`, which are null without a fresh census, and last `events`, the list of changes since the previous
 sample (RAM disks from `hdiutil info -plist`, the Colima VM from the pid in `--colima-pid-file`, default
 `~/.colima/_lima/colima/vz.pid`, CI jobs and live `verify-slot run` processes from the ps listing, finished
 verify runs from `--slot-history`, default the verify-slot history of the slot directory, and the floor kills
@@ -107,14 +107,15 @@ runs `footprint -a --sysFootprint --noCategories -j <path>`, with `<path>` insid
 temporary directory, and replaces FILE (default `/var/db/memory-watch/census.json`, directory 0755,
 file 0644, atomically) with `at`, `seconds` (how long footprint took), `footprint_exit` (null when it
 did not finish), `error` (null or text), `warnings` (the length of footprint's `warnings`),
-`sys_footprint_bytes`, `process_footprint_bytes`, `unowned_bytes`, `processes` and `top_owners` (at
-most five `{name, pid, bytes}`, largest first). Unowned memory is `sys_footprint` minus footprint's own
+`sys_footprint_bytes`, `process_footprint_bytes`, `unowned_bytes`, `processes`, `top_owners` (at
+most five `{name, pid, bytes}`, largest first) and `skipped_reads` (the length of footprint's `errors`
+list, the processes whose read failed; the unowned figure then includes their footprint). Unowned memory is `sys_footprint` minus footprint's own
 `total footprint`, never a sum of the processes (which double-counts shared memory), and may be
-negative. A report is a census only when it is counted in bytes, carries both totals, has an empty
-`errors` list and at least one process; footprint's exit code never decides on its own. Any other
+negative. A report is a census when it is counted in bytes, carries both totals and has at least one
+process, even when its `errors` list is not empty; footprint's exit code never decides on its own. Any other
 outcome writes the record with `error` set and every figure null, prints `omlx-memory-watch: <error>`
-to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not run (<class>)`,
-`footprint census incomplete (errors: <n>)` or `footprint output not parseable (exit <code>)`.
+to stderr and exits 1: `footprint timed out after <N> s`, `footprint could not run (<class>)` or
+`footprint output not parseable (exit <code>)`.
 
 `sample [--census-record FILE]` (default `/var/db/memory-watch/census.json`) reads the census record once per run.
 
@@ -258,18 +259,15 @@ def parse_launchctl(text: str) -> dict:
     return found
 
 
-class CensusIncomplete(ValueError):
-    def __init__(self, errors: int):
-        super().__init__(f"footprint census incomplete (errors: {errors})")
-        self.errors = errors
-
-
 def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def parse_census(document) -> dict:
-    """The figures of a complete `footprint -a --sysFootprint -j` report, or ValueError (CensusIncomplete)."""
+    """The figures of a `footprint -a --sysFootprint -j` report, or ValueError.
+
+    A report with both totals and at least one process is kept when footprint lists per-process read
+    errors: `skipped_reads` counts them, and the unowned figure then includes those processes' footprint."""
     if not isinstance(document, dict) or document.get("unit") != "byte":
         raise ValueError("footprint report is not counted in bytes")
     per_unit = document.get("bytes per unit")
@@ -283,8 +281,6 @@ def parse_census(document) -> dict:
     errors, listed = document.get("errors"), document.get("processes")
     if not isinstance(errors, list) or not isinstance(listed, list):
         raise ValueError("footprint report has no errors or processes list")
-    if errors:
-        raise CensusIncomplete(len(errors))
     owners = [
         {"name": entry["name"], "pid": entry["pid"], "bytes": entry["footprint"]}
         for entry in listed
@@ -298,7 +294,7 @@ def parse_census(document) -> dict:
     return {
         "warnings": len(warnings) if isinstance(warnings, list) else 0,
         "sys_footprint_bytes": system, "process_footprint_bytes": total, "unowned_bytes": system - total,
-        "processes": len(owners), "top_owners": owners[:TOP_OWNERS],
+        "processes": len(owners), "top_owners": owners[:TOP_OWNERS], "skipped_reads": len(errors),
     }
 
 
@@ -475,7 +471,8 @@ def _sample_line(reading: dict, now: datetime, census: dict | None, events: list
         "compressions_bytes": reading["compressions_bytes"], "compressor_bytes": reading["compressor_bytes"],
         "floor_kills": _int((reading["floor"] or {}).get("kills")),
         **{key: found.get(key) for key in keys},
-        "census_at": found.get("at"), "census_seconds": found.get("seconds"), "events": events,
+        "census_at": found.get("at"), "census_seconds": found.get("seconds"),
+        "census_skipped_reads": found.get("skipped_reads"), "events": events,
     }
 
 
@@ -838,8 +835,6 @@ def census(args) -> int:
             code = done.returncode
             try:
                 figures = parse_census(json.loads(target.read_text()))
-            except CensusIncomplete as incomplete:
-                error = str(incomplete)
             except (OSError, ValueError):
                 error = f"footprint output not parseable (exit {code})"
         except subprocess.TimeoutExpired:
@@ -848,7 +843,8 @@ def census(args) -> int:
             error = f"footprint could not run ({type(failure).__name__})"
     seconds = round(time.monotonic() - start, 1)
     at = args.now if args.now is not None else datetime.now().astimezone()
-    keys = ("warnings", "sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes", "processes", "top_owners")
+    keys = ("warnings", "sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes", "processes", "top_owners",
+            "skipped_reads")
     write_record(args.record, {
         "at": at.isoformat(), "seconds": seconds, "footprint_exit": code, "error": error,
         **{key: figures.get(key) for key in keys},
