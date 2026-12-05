@@ -45,7 +45,7 @@ class SuiteRunnerResultsTests(unittest.TestCase):
 
     def run_runner(self, *argv: str) -> subprocess.CompletedProcess[str]:
         environment = {key: value for key, value in os.environ.items()
-                       if not key.startswith(("GIT_", "SUITE_RUNNER_"))}
+                       if not key.startswith(("GIT_", "SUITE_RUNNER_", "SUITE_PART_"))}
         environment["PYTHONPATH"] = PYTHON_PATH
         environment["SUITE_RUNNER_SCRATCH"] = str(self.scratch)
         return subprocess.run(

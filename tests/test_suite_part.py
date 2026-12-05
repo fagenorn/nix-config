@@ -236,6 +236,7 @@ class SuitePartTest(unittest.TestCase):
         env["PYTHONPATH"] = PYTHON_PATH + (os.pathsep + inherited if inherited else "")
         env["SUITE_PART_RECORD"] = str(record or self.record)
         env.pop("SUITE_PART_FAIL", None)
+        env.pop("SUITE_PART_MEASURED", None)
         env.update(extra or {})
         return env
 
