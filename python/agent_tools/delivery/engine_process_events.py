@@ -31,7 +31,8 @@ A step that ends by itself (its leader exits, as when the memory floor or anothe
 leaves its tree ended: `engine_session.launch` and `engine_commands.run` run `engine_stop.end_tree` over the dead
 leader's group and descendants, and a step that names a worktree also ends, through `engine_stop.end_tree`, every process
 `engine_strays.in_worktree` returns for it (the engine, its ancestors and its live descendants are never among them, so no
-other step is touched). `process_stopped` with cause `exit` names every pid ended, and is appended only when there is at
+other step is touched), bar a process that, or whose tree, works in a worktree another live run recorded (the run asks
+with its `run_dir`): a session of another engine that shares the worktree is never ended by this one. `process_stopped` with cause `exit` names every pid ended, and is appended only when there is at
 least one (an agent step before its result is read, a command step before it is graded).
 """
 
@@ -87,6 +88,6 @@ def session_ended(run_dir: Path, step: str, visit: int, launched: engine_session
         if launched.ended:
             record(run_dir, step, visit, "signal", launched.ended, now)
     else:  # the leader ended by itself: what it left in its group, then in the worktree, is ended
-        left = sorted({*launched.ended, *(engine_strays.end_in_worktree(root) if worktree else ())})
+        left = sorted({*launched.ended, *(engine_strays.end_in_worktree(root, run_dir) if worktree else ())})
         if left:
             record(run_dir, step, visit, "exit", left, now)

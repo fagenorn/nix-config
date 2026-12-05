@@ -1031,6 +1031,10 @@ class DeliverSessionTest(unittest.TestCase):
         except ProcessLookupError:
             pass
 
+    def test_a_step_whose_session_traps_sigterm_and_detaches_a_child_ends_with_neither_alive(self):
+        from tests.test_engine_stop import SessionTrapEnd  # the body is there: this file is at its line budget
+        SessionTrapEnd.trapping_session_ends_with_neither_child_alive(self)
+
     def test_a_capped_session_denied_a_shell_command_stops_at_tool_denied_naming_it(self):
         document = json.loads(RESULT_MAX_TURNS.read_text(encoding="utf-8"))
         document["permission_denials"] = [{"tool_name": "Bash", "tool_use_id": "toolu_03",

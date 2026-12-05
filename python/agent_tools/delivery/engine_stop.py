@@ -35,7 +35,11 @@ adding any new one (a child reparented to init, one forked during the grace), wh
 that times out or fails is a poll that found nothing new, except before the first signals: a root whose first
 `DISCOVERY_RETRIES` walks all fail is kept frozen and walked again (each retry a poll counted in the grace), so a
 root that dies on SIGTERM cannot leave a child nobody has named. A first walk that finds nothing alive (a root already
-reaped with no group member left) returns at once with no pid. The grace ends early once no known pid is alive. Every
+reaped with no group member left) returns at once with no pid. A TERM handler may fork a child into a session of its own
+and exit before the next walk, which leaves the child to init with no link to the tree: a walk that finds a known pid
+gone since the last one therefore also takes every process that began since that walk (it was not in it), has init
+(pid 1) for its parent and leads a group of its own or is in a group a known pid leads, and it gets the same two signals (a process that init itself started in that interval is taken
+too; a reaper other than pid 1 is not recognised). The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
 poll slept); `end_tree` never reads it as a deadline, it is for callers that budget wall time. `end_group` is the
 caller's end of a child it owns: `end_tree`, then the leader's reap and the pipes' close, returning the ended pids.
@@ -47,9 +51,11 @@ poll reads the process table once for every root in hand, and each root counts i
 joined at (a root that joins between polls is first walked at the next one, up to `POLL_SECONDS` later), so the
 signals and the grace are those described above. A failure inside the poller SIGKILLs the known pids of every root in
 hand and wakes every waiter. `end_tree(root)` is `end_trees([root])[root]`, so every caller shares the poller. The
-poller holds at most `MAX_ROOTS` roots; a root offered past that gets `killpg` SIGKILL to its group and SIGKILL to
-itself at once and returns just itself, with no walk, no wait and no thread, so a pile-up is bounded and a descendant
-of that root in a session of its own is missed. A root already in hand is shared, not added twice. A root that is not
+poller holds at most `MAX_ROOTS` roots; the roots of one call offered past that are ended by the caller at once, with
+no grace, no wait and no thread, so a pile-up is bounded: each is frozen, shared walks of the table (at most
+`OVERFLOW_WALKS`, each freezing the members it finds) name the tree of every one of them, whatever session a member
+runs in, and then every member and each group gets SIGKILL; the sorted members are returned. A root already in hand is
+shared, not added twice. A root that is not
 a positive `int` (0, a negative pid and a bool mean a group or a broadcast to `kill`) is never signalled and returns
 no pid.
 
@@ -93,6 +99,7 @@ WALK_SECONDS = 1
 END_SECONDS = (GRACE_POLLS + 2) * WALK_SECONDS + GRACE_POLLS * POLL_SECONDS
 WAIT_SLACK_SECONDS = 3
 MAX_ROOTS = 64
+OVERFLOW_WALKS = 3  # walks (each freezing what it finds) that name the trees of the roots past `MAX_ROOTS`
 DISCOVERY_RETRIES = 2  # walks that may fail before the root is signalled unread, the root frozen meanwhile
 
 
@@ -271,6 +278,11 @@ def _tree(table: dict[int, tuple[int, int]], root: int, known: set[int]) -> set[
     return found
 
 
+def tree_of(table: dict[int, tuple[int, int]], root: int) -> set[int]:
+    """What `end_tree(root)` reaches in `table` ({pid: (ppid, pgid)}): `root`, its group and their descendants."""
+    return _tree(table, root, {root})
+
+
 def _send(pids, signum: int) -> None:
     for pid in pids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -290,6 +302,7 @@ class _Root:
     def __init__(self, root: int) -> None:
         self.root = root
         self.known: set[int] = set()
+        self.alive: set[int] = set()  # the known pids the last walk found alive
         self.walks = 0
         self.signalled = False
         self.done = threading.Event()
@@ -303,14 +316,21 @@ _roots: list[_Root] = []
 _poller: threading.Thread | None = None
 
 
-def _step(job: _Root, table: dict[int, tuple[int, int]] | None) -> bool:
-    """Advance one root by one walk of the shared table; True when the root is done."""
+def _step(job: _Root, table: dict[int, tuple[int, int]] | None, orphans: frozenset[int] | set[int] = frozenset()) -> bool:
+    """Advance one root by one walk of the shared table; True when the root is done.
+
+    `orphans` is what began since the walk before and has init for its parent: taken when a known pid ended meanwhile."""
     known = job.known
     if table is None and not job.signalled and job.walks < DISCOVERY_RETRIES:
         job.walks += 1  # the root stays frozen: signalled now, it could end and leave a detached child nobody names
         return False
     fresh = set() if table is None else _tree(table, job.root, known) - known
+    if table is not None and job.signalled and any(pid not in table for pid in job.alive):
+        # a handler's child left to init by its parent's exit: one that leads a group of its own or is in a known pid's
+        fresh |= {pid for pid in orphans - known if table[pid][1] == pid or table[pid][1] in known}
     known.update(fresh)
+    if table is not None:
+        job.alive = {pid for pid in known if pid in table}
     first = not job.signalled
     job.signalled = True
     job.walks += 1
@@ -337,13 +357,19 @@ def _step(job: _Root, table: dict[int, tuple[int, int]] | None) -> bool:
 def _poll() -> None:
     """The poller thread: one walk per cycle for every root in hand, until none is left."""
     global _poller
+    previous: set[int] | None = None  # the pids of the last walk that was read
     try:
         while True:
             with _poll_lock:
                 hand = list(_roots)
             table = _walk()
+            orphans: set[int] = set()
+            if table is not None:
+                if previous is not None:
+                    orphans = {pid for pid, (ppid, _) in table.items() if ppid == 1 and pid not in previous}
+                previous = set(table)
             for job in hand:
-                if _step(job, table):
+                if _step(job, table, orphans):
                     with _poll_lock:
                         _roots.remove(job)
                     job.done.set()
@@ -363,12 +389,25 @@ def _poll() -> None:
         raise
 
 
-def _overflow(root: int) -> tuple[int, ...]:
-    """A root past `MAX_ROOTS`: SIGKILL to its group and to itself at once, with no walk and no wait."""
-    for send in (lambda: os.killpg(root, signal.SIGKILL), lambda: os.kill(root, signal.SIGKILL)):
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            send()
-    return (root,)
+def _overflow(roots: list[int]) -> dict[int, tuple[int, ...]]:
+    """The roots past `MAX_ROOTS`: frozen, their trees named by shared walks (each freezing what it finds), then every
+    member and group SIGKILLed on this thread, with no grace and no wait. A table that cannot be read names the root."""
+    known = {root: {root} for root in roots}
+    _send(roots, signal.SIGSTOP)
+    for _ in range(OVERFLOW_WALKS):
+        table = _walk()
+        if table is None:
+            break
+        fresh = {root: _tree(table, root, known[root]) - known[root] for root in roots}
+        if not any(fresh.values()):
+            break
+        for root, pids in fresh.items():
+            known[root] |= pids
+            _send(pids, signal.SIGSTOP)  # a frozen member forks nothing before the next walk
+    for root in roots:
+        _send(known[root], signal.SIGKILL)
+        _send_group(root, signal.SIGKILL)
+    return {root: tuple(sorted(pids)) for root, pids in known.items()}
 
 
 def end_trees(roots: Iterable[int]) -> dict[int, tuple[int, ...]]:
@@ -379,6 +418,7 @@ def end_trees(roots: Iterable[int]) -> dict[int, tuple[int, ...]]:
     global _poller
     held: dict[int, _Root] = {}
     ended: dict[int, tuple[int, ...]] = {}
+    overflowing: list[int] = []
     for root in dict.fromkeys(roots):
         if type(root) is not int or root <= 0:  # 0 and a negative pid are a group or a broadcast to `kill`
             ended[root] = ()
@@ -399,9 +439,11 @@ def end_trees(roots: Iterable[int]) -> dict[int, tuple[int, ...]]:
                         _poller = threading.Thread(target=_poll, name="end-trees", daemon=True)
                         _poller.start()
         if overflow:
-            ended[root] = _overflow(root)
+            overflowing.append(root)
         else:
             held[root] = job
+    if overflowing:
+        ended.update(_overflow(overflowing))
     deadline = time.monotonic() + END_SECONDS + WAIT_SLACK_SECONDS
     for root, job in held.items():
         job.done.wait(max(0.0, deadline - time.monotonic()))

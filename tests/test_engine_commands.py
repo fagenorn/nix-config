@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -755,6 +756,26 @@ class GradeTest(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("the command group outlived the engine's SIGTERM")
+
+    def test_a_sigterm_during_a_timed_out_commands_grace_still_ends_a_child_that_ignores_it_and_names_it(self):
+        pidfile = os.path.join(self.tmp, "leader")
+        trap = ("import os,signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(60)")
+        entry = {"argv": [sys.executable, "-c", trap, pidfile], "cwd": self.tmp, "env": []}
+        timer = threading.Timer(2.5, os.kill, (os.getpid(), signal.SIGTERM))  # inside the 1 s timeout's grace
+        self.addCleanup(timer.cancel)
+        self.addCleanup(lambda: os.path.exists(pidfile) and engine_stop._send([int(Path(pidfile).read_text())],
+                                                                              signal.SIGKILL))
+        outer = signal.signal(signal.SIGTERM, lambda signum, frame: None)
+        self.addCleanup(signal.signal, signal.SIGTERM, outer)
+        timer.start()
+        with self.assertRaises(SystemExit) as raised:
+            run(table(trap=entry), "trap", None, (), guard=self.allow, on_start=lambda pid: None, timeout=1)
+        leader = int(Path(pidfile).read_text())
+        self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+        self.assertIn(leader, raised.exception.ended)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(leader, 0)
 
     def test_arguments_are_text_integers_and_compact_json(self):
         self.assertEqual(argument("a b"), "a b")

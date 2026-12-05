@@ -13,14 +13,13 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, engine_strays
+from agent_tools.delivery import engine_ledger, engine_process_events, engine_session, engine_strays
 from tests.test_engine_deliver import STANDIN, EngineProject, step
 from tests.test_engine_session import (
     RESULT_NORMAL, agent_step, copy_roles, install_stub, write_procedures,
@@ -45,12 +44,17 @@ class WorktreeProject(EngineProject):
 
 def sleeper(test: unittest.TestCase, cwd: Path) -> int:
     """A detached python process sleeping in `cwd`, with no controlling tty."""
-    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=cwd,
-                               start_new_session=True, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    threading.Thread(target=process.wait, daemon=True).start()  # reaped when it ends, so it is gone, not a zombie
-    test.addCleanup(reap, process.pid)
-    return process.pid
+    launcher = ("import subprocess, sys\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], cwd=sys.argv[1],\n"
+                "                     start_new_session=True, stdin=subprocess.DEVNULL,\n"
+                "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "print(p.pid)\n")
+    # the launcher exits at once: the sleeper is left to init, as a stray of an ended tree is (a child of the test
+    # process would be under whatever terminal runs the suite, which is a person's side)
+    launched = subprocess.run([sys.executable, "-c", launcher, str(cwd)], capture_output=True, text=True, check=True)
+    pid = int(launched.stdout)
+    test.addCleanup(reap, pid)
+    return pid
 
 
 class WorktreeRunTest(unittest.TestCase):
@@ -245,6 +249,7 @@ class ActiveRunTest(unittest.TestCase):
         self.other = Path(self.tmp.name) / "other-worktree"
         self.other.mkdir()
         self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=lambda pid: (pid,)).start()
+        mock.patch.object(engine_strays, "_unchanged", return_value=True).start()  # no pid here is a live process
         self.addCleanup(mock.patch.stopall)
 
     def run_dir(self, name: str, *worktrees: Path, child: str | None = None, events: bool = True) -> Path:
@@ -264,8 +269,8 @@ class ActiveRunTest(unittest.TestCase):
         self.addCleanup(os.close, descriptor)
 
     def reading(self, read: dict[int, str], parents: dict[int, int] | None = None):
-        parents = {pid: 1 for pid in read} if parents is None else parents
-        return mock.patch.object(engine_strays, "_reading", return_value=(read, parents), create=True)
+        links = {pid: (1, pid) for pid in read} if parents is None else {pid: (ppid, pid) for pid, ppid in parents.items()}
+        return mock.patch.object(engine_strays, "_reading", return_value=(read, links), create=True)
 
     def stopped(self, run: Path) -> list[dict]:
         return [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]
@@ -315,7 +320,7 @@ class ActiveRunTest(unittest.TestCase):
 
                 def taking(other=other):
                     self.hold(other)
-                    return {910001: str(self.worktree.resolve())}, {910001: 1}
+                    return {910001: str(self.worktree.resolve())}, {910001: (1, 910001)}
 
                 with mock.patch.object(engine_strays, "_reading", side_effect=taking, create=True):
                     self.assertEqual(engine_strays.sweep(self.root), ())
@@ -334,7 +339,7 @@ class ActiveRunTest(unittest.TestCase):
                 def publishing():
                     other = self.run_dir(other_name, *(() if empty else (self.worktree,)), events=not empty)
                     self.hold(other)
-                    return {910001: str(self.worktree.resolve())}, {910001: 1}
+                    return {910001: str(self.worktree.resolve())}, {910001: (1, 910001)}
 
                 with mock.patch.object(engine_strays, "_reading", side_effect=publishing, create=True):
                     self.assertEqual(engine_strays.sweep(self.root), ())
@@ -365,6 +370,123 @@ class ActiveRunTest(unittest.TestCase):
             os.close(engine_ledger.take_run_lock(run, AT))
 
 
+    def describe(self, run: Path, project: str) -> None:
+        """Give `run` the `run.json` of a run of `project`."""
+        document = {"host": "h", "inputs": {}, "issue": int(run.name.split("-")[0]), "platform_revision": "r",
+                    "procedure": "p", "project": project, "run": run.name, "sequence": 1, "started": AT}
+        (run / "run.json").write_text(json.dumps(document), encoding="utf-8")
+
+    def test_a_session_that_ends_by_itself_ends_nothing_in_a_worktree_another_live_run_recorded(self):
+        asking = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        sharing = self.run_dir("2230-20260101T000001Z-bbbb", self.worktree)
+        self.hold(asking)  # the asking engine holds its own lock
+        other = engine_ledger.take_run_lock(sharing, AT)
+        launched = engine_session.Launched(-15, b"", b"", 1.0)
+        now = lambda: AT  # noqa: E731
+        with self.reading({910001: str(self.worktree.resolve())}), \
+                mock.patch.object(engine_process_events.engine_session, "ending", return_value=False):
+            engine_process_events.session_ended(asking, "draft", 1, launched, str(self.worktree.resolve()), True, now)
+            self.ended.assert_not_called()
+            self.assertEqual(self.stopped(asking), [])
+            os.close(other)  # the other engine has finished: nothing shares the worktree
+            engine_process_events.session_ended(asking, "draft", 1, launched, str(self.worktree.resolve()), True, now)
+        self.ended.assert_called_once_with(910001)
+        self.assertEqual([(e["cause"], e["ended"]) for e in self.stopped(asking)], [("exit", [910001])])
+
+    def test_a_stray_whose_process_group_holds_a_process_in_a_live_runs_worktree_is_left_whole(self):
+        a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        b = self.run_dir("2230-20260101T000001Z-bbbb", self.other)
+        self.hold(b)
+        read = {910001: str(self.worktree.resolve()), 910002: str(self.other.resolve())}
+        links = {910001: (1, 910001), 910002: (1, 910001)}  # 910002 is no descendant of 910001, but is in its group
+        with mock.patch.object(engine_strays, "_reading", return_value=(read, links)):
+            self.assertEqual(engine_strays.sweep(self.root), ())
+            self.assertEqual(engine_strays.strays(a), [])
+        self.ended.assert_not_called()
+
+    def test_a_live_run_of_one_projects_issue_leaves_the_same_numbered_issue_of_another_project_to_the_sweep(self):
+        a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        b = self.run_dir("2224-20260101T000001Z-bbbb", self.other)
+        self.describe(a, "owner/stopped")
+        self.describe(b, "owner/live")
+        self.hold(b)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.strays(a), [{"pid": 910001, "cwd": str(self.worktree.resolve())}])
+            self.assertEqual(engine_strays.sweep(self.root), (910001,))
+        self.ended.assert_called_once_with(910001)
+        self.assertEqual([e["ended"] for e in self.stopped(a)], [[910001]])
+
+    def test_a_live_run_of_the_same_project_and_issue_keeps_a_stopped_run_whole(self):
+        a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+        b = self.run_dir("2224-20260101T000001Z-bbbb", self.other)
+        self.describe(a, "owner/same")
+        self.describe(b, "owner/same")
+        self.hold(b)
+        with self.reading({910001: str(self.worktree.resolve())}):
+            self.assertEqual(engine_strays.strays(a), [])
+            self.assertEqual(engine_strays.sweep(self.root), ())
+        self.ended.assert_not_called()
+
+
+class PersonSideTest(unittest.TestCase):
+    def test_a_command_of_a_terminal_session_is_no_candidate_but_an_orphan_of_an_ended_tree_is(self):
+        """The Bash tool of a terminal Claude session runs each command with no tty under a process that has one."""
+        table = {ENGINE_PID: engine_strays.Process(1, False, True), 1: engine_strays.Process(0, False, True),
+                 910010: engine_strays.Process(1, True, True),  # the terminal session
+                 910011: engine_strays.Process(910010, False, True),  # its tool command's shell, with no tty
+                 910012: engine_strays.Process(910011, False, True),  # what that command runs
+                 910013: engine_strays.Process(1, False, True)}  # left to init
+        asked: list = []
+
+        def listing(pids):
+            asked.append(sorted(pids))
+            return {pid: "/worktree" for pid in pids}
+
+        with mock.patch.object(engine_strays, "_table", return_value=table), \
+                mock.patch.object(engine_strays, "cwds", side_effect=listing):
+            self.assertEqual(engine_strays.reading(), {910013: "/worktree"})
+        self.assertEqual(asked, [[910013]])
+
+
+class ReusedPidTest(unittest.TestCase):
+    """A candidate is signalled only while its cwd is still the one read, so a pid reused meanwhile is spared."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.root = self.base / "runs"
+        self.root.mkdir()
+        self.worktree = self.base / "wt"
+        self.worktree.mkdir()
+        self.cwd = {910001: str(self.worktree), 910002: str(self.worktree)}
+        self.read = dict(self.cwd)
+
+        def end(pid):
+            self.cwd[910002] = "/somewhere/else"  # the second candidate exited and its pid went to another process
+            return (pid,)
+
+        self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=end).start()
+        mock.patch.object(engine_strays, "cwds", side_effect=lambda pids: {p: self.cwd[p] for p in pids if p in self.cwd}).start()
+        mock.patch.object(engine_strays, "_reading", return_value=(self.read, {pid: (1, pid) for pid in self.read})).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_a_sweep_signals_no_candidate_whose_cwd_changed_while_an_earlier_tree_ended(self):
+        run = self.root / "2224-20260101T000000Z-aaaa"
+        run.mkdir()
+        line = json.dumps({"event": "process_started", "at": AT, "step": "draft", "visit": 1, "pid": 1001,
+                           "started": AT, "cwd": str(self.worktree)})
+        (run / "events.jsonl").write_text(line + "\n", encoding="utf-8")
+        self.assertEqual(engine_strays.sweep(self.root), (910001,))
+        self.ended.assert_called_once_with(910001)
+        stopped = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]
+        self.assertEqual([e["ended"] for e in stopped], [[910001]])
+
+    def test_ending_a_worktrees_processes_signals_no_candidate_whose_cwd_changed_meanwhile(self):
+        self.assertEqual(engine_strays.end_in_worktree(self.worktree), (910001,))
+        self.ended.assert_called_once_with(910001)
+
+
 class IdentityTest(unittest.TestCase):
     """A recorded worktree matches as recorded, and only while it is still its own real directory."""
 
@@ -377,6 +499,7 @@ class IdentityTest(unittest.TestCase):
         self.trees = self.base / "trees"
         self.trees.mkdir()
         self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=lambda pid: (pid,)).start()
+        mock.patch.object(engine_strays, "_unchanged", return_value=True).start()  # no pid here is a live process
         self.addCleanup(mock.patch.stopall)
 
     def recorded(self, name: str, worktree: Path) -> Path:
@@ -388,7 +511,7 @@ class IdentityTest(unittest.TestCase):
         return run
 
     def reading(self, read: dict[int, str]):
-        return mock.patch.object(engine_strays, "_reading", return_value=(read, {pid: 1 for pid in read}))
+        return mock.patch.object(engine_strays, "_reading", return_value=(read, {pid: (1, pid) for pid in read}))
 
     def stopped(self, run: Path) -> list[dict]:
         return [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]
@@ -443,6 +566,7 @@ class AttributionTest(unittest.TestCase):
         self.root = self.base / "runs"
         self.root.mkdir()
         self.ended = mock.patch.object(engine_strays.engine_stop, "end_tree", side_effect=lambda pid: (pid,)).start()
+        mock.patch.object(engine_strays, "_unchanged", return_value=True).start()  # no pid here is a live process
         self.addCleanup(mock.patch.stopall)
 
     def tree(self, name: str) -> Path:
@@ -460,7 +584,7 @@ class AttributionTest(unittest.TestCase):
         return run
 
     def sweep(self, run: Path, read: dict[int, str]) -> tuple[tuple[int, ...], list[tuple]]:
-        with mock.patch.object(engine_strays, "_reading", return_value=(read, {pid: 1 for pid in read})):
+        with mock.patch.object(engine_strays, "_reading", return_value=(read, {pid: (1, pid) for pid in read})):
             result = engine_strays.sweep(self.root, now=lambda: "2026-01-02T00:00:00Z")
         events = [(e["step"], e["visit"], e["cause"], e["ended"])
                   for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "process_stopped"]

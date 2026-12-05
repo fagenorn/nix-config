@@ -35,9 +35,8 @@ from tests.engine_guards import standin_guard
 from tests.test_engine_commands import project, table
 from tests.test_engine_deliver import ANY_SENTENCE, EngineProject, step
 from tests.test_engine_keep_alive import KEEP_ALIVE
-from tests import test_engine_session as session_tests
 from tests.test_engine_session import (
-    LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, ROLE_NAMES, after,
+    LAUNCHER_STANDIN, RESULT_API_ERROR, STUB, RESULT_MISSING, RESULT_NORMAL, after,
     copy_roles, install_answers, install_stub, one_step,
 )
 
@@ -554,6 +553,60 @@ class UnreadTableTest(unittest.TestCase):
                 gone(self, member)
 
 
+class OverflowTest(unittest.TestCase):
+    def test_a_root_past_the_cap_has_its_detached_child_ended_and_named(self):
+        """With the poller full, the root offered last is ended at once: its tree is read, not only its group."""
+        with tempfile.TemporaryDirectory() as name:
+            pidfile = Path(name) / "pids"
+            held = [subprocess.Popen(["sleep", "60"], start_new_session=True, stdin=subprocess.DEVNULL)
+                    for _ in range(2)]
+            last = subprocess.Popen([sys.executable, "-c", FailedFirstReadTest.ROOT, str(pidfile)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            for process in (*held, last):
+                self.addCleanup(process.wait)
+                self.addCleanup(reap, process.pid)
+            self.addCleanup(reap_from, pidfile)
+            until(self, lambda: pid_in(pidfile), 10)
+            root_pid, child_pid = (int(word) for word in pidfile.read_text().split())
+            self.addCleanup(reap, child_pid)
+            self.assertNotEqual(os.getpgid(child_pid), root_pid)  # the child left the root's group
+            with mock.patch.object(engine_stop, "MAX_ROOTS", 2):
+                ended = engine_stop.end_trees([process.pid for process in (*held, last)])
+            self.assertLessEqual({root_pid, child_pid}, set(ended[last.pid]))
+            self.assertEqual(list(ended[last.pid]), sorted(ended[last.pid]))
+            gone(self, child_pid)
+            self.assertLess(last.wait(10), 0)  # killed, not left to run
+
+
+class TermHandlerForkTest(unittest.TestCase):
+    ROOT = (
+        "import os,signal,subprocess,sys,time\n"
+        "def handler(signum, frame):\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+        "    open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "    os._exit(0)\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        "open(sys.argv[2], 'w').write('ready')\n"
+        "time.sleep(60)\n")
+
+    def test_a_child_a_term_handler_starts_in_a_new_session_before_it_exits_is_ended_too(self):
+        with tempfile.TemporaryDirectory() as name:
+            childfile, ready = Path(name) / "child", Path(name) / "ready"
+            root = subprocess.Popen([sys.executable, "-c", self.ROOT, str(childfile), str(ready)],
+                                    start_new_session=True, stdin=subprocess.DEVNULL)
+            self.addCleanup(root.wait)
+            self.addCleanup(reap, root.pid)
+            self.addCleanup(reap_from, childfile)
+            until(self, lambda: pid_in(ready), 10)
+            ended = engine_stop.end_tree(root.pid)
+            self.assertTrue(pid_in(childfile))  # the handler ran, and the root left the table before any later walk
+            child_pid = int(childfile.read_text())
+            self.addCleanup(reap, child_pid)
+            self.assertIn(root.pid, ended)
+            self.assertIn(child_pid, ended)
+            gone(self, child_pid)
+
+
 class ProcessEventsTest(unittest.TestCase):
     def test_a_stop_carrying_ended_pids_is_recorded_once_and_raised_again(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -574,22 +627,11 @@ class ProcessEventsTest(unittest.TestCase):
                          [("a", 1, "request", [6, 5]), ("a", 1, "signal", [7])])
 
 
-class SessionTrapEndTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.project = EngineProject(self)
-        self.project.env.pop("CLAUDE_ACCOUNT", None)
-        copy_roles(self.project, *ROLE_NAMES)
+class SessionTrapEnd:
+    """The trapping-session case, run as a method of `test_engine_session.DeliverSessionTest` (its selector is the
+    one the issue names; that file is at its line budget, so the body lives here and is collected there, once)."""
 
-    def run_dir(self) -> Path:
-        (run,) = self.project.runs()
-        return run
-
-    def capped_procedures(self) -> Path:
-        return session_tests.DeliverSessionTest.capped_procedures(self)
-
-    kill_quietly = staticmethod(session_tests.DeliverSessionTest.kill_quietly)
-
-    def test_a_step_whose_session_traps_sigterm_and_detaches_a_child_ends_with_neither_alive(self):
+    def trapping_session_ends_with_neither_child_alive(self):
         project = self.project
         hold = project.tmp / "hold.pids"
         install_stub(project, RESULT_NORMAL, hold=hold)

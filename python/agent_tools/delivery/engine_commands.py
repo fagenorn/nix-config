@@ -435,6 +435,18 @@ def _kill(process: subprocess.Popen, ended: list[int]) -> None:
     ended.extend(engine_stop.end_tree(process.pid))
 
 
+def _kill_owned(process: subprocess.Popen, ended: list[int]) -> None:
+    """`_kill` on the run's own thread: a SIGTERM that interrupts it still has the tree ended before it propagates.
+
+    The exception leaves the wait with the pids of the end the poller carries on (`end_group` joins that end) in
+    `ended`, so the run is recorded and the command is not left to a poller thread the exiting engine would discard."""
+    try:
+        _kill(process, ended)
+    except BaseException as error:
+        error.ended = tuple(sorted({*ended, *engine_stop.end_group(process)}))
+        raise
+
+
 def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: float,
           timeout: float | None, deferred: list[int], stop: Callable[[], bool] | None,
           stdin: bytes | None = None) -> Ran:
@@ -464,7 +476,7 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
         stdout, stderr = engine_stop.communicate(process, stdin, stop=stop, timeout=remaining)
     except subprocess.TimeoutExpired:
         if not overran:  # the watchdog ended the tree itself when it fired
-            _kill(process, ended)
+            _kill_owned(process, ended)
         try:
             stdout, stderr = process.communicate(timeout=DRAIN_SECONDS)
         except subprocess.TimeoutExpired as late:  # a descendant outside the group holds a pipe
@@ -475,7 +487,7 @@ def _wait(process: subprocess.Popen, on_start: Callable[[int], None], started: f
     except BaseException as error:  # an interrupt, a SIGTERM or a stop must not leave the group alive
         error.ended = tuple(sorted({*ended, *engine_stop.end_group(process)}))
         raise
-    ended.extend(engine_stop.end_tree(process.pid))  # a leader that ended by itself leaves its tree
+    _kill_owned(process, ended)  # a leader that ended by itself leaves its tree
     outcome, result = grade(stdout, process.returncode)
     return Ran(outcome, result, process.returncode, time.monotonic() - started,
                stdout, stderr or b"", ended=tuple(sorted(set(ended))))
