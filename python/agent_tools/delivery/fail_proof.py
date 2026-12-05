@@ -36,7 +36,8 @@ step reported is model text, which never rides this command's line.
    paths is aborted and is the `error` verdict, before any checkout, with the conflicting `files`, `named` findings that
    restate each as a file that conflicts with `<ref>`, and a reason naming them; a branch checked out in no worktree, a
    merge already in progress there, a failed fetch and a merge that fails with no unmerged path (its merge state
-   aborted) are each an `error` (issue 2262).
+   aborted) are each an `error` (issue 2262). The fetch is run once more after a pause when it lost a race for the
+   tracking ref to another fetch of the repository or when the network failed it; a fetch that fails again is the `error`.
 3. The work is in one detached throwaway checkout of the head, `<run-dir>/fail-proof/checkout-<head>`,
    made with `git worktree add`, so the proof's runs never touch the project's own worktree: only item 2's sync writes
    there, one merge commit (issue 2262). The checkout and its
@@ -80,10 +81,11 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
-from agent_tools.delivery import never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
@@ -153,12 +155,24 @@ def worktree_of(root: Path, branch: str) -> Path | None:
     return None
 
 
+def fetch_integration(root: Path, integration_branch: str) -> None:
+    """Fetch the integration branch into its remote-tracking ref, once more after a pause when the network failed it or
+    when it lost a race for that ref to another fetch of the same repository (as `issue_branch.fetch_origin` does); a
+    fetch that fails again is a `ProofError`."""
+    args = ("fetch", "--quiet", "origin", f"+refs/heads/{integration_branch}:refs/remotes/origin/{integration_branch}")
+    done = git(root, *args, check=False)
+    if done.returncode != 0 and (issue_branch.network_failure(done.stderr) or issue_branch.lost_race(done.stderr)):
+        time.sleep(issue_branch.FETCH_RETRY_PAUSE)
+        done = git(root, *args, check=False)
+    if done.returncode != 0:
+        raise ProofError(f"git fetch: {done.stderr.strip() or done.returncode}")
+
+
 def sync_branch(root: Path, branch: str, integration_branch: str) -> str | None:
     """Merge the integration branch into `branch` where it is checked out when its tip is not already in `branch`: the
     new head, or None when nothing was merged. A merge that leaves unmerged paths is aborted and is a `SyncConflict`."""
     if "origin" in git(root, "remote").stdout.split():
-        git(root, "fetch", "--quiet", "origin",
-            f"+refs/heads/{integration_branch}:refs/remotes/origin/{integration_branch}")
+        fetch_integration(root, integration_branch)
     tip = tip_of(root, integration_branch)
     contained = git(root, "merge-base", "--is-ancestor", tip, f"refs/heads/{branch}", check=False)
     if contained.returncode == 0:

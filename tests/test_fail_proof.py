@@ -342,6 +342,60 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
         self.assertFalse(self.log.exists())
 
+    def behind_with_origin(self):
+        """`issue` behind `main`, both pushed to an `origin` remote; the new tip of `main`."""
+        main_tip = self.move_main("tests/main.sh", "main\n")
+        origin = self.root.parent / "origin.git"
+        git(self.root.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+        git(self.root, "remote", "add", "origin", str(origin))
+        git(self.root, "push", "-q", "origin", "main")
+        return main_tip
+
+    def prove_with_failing_fetches(self, stderr, failures):
+        """A `--branch` proof whose first `failures` fetches fail with `stderr`; the result, the fetch count and the
+        pauses taken."""
+        real = fail_proof.git
+        fetches, pauses = [], []
+
+        def flaky(root, *args, check=True):
+            if args[:1] == ("fetch",):
+                fetches.append(args)
+                if len(fetches) <= failures:
+                    failed = subprocess.CompletedProcess(args, 128, "", stderr)
+                    if check:
+                        raise fail_proof.ProofError(f"git fetch: {stderr}")
+                    return failed
+            return real(root, *args, check=check)
+
+        with mock.patch.object(fail_proof, "git", flaky), \
+                mock.patch.object(fail_proof.time, "sleep", pauses.append):
+            result = self.prove(self.declared(), which=["--branch", "issue"], expect=0 if failures < 2 else 1)
+        return result, fetches, pauses
+
+    def test_a_fetch_that_lost_a_race_for_the_tracking_ref_is_run_once_more(self):
+        main_tip = self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches(
+            "error: cannot lock ref 'refs/remotes/origin/main': is at aaa but expected bbb", 1)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+        self.assertEqual(git(self.root, "rev-parse", "HEAD^2"), main_tip)
+
+    def test_a_fetch_the_network_failed_is_run_once_more(self):
+        self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches("fatal: unable to access: Connection timed out", 1)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("passing", 2, 1))
+
+    def test_a_fetch_that_fails_again_is_an_error_after_one_retry(self):
+        self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches("error: but expected bbb", 2)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 2, 1))
+        self.assertIn("git fetch", result["reason"])
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+
+    def test_a_fetch_that_fails_for_another_reason_is_an_error_with_no_retry(self):
+        self.behind_with_origin()
+        result, fetches, pauses = self.prove_with_failing_fetches("fatal: repository not found", 2)
+        self.assertEqual((result["verdict"], len(fetches), len(pauses)), ("error", 1, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
