@@ -1046,6 +1046,30 @@ class GuestSteerPageTest(unittest.TestCase):
         keys = [n for n in nodes(snap["page"]) if n["tag"] == "kbd" or (n["tag"] == "p" and has_class(n, "keys"))]
         self.assertEqual(keys, [])
 
+    def test_a_guest_count_line_with_no_row_of_theirs_names_only_the_owner(self) -> None:
+        first = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "First", "steer": False}
+        second = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Second", "steer": False}
+        frame = owner_frame_with([first, second])
+        frame["turns"] = {"text": "2 wait on you, 1 paused", "until": None,
+                          "order": [first["sprint_id"], second["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "2 wait on the owner, 1 paused")
+
+    def test_a_guest_who_steers_every_waiting_row_reads_no_owner_part(self) -> None:
+        mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
+                "started_by": COLLEAGUE}
+        moving = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Moving", "steer": False,
+                  "turn": "moving", "turn_text": "moving on its own"}
+        asked = question(0, "Which store?", ["sqlite", "files"], "files", project_id="owner/p01",
+                         sprint_id="a" * 16, steer=True, started_by=COLLEAGUE)
+        frame = owner_frame_with([mine, moving], inbox={"open": [asked], "answered": []})
+        frame["turns"] = {"text": "1 waits on you, 1 moving on its own", "until": None,
+                          "order": [mine["sprint_id"], moving["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waits on you, 1 moving on its own")
+
     def test_a_mixed_round_names_the_owner_for_an_owner_only_first_question(self) -> None:
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
                 "started_by": COLLEAGUE, "now_text": "waiting for your answer: Which store?"}
