@@ -22,11 +22,12 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import comment_lint
+from agent_tools.delivery import touched_tests as touched_tests_module
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    parse_assignments, compare, select, selection, unmatched_globs)
+    parse_assignments, compare, select, selection, unmatched_globs, without_online_only)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
@@ -283,19 +284,21 @@ class OnlineOnlyTest(FixtureRepoCase):
         read = reader({})
         for changed, build in ((["tests/test_beta.py"], []), (["hosts/m.nix"], ["*.nix"])):
             with self.subTest(changed=changed):
-                chosen = selection(changed, members, read, build_globs=build, online_only=["tests/test_b*.py"])
-                self.assertEqual(chosen["selected"], ["tests/test_alpha.py"] if build else [])
+                chosen = selection(changed, members, read, build_globs=build)
+                self.assertEqual(without_online_only(chosen["selected"], ["tests/test_b*.py"], members),
+                                 ["tests/test_alpha.py"] if build else [])
                 self.assertEqual(selection(changed, members, read, build_globs=build)["selected"],
                                  members if build else ["tests/test_beta.py"])
 
     def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
         members = ["tests/test_alpha.py"]
-        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]},
-                           online_only=["tests/test_*.py"])
-        self.assertEqual(chosen["selected"], ["tests/test_guard.py"])
+        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]})
+        self.assertEqual(without_online_only(chosen["selected"], ["tests/test_*.py"], members),
+                         ["tests/test_guard.py"])
         full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
-                         pairs={"hosts/m.nix": ["tests/test_guard.py"]}, online_only=["tests/test_*.py"])
-        self.assertEqual(full["selected"], ["tests/test_guard.py"])
+                         pairs={"hosts/m.nix": ["tests/test_guard.py"]})
+        self.assertEqual(without_online_only(full["selected"], ["tests/test_*.py"], members),
+                         ["tests/test_guard.py"])
 
     def test_main_runs_no_online_only_member_a_change_selects(self):
         code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
@@ -312,6 +315,21 @@ class OnlineOnlyTest(FixtureRepoCase):
         self.assertEqual(code, 0)
         self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
         self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py"])
+
+    def test_main_filters_the_selection_once_after_every_merge(self):
+        out = self.root / "selection.json"
+        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
+        filtered = []
+        real = touched_tests_module.without_online_only
+
+        def counting(selected, online_only, members):
+            filtered.append(list(selected))
+            return real(selected, online_only, members)
+
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}), \
+                mock.patch.object(touched_tests_module, "without_online_only", counting):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", "--online-only", "tests/test_beta.py")
+        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], filtered)
 
 
 class TouchedTestsTest(FixtureRepoCase):
@@ -1504,12 +1522,13 @@ class RecipeTest(unittest.TestCase):
                 table.setdefault(source, []).append(member)
         paths = self.recipe_values("--cover-table")
         cover_table = json.loads((REPO_ROOT / paths[0]).read_text(encoding="utf-8")) if paths else None
-        return selection(
-            changed, suite_members(self.justfile, REPO_ROOT),
+        members = suite_members(self.justfile, REPO_ROOT)
+        chosen = selection(
+            changed, members,
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
-            cover_table=cover_table, build_globs=self.recipe_values("--build-when"),
-            online_only=self.recipe_values("--online-only"))["selected"]
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
+        return without_online_only(chosen["selected"], self.recipe_values("--online-only"), members)
 
     def engine_tests(self) -> set[str]:
         return {m for m in suite_members(self.justfile, REPO_ROOT)

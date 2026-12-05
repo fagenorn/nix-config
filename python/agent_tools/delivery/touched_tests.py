@@ -425,7 +425,6 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               cover_table: Mapping | None = None,
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
-              online_only: Sequence[str] = (),
               judges: Sequence[str] = ()) -> dict:
     full_because = [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
     if full_because:
@@ -438,7 +437,7 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
                           pairs=pairs, covers=covers, cover_table=cover_table, exact=exact,
                           judges=judges)
     return {"changed": list(changed), "full": bool(full_because),
-            "full_because": full_because, "selected": without_online_only(selected, online_only, members)}
+            "full_because": full_because, "selected": selected}
 
 
 def without_online_only(selected: Sequence[str], online_only: Sequence[str], members: Sequence[str]) -> list[str]:
@@ -446,8 +445,9 @@ def without_online_only(selected: Sequence[str], online_only: Sequence[str], mem
 
     A path outside the suite (a `--pair` target) stays: no CI suite run excludes it.
     """
+    suite = set(members)
     return [m for m in selected
-            if m not in members or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+            if m not in suite or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -859,7 +859,6 @@ def main(argv: Sequence[str] | None = None, *,
     members = suite_members(read(args.suite_file), root)
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
-                       online_only=args.online_only,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
@@ -874,7 +873,7 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
-    chosen["selected"] = without_online_only(chosen["selected"], args.online_only, members)  # after every merge: a retry too
+    chosen["selected"] = without_online_only(chosen["selected"], args.online_only, members)  # once, after every merge: a retry too
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
