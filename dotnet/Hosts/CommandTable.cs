@@ -28,7 +28,7 @@ public static class CommandTable
                     clock.SleepAsync,
                     new ForgeLand(forge, clock, new LandProcesses(
                         environment,
-                        (arguments, timeout, token) => runner.RunAsync("/bin/ps", arguments, [], timeout, token),
+                        LandOwner.PsOnPath(runner),
                         arguments => runner.StartDetached(arguments, "/dev/null", new Dictionary<string, string>())))).RunAsync(rest, output, cancellationToken);
             },
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>

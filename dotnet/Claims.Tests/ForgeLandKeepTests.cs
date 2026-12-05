@@ -94,6 +94,33 @@ public sealed class ForgeLandKeepTests
         Assert.Equal([$"{Epoch}-11-{Epoch + 120}", $"freed-11-{Epoch}"], Returned(world).Keys.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>Land processes that start nothing and are never asked: no process has the pid the owner names.</summary>
+    private sealed class NoProcess : ILandProcesses
+    {
+        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public int StartBeater(IReadOnlyList<string> argv, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task AnOwnerBeyondThePidRangeIsGoneAndEndsTheKeeperAbandoned()
+    {
+        var world = Kept();
+        ServerAt(world, 0);
+        var command = new ForgeClaimCommand(
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            NullLogger<ForgeClaimCommand>.Instance,
+            land: new ForgeLand(world.Forge, new FakeLandClock(), new NoProcess()));
+        var output = new StringWriter();
+
+        var exit = await command.RunAsync([.. Keep(), "--owner", "2147483648", "--owner-start", "Thu Nov 26 07:28:26 2026"], output, Token);
+
+        Assert.Equal((0, "abandoned"), (exit, JsonNode.Parse(output.ToString())!["verdict"]!.GetValue<string>()));
+        Assert.Empty(world.Writes());
+    }
+
     [Fact]
     public async Task AKeeperWithoutAFreeTimeEndsAtOnceAndWritesNothing()
     {

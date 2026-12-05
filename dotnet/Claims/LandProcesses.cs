@@ -26,7 +26,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
     public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) =>
         ps is null ? Task.FromResult(true) : new LandOwner(ps).AliveAsync(pid, start, cancellationToken);
 
-    public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep)
+    public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
     {
         if (environment(SpawnedEnv) is { Length: > 0 } spawned)
         {
@@ -35,7 +35,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
 
         try
         {
-            return Start(argv, fromStep ? 1 : 0);
+            return Start(argv, fromStep ? 1 : 0, cancellationToken);
         }
         catch (Exception error) when (error is ProcessNotStarted or IOException)
         {
@@ -45,20 +45,21 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
 
     /// <summary>The beater of a lease (<c>land hold</c>), owned by the session that runs the caller. A start that fails is thrown:
     /// the Python's uncaught spawn error rises out of <c>_detach</c>.</summary>
-    public int StartBeater(IReadOnlyList<string> argv) =>
-        environment(SpawnedEnv) is { Length: > 0 } spawned ? Replay(spawned, argv, false) : Start(argv, 0);
+    public int StartBeater(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
+        environment(SpawnedEnv) is { Length: > 0 } spawned ? Replay(spawned, argv, false) : Start(argv, 0, cancellationToken);
 
-    private int Start(IReadOnlyList<string> argv, int above)
+    private int Start(IReadOnlyList<string> argv, int above, CancellationToken cancellationToken)
     {
         var started = start ?? throw new ProcessNotStarted("forge-claim: no process can be started here");
         List<string> arguments = ["forge-claim", .. argv];
         // The owner is found at most once, here, by a caller that waits for it: the lookup is a few ps runs.
         if (ps is not null
-            && new LandOwner(ps).FindOwnerAsync(above, CancellationToken.None).GetAwaiter().GetResult() is var (pid, since))
+            && new LandOwner(ps).FindOwnerAsync(above, cancellationToken).GetAwaiter().GetResult() is var (pid, since))
         {
             arguments.AddRange(["--owner", pid.ToString(global::System.Globalization.CultureInfo.InvariantCulture), "--owner-start", since]);
         }
 
+        cancellationToken.ThrowIfCancellationRequested(); // a command cancelled while ps ran starts nothing
         return started(arguments);
     }
 

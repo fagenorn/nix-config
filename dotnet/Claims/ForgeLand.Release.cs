@@ -67,7 +67,7 @@ public sealed partial class ForgeLand
                 ? new()
                 {
                     ["place"] = place is null ? null : new Dictionary<string, object?> { ["since"] = place.Since, ["pr"] = place.Pr },
-                    ["pid"] = wrote && place is not null ? StartKeeper(request, place) : null,
+                    ["pid"] = wrote && place is not null ? StartKeeper(request, place, cancellationToken) : null,
                 }
                 : null;
             return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "released", Extras: extras), ForgeClaimExit.Ok);

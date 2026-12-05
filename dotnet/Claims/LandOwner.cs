@@ -4,7 +4,7 @@ using AgentTools.System;
 namespace AgentTools.Claims;
 
 /// <summary>Runs <c>ps</c> with the given arguments, waiting at most the given time; production binds it to
-/// <see cref="ProcessRunner.RunAsync"/> on <c>/bin/ps</c>. It throws <see cref="ProcessNotStarted"/> when ps did not start.</summary>
+/// <see cref="PsOnPath"/>. It throws <see cref="ProcessNotStarted"/> when ps did not start.</summary>
 public delegate Task<ProcessResult> PsRunner(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken);
 
 /// <summary>
@@ -20,6 +20,11 @@ public sealed class LandOwner(PsRunner ps)
     private static readonly TimeSpan PsTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly HashSet<string> Shells = ["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"];
+
+    /// <summary>The production <see cref="PsRunner"/>: <c>ps</c> found on PATH, as the Python's <c>_proc</c> runs it. A fixed directory
+    /// would leave a host that keeps ps elsewhere (NixOS has no <c>/bin/ps</c>) with a ps that never starts, and every owner would count as alive.</summary>
+    public static PsRunner PsOnPath(ProcessRunner runner) =>
+        (arguments, timeout, token) => runner.RunAsync("ps", arguments, [], timeout, token);
 
     private enum Reading
     {

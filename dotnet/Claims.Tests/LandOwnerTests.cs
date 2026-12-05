@@ -1,4 +1,5 @@
 using AgentTools.System;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AgentTools.Claims.Tests;
@@ -133,5 +134,29 @@ public sealed class LandOwnerTests
         Assert.True(await new LandOwner((_, _, _) => Task.FromResult(new ProcessResult(-1, "", "", true))).AliveAsync(100, Started, Token));
         Assert.True(await new LandOwner((_, _, _) => Task.FromResult(new ProcessResult(2, "", "usage", false))).AliveAsync(100, Started, Token));
         Assert.True(await new LandOwner(new FakePs(new() { [100] = (50, "claude") }).Run).AliveAsync(100, null, Token));
+    }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task TheProductionPsIsRunFromPathAndNotFromAFixedDirectory()
+    {
+        var directory = Directory.CreateTempSubdirectory("ps-on-path-");
+        var path = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            var fake = Path.Combine(directory.FullName, "ps");
+            await File.WriteAllTextAsync(fake, "#!/bin/sh\necho \"found on path: $*\"\n", Token);
+            File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Environment.SetEnvironmentVariable("PATH", $"{directory.FullName}{Path.PathSeparator}{path}");
+
+            var done = await LandOwner.PsOnPath(new ProcessRunner(NullLogger<ProcessRunner>.Instance))(["-o", "ppid=", "-p", "1"], TimeSpan.FromSeconds(10), Token);
+
+            Assert.Equal((0, "found on path: -o ppid= -p 1\n"), (done.ExitCode, done.Stdout));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", path);
+            directory.Delete(recursive: true);
+        }
     }
 }

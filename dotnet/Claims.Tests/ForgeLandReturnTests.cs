@@ -27,7 +27,7 @@ public sealed class ForgeLandReturnTests
         /// <summary>What starting raises, as a spawn that cannot be made does; null for a start that answers its pid.</summary>
         public Exception? Failure { get; init; }
 
-        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep)
+        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
         {
             Started.Add(argv);
             return Failure is null ? 4343 : throw Failure;
@@ -35,7 +35,7 @@ public sealed class ForgeLandReturnTests
 
         public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) => Task.FromResult(true);
 
-        public int StartBeater(IReadOnlyList<string> argv) => throw new NotSupportedException();
+        public int StartBeater(IReadOnlyList<string> argv, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     /// <summary>A gh that runs <paramref name="after"/> once each call has been applied by <paramref name="inner"/>.</summary>

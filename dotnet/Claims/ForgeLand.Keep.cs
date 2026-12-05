@@ -38,9 +38,7 @@ public sealed partial class ForgeLand
         var start = clock.Now;
         while (true)
         {
-            if (request.Owner is { } owner
-                && processes is not null
-                && !await processes.OwnerAliveAsync((int)owner, request.OwnerStart, cancellationToken))
+            if (await OwnerGoneAsync(request, cancellationToken))
             {
                 return Answer("abandoned");
             }

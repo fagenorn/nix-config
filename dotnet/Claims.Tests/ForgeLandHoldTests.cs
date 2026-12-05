@@ -22,24 +22,54 @@ public sealed class ForgeLandHoldTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    /// <summary>The land processes of a hold: its owner check runs over a ps that answers the owner's recorded line for
-    /// <paramref name="reads"/> reads, then nothing (exit 1), as ps does for a pid that is gone.</summary>
-    private sealed class Owners(int reads) : ILandProcesses
+    /// <summary>The production land processes of a hold, over a ps that answers the owner's recorded line for <paramref name="reads"/>
+    /// reads, then nothing (exit 1), as ps does for a pid that is gone: the owner check is the production one, only ps is fake.</summary>
+    private sealed class Owners
     {
+        private readonly int reads;
         private int read;
 
-        public List<(int Pid, string? Start)> Asked { get; } = [];
-
-        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep) => throw new NotSupportedException();
-
-        public int StartBeater(IReadOnlyList<string> argv) => throw new NotSupportedException();
-
-        public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken)
+        public Owners(int reads)
         {
-            Asked.Add((pid, start));
-            return new LandOwner((_, _, _) => Task.FromResult(++read <= reads
+            this.reads = reads;
+            Processes = new LandProcesses(_ => null, Ps);
+        }
+
+        public LandProcesses Processes { get; }
+
+        /// <summary>The pid of each ps asked, in order.</summary>
+        public List<string> Asked { get; } = [];
+
+        private Task<ProcessResult> Ps(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            Asked.Add(arguments[3]);
+            return Task.FromResult(++read <= reads
                 ? new ProcessResult(0, $"    50 {Start} claude\n", "", false)
-                : new ProcessResult(1, "", "", false))).AliveAsync(pid, start, cancellationToken);
+                : new ProcessResult(1, "", "", false));
+        }
+    }
+
+    /// <summary>A gh over the world that, as the first lease is written, has a release delete the lock and every lease first: the
+    /// release that runs between the hold's reads and its write.</summary>
+    private sealed class Releasing(ForgeLandWorld world) : IGh
+    {
+        private bool released;
+
+        public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
+        {
+            if (!released
+                && argv.Take(4).SequenceEqual(["api", "-X", "POST", $"repos/{Slug}/git/refs"])
+                && argv.Any(part => part.StartsWith($"ref={Leases}", StringComparison.Ordinal)))
+            {
+                released = true;
+                world.Refs.Set(Ref, null);
+                foreach (var lease in world.Refs.Refs().Keys.Where(name => name.StartsWith(Leases, StringComparison.Ordinal)))
+                {
+                    world.Refs.Set(lease, null);
+                }
+            }
+
+            return await world.Refs.RunAsync(argv, cancellationToken);
         }
     }
 
@@ -83,12 +113,11 @@ public sealed class ForgeLandHoldTests
         var world = Leased(0, 0);
         var owners = new Owners(2);
 
-        var (exit, answer) = await Hold(world, new FakeLandClock(elapsed => ServerAt(world, elapsed)), owners, "--seconds", "3000", "--owner", "77", "--owner-start", Start);
+        var (exit, answer) = await Hold(world, new FakeLandClock(elapsed => ServerAt(world, elapsed)), owners.Processes, "--seconds", "3000", "--owner", "77", "--owner-start", Start);
 
         Assert.Equal((0, "abandoned"), (exit, answer["verdict"]!.GetValue<string>()));
         Assert.Equal([60], Beats(world)); // the lease written at 0 stands; the beat at 60 is the last, and none follows the owner's death at 120
-        Assert.Equal((77, Start), owners.Asked[^1]);
-        Assert.Equal(3, owners.Asked.Count);
+        Assert.Equal(["77", "77", "77"], owners.Asked);
     }
 
     [Fact]
@@ -96,7 +125,7 @@ public sealed class ForgeLandHoldTests
     {
         var world = Leased(0, 0);
 
-        var (exit, answer) = await Hold(world, new FakeLandClock(elapsed => ServerAt(world, elapsed)), new Owners(int.MaxValue), "--seconds", "120", "--owner", "77", "--owner-start", Start);
+        var (exit, answer) = await Hold(world, new FakeLandClock(elapsed => ServerAt(world, elapsed)), new Owners(int.MaxValue).Processes, "--seconds", "120", "--owner", "77", "--owner-start", Start);
 
         Assert.Equal((0, "held"), (exit, answer["verdict"]!.GetValue<string>()));
         Assert.Equal([60, 120], Beats(world));
@@ -160,5 +189,37 @@ public sealed class ForgeLandHoldTests
 
         Assert.Equal((0, "unleased", A), (exit, answer["verdict"]!.GetValue<string>(), answer["lock_sha"]!.GetValue<string>()));
         Assert.Empty(world.Writes());
+    }
+
+    [Fact]
+    public async Task ABeatThatAReleaseLandedBeforeItsWriteIsTakenBackAndAnsweredNotHeld()
+    {
+        var world = Leased(-30, -30);
+        var command = new ForgeClaimCommand(
+            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
+            NullLogger<ForgeClaimCommand>.Instance,
+            land: new ForgeLand(new Forge(new Releasing(world), NullLogger<Forge>.Instance), new FakeLandClock(), null));
+        var output = new StringWriter();
+
+        var exit = await command.RunAsync(["land", "hold", "--repo", Slug, "--branch", Branch, "--sha", A, "--seconds", "0"], output, Token);
+
+        var answer = (JsonObject)JsonNode.Parse(output.ToString())!;
+        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Empty(world.Refs.Refs()); // the lease the late beat wrote is deleted again: no lease outlives the lock
+    }
+
+    [Theory]
+    [InlineData("2147483648")]
+    [InlineData("-2147483649")]
+    public async Task AnOwnerBeyondThePidRangeIsGoneAndEndsTheHoldAbandoned(string owner)
+    {
+        var world = Leased(0, 0);
+        var owners = new Owners(int.MaxValue);
+
+        var (exit, answer) = await Hold(world, new FakeLandClock(), owners.Processes, "--seconds", "60", "--owner", owner, "--owner-start", Start);
+
+        Assert.Equal((0, "abandoned"), (exit, answer["verdict"]!.GetValue<string>()));
+        Assert.Empty(owners.Asked); // no process has such a pid, so ps is not asked
+        Assert.Empty(Beats(world));
     }
 }

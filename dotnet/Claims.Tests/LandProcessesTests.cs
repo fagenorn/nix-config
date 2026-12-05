@@ -20,6 +20,8 @@ public sealed class LandProcessesTests
         [50] = (1, "/sbin/launchd"),
     };
 
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
     private static readonly string[] Hold = ["land", "hold", "--repo", "octo/widgets", "--branch", "main", "--sha", "abc", "--seconds", "3000"];
 
     private static Task<ProcessResult> Ps(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken) =>
@@ -44,7 +46,7 @@ public sealed class LandProcessesTests
         var starts = new Starts();
         var processes = new LandProcesses(_ => null, Ps, starts.Start);
 
-        var pid = processes.StartBeater(Hold);
+        var pid = processes.StartBeater(Hold, Token);
 
         Assert.Equal(9001, pid);
         Assert.Equal(["forge-claim", .. Hold, "--owner", "100", "--owner-start", Started], Assert.Single(starts.Argvs));
@@ -63,7 +65,7 @@ public sealed class LandProcessesTests
             starts.Start);
         string[] keep = ["land", "keep", "--repo", "octo/widgets", "--branch", "main", "--sha", "abc", "--pr", "11", "--since", "5", "--seconds", "600"];
 
-        Assert.Equal(9001, processes.StartKeeper(keep, fromStep: true));
+        Assert.Equal(9001, processes.StartKeeper(keep, fromStep: true, Token));
 
         Assert.Equal(["forge-claim", .. keep, "--owner", "100", "--owner-start", Started], Assert.Single(starts.Argvs));
     }
@@ -74,7 +76,7 @@ public sealed class LandProcessesTests
         var starts = new Starts();
         var processes = new LandProcesses(_ => null, (_, _, _) => throw new ProcessNotStarted("no ps"), starts.Start);
 
-        processes.StartBeater(Hold);
+        processes.StartBeater(Hold, Token);
 
         Assert.Equal(["forge-claim", .. Hold], Assert.Single(starts.Argvs));
     }
@@ -85,9 +87,29 @@ public sealed class LandProcessesTests
         var processes = new LandProcesses(_ => null, Ps, _ => throw new ProcessNotStarted("forge-claim: not found or not executable"));
         var io = new LandProcesses(_ => null, Ps, _ => throw new IOException("log"));
 
-        Assert.Throws<ProcessNotStarted>(() => processes.StartBeater(Hold));
-        Assert.Throws<IOException>(() => io.StartBeater(Hold));
-        Assert.Null(processes.StartKeeper(["land", "keep"], fromStep: false));
-        Assert.Null(io.StartKeeper(["land", "keep"], fromStep: false));
+        Assert.Throws<ProcessNotStarted>(() => processes.StartBeater(Hold, Token));
+        Assert.Throws<IOException>(() => io.StartBeater(Hold, Token));
+        Assert.Null(processes.StartKeeper(["land", "keep"], fromStep: false, Token));
+        Assert.Null(io.StartKeeper(["land", "keep"], fromStep: false, Token));
+    }
+
+    [Fact]
+    public void ACancellationDuringTheOwnerSearchStartsNothing()
+    {
+        using var cancel = new CancellationTokenSource();
+        var starts = new Starts();
+        var processes = new LandProcesses(
+            _ => null,
+            (arguments, timeout, token) =>
+            {
+                cancel.Cancel(); // the command is cancelled while a ps runs, and that ps still answers
+                return Ps(arguments, timeout, token);
+            },
+            starts.Start);
+
+        Assert.Throws<OperationCanceledException>(() => processes.StartBeater(Hold, cancel.Token));
+        Assert.Throws<OperationCanceledException>(() => processes.StartKeeper(["land", "keep"], fromStep: false, cancel.Token));
+
+        Assert.Empty(starts.Argvs);
     }
 }

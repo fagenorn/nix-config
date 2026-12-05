@@ -26,7 +26,7 @@ public sealed partial class ForgeLand
         [
             "land", "hold", "--repo", request.Repo, "--branch", request.Branch, "--sha", request.Sha,
             "--seconds", seconds.ToString(CultureInfo.InvariantCulture),
-        ]);
+        ], cancellationToken);
         return new(
             new LandResult(
                 request.Action,
@@ -44,6 +44,20 @@ public sealed partial class ForgeLand
                 }),
             ForgeClaimExit.Ok);
     }
+
+    private async Task<LandOutcome> NotHeldAsync(LandRequest request, string? lockSha, CancellationToken cancellationToken)
+    {
+        var pr = await PrOfAsync(request.Repo, request.Branch, lockSha, cancellationToken);
+        var by = await HolderAsync(request.Repo, pr, cancellationToken);
+        return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "not_held", lockSha, pr, by), ForgeClaimExit.Contended);
+    }
+
+    /// <summary>Whether the <c>--owner</c> of a beater or keeper is gone. No process has a pid outside the range of an int, so such an
+    /// owner is gone without ps being asked; a request with no owner, or no land processes (replay), has none gone.</summary>
+    private async Task<bool> OwnerGoneAsync(LandRequest request, CancellationToken cancellationToken) =>
+        request.Owner is { } owner
+        && processes is not null
+        && (owner < int.MinValue || owner > int.MaxValue || !await processes.OwnerAliveAsync((int)owner, request.OwnerStart, cancellationToken));
 
     /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). Before each
     /// read an owner that is gone ends the hold as <c>abandoned</c>, so a dead lander's lease lapses; a lock not at <c>--sha</c> is
@@ -64,9 +78,7 @@ public sealed partial class ForgeLand
         var start = clock.Now;
         while (true)
         {
-            if (request.Owner is { } owner
-                && processes is not null
-                && !await processes.OwnerAliveAsync((int)owner, request.OwnerStart, cancellationToken))
+            if (await OwnerGoneAsync(request, cancellationToken))
             {
                 return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "abandoned", LockSha: request.Sha), ForgeClaimExit.Ok);
             }
@@ -74,9 +86,7 @@ public sealed partial class ForgeLand
             var lockSha = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
             if (lockSha != request.Sha)
             {
-                var pr = await PrOfAsync(request.Repo, request.Branch, lockSha, cancellationToken);
-                var by = await HolderAsync(request.Repo, pr, cancellationToken);
-                return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "not_held", lockSha, pr, by), ForgeClaimExit.Contended);
+                return await NotHeldAsync(request, lockSha, cancellationToken);
             }
 
             var now = new BigInteger((await forge.ServerNowAsync(cancellationToken)).ToUnixTimeSeconds());
@@ -88,6 +98,20 @@ public sealed partial class ForgeLand
 
             var (since, beat) = await WriteLeaseAsync(
                 request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
+            // A release that ran between the read above and the write has deleted the lock and the lease it saw: the beat just written
+            // is a lease no lock backs, which would lapse on its own only after LeaseLapse, so it is taken back, as `LeaseAsync` does.
+            var written = new Waiter(since, prior.Pr, beat, string.Create(CultureInfo.InvariantCulture, $"{LeasePrefixOf(request.Branch)}{since}-{prior.Pr}-{beat}"), request.Sha);
+            var movedTo = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
+            if (movedTo != request.Sha)
+            {
+                if ((await DropLeasesAsync(request.Repo, Node, [written], cancellationToken)).Count > 0)
+                {
+                    await DropLeasesAsync(request.Repo, Node, [written], cancellationToken);
+                }
+
+                return await NotHeldAsync(request, movedTo, cancellationToken);
+            }
+
             var left = (double)request.Seconds - (clock.Now - start);
             if (left <= 0)
             {

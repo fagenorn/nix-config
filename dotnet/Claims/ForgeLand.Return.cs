@@ -108,7 +108,7 @@ public sealed partial class ForgeLand
     }
 
     // `land keep` for the place, owned as `processes` names; null when nothing started (the registration lapses after LEASE_LAPSE).
-    private int? StartKeeper(LandRequest request, Place place)
+    private int? StartKeeper(LandRequest request, Place place, CancellationToken cancellationToken)
     {
         IReadOnlyList<string> argv =
         [
@@ -118,7 +118,7 @@ public sealed partial class ForgeLand
         ];
         try
         {
-            return processes?.StartKeeper(argv, request.FromStep);
+            return processes?.StartKeeper(argv, request.FromStep, cancellationToken);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
