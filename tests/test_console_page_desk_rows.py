@@ -67,3 +67,33 @@ class PageDeskRowsTest(unittest.TestCase):
                          [True, False, False, False, False, False, False])
         paused = [full(n) for n in nodes(lines[5]) if has_class(n, "sprint-ball")]
         self.assertEqual(paused, ["paused until Thu 04:30"])
+
+    def test_rows_follow_whose_turn_under_one_count_line(self) -> None:
+        by = {s["title"][-1]: s for s in SEVEN}
+        by["g"] = {**by["g"], "turn": "moving", "turn_text": "moving on its own", "now_text": "starting up",
+                   "faults_text": None}
+        ids = {n: by[n]["sprint_id"] for n in by}
+        turns = {"text": "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until",
+                 "until": THRESHOLD, "order": [ids[n] for n in "abcdegf"]}
+        frame = {**with_sprints([by[n] for n in "fcdaebg"]), "turns": turns}
+
+        def drawn(view):
+            (snap,) = render([START, {"frame": view}, {"snapshot": True}])
+            return snap, [full(n)[-1] for n in nodes(snap["projects"]) if has_class(n, "title-line")]
+
+        snap, titles = drawn(frame)
+        self.assertEqual(titles, list("abcdegf"))
+        everything = nodes(snap["projects"])
+        (count,) = [n for n in everything if has_class(n, "turn-count")]
+        self.assertEqual(full(count), "1 waits on you, 1 on the lead, 4 moving on their own, 1 paused until Thu 04:30")
+        (blocks,) = [n for n in everything if n["tag"] == "ul" and has_class(n, "sprint-blocks")]
+        self.assertLess(everything.index(count), everything.index(blocks))
+        labels = [[full(n) for n in nodes(line) if has_class(n, "sprint-ball")] for line in sprint_lines(snap)]
+        self.assertEqual(labels[3], ["may be stuck"])
+        self.assertEqual([has_class(n, "needs") for line in sprint_lines(snap) for n in nodes(line)
+                          if has_class(n, "sprint-ball")], [True] + [False] * 6)
+        _, titles = drawn({**frame, "turns": {**turns, "order": [ids["a"]]}})
+        self.assertEqual(titles, list("afcdebg"), "a sprint missing from the order comes last, in view order")
+        snap, titles = drawn(with_sprints([by[n] for n in "fcdaebg"]))
+        self.assertEqual(titles, list("fcdaebg"))
+        self.assertEqual([n for n in nodes(snap["projects"]) if has_class(n, "turn-count")], [])

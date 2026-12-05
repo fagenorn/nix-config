@@ -215,6 +215,7 @@ summary { min-height: 24px; }
 .goal-count.over { color: var(--red); font-weight: 600; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
+.turn-count { margin: 12px 0 0; color: var(--sub0); }
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
@@ -5868,6 +5869,10 @@ function drawProjects(view) {
     if (!live.has(id)) tellOpen.delete(id);
   }
   if (running.length > 0) {
+    // The rows follow whose turn it is (view.turns.order); a sprint the order misses comes last, in view order.
+    const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
+    running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
+    if (view.turns) section.appendChild(phrase("p", "turn-count", ownerWords(view.turns.text) + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();
