@@ -1410,13 +1410,13 @@ class RecipeTest(unittest.TestCase):
         globs = [words[i + 1] for i, word in enumerate(words) if word == "--online-only"]
         self.assertTrue(globs, "the recipe passes no --online-only glob")
         standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
-        paragraphs = [p for p in standard.split("\n\n") if p.startswith("`just test-touched`")]
-        self.assertEqual(len(paragraphs), 1, "P15 has no single paragraph starting with `just test-touched`")
-        paragraph = paragraphs[0]
-        self.assertIn("--online-only", paragraph)
-        self.assertIn("Agent Workflow Tests", paragraph)
+        sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
+        self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
+        section = sections[0]
+        self.assertIn("--online-only", section)
+        self.assertIn("Agent Workflow Tests", section)
         for glob in globs:
-            self.assertIn(glob, paragraph)
+            self.assertIn(glob, section)
 
     def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
         fixture = "tests/fixtures/forge-issue-dependencies.json"
@@ -1622,6 +1622,13 @@ class RecipeTest(unittest.TestCase):
         self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
         self.assertNotIn(member, self.selected_by_the_recipe(changed))
         self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
+
+    def test_a_change_to_the_copy_helper_in_the_tools_path_test_selects_the_fast_copy_tests(self):
+        helper = "tests/test_dotnet_tools_path.py"
+        copy_tests = "tests/test_dotnet_solution_copy.py"
+        self.assertIn(copy_tests, suite_members(self.justfile, REPO_ROOT))
+        self.assertIn(copy_tests, self.selected_by_the_recipe([helper]))
+        self.assertNotIn(helper, self.selected_by_the_recipe([helper]))
 
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))
