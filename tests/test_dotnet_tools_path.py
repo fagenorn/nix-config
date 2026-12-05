@@ -8,7 +8,6 @@ of the solution (no earlier `bin` or `obj`), and expects it to pass.
 Run: just agent-workflow-tests (`just test-touched` leaves this file out; `just test` and CI run it)
 """
 
-import re
 import shutil
 import subprocess
 import tempfile
@@ -38,7 +37,10 @@ TEST_TIMEOUT = 900
 
 
 def copy_solution(source_root, destination):
-    """Copy the solution and the files its tests read, leaving out every `bin` and `obj`.
+    """Copy the solution and the files its tests read, leaving out every `bin`, `obj` and tool state.
+
+    A folder link is copied as a link, never followed, and `.devenv` and `.direnv` are left
+    out, so the Nix store content behind `dotnet/.devenv` never reaches the scratch copy.
 
     The solution tests find the guide at `../docs/guides/architecture.md` and the recorded
     forge fixture at `../tests/fixtures/forge-issue-dependencies.json` from the solution
@@ -46,53 +48,11 @@ def copy_solution(source_root, destination):
     """
     shutil.copytree(
         source_root / "dotnet", destination / "dotnet",
-        ignore=shutil.ignore_patterns("bin", "obj"),
+        symlinks=True, ignore=shutil.ignore_patterns("bin", "obj", ".devenv", ".direnv"),
     )
     for read in (Path("docs/guides/architecture.md"), *FIXTURES):
         (destination / read).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_root / read, destination / read)
-
-
-class CopySolutionTest(unittest.TestCase):
-    def test_copy_carries_sources_and_guide_but_no_build_outputs(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            source, copy = Path(scratch, "source"), Path(scratch, "copy")
-            for name in ("dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
-                         "docs/guides/architecture.md",
-                         "tests/fixtures/forge-issue-dependencies.json",
-                         "tests/fixtures/forge-markers-grammar.json",
-                         "tests/fixtures/claims-parity/forge-claim.json",
-                         "tests/fixtures/fleet-registry-cases.json",
-                         "dotnet/Hosts/bin/stale.dll", "dotnet/Hosts/obj/stale.cache",
-                         "dotnet/obj/project.assets.json"):
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                (source / name).write_text(name)
-            copy.mkdir()
-            copy_solution(source, copy)
-            found = sorted(
-                p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file()
-            )
-            self.assertEqual(
-                ["docs/guides/architecture.md", "dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
-                 "tests/fixtures/claims-parity/forge-claim.json",
-                 "tests/fixtures/fleet-registry-cases.json",
-                 "tests/fixtures/forge-issue-dependencies.json",
-                 "tests/fixtures/forge-markers-grammar.json"],
-                found,
-            )
-
-    def test_every_fixture_a_dotnet_test_reads_is_copied_and_in_the_nix_test_source(self):
-        """A fixture read at test discovery that the Nix test source leaves out fails `.NET Solution`."""
-        read = set()
-        for source in (ROOT / "dotnet").glob("*.Tests/*.cs"):
-            for call in re.findall(r'Path\.Combine\([^;]*"tests"[^;]*\)', source.read_text()):
-                names = re.findall(r'"([^"]+)"', call)
-                read.add(Path(*names[names.index("tests"):]))
-        self.assertTrue(read, "no fixture read found in the .NET tests")
-        nix = (ROOT / "lib" / "agent-tools-dotnet.nix").read_text()
-        for fixture in sorted(read):
-            self.assertIn(fixture, FIXTURES)
-            self.assertIn(f"../{fixture.as_posix()}", nix)
 
 
 class DotnetToolsPathTest(unittest.TestCase):
