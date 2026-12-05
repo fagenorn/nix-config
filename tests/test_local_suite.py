@@ -32,6 +32,13 @@ class CeilingTest(unittest.TestCase):
             self.assertEqual([], local_suite.over_ceiling({**timings, planted: 61.0}, members, 60.0), planted)
         self.assertIn(planted, str(raised.exception))
 
+    def test_the_local_suite_files_recorded_times_add_up_to_at_most_3000_seconds(self):
+        members = local_members()
+        timings = suite_runner.load_timings()
+        total = local_suite.recorded_total(timings, members)
+        self.assertLessEqual(total, local_suite.TOTAL_SECONDS,
+                             f"local suite recorded {total:.0f} s: speed files up or add them to online_only.json")
+
 
 if __name__ == "__main__":
     unittest.main()

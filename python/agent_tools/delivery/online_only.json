@@ -22,5 +22,20 @@
   "tests/test_engine_stubbed_review_early.py",
   "tests/test_engine_stubbed_rounds.py",
   "tests/test_engine_update_continue.py",
-  "tests/test_engine_update_reload.py"
+  "tests/test_engine_update_reload.py",
+  "tests/test_engine_stubbed_stack.py",
+  "tests/test_engine_stubbed_world.py",
+  "tests/test_engine_fail_proof_stop.py",
+  "tests/test_engine_fanout.py",
+  "tests/test_engine_look.py",
+  "tests/test_engine_outline_refusal.py",
+  "tests/test_engine_plan_refused_continue.py",
+  "tests/test_engine_stubbed_close_out_continue.py",
+  "tests/test_engine_stubbed_lane.py",
+  "tests/test_engine_cut_sweep.py",
+  "tests/test_engine_stubbed_close_out.py",
+  "tests/test_engine_whole_shell.py",
+  "tests/test_engine_session.py",
+  "tests/test_engine_verify_rounds_stops.py",
+  "tests/test_engine_cut_save.py"
 ]
