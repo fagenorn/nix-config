@@ -34,7 +34,8 @@ Sweep. `sweep(directory, keep, now)` removes each entry that is not a directory,
 in `keep` and whose age `now - st_mtime` is strictly more than `UNREFERENCED_SECONDS` (a day), and
 returns how many it removed. A missing directory is 0; a listing failure raises `OSError`.
 
-Decided in ADR-console-036.
+Decided in ADR-console-036; the owner, or a guest who may state a goal, may send up to eight with a goal (a `goal.stated` row's
+`pictures`, same limits), ADR-console-109.
 """
 
 from __future__ import annotations
