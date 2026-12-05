@@ -24,7 +24,8 @@ costs no reading. `sweep(runs_root)` reads once for all the runs that have a wor
 reading, so a pid one run's tree ended is not ended again for another. Neither lists or ends a process that, or whose
 descendant, has its cwd in a worktree a live run recorded (`_spared`); `_sweep_run` holds the lock of each neighbour
 (every other run of its issue, every run covering a process it ends) from before its first signal until its ends are
-recorded.
+recorded; it lists the runs again after the reading and its own lock, so a run published locked during the reading is
+one of them.
 """
 
 from __future__ import annotations
@@ -306,15 +307,25 @@ def _lock(run_dir: Path) -> int | None:
     return descriptor
 
 
+def _listing(runs_root: Path) -> dict[Path, list[str]]:
+    """Every run dir under `runs_root` with the worktrees its ledger recorded; none when it cannot be listed."""
+    try:
+        entries = sorted(Path(runs_root).iterdir())
+    except OSError:
+        return {}
+    return {entry: worktrees(entry) for entry in entries
+            if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()}
+
+
 def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: dict[int, str],
-               parents: dict[int, int], protected: list[str], runs: dict[Path, list[str]],
-               taken: set[int]) -> tuple[int, ...]:
+               parents: dict[int, int], protected: list[str], taken: set[int]) -> tuple[int, ...]:
     """End and record the strays of `listed` worktrees of one run in the shared reading `read`, bar those `taken`.
 
-    `protected` is the worktrees of the live runs and `runs` every run's recorded worktrees. Before any signal the run's
-    lock and the lock of each neighbour (every other run of its issue, every run whose worktrees cover a process about
-    to be ended or one of its descendants) are held, until the ends are recorded; a neighbour whose lock cannot be
-    taken is live: a same-issue one ends the sweep of this run, a covering one protects its worktrees."""
+    `protected` is the worktrees of the live runs. Before any signal the run's lock and the lock of each neighbour
+    (every other run of its issue, every run whose worktrees cover a process about to be ended or one of its
+    descendants) are held, until the ends are recorded; a neighbour whose lock cannot be taken is live: a same-issue one
+    ends the sweep of this run, a covering one protects its worktrees. The neighbours are listed here, after the
+    reading and once the run's own lock is held, so a run published locked while the table was read is among them."""
     descriptor = _lock(run_dir)
     if descriptor is None:
         return ()
@@ -330,6 +341,7 @@ def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: d
         if not found:
             return ()
         issue = _issue(run_dir)
+        runs = _listing(Path(run_dir).parent)
         for neighbour in sorted(runs):
             if neighbour != run_dir and _issue(neighbour) == issue:
                 neighbour_lock = _lock(neighbour)
@@ -369,13 +381,7 @@ def _sweep_run(run_dir: Path, listed: list[str], now: Callable[[], str], read: d
 def sweep(runs_root: Path, now: Callable[[], str] = _now) -> tuple[int, ...]:
     """End the strays of every run under `runs_root` of no live issue and record each end; the sorted pids ended."""
     live, issues = _live(runs_root)
-    try:
-        entries = sorted(Path(runs_root).iterdir())
-    except OSError:
-        return ()
-    every = {entry: worktrees(entry) for entry in entries
-             if engine_ledger.RUN_ID_RE.match(entry.name) and entry.is_dir()}
-    runs = {entry: listed for entry, listed in every.items() if listed and _issue(entry) not in issues}
+    runs = {entry: listed for entry, listed in _listing(runs_root).items() if listed and _issue(entry) not in issues}
     if not runs:  # no run has a worktree to sweep: nothing to read
         return ()
     read, parents = _reading()
@@ -384,7 +390,7 @@ def sweep(runs_root: Path, now: Callable[[], str] = _now) -> tuple[int, ...]:
     ended: set[int] = set()
     for entry, listed in runs.items():
         try:
-            ended.update(_sweep_run(entry, listed, now, read, parents, protected, every, taken))
+            ended.update(_sweep_run(entry, listed, now, read, parents, protected, taken))
         except (engine_ledger.LedgerError, OSError):  # a run that cannot be read or written is left as it is
             continue
     return tuple(sorted(ended))

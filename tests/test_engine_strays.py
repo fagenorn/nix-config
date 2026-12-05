@@ -323,6 +323,24 @@ class ActiveRunTest(unittest.TestCase):
                 for run in (a, other):
                     self.assertEqual(self.stopped(run), [])
 
+    def test_a_run_published_locked_while_the_table_is_read_keeps_the_worktree_though_it_was_not_listed_before(self):
+        for label, other_name, empty in (("other issue", "2230-20260101T000001Z-bbbb", False),
+                                         ("same issue", "2224-20260102T000000Z-nnnn", True)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as name:
+                self.root = Path(name)
+                self.ended.reset_mock()
+                a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
+
+                def publishing():
+                    other = self.run_dir(other_name, *(() if empty else (self.worktree,)), events=not empty)
+                    self.hold(other)
+                    return {910001: str(self.worktree.resolve())}, {910001: 1}
+
+                with mock.patch.object(engine_strays, "_reading", side_effect=publishing, create=True):
+                    self.assertEqual(engine_strays.sweep(self.root), ())
+                self.ended.assert_not_called()
+                self.assertEqual(self.stopped(a), [])
+
     def test_a_stray_whose_child_works_in_a_live_runs_worktree_is_left_whole(self):
         a = self.run_dir("2224-20260101T000000Z-aaaa", self.worktree)
         b = self.run_dir("2230-20260101T000001Z-bbbb", self.other)
