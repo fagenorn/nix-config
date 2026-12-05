@@ -1232,7 +1232,7 @@ class ReleaseTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         mine, theirs = (f"{returns}1000-7-1100", f"{returns}freed-7-1050"), (f"{returns}1000-8-1100", f"{returns}freed-8-1050")
         for ref in (*mine, *theirs):
             land.forge.set_ref(ref, SHA)
-        children = RecordingChild(land.env)
+        children = InProcessChild()
         install(self, children)
         items = json.dumps([{"end": "checks", "item": None, "run": attempt.name}])
         status, answer = land.call("release", "--repo-root", str(land.fixture.root), "--issue", str(ISSUE),
