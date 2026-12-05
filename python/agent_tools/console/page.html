@@ -5992,7 +5992,8 @@ function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
 // `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box (#2245); `note` is the reason a picture was refused.
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], note: "", queue: Promise.resolve(), gen: 0 };
+// `landed` is every picture that landed in this draft, in landing order, and Remove never takes one out; `batch` counts the batches the owner added.
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", queue: Promise.resolve(), gen: 0 };
 const MAX_GOAL_PICTURES = 8;
 const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
@@ -6072,6 +6073,7 @@ function showGoalPictures() {
 function dropGoalPictures() {
   for (const picture of draft.pictures) URL.revokeObjectURL(picture.url);
   draft.pictures = [];
+  draft.landed = [];
   showGoalPictures();
 }
 // A picture that is not a PNG is converted in the page; it is the PNG the console stores, so the size limit is checked on the result.
@@ -6088,7 +6090,7 @@ async function pngOf(file) {
 // Pictures are converted one batch after another in the order they were added, so overlapping drops keep their order
 // and the limit of eight is checked as each picture lands; Send waits for draft.queue. A batch begun before the draft
 // was replaced (draft.gen) adds nothing.
-async function convertGoalPictures(images, gen) {
+async function convertGoalPictures(images, gen, batch) {
   let note = "";
   for (const file of images) {
     if (gen !== draft.gen) return;
@@ -6111,8 +6113,9 @@ async function convertGoalPictures(images, gen) {
       note = "That picture is still over 2 MiB as a PNG";
       continue;
     }
-    draft.pictures.push({ blob: png, url: URL.createObjectURL(png) });
-    goalEdited();
+    const landed = { blob: png, url: URL.createObjectURL(png), batch };
+    draft.pictures.push(landed);
+    draft.landed.push(landed);
     showGoalPictures();
   }
   if (note !== "") {
@@ -6124,8 +6127,12 @@ function addGoalPictures(files) {
   const images = imageFiles(files);
   if (images.length === 0) return draft.queue;
   if (!draft.open) openGoal();
+  // Adding is the owner's edit; a picture landing later is not, so a Send pressed before it keeps the draft clear.
+  goalEdited();
+  draft.batch += 1;
   const gen = draft.gen;
-  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen)).catch((error) => console.error(error));
+  const batch = draft.batch;
+  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen, batch)).catch((error) => console.error(error));
   return draft.queue;
 }
 // The base64 of a blob's bytes, as a goal's `pictures` member carries it.
@@ -6149,19 +6156,35 @@ async function sendGoal() {
     showGoalReason();
     return;
   }
+  // What is sent is what the owner pressed Send on, read before any wait; a picture still converting from an earlier batch joins it.
+  const project = chosenProject();
+  const goal = draft.text;
+  const sentRev = draft.rev;
+  const gen = draft.gen;
+  const queued = draft.queue;
+  const pressed = draft.pictures.slice();
+  const lastBatch = draft.batch;
+  const landedAt = draft.landed.length;
   draft.phase = "sending";
   showGoalReason();
   if (goalUi !== null) goalUi.send.disabled = true;
   if (goalUi !== null) markBusy(goalUi.send, true);
-  // A picture still converting is part of what the owner sent, so what is sent is read once it has landed.
-  await draft.queue;
-  const project = chosenProject();
-  const sentRev = draft.rev;
+  await queued;
+  const replaced = () => {
+    if (gen === draft.gen) return false;
+    draft.phase = "idle";
+    if (goalUi !== null) goalUi.send.disabled = false;
+    if (goalUi !== null) markBusy(goalUi.send, false);
+    showGoalReason();
+    return true;
+  };
+  if (replaced()) return;
+  const sent = pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
   let reason = null;
   try {
-    if (project === null) throw new Error("choose a project");
-    const sending = { project_id: project, goal: draft.text };
-    if (draft.pictures.length > 0) sending.pictures = await Promise.all(draft.pictures.map((picture) => base64Of(picture.blob)));
+    const sending = { project_id: project, goal };
+    if (sent.length > 0) sending.pictures = await Promise.all(sent.map((picture) => base64Of(picture.blob)));
+    if (replaced()) return;
     const response = await fetch("/api/goal", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
@@ -6172,7 +6195,7 @@ async function sendGoal() {
     }
   } catch (error) {
     console.error(error);
-    reason = project === null ? "choose a project" : "the console did not answer";
+    reason = "the console did not answer";
   }
   draft.phase = "idle";
   if (goalUi !== null) goalUi.send.disabled = false;

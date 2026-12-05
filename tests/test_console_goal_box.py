@@ -653,6 +653,65 @@ class GoalPictureBoxTest(unittest.TestCase):
         (text,) = goal_named(sent, "goal-text")
         self.assertEqual(text["value"], "")
 
+    def test_send_sends_the_project_and_text_of_the_press_while_a_picture_converts(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"click": "goal-project", "nth": 1},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"click": "goal-project", "nth": 2},
+            {"input": {"cls": "goal-text", "value": "something else"}},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        (post,) = goals(snap)
+        body = json.loads(post["body"])
+        self.assertEqual(body["project_id"], "owner/alpha")
+        self.assertEqual(body["goal"], "make it resumable")
+        self.assertEqual(body["pictures"], [b64(pics.WIDE)])
+        (text,) = goal_named(snap, "goal-text")
+        self.assertEqual(text["value"], "something else")
+
+    def test_removing_a_preview_after_send_still_sends_the_pictures_of_the_press(self):
+        (snap,) = render([
+            *self.OPENED,
+            {"paste": {"cls": "goal-text", "files": [self.PNG]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"click": "goal-picture-remove", "nth": 0},
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        (post,) = goals(snap)
+        self.assertEqual(json.loads(post["body"])["pictures"], [b64(pics.PIXEL), b64(pics.WIDE)])
+        (text,) = goal_named(snap, "goal-text")
+        self.assertEqual(text["value"], "make it resumable")
+        self.assertEqual([n["src"] for n in goal_named(snap, "goal-picture-img")], ["blob:console/2"])
+
+    def test_a_draft_replaced_while_send_waits_sends_nothing(self):
+        (snap,) = render([
+            START, {"frame": GOAL_ASK_FRAME}, {"key": "g"},
+            {"input": {"cls": "goal-text", "value": "make it resumable"}},
+            {"paste": {"cls": "goal-text", "files": [{**self.PNG, "held_read": True}]}},
+            {"drop": {"cls": "goal-box", "files": [self.HELD]}},
+            {"click": "goal-send"},
+            {"click": "thread-open"}, {"click": "ask-goal"},
+            # No read is released: Send is free again only if it stopped before reading the pictures' bytes.
+            {"release_pictures": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertIs(send_of(snap)["disabled"], False)
+
+    def test_a_draft_replaced_while_send_reads_its_pictures_sends_nothing(self):
+        (snap,) = render([
+            START, {"frame": GOAL_ASK_FRAME}, {"key": "g"},
+            {"input": {"cls": "goal-text", "value": "make it resumable"}},
+            {"paste": {"cls": "goal-text", "files": [{**self.PNG, "held_read": True}]}},
+            {"click": "goal-send"},
+            {"click": "thread-open"}, {"click": "ask-goal"},
+            {"release_reads": True}, {"snapshot": True},
+        ])
+        self.assertEqual(goals(snap), [])
+        self.assertIs(send_of(snap)["disabled"], False)
+
     def test_pictures_dropped_while_one_converts_never_pass_eight(self):
         (snap,) = render([
             *self.OPENED,

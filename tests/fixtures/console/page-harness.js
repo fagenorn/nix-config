@@ -102,9 +102,11 @@
 // {paste: {cls, files}} fires the input "paste" listeners of the first attached element with that class with
 // {type: "paste", clipboardData: {files}, preventDefault()}, and {drop: {cls, files}} fires its "drop"
 // listeners with {type: "drop", dataTransfer: {files}, preventDefault()}; none throws. Each of
-// files is {type, data?, size?, png?, png_size?, unreadable?}: a fake File of that MIME type whose bytes are the
+// files is {type, data?, size?, png?, png_size?, unreadable?, held?, held_read?}: a fake File of that MIME type whose bytes are the
 // base64 data (default none), size its size (default the byte length) and arrayBuffer() resolves them as an
-// ArrayBuffer (the Blob.arrayBuffer stub). createImageBitmap(file) resolves {width: 1, height: 1, close()}
+// ArrayBuffer (the Blob.arrayBuffer stub), or stays pending when held_read is true (a PNG file is its own blob, so this
+// holds the read Send makes) until a {release_reads: true} step resolves every held read in the order they were asked.
+// createImageBitmap(file) resolves {width: 1, height: 1, close()}
 // remembering the file, or rejects when file.unreadable is true, or stays pending when file.held is true until a
 // {release_pictures: true} step resolves every held one in the order they were asked; document.createElement("canvas") has
 // getContext("2d") (drawImage(bitmap) records the bitmap) and toBlob(callback, type), which calls back with a
@@ -397,15 +399,19 @@ function answer(reply) {
 }
 
 // A fake Blob/File: a type, a size and the bytes arrayBuffer() resolves (the Blob.arrayBuffer stub).
-function fakeBlob(type, base64, size) {
+const heldReads = [];
+function fakeBlob(type, base64, size, heldRead) {
   const bytes = Buffer.from(base64 || "", "base64");
+  const buffer = () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
   return {
     type, size: size === undefined ? bytes.length : size, bytes,
-    arrayBuffer: () => Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)),
+    arrayBuffer: () => heldRead === true
+      ? new Promise((resolve) => heldReads.push(() => resolve(buffer())))
+      : Promise.resolve(buffer()),
   };
 }
 function fakeFile(spec) {
-  const file = fakeBlob(spec.type, spec.data, spec.size);
+  const file = fakeBlob(spec.type, spec.data, spec.size, spec.held_read);
   file.png = spec.png === undefined ? spec.data : spec.png;
   file.png_size = spec.png_size;
   file.unreadable = spec.unreadable === true;
@@ -630,6 +636,8 @@ async function run() {
       for (const fn of target.listeners[paste ? "paste" : "drop"] || []) fn(event);
     } else if ("release_pictures" in step) {
       for (const release of heldBitmaps.splice(0)) release();
+    } else if ("release_reads" in step) {
+      for (const release of heldReads.splice(0)) release();
     } else if ("scroll" in step) {
       window.scrollY = step.scroll;
     } else if ("focus_on" in step) {
