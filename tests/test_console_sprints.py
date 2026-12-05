@@ -8,6 +8,7 @@ import re
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,16 @@ class ParseTest(unittest.TestCase):
             with self.subTest(body=body[:40]):
                 with self.assertRaises(ValueError):
                     sprints.parse_goal(body)
+
+    def test_a_goal_body_is_parsed_once_and_decodes_no_picture_beyond_the_limit_plus_one(self):
+        body = json.dumps({"project_id": "owner/p00", "goal": "g",
+                           "pictures": ["AAEC"] * (sprints.MAX_PICTURES + 4)}).encode()
+        with mock.patch.object(sprints, "_decoded", wraps=sprints._decoded) as parsed, \
+                mock.patch.object(sprints.base64, "b64decode", wraps=sprints.base64.b64decode) as decoded:
+            _, _, pictures = sprints.parse_goal(body)
+        self.assertEqual(parsed.call_count, 1)
+        self.assertEqual(decoded.call_count, sprints.MAX_PICTURES + 1)
+        self.assertEqual(len(pictures), sprints.MAX_PICTURES + 1)
 
     def test_a_withdraw_body_names_one_sprint_id(self):
         self.assertEqual(

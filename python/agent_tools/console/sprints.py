@@ -52,7 +52,8 @@ service applies them: `UNREGISTERED` (the service's check, not made here), `EMPT
 `parse_goal(body)` reads the body of the goal write and returns `(project_id, goal, pictures)`; the goal may
 be empty so the service can give the plain reason (#2245). The keys are `project_id` and `goal`, and
 optionally `pictures`: a list of strings, each decoded with strict base64 (`validate=True`) into the
-bytes returned, in order, as a tuple (empty without the key); anything else is a `ValueError`:
+bytes returned, in order, as a tuple (empty without the key; at most `MAX_PICTURES + 1` are decoded, the extra one
+being how the service sees a list over the limit); anything else is a `ValueError`:
 
     {"project_id": "<project id>", "goal": "<text>", "pictures"?: ["<base64>", ...]}
 
@@ -1300,7 +1301,10 @@ def _decoded(body: bytes) -> object:
 
 
 def _object(body: bytes, keys: set[str], project: bool = True) -> dict:
-    value = _decoded(body)
+    return _shaped(_decoded(body), keys, project)
+
+
+def _shaped(value: object, keys: set[str], project: bool = True) -> dict:
     if not isinstance(value, dict) or set(value) != keys:
         raise ValueError(f"the body must be an object of {', '.join(sorted(keys))}")
     if project:
@@ -1325,16 +1329,17 @@ def _version(value: object) -> int:
 def parse_goal(body: bytes) -> tuple[str, str, tuple[bytes, ...]]:
     decoded = _decoded(body)
     with_pictures = isinstance(decoded, dict) and "pictures" in decoded
-    value = _object(body, {"project_id", "goal"} | ({"pictures"} if with_pictures else set()))
+    value = _shaped(decoded, {"project_id", "goal"} | ({"pictures"} if with_pictures else set()))
     if not isinstance(value["goal"], str):
         raise ValueError("goal must be a string")
     pictures: list[bytes] = []
     if with_pictures:
         if not isinstance(value["pictures"], list):
             raise ValueError("pictures must be a list")
-        for item in value["pictures"]:
-            if not isinstance(item, str):
-                raise ValueError("each picture must be a base64 string")
+        if not all(isinstance(item, str) for item in value["pictures"]):
+            raise ValueError("each picture must be a base64 string")
+        # Only one picture past the limit is decoded: it is how the service sees the excess and refuses it.
+        for item in value["pictures"][:MAX_PICTURES + 1]:
             try:
                 pictures.append(base64.b64decode(item, validate=True))
             except (binascii.Error, ValueError) as error:
