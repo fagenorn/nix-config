@@ -89,8 +89,8 @@ candidates being the trees of at least the minimum that no smaller tree of an ea
 reach-the-floor sum does not apply, and the protected pids (oMLX and its descendants) are never candidates.
 It ends at most one tree in a sample, and none in a sample that already ended one for the floor or the run
 bound. The kill entry has reason `pressure` and `pressure_bytes`, the figure that triggered it. The time of
-the last pressure kill (the time a signal landed, to the microsecond) is kept in the record as `pressure_last_kill_at` and read back by `restore_loop`, so
-the gap holds across a daemon restart, and the line is kept as `pressure_line_bytes` for the watch's alert; a time older than the gap holds nothing back. Without `--pressure-gib`
+the last pressure kill (the time just before its first signal, to the microsecond, written to the record before the signal is sent) is kept in the record as `pressure_last_kill_at` and read back by `restore_loop`, so
+the gap holds across a daemon restart, even one during the grace period, and the line is kept as `pressure_line_bytes` for the watch's alert; a time older than the gap holds nothing back. A pressure attempt whose every signal finds the tree already gone gives the gap back and counts no kill. Without `--pressure-gib`
 there is no pressure trigger.
 
 launchd ignores this daemon's `JetsamProperties` for oMLX, so the kernel jetsam priority is set
@@ -787,7 +787,8 @@ def _holds(table: dict[int, Proc], earlier: Workload, later: Workload, among: li
 
 
 def enforce_once(
-    limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, out: Callable[[str], None]
+    limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, out: Callable[[str], None],
+    persist: Callable[[dict], None] | None = None,
 ) -> float:
     if not loop.announced:
         loop.announced = True
@@ -812,16 +813,29 @@ def enforce_once(
         before = available
         attempted.add(workload.root_pid)
         delivered: list[int] = []
+        held = (loop.pressure_last_kill_at, record.get("pressure_last_kill_at"))
+        if reason == "pressure":
+            # The gap is claimed and kept before any signal: a daemon that stops during the grace period
+            # leaves a replacement that waits out the gap instead of ending another tree at once.
+            loop.pressure_last_kill_at = io.now()
+            record["pressure_last_kill_at"] = loop.pressure_last_kill_at.isoformat()
+            if persist is not None:
+                _stamp(limits, io, loop, record, available, available_at, limits.fast_seconds)
+                persist(record)
 
         def deliver(pid: int, sig: int) -> None:
             io.signal(pid, sig)
             delivered.append(pid)  # not reached when the process was already gone
 
         signals = end_workload(workload, replace(io, signal=deliver), limits.grace_seconds)
-        if reason == "pressure" and delivered:
-            # The gap starts when a signal landed: a tree that had already exited holds nothing back.
-            loop.pressure_last_kill_at = io.now()
-            record["pressure_last_kill_at"] = loop.pressure_last_kill_at.isoformat()
+        if reason == "pressure" and not delivered:
+            # A tree that had already exited was not ended: no kill is counted and the gap is given back.
+            loop.pressure_last_kill_at = held[0]
+            if held[1] is None:
+                record.pop("pressure_last_kill_at", None)
+            else:
+                record["pressure_last_kill_at"] = held[1]
+            return True
         started = io.now().isoformat(timespec="seconds")
         try:
             available = _timed(limits, io, record, out, "available", io.available)
@@ -1042,11 +1056,14 @@ def step(
     limits: Limits, owners: Owners, io: Io, loop: Loop, record: dict, record_path: Path,
     out: Callable[[str], None],
 ) -> float:
-    interval = enforce_once(limits, owners, io, loop, record, out)
-    try:
-        write_record(record_path, record)
-    except OSError as error:
-        print(f"{PROG}: record not written ({type(error).__name__})", file=sys.stderr)
+    def save(document: dict) -> None:
+        try:
+            write_record(record_path, document)
+        except OSError as error:
+            print(f"{PROG}: record not written ({type(error).__name__})", file=sys.stderr)
+
+    interval = enforce_once(limits, owners, io, loop, record, out, save)
+    save(record)
     return interval
 
 

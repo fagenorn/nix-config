@@ -115,14 +115,46 @@ class PressureEdgesTest(unittest.TestCase):
         self.assertEqual([entry["reason"] for entry in replay(over, 3)[1]], ["pressure"])
 
     def test_a_tree_gone_before_its_signal_does_not_start_the_gap(self):
+        tried = []
+
         def gone(pid, sig):
+            tried.append(pid)
             raise ProcessLookupError(pid)
 
         window = {"samples": [sample("2026-12-01T10:00:00+00:00", 120, 0), sample("2026-12-01T10:01:00+00:00", 120, 0)]}
         fake, kills = replay(window, 3, signal=gone)
         self.assertNotIn("pressure_last_kill_at", fake.record)
         self.assertIsNone(restore_loop(fake.record).pressure_last_kill_at)
-        self.assertEqual(len(kills), 2)  # the next sample is not held back by a kill that signalled nobody
+        # The next sample is not held back, and a tree that was already gone is no kill for the alert to report.
+        self.assertEqual(kills, [])
+        self.assertEqual(fake.record["kills"], 0)
+        self.assertEqual((len(set(tried)), len(tried)), (1, 4))  # one tree, a TERM and a KILL at each sample
+
+    def test_a_daemon_stopped_during_the_grace_period_leaves_the_gap_to_its_replacement(self):
+        class Stopped(Exception):
+            pass
+
+        fake = SampleIo(agent_trees(3))
+        kept = []
+
+        def stop(pid, sig):
+            raise Stopped
+
+        fake.signal = stop
+        io, record = fake.io(), {}
+        fake.set(sample("2026-12-01T10:00:00+00:00", 120, 0))
+        with self.assertRaises(Stopped):
+            enforce_once(
+                LIMITS, OWNERS, io, restore_loop({}), record, lambda line: None,
+                lambda document: kept.append(json.loads(json.dumps(document))),
+            )
+        # The record written before the signal is all the replacement reads.
+        replacement = restore_loop(kept[-1])
+        self.assertEqual(replacement.pressure_last_kill_at, datetime.fromisoformat("2026-12-01T10:00:00+00:00"))
+        survivor = SampleIo(agent_trees(3))
+        survivor.set(sample("2026-12-01T10:01:00+00:00", 120, 0))
+        enforce_once(LIMITS, OWNERS, survivor.io(), replacement, dict(kept[-1]), lambda line: None)
+        self.assertEqual(survivor.signals, [])
 
     def test_the_gap_holds_to_the_fraction_of_a_second_across_a_restart(self):
         # Killed at :00.900, so 30:00.000 later is :30:00.900; a sample at :30:00.200 is 29:59.3 in.
