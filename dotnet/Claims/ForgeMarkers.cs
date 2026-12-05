@@ -45,7 +45,7 @@ public static partial class ForgeMarkers
                 throw new ArgumentException($"marker key '{key}' is outside the grammar");
             }
 
-            if (!ValueOnly().IsMatch(value))
+            if (!IsValue(value))
             {
                 throw new ArgumentException($"marker value '{value}' for {key} is outside the grammar");
             }
@@ -78,7 +78,8 @@ public static partial class ForgeMarkers
             $"Ends marker comment {of.ToString(CultureInfo.InvariantCulture)} ({reason}).");
     }
 
-    /// <summary>Whether <paramref name="value"/> is a marker field value (D1), as <c>re.fullmatch(fm.VALUE, value)</c>.</summary>
+    /// <summary>Whether <paramref name="value"/> is a marker field value (D1),
+    /// as <c>re.fullmatch(fm.VALUE, value)</c>.</summary>
     public static bool IsValue(string value) => ValueOnly().IsMatch(value);
 
     /// <summary>The marker a REST comment object carries, or null for any other comment.</summary>

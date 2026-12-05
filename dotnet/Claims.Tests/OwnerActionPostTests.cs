@@ -14,11 +14,7 @@ namespace AgentTools.Claims.Tests;
 /// them) is <see cref="ForgeMarkersWorld.PostedAssociation"/> here.</summary>
 public sealed class OwnerActionPostTests : IDisposable
 {
-    private static readonly (string Question, string[] Options)[] Questions =
-    [
-        ("Which host runs the paid smoke test?", ["Run it on host one.", "Run it on host two."]),
-        ("May the delivery push the scratch branch?", ["Approve: push the scratch branch."]),
-    ];
+    private static readonly (string Question, string[] Options)[] Questions = OwnerActionKit.Questions;
 
     private readonly string directory = Directory.CreateTempSubdirectory("owner-action-post-").FullName;
     private int files;
@@ -42,12 +38,7 @@ public sealed class OwnerActionPostTests : IDisposable
         return world;
     }
 
-    private static string MarkerBody(string reason = "decision", params string[] items) =>
-        ForgeMarkers.Render(
-            "owner-action",
-            [F("issue", "7"), F("reason", reason), F("holder", Me)],
-            OwnerActionPrompt.Sentences[reason],
-            string.Join("\n", (items.Length == 0 ? ["Which flag?"] : items).Select(item => $"- {item}")));
+    private static string MarkerBody(string reason = "decision", params string[] items) => OwnerActionKit.MarkerBody(reason, items);
 
     private static string BoxBody(
         (string Question, string[] Options)[]? questions = null,
@@ -55,36 +46,7 @@ public sealed class OwnerActionPostTests : IDisposable
         string? clears = null,
         int round = 1,
         string? rec = null,
-        bool digest = true)
-    {
-        questions ??= Questions;
-        ticks ??= [];
-        List<KeyValuePair<string, string>> fields = [F("issue", "7"), F("reason", "decision"), F("holder", Me), F("round", round.ToString())];
-        if (digest)
-        {
-            fields.Add(F("opts", OwnerActionPrompt.OptionsDigest(questions.Select(q => new PromptQuestion(q.Question, q.Options)))));
-        }
-
-        if (rec is not null)
-        {
-            fields.Add(F("rec", rec));
-        }
-
-        if (clears is not null)
-        {
-            fields.Add(F("clears", clears));
-        }
-
-        var lines = new List<string>();
-        for (var qi = 0; qi < questions.Length; qi++)
-        {
-            lines.Add("");
-            lines.Add($"**Q{qi + 1}.** {questions[qi].Question}");
-            lines.AddRange(questions[qi].Options.Select((option, oi) => $"- [{(ticks.Contains((qi, oi)) ? 'x' : ' ')}] {option}"));
-        }
-
-        return ForgeMarkers.Render("owner-action", fields, OwnerActionPrompt.Sentences["decision"], string.Join("\n", lines));
-    }
+        bool digest = true) => OwnerActionKit.BoxBody(questions, ticks, round, rec, clears, digest);
 
     private static string Ended(int of, string reason) => ForgeMarkers.EndBody(of, reason);
 
@@ -211,6 +173,50 @@ public sealed class OwnerActionPostTests : IDisposable
             Assert.Equal(Me, Str(line, "holder")); // a file refusal keeps the request's keys
         }
 
+        Assert.Empty(world.Calls);
+    }
+
+    [Theory]
+    [InlineData("conflict", "--items-file", "", "items")]
+    [InlineData("decision", "--questions-file", "", "questions")]
+    [InlineData("conflict", "--items-file=", null, "items")]
+    [InlineData("decision", "--questions-file=", null, "questions")]
+    public async Task AnEmptyFilePathIsUsageNamingTheCurrentDirectoryLikePython(string reason, string flag, string? value, string what)
+    {
+        var world = Store();
+        string[] given = value is null ? [flag] : [flag, value];
+
+        var (exit, line) = await Run(world, Action("post", reason, ["--holder", Me, .. given]));
+
+        Assert.Equal((2, "usage", $"{what} file '' is unreadable: [Errno 21] Is a directory: '.'"), (exit, Str(line, "error"), Str(line, "detail")));
+        Assert.Empty(world.Calls);
+    }
+
+    [Theory]
+    [InlineData("conflict", "--items-file")]
+    [InlineData("decision", "--questions-file")]
+    public async Task ADotDotAfterAMissingDirectoryIsUsageNotTheFileBeside(string reason, string flag)
+    {
+        var world = Store();
+        var beside = File(reason == "conflict" ? "[\"x\"]" : QuestionsJson(Questions).ToJsonString());
+        var path = Path.Combine(Path.GetDirectoryName(beside)!, "missing", "..", Path.GetFileName(beside));
+
+        var (exit, line) = await Run(world, Action("post", reason, "--holder", Me, flag, path));
+
+        Assert.Equal((2, "usage"), (exit, Str(line, "error")));
+        Assert.EndsWith($"is unreadable: [Errno 2] No such file or directory: '{path}'", Str(line, "detail"));
+        Assert.Empty(world.Calls);
+    }
+
+    [Fact]
+    public async Task AQuestionKeyThatIsALoneSurrogateIsTheUnknownKeyUsageError()
+    {
+        var world = Store();
+        var path = File("[{\"question\": \"q\", \"options\": [\"a\"], \"\\ud800\": 1}]");
+
+        var (exit, line) = await Run(world, Action("post", "decision", "--holder", Me, "--questions-file", path));
+
+        Assert.Equal((2, "usage", "a question needs exactly a string `question` and an array of string `options`"), (exit, Str(line, "error"), Str(line, "detail")));
         Assert.Empty(world.Calls);
     }
 

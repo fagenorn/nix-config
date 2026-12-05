@@ -244,6 +244,8 @@ public sealed class OwnerAction(Forge forge)
     private static (string Verdict, BigInteger? CommentId) Settled(WriteResult written) =>
         written.Won ? ("posted", written.OwnId) : ("already_posted", written.Winner?.CommentId);
 
+    private const string QuestionShape = "a question needs exactly a string `question` and an array of string `options`";
+
     private sealed class ItemsError(string message) : Exception(message);
 
     private static JsonElement ReadJson(string path, string what)
@@ -251,19 +253,27 @@ public sealed class OwnerAction(Forge forge)
         string raw;
         try
         {
-            raw = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
+            var opened = KernelPath.Resolve(path); // the kernel's walk: a `..` after a missing directory is no file beside it
+            if (Directory.Exists(opened)) // the walk of Python's Path("") ends in the current directory
+            {
+                throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: [Errno 21] Is a directory: {PythonRepr.Of(ForgeIssueArguments.PosixText(path))}");
+            }
+
+            raw = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(opened));
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or DecoderFallbackException)
         {
             var reason = error switch
             {
-                FileNotFoundException or DirectoryNotFoundException => "[Errno 2] No such file or directory: " + PythonRepr.Of(path),
-                UnauthorizedAccessException when Directory.Exists(path) => "[Errno 21] Is a directory: " + PythonRepr.Of(path),
-                UnauthorizedAccessException => "[Errno 13] Permission denied: " + PythonRepr.Of(path),
+                FileNotFoundException or DirectoryNotFoundException => "[Errno 2] No such file or directory",
+                NotADirectoryException => "[Errno 20] Not a directory",
+                SymbolicLinkLoopException => $"[Errno {(OperatingSystem.IsMacOS() ? 62 : 40)}] Too many levels of symbolic links",
+                UnauthorizedAccessException => "[Errno 13] Permission denied",
                 DecoderFallbackException => "'utf-8' codec can't decode the file",
-                _ => error.Message,
+                _ => "[Errno 5] Input/output error",
             };
-            throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: {reason}");
+            var named = error is DecoderFallbackException ? reason : $"{reason}: {PythonRepr.Of(ForgeIssueArguments.PosixText(path))}";
+            throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: {named}");
         }
 
         try
@@ -315,7 +325,18 @@ public sealed class OwnerAction(Forge forge)
             var raw = new Dictionary<string, JsonElement>(StringComparer.Ordinal); // a repeated key keeps the last, as json.loads
             foreach (var property in element.EnumerateObject())
             {
-                raw[property.Name] = property.Value;
+                string name;
+                try
+                {
+                    name = property.Name;
+                }
+                catch (InvalidOperationException)
+                {
+                    // A key with a lone surrogate escape has no .NET string, and no allowed key (ASCII) is one: the unknown-key refusal.
+                    throw new ItemsError(QuestionShape);
+                }
+
+                raw[name] = property.Value;
             }
 
             var shaped = raw.Keys.ToHashSet().SetEquals(["question", "options"]) || raw.Keys.ToHashSet().SetEquals(["question", "options", "recommended"]);
@@ -324,7 +345,7 @@ public sealed class OwnerAction(Forge forge)
                 || raw["options"].ValueKind != JsonValueKind.Array
                 || raw["options"].EnumerateArray().Any(option => option.ValueKind != JsonValueKind.String))
             {
-                throw new ItemsError("a question needs exactly a string `question` and an array of string `options`");
+                throw new ItemsError(QuestionShape);
             }
 
             var optionCount = raw["options"].GetArrayLength();

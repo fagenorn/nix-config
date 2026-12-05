@@ -110,13 +110,15 @@ public sealed class OwnerActionPromptFixtureTests
         var refused = found.TryGetProperty("refused", out var flag) && flag.GetBoolean();
         var body = found.GetProperty("body").GetString()!;
 
-        // A choice that is no integer (a boolean, a float, a string, null) has no int to hand over: the type refuses it.
+        // A choice that is no integer (a boolean, a float, a string, null) has no int to hand over: TickBody takes ints, so no
+        // .NET input reaches it and nothing here runs. These cases are Python-only, and a case that is not named is an error.
         var choices = new List<int>();
         foreach (var choice in found.GetProperty("choices").EnumerateArray())
         {
             if (choice.ValueKind != JsonValueKind.Number || !Regex.IsMatch(choice.GetRawText(), "^-?[0-9]+$"))
             {
                 Assert.True(refused);
+                Assert.Contains(found.GetProperty("id").GetString(), PythonOnlyChoices);
                 return;
             }
 
@@ -131,6 +133,11 @@ public sealed class OwnerActionPromptFixtureTests
 
         Assert.Equal(found.GetProperty("ticked").GetString(), OwnerActionPrompt.TickBody(body, choices));
     }
+
+    private static readonly string[] PythonOnlyChoices =
+    [
+        "tick-refuses-a-boolean-choice", "tick-refuses-a-float-choice", "tick-refuses-a-string-choice", "tick-refuses-a-null-choice",
+    ];
 
     private static void CheckRound(JsonElement found) =>
         Assert.Equal(

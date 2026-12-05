@@ -37,11 +37,29 @@ internal static class OwnerActionKit
     public static string BoxBody(
         (string Question, string[] Options)[]? questions = null,
         IReadOnlyCollection<(int, int)>? ticks = null,
-        int round = 1)
+        int round = 1,
+        string? rec = null,
+        string? clears = null,
+        bool digest = true)
     {
         questions ??= Questions;
         ticks ??= [];
-        var digest = OwnerActionPrompt.OptionsDigest(questions.Select(q => new PromptQuestion(q.Question, q.Options)));
+        List<KeyValuePair<string, string>> fields = [F("issue", Issue.ToString()), F("reason", "decision"), F("holder", Me), F("round", round.ToString())];
+        if (digest)
+        {
+            fields.Add(F("opts", OwnerActionPrompt.OptionsDigest(questions.Select(q => new PromptQuestion(q.Question, q.Options)))));
+        }
+
+        if (rec is not null)
+        {
+            fields.Add(F("rec", rec));
+        }
+
+        if (clears is not null)
+        {
+            fields.Add(F("clears", clears));
+        }
+
         var lines = new List<string>();
         for (var qi = 0; qi < questions.Length; qi++)
         {
@@ -50,11 +68,7 @@ internal static class OwnerActionKit
             lines.AddRange(questions[qi].Options.Select((option, oi) => $"- [{(ticks.Contains((qi, oi)) ? 'x' : ' ')}] {option}"));
         }
 
-        return ForgeMarkers.Render(
-            "owner-action",
-            [F("issue", Issue.ToString()), F("reason", "decision"), F("holder", Me), F("round", round.ToString()), F("opts", digest)],
-            OwnerActionPrompt.Sentences["decision"],
-            string.Join("\n", lines));
+        return ForgeMarkers.Render("owner-action", fields, OwnerActionPrompt.Sentences["decision"], string.Join("\n", lines));
     }
 
     public static string[] Action(string name, string reason = "decision") =>

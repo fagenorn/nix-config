@@ -285,7 +285,7 @@ public static class ForgeIssueArguments
 
     /// <summary>The path as Python's <c>Path</c> spells it in an OSError: no empty or <c>.</c> segments, an empty
     /// path is <c>.</c>.</summary>
-    private static string PosixText(string path)
+    internal static string PosixText(string path)
     {
         var rooted = path.StartsWith('/');
         var lead = path.StartsWith("//", StringComparison.Ordinal) && !path.StartsWith("///", StringComparison.Ordinal) ? "//" : rooted ? "/" : "";
