@@ -37,4 +37,49 @@ public sealed class WriteAtomicallyTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task WritingNeverLoosensTheProcessUmaskForOtherFiles()
+    {
+        var root = Directory.CreateTempSubdirectory("write-atomically-umask-").FullName;
+        try
+        {
+            // What a plain create gives under the process's own umask, before any writer runs.
+            var baseline = Path.Combine(root, "baseline");
+            File.WriteAllText(baseline, "");
+            var expected = File.GetUnixFileMode(baseline);
+            var running = true;
+            var writer = Task.Run(() =>
+            {
+                for (var i = 0; i < 3000; i++)
+                {
+                    AgentPlatform.WriteAtomically(Path.Combine(root, "written", $"{i}.json"), [1]);
+                }
+
+                running = false;
+            }, TestContext.Current.CancellationToken);
+            var loosened = new List<string>();
+            for (var i = 0; Volatile.Read(ref running); i++)
+            {
+                var path = Path.Combine(root, $"other-{i}");
+                File.WriteAllText(path, "");
+                if (File.GetUnixFileMode(path) != expected)
+                {
+                    loosened.Add(path);
+                }
+            }
+
+            await writer;
+            var after = Path.Combine(root, "after");
+            File.WriteAllText(after, "");
+
+            Assert.Empty(loosened);
+            Assert.Equal(expected, File.GetUnixFileMode(after));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

@@ -16,6 +16,9 @@ public static class AgentPlatform
     private static readonly string[] OverrideMembers = ["branch", "default_branch", "reason"];
     private static readonly string[] OverrideReasons = ["default_contract_unresolved"];
 
+    // What a plain create asks for; the kernel takes the process umask off it.
+    private const UnixFileMode NewFileMode = (UnixFileMode)0x1B6;
+
     private const int NoSuchFile = 2;
     private const int Interrupted = 4;
     private const int FileTypeMask = 0xF000;
@@ -47,14 +50,12 @@ public static class AgentPlatform
     /// <summary>The registry location of the HOME environment variable.</summary>
     public static string RegistryPath() => RegistryPath(Home());
 
-    [DllImport("libc", EntryPoint = "umask")]
-    private static extern uint Umask(uint mask);
-
     /// <summary>
     /// The one atomic writer (D37): replaces <paramref name="target"/> with <paramref name="data"/> in one step, never a
     /// partial file. The parent is created when missing; the bytes go to a <c>.resolve-project.*.tmp</c> file beside the
-    /// target, which takes the target's existing permission bits (a new target gets 0666 with the umask applied, what a
-    /// plain create would give it) and is renamed over it. The temporary file is removed on any failure.
+    /// target, which takes the target's existing permission bits (a new target's file is created at 0666 and the kernel
+    /// applies the umask, what a plain create would give it, without the process umask ever being touched) and is renamed
+    /// over it. The temporary file is removed on any failure.
     /// </summary>
     public static void WriteAtomically(string target, byte[] data)
     {
@@ -63,7 +64,7 @@ public static class AgentPlatform
             throw new PlatformNotSupportedException("permission bits are POSIX");
         }
 
-        var mode = DestinationMode(target);
+        UnixFileMode? existing = File.Exists(target) ? File.GetUnixFileMode(target) : null;
         var parent = Path.GetDirectoryName(Path.GetFullPath(target))!;
         Directory.CreateDirectory(parent);
         string? pending = null;
@@ -79,7 +80,7 @@ public static class AgentPlatform
                         Mode = FileMode.CreateNew,
                         Access = FileAccess.Write,
                         Share = FileShare.None,
-                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                        UnixCreateMode = existing is null ? NewFileMode : UnixFileMode.UserRead | UnixFileMode.UserWrite,
                     });
                     pending = candidate;
                     handle.Write(data);
@@ -91,7 +92,11 @@ public static class AgentPlatform
                 }
             }
 
-            File.SetUnixFileMode(pending, mode);
+            if (existing is { } mode)
+            {
+                File.SetUnixFileMode(pending, mode);
+            }
+
             File.Move(pending, target, overwrite: true);
             pending = null;
         }
@@ -102,28 +107,6 @@ public static class AgentPlatform
                 File.Delete(pending);
             }
         }
-    }
-
-    /// <summary>
-    /// The permission bits a replaced target must end up holding. A temporary file is created at 0600 and the rename
-    /// carries that mode onto the destination, so an existing target keeps exactly the bits it had, and a new one gets
-    /// 0666 with the process umask applied.
-    /// </summary>
-    private static UnixFileMode DestinationMode(string target)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            throw new PlatformNotSupportedException("permission bits are POSIX");
-        }
-
-        if (File.Exists(target))
-        {
-            return File.GetUnixFileMode(target);
-        }
-
-        var umask = Umask(0);
-        Umask(umask);
-        return (UnixFileMode)(0x1B6 & ~umask & 0xFFF);
     }
 
     /// <summary>The registered fleet entries of the HOME environment variable.</summary>
