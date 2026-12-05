@@ -40,8 +40,16 @@ public static partial class OwnerActionPrompt
     // Python's \s on a str: every character str.isspace() holds, U+001C to U+001F included, which .NET's \s leaves out.
     private const string Space = @"\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000";
 
-    [GeneratedRegex(@"\A\*\*Q(\d+)\.\*\* (.+)\z")]
+    // Python's \d is every decimal digit (Nd), supplementary-plane ones included, which .NET's \d matches one UTF-16 unit at a
+    // time and so misses: the number is read as units or surrogate pairs and each scalar checked as a digit in QuestionText.
+    [GeneratedRegex(@"\A\*\*Q((?:\p{Nd}|[\uD800-\uDBFF][\uDC00-\uDFFF])+)\.\*\* (.+)\z")]
     private static partial Regex QuestionLine();
+
+    /// <summary>The question text of a header line (<c>**Q&lt;digits&gt;.** text</c>), or null for any other line.</summary>
+    private static string? QuestionText(string line) =>
+        QuestionLine().Match(line) is { Success: true } header && header.Groups[1].Value.EnumerateRunes().All(rune => Rune.GetUnicodeCategory(rune) == UnicodeCategory.DecimalDigitNumber)
+            ? header.Groups[2].Value
+            : null;
 
     [GeneratedRegex(@"\A[" + Space + @"]*[-*] \[( |x|X)\] (.+?)[" + Space + @"]*\z")]
     private static partial Regex BoxLine();
@@ -77,9 +85,9 @@ public static partial class OwnerActionPrompt
         var questions = new List<(string Question, List<string> Options, List<string> Ticked)>();
         foreach (var line in SplitLines(body, keepEnds: false).Skip(2))
         {
-            if (QuestionLine().Match(line) is { Success: true } header)
+            if (QuestionText(line) is { } header)
             {
-                questions.Add((header.Groups[2].Value, [], []));
+                questions.Add((header, [], []));
             }
             else if (questions.Count > 0 && BoxLine().Match(line) is { Success: true } box)
             {
@@ -137,7 +145,7 @@ public static partial class OwnerActionPrompt
         for (var index = 2; index < lines.Count; index++)
         {
             var text = lines[index].TrimEnd('\r', '\n');
-            if (QuestionLine().IsMatch(text))
+            if (QuestionText(text) is not null)
             {
                 counts.Add(0);
             }
@@ -167,7 +175,7 @@ public static partial class OwnerActionPrompt
         {
             var raw = lines[index];
             var text = raw.TrimEnd('\r', '\n');
-            if (index >= 2 && QuestionLine().IsMatch(text))
+            if (index >= 2 && QuestionText(text) is not null)
             {
                 question++;
                 option = 0;
