@@ -673,11 +673,11 @@ DOTNET_PARITY_REPLAY = "\n".join([
     "exe=\"$(nix build --no-link --print-out-paths "
     "'.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools\"",
     "code=0",
-    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,owner-actions/ '
+    'python3 tests/claims_parity.py --only acquire,renew,release,park,status,usage,help,land/acquire/,land/release/,land/status/,land/refresh/,land/usage/,land/help/,land/acquire-wait/,land/forget/,land/hold/,owner-actions/ '
     '--forge-claim "$exe forge-claim" --owner-actions "$exe owner-actions" > "$RUNNER_TEMP/parity.txt" || code=$?',
     'cat "$RUNNER_TEMP/parity.txt"',
     'test "$code" = 0',
-    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 179 cases, 0 differ"',
+    'test "$(tail -n 1 "$RUNNER_TEMP/parity.txt")" = "parity: 184 cases, 0 differ"',
     "code=0",
     'python3 tests/claims_parity.py --only owner-action/ --forge-claim "$exe forge-claim" '
     '> "$RUNNER_TEMP/parity-owner-action.txt" || code=$?',

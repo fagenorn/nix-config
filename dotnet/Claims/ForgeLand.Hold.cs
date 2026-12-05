@@ -1,4 +1,6 @@
+using global::System.Globalization;
 using global::System.Numerics;
+using AgentTools.System;
 
 namespace AgentTools.Claims;
 
@@ -6,6 +8,42 @@ public sealed partial class ForgeLand
 {
     /// <summary>How often a hold rewrites its lease's beat, in seconds (the Python's <c>LEASE_BEAT</c>).</summary>
     public const int LeaseBeat = 60;
+
+    /// <summary>D13 <c>hold --detach</c> (the Python's <c>_detach</c>): beats once, as a <c>hold --seconds 0</c>. A lock not at <c>--sha</c>
+    /// (<c>not_held</c>, exit 3) or no lease (<c>unleased</c>) is answered as it is and no beater starts; otherwise one
+    /// <c>land hold --seconds N</c> beater starts (N is <c>--seconds</c>, else <see cref="HoldMax"/>) and the answer is <c>beating</c>.
+    /// A start that fails throws out of the action, as the Python's uncaught <c>OSError</c> does: no <c>beating</c> is answered.</summary>
+    private async Task<LandOutcome> DetachAsync(LandRequest request, CancellationToken cancellationToken)
+    {
+        var seconds = request.Seconds == 0 ? HoldMax : request.Seconds;
+        var once = await HoldAsync(request with { Seconds = 0, Detach = false }, cancellationToken);
+        if (once.Exit != ForgeClaimExit.Ok || once.Result.Verdict != "held")
+        {
+            return once;
+        }
+
+        var pid = (processes ?? throw new ProcessNotStarted("forge-claim: no land processes to start a beater")).StartBeater(
+        [
+            "land", "hold", "--repo", request.Repo, "--branch", request.Branch, "--sha", request.Sha,
+            "--seconds", seconds.ToString(CultureInfo.InvariantCulture),
+        ]);
+        return new(
+            new LandResult(
+                request.Action,
+                request.Repo,
+                request.Branch,
+                request.Sha,
+                "beating",
+                once.Result.LockSha,
+                once.Result.Pr,
+                Extras: new Dictionary<string, object?>
+                {
+                    ["lease"] = once.Result.Extras!["lease"],
+                    ["seconds"] = seconds,
+                    ["pid"] = pid,
+                }),
+            ForgeClaimExit.Ok);
+    }
 
     /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). Before each
     /// read an owner that is gone ends the hold as <c>abandoned</c>, so a dead lander's lease lapses; a lock not at <c>--sha</c> is

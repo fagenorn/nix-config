@@ -1,4 +1,5 @@
 using global::System.Text.Json;
+using AgentTools.System;
 
 namespace AgentTools.Claims;
 
@@ -18,13 +19,18 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
     public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) =>
         ps is null ? Task.FromResult(true) : new LandOwner(ps).AliveAsync(pid, start, cancellationToken);
 
-    public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep)
-    {
-        if (environment(SpawnedEnv) is not { Length: > 0 } spawned)
-        {
-            return null;
-        }
+    public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep) =>
+        environment(SpawnedEnv) is { Length: > 0 } spawned ? Replay(spawned, argv, fromStep) : null;
 
+    /// <summary>The beater of a lease (<c>land hold</c>): under replay it is recorded as a keeper is; outside it nothing starts
+    /// yet, so it throws <see cref="ProcessNotStarted"/>, as the Python's uncaught spawn error rises out of <c>_detach</c>.</summary>
+    public int StartBeater(IReadOnlyList<string> argv) =>
+        environment(SpawnedEnv) is { Length: > 0 } spawned
+            ? Replay(spawned, argv, false)
+            : throw new ProcessNotStarted("forge-claim: no beater can be started here");
+
+    private int Replay(string spawned, IReadOnlyList<string> argv, bool fromStep)
+    {
         List<string> started = [.. argv];
         if (environment(fromStep ? OwnerAboveEnv : OwnerEnv)?.Split(' ', 2) is [var pid, var start] && pid.Length > 0)
         {

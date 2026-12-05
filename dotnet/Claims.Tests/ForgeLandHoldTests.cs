@@ -32,6 +32,8 @@ public sealed class ForgeLandHoldTests
 
         public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep) => throw new NotSupportedException();
 
+        public int StartBeater(IReadOnlyList<string> argv) => throw new NotSupportedException();
+
         public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken)
         {
             Asked.Add((pid, start));

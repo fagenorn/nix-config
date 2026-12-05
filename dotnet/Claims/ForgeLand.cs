@@ -6,7 +6,7 @@ namespace AgentTools.Claims;
 public sealed record LandOutcome(LandResult Result, int Exit);
 
 /// <summary>The cross-host land lock of <c>agent_tools.claims.forge_land_lock</c>. It answers <c>status</c>, the one-shot
-/// <c>acquire</c> (with <c>--release</c>, ADR-claims-009, and the <c>--lease</c> write, D13; with <c>--wait</c>, D4, D12 and D13, and with <c>--release --wait</c> and <c>--follow-head</c>, issue 901), <c>release</c> (with <c>--keep-place --since</c>, ADR-claims-013, which starts its keeper through <see cref="ILandProcesses"/>), <c>refresh</c> (D11), <c>hold --seconds</c> (D13, the beater of a lease), <c>forget</c> (the return registrations and free times of one pull request) and the usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
+/// <c>acquire</c> (with <c>--release</c>, ADR-claims-009, and the <c>--lease</c> write, D13; with <c>--wait</c>, D4, D12 and D13, and with <c>--release --wait</c> and <c>--follow-head</c>, issue 901), <c>release</c> (with <c>--keep-place --since</c>, ADR-claims-013, which starts its keeper through <see cref="ILandProcesses"/>), <c>refresh</c> (D11), <c>hold</c> (D13, the beater of a lease, with <c>--detach</c> its start), <c>forget</c> (the return registrations and free times of one pull request) and the usage checks of <c>acquire</c> that need no forge; every action not built here is refused with a
 /// land-shaped usage line. A <see cref="ForgeError"/> is the caller's to answer.</summary>
 public sealed partial class ForgeLand(Forge forge, ILandClock clock, ILandProcesses? processes = null)
 {
@@ -90,9 +90,9 @@ public sealed partial class ForgeLand(Forge forge, ILandClock clock, ILandProces
             return await RefreshAsync(request, cancellationToken);
         }
 
-        if (request.Action == "hold" && !request.Detach)
+        if (request.Action == "hold")
         {
-            return await HoldAsync(request, cancellationToken);
+            return request.Detach ? await DetachAsync(request, cancellationToken) : await HoldAsync(request, cancellationToken);
         }
 
         return Usage(request, $"forge-claim land {request.Action} is not available here");
