@@ -27,7 +27,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 SESSIONS = 20
 THREAD_CEILING = 8
-TRAPPING_SHELL = "trap '' TERM; echo ready; while :; do sleep 1 >/dev/null; done"
+TRAPPING_SHELL = ("trap '' TERM; echo ready; i=0; "
+                  "while [ $i -lt 120 ]; do sleep 1 >/dev/null; i=$((i+1)); done")
 
 
 class ReapingTest(unittest.TestCase):
