@@ -134,7 +134,7 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` becomes `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
@@ -262,6 +262,7 @@ from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
+from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
 from agent_tools.console.view import project_for, sprint_issue_numbers
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -693,6 +694,8 @@ POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "accoun
 NUMBERS_FILE = "account-numbers.json"
 STOP_FAILED_TEXT = "could not stop the manager; trying again"
 MANAGER_REASON_TEXT = "the owner has the details"
+NOT_READY_ELSEWHERE_GUEST_TEXT = "Not ready yet; an issue of another repository comes first."
+ELSEWHERE_HIDDEN = "another repository"
 UNSTOPPED_TEXT = "The manager of a dropped sprint could not be stopped; trying again"
 
 
@@ -881,6 +884,15 @@ def write_numbers(path: Path, numbers: Mapping[str, int],
         raise
 
 
+def _hidden_elsewhere(reason: Mapping) -> dict:
+    """A coming-up `not_ready` with the names of the other repositories' blockers hidden: the card stays not ready."""
+    named = reason["elsewhere"]
+    text = reason.get("text")
+    if text == NOT_READY_ELSEWHERE_TEXT.format(blocker=named[0]):
+        text = NOT_READY_ELSEWHERE_GUEST_TEXT
+    return {**reason, "text": text, "elsewhere": [ELSEWHERE_HIDDEN] * len(named)}
+
+
 def scrub(view: Mapping, pool: Mapping | None = None,
           sprint_accounts: Mapping[str, str] | None = None,
           own_signin: Mapping | None = None) -> dict:
@@ -897,6 +909,9 @@ def scrub(view: Mapping, pool: Mapping | None = None,
                     result["manager_text"] = STALLED_TEXT
             if node.get("type") == "inbox_item" and node.get("reason") == "manager":
                 result["last_reason"] = MANAGER_REASON_TEXT
+            reason = node.get("not_ready")
+            if isinstance(reason, Mapping) and reason.get("elsewhere"):
+                result["not_ready"] = _hidden_elsewhere(reason)
             return result
         if isinstance(node, list):
             return [labelled(member) for member in node]

@@ -604,6 +604,23 @@ class ScopeTest(unittest.TestCase):
         for secret in (COLLEAGUE.encode(), TAILNET.encode()):
             self.assertNotIn(secret, encoded)
 
+    def test_scrub_hides_the_repository_that_blocks_a_coming_up_card_and_keeps_it_blocked(self):
+        reason = {"text": "Not ready yet; secret/repo#7 comes first.", "issues": [],
+                  "elsewhere": ["secret/repo#7", "other/hidden#9"]}
+        mixed = {"text": "Not ready yet; #41 comes first.", "issues": [41], "elsewhere": ["secret/repo#7"]}
+        view = {"inbox": {"open": [], "answered": [],
+                          "coming_up": [{"key": "a", "not_ready": reason}, {"key": "b", "not_ready": mixed}]}}
+        result = guest.scrub(view)
+        first, second = (entry["not_ready"] for entry in result["inbox"]["coming_up"])
+        self.assertEqual(first["text"], guest.NOT_READY_ELSEWHERE_GUEST_TEXT)
+        self.assertEqual(second["text"], "Not ready yet; #41 comes first.")
+        self.assertEqual(second["issues"], [41])
+        self.assertEqual([len(first["elsewhere"]), len(second["elsewhere"])], [2, 1])
+        encoded = encode_view(result)
+        for secret in (b"secret/repo", b"other/hidden"):
+            self.assertNotIn(secret, encoded)
+        self.assertEqual(view["inbox"]["coming_up"][0]["not_ready"], reason)
+
     def test_picture_ids_walk_every_pictures_list(self):
         walked = {"inbox": {"open": [{"pictures": [{"id": "a"}, {"id": "b"}]}]},
                   "entries": [{"sprints": [{"pictures": [{"id": "c"}]}]}],
