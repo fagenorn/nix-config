@@ -626,6 +626,32 @@ class ReactiveStepTest(unittest.TestCase):
         self.assertEqual((held["deferring_since_at"], held["card_raised"], held["deferral_reasons"]), (None, False, {}))
         self.assertEqual(len(self.cards), 1)
 
+    def queue_an_undelivered_card(self):
+        self.deferring()
+        self.card_answers = [False] * 3
+        self.go("12:00")
+        self.go("12:01")
+        self.go("12:02")
+        for clock in ("11:59", "12:00", "12:01", "12:02"):
+            self.go(clock, day="2026-11-25")
+        self.assertEqual([entry["kind"] for entry in self.held()["outbox"]], ["card"])
+        self.assertEqual(len(self.cards), 1)
+
+    def test_a_restart_retires_a_card_the_forge_has_not_taken(self):
+        self.queue_an_undelivered_card()
+        self.outcome = self.m.Gate("restarted", "omlx-restart restarted oMLX")
+        self.go("12:03", day="2026-11-25")
+        self.go("12:04", day="2026-11-25", unowned=UNDER)
+        self.assertEqual([entry for entry in self.held()["outbox"] if entry.get("kind") == "card"], [])
+        self.assertEqual(len(self.cards), 1)  # the forge is never asked again for the resolved episode
+
+    def test_an_episode_end_retires_a_card_the_forge_has_not_taken(self):
+        self.queue_an_undelivered_card()
+        self.go("12:03", day="2026-11-25", unowned=UNDER)
+        self.assertEqual(self.held()["outbox"], [])
+        self.go("12:04", day="2026-11-25", unowned=UNDER)
+        self.assertEqual(len(self.cards), 1)
+
     def test_a_card_not_raised_is_retried_and_an_episode_end_clears_the_clock(self):
         self.deferring()
         self.card_answers = [False, False]

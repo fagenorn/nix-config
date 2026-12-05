@@ -27,7 +27,8 @@ stays in the outbox and is retried on the next sample.
 
 The state also records when deferring began (`deferring_since_at`, the first deferred outcome of a run of
 deferrals) and the deferral reasons with their counts. A restarted or interrupted outcome, or an episode
-that ends (the figure back at or under the trigger), clears them and `card_raised`. A deferred outcome
+that ends (the figure back at or under the trigger), clears them, `card_raised` and any `card` entry still
+in the outbox (a card the forge has not taken is not raised once its episode is over). A deferred outcome
 that finds the clock `CARD_AFTER` (24 hours) or more old while `card_raised` is false queues one `card`
 outbox entry naming the span, the reasons with their counts and the last figures, and sets `card_raised`.
 `step`'s `raise_card(text)` sends it, returning whether the card was raised; an entry not raised stays in
@@ -206,6 +207,8 @@ def _queue(document: dict, facts: dict, outcome: str, reason: str, host: str, li
 
 
 def _clear_deferring(document: dict) -> None:
+    """End the deferral run: its clock, reasons and any card the forge has not taken, which no longer applies."""
+    document["outbox"] = [entry for entry in document["outbox"] if entry.get("kind") != CARD_KIND]
     document["deferring_since_at"] = None
     document["card_raised"] = False
     document["deferral_reasons"] = {}
