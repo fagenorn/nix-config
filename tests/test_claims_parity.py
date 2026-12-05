@@ -195,12 +195,17 @@ class ClaimsParityTest(unittest.TestCase):
         lines = [line for line in whole.splitlines() if line.startswith("land/")]
         self.assertGreater(len(lines), 0, "the corpus holds no land case")
         self.assertEqual(lines, [f"{case['name']}: same" for case in land])
-        for part in ("acquire", "acquire-wait", "release", "status", "refresh", "hold", "usage", "help"):
+        for part in ("acquire", "acquire-wait", "release", "forget", "status", "refresh", "hold", "usage", "help"):
             self.assertTrue(any(line.startswith(f"land/{part}/") for line in lines), f"no land/{part}/ case in {whole}")
         self.assertIn("land acquire --branch --lease --repo --sha", [case["form"] for case in land])
         self.assertIn("land hold --branch --detach --repo --sha", [case["form"] for case in land])
+        forget = next(case for case in land if case["name"] == "land/forget/drops-only-its-registrations")
+        deleted = [next(part for part in argv if part.startswith("name="))[len("name="):]
+                   for argv in (call["argv"] for call in forget["result"]["gh"]) if argv[-1] == f"after={'0' * 40}"]
+        self.assertEqual(deleted, ["refs/agent-locks/land-return/main/freed-7-1793959000",
+                                   "refs/agent-locks/land-return/main/1793958900-7-1793959140"])  # pull request 7's only
         self.assertEqual(sorted(argv[1] for case in land for argv in case["result"].get("spawned", [])),
-                         ["hold", "hold", "keep", "keep"])
+                         ["hold", "hold", "keep", "keep", "keep"])
 
     def test_owner_action_replays_same_on_python(self):
         code, out = replay("--only", "owner-action/")

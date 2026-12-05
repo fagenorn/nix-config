@@ -7,7 +7,7 @@ reports whether every sprint of the queue reads moving, none "quiet" or with the
 The queue counts only confirmed open pull requests, every one of them among those `read_pulls`
 returned: the holders (read with `holding` true), united with the live waiters, the pull requests of
 the waiter registrations (`refs/agent-locks/land-wait/<branch>/<since>-<pr>-<beat>`, forge_land_lock
-D12) that are live (`-QUEUE_SKEW <= forge_now() - beat <= QUEUE_LIVE`) and whose `<pr>` is one of the
+D12) that are live (`-QUEUE_SKEW <= forge_now() - beat <= QUEUE_LIVE`, the limits of `land_lock_adapter`) and whose `<pr>` is one of the
 read open pull requests. A registration whose pull request is not among them (closed, merged, or not
 read) is unresolved and counts nothing (D12 skips a closed one too). A live waiter is long when it has
 waited the quiet window (`forge_now() - since >= QUIET_AFTER_MS // 1000`: before that a waiting sprint
@@ -55,16 +55,22 @@ import json
 import os
 import urllib.request
 
-from agent_tools.claims import forge_land_lock
 from agent_tools.claims import forge_markers as fm
+from agent_tools.claims import land_lock_adapter
 from agent_tools.console import deliveries, manager_check, movement, service, sprints
+from agent_tools.system import forge_api
 from agent_tools.system.forge_api import ForgeError
 
 NOT_YET = manager_check.NOT_YET
 
 
 def default_read_waiters(slug: str) -> dict[str, str]:
-    return fm.matching_refs(slug, forge_land_lock.WAIT_PREFIX)
+    return fm.matching_refs(slug, land_lock_adapter.WAIT_PREFIX)
+
+
+def default_forge_now() -> int:
+    """The forge's clock in whole seconds (its `Date` header); no host clock orders or expires a waiter."""
+    return int(forge_api.server_now().timestamp())
 
 
 def default_read_state(port: int) -> dict:
@@ -85,11 +91,11 @@ def live_waiters(refs, open_numbers: set[int], now: int) -> dict[int, bool]:
     """The open pull requests of the live registrations, each true when it has waited the quiet window."""
     waiting: dict[int, bool] = {}
     for ref in refs:
-        found = forge_land_lock.WAITER.fullmatch(ref.rsplit("/", 1)[-1])
+        found = movement.WAITER_PATTERN.fullmatch(ref.rsplit("/", 1)[-1])
         if found is None:
             continue
         since, pr, beat = (int(part) for part in found.groups())
-        if -forge_land_lock.QUEUE_SKEW <= now - beat <= forge_land_lock.QUEUE_LIVE and pr in open_numbers:
+        if -land_lock_adapter.QUEUE_SKEW <= now - beat <= land_lock_adapter.QUEUE_LIVE and pr in open_numbers:
             waiting[pr] = waiting.get(pr, False) or now - since >= deliveries.QUIET_AFTER_MS // 1000
     return waiting
 
@@ -128,7 +134,7 @@ def is_lock_wait(text) -> bool:
 
 
 def main(argv=None, *, read_pulls=movement.read_pulls, read_waiters=default_read_waiters,
-         forge_now=forge_land_lock.forge_now, read_state=default_read_state) -> int:
+         forge_now=default_forge_now, read_state=default_read_state) -> int:
     args = build_parser().parse_args(argv)
     pattern = args.pattern if args.pattern is not None else deliveries.configured_branch_pattern(
         os.getcwd())
