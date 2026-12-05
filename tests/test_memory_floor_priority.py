@@ -111,7 +111,7 @@ class PriorityTest(unittest.TestCase):
         )
         record = daemon.record
         self.assertEqual(record["omlx_pid"], PID)
-        self.assertEqual(record["omlx_kernel_priority"], 180)
+        self.assertEqual(record["omlx_kernel_priority"], 190)  # read back after the raise, not the 180 read before it
         self.assertEqual(record["omlx_priority_reads"], 1)
         self.assertEqual(record["omlx_priority_resets"], 0)
         self.assertEqual(record["declared_priority"], 190)
@@ -134,7 +134,7 @@ class PriorityTest(unittest.TestCase):
         daemon.sample()
         record = daemon.record
         self.assertEqual(len(daemon.control.sets()), 3)
-        self.assertEqual(record["omlx_kernel_priority"], 180)
+        self.assertEqual(record["omlx_kernel_priority"], 190)
         self.assertEqual(record["omlx_priority_reads"], 3)
         self.assertEqual(record["omlx_priority_resets"], 2)
         self.assertTrue(daemon.lines[-1].endswith("from=180 to=190 after=190 resets=2\n"))
@@ -144,6 +144,15 @@ class PriorityTest(unittest.TestCase):
         self.assertEqual(record["omlx_pid"], NEXT_PID)
         self.assertEqual(record["omlx_priority_reads"], 1)
         self.assertEqual(record["omlx_priority_resets"], 0)
+
+    def test_a_set_the_kernel_does_not_take_is_recorded_as_the_priority_it_still_holds(self):
+        daemon = PriorityDaemon({PID: 40})
+        # The SET call succeeds but the kernel keeps the old value.
+        daemon.fake.priority_set = lambda pid, priority: set_kernel_priority(pid, priority, lambda *args: 0)
+        daemon.io = daemon.fake.io()
+        daemon.sample()
+        self.assertEqual(daemon.record["omlx_kernel_priority"], 40)
+        self.assertTrue(daemon.lines[0].endswith("from=40 to=190 after=40 resets=0\n"))
 
     def test_an_equal_kernel_priority_is_left_alone(self):
         daemon = PriorityDaemon({PID: 190})
