@@ -25,7 +25,7 @@ FIXED_SHA = "b" * 40
 GRADING = [{"id": "AC1", "met": True, "evidence": "checks/check_greet.py:8"}]
 CLOSE_OUT_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
 PREFLIGHT = {"branch": "issue-41-add-a-greeting", "worktree_path": "/w", "integration_branch": "main",
-             "issue_text": "t", "plan": "", "fail_proof": "builder"}
+             "issue_text": "t", "plan": "", "fail_proof": "builder", "base": "origin/main"}
 IMPLEMENTED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": ["checks/check_greet.py"],
                "acceptance": [{"id": "AC1", "text": "greet() returns the greeting", "kind": "code", "result": "r"}],
                "sensitive": False, "ineligible": False}
@@ -72,15 +72,16 @@ class Replayed(unittest.TestCase):
         return {"items": [{"end": end}], **returned}
 
     @classmethod
-    def events_to_direct_lane(cls) -> list[dict]:
-        """The events of the shipped `deliver` procedure from its start through the planning to the `direct-lane`
-        call."""
+    def events_to_direct_lane(cls, synced: bool = True) -> list[dict]:
+        """The events of the shipped `deliver` procedure from its start through the planning (and, with `synced`, the
+        sync of a run that is not stacked) to the `direct-lane` call."""
         walked = [("start", "done", cls.ended("done", details="d", merged_refs=[], branch=BRANCH, worktree_path="/w")),
                   ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
                   ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
                                                "integration_branch": "main", "routed": [], "route_detail": ""}),
                   ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
-                  ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted")]
+                  ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
+                  *([("stack-sync-build", "free", {"verdict": "free"})] if synced else [])]
         return [event for step in walked for event in reported(*step)]
 
     def deliver_through_direct_lane(self, child: engine_core.Replay) -> engine_core.Replay:
@@ -179,8 +180,9 @@ class CloseOutWalk(Replayed):
         """The events of the shipped `deliver` procedure from its start through the direct lane, the verification and
         the landing, up to the `closing` call."""
         ended = cls.ended
-        walked = [("direct-lane", "done", ended("done")), ("verification", "done", ended("done")),
-                  ("landing", "done", ended("done"))]
+        walked = [("direct-lane", "done", ended("done")), ("stack-sync-verify", "free", {"verdict": "free"}),
+                  ("verification", "done", ended("done")),
+                  ("land-gate", "free", {"verdict": "free"}), ("landing", "done", ended("done"))]
         return cls.events_to_direct_lane() + [event for step in walked for event in reported(*step)]
 
     def deliver_to_closing(self, *closing: list[dict]) -> engine_core.Replay:

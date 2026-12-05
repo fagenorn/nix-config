@@ -309,35 +309,6 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(comparison.growth, 0.0)
 
 
-class RefreshTest(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
-
-    def test_refresh_writes_each_member_and_its_seconds_slowest_first_from_a_report(self):
-        (self.directory / "report.json").write_text(
-            json.dumps(report({"a": 10.5, "b": 30.2, "c": 20.0})), encoding="utf-8")
-
-        result = run_module(self.directory, "refresh", "--report", "report.json",
-                            "--out", "timings.json")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.directory / "timings.json").read_text(encoding="utf-8"),
-                         '{\n "tests/test_b.py": 30.2,\n "tests/test_c.py": 20.0,\n'
-                         ' "tests/test_a.py": 10.5\n}\n')
-
-    def test_refresh_refuses_an_invalid_report_and_writes_nothing(self):
-        (self.directory / "report.json").write_text('{"version": 2}', encoding="utf-8")
-
-        result = run_module(self.directory, "refresh", "--report", "report.json",
-                            "--out", "timings.json")
-
-        self.assertEqual(result.returncode, 2)
-        self.assertTrue(result.stderr.startswith("suite-timing: "), result.stderr)
-        self.assertFalse((self.directory / "timings.json").exists())
-
-
 class JoinTest(unittest.TestCase):
     def test_join_reports_orders_rows_slowest_first_ties_by_shard(self):
         joined = join_reports([shard_report(2, 2, {"c": 5, "d": 1}),

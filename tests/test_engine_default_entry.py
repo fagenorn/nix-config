@@ -37,7 +37,7 @@ FIXTURES = AdoptedFixtures()
 JUDGED = ("default.start", "default.issue", "default.lane", "default.plan-preflight", "default.outline",
           "default.outline-mapped", "default.outline-proven", "default.outline-tested", "default.outline-read", "default.design-review",
           "default.design-graded", "default.outline-note", "default.route", "default.direct-lane", "default.build",
-          "default.verification", "default.look-gate", "default.looking", "default.landing", "default.closing")
+          "default.verification", "default.look-gate", "default.looking", "default.land-gate", "default.landing", "default.closing")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
 LANE_PATHS = {"secrets": ["secrets/"]}  # the fixture project's lane paths
 
@@ -63,11 +63,17 @@ def read_issue(body: str, marked: bool = False, lane_paths: dict | None = LANE_P
             + reported("issue", "read", {"body": body, "marked": marked, "lane_paths": lane_paths}))
 
 
+def synced(step: str) -> list[dict]:
+    """A stack-sync or landing-gate step of an issue that is not stacked: it answers `free`."""
+    return reported(step, "free", {"verdict": "free", "detail": "the run is not stacked"})
+
+
 def outlined() -> list[dict]:
-    """The events of a planned issue's outline, passed by its design review and posted."""
-    return (reported("plan-preflight", "clear", PREFLIGHT) + reported("outline", "planned", OUTLINE)
+    """The events of a planned issue's outline, passed by its design review and posted, with the syncs before the
+    planning and the routing."""
+    return (synced("stack-sync-plan") + reported("plan-preflight", "clear", PREFLIGHT) + reported("outline", "planned", OUTLINE)
             + reported("outline-read", "read", FIRST_READ) + reported("design-review", "pass", DESIGN_PASS)
-            + reported("outline-note", "posted"))
+            + reported("outline-note", "posted") + synced("stack-sync-route"))
 
 
 class DefaultEntryWalk(Replayed):
@@ -80,25 +86,27 @@ class DefaultEntryWalk(Replayed):
 
 class DefaultEntryRouteTest(DefaultEntryWalk):
     def test_with_no_plan_a_small_issue_runs_the_small_route(self):
-        asked = self.default(read_issue(DEFAULT_BODY))
+        asked = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"))
 
-        done = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "done"), called("verification", "done"),
-                            called("landing", "done"), called("closing", "done"))
+        done = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), called("direct-lane", "done"),
+                            synced("stack-sync-verify"), called("verification", "done"),
+                            synced("land-gate"), called("landing", "done"), called("closing", "done"))
 
         self.assertEqual(self.edges(asked), [("criteria", "clear"), ("start", "done"), ("issue", "read"),
-                                             ("lane", "direct"), ("route", "direct")])
+                                             ("lane", "direct"), ("stack-sync-route", "free"), ("route", "direct")])
         self.assertEqual((asked.action.step, asked.action.procedure), ("direct-lane", "direct"))
-        self.assertEqual(self.edges(done)[3:], [("lane", "direct"), ("route", "direct"), ("direct-lane", "done"),
+        self.assertEqual(self.edges(done)[3:], [("lane", "direct"), ("stack-sync-route", "free"), ("route", "direct"),
+                                                ("direct-lane", "done"), ("stack-sync-verify", "free"),
                                                 ("verification", "done"), ("look-gate", "unmarked"),
-                                                ("landing", "done"), ("closing", "done")])
+                                                ("land-gate", "free"), ("landing", "done"), ("closing", "done")])
         self.assertEqual(done.action, Done())
         self.assertNotIn("outline", [step for step, _ in self.edges(done)])
 
     def test_with_no_plan_a_planned_issue_goes_through_the_outline_to_the_outline_build(self):
         replay = self.default(read_issue(STANDARD), outlined())
 
-        self.assertEqual(self.edges(replay)[3:5], [("lane", "standard"), ("plan-preflight", "clear")])
-        self.assertEqual(self.edges(replay)[-2:], [("outline-note", "posted"), ("route", "standard")])
+        self.assertEqual(self.edges(replay)[3:6], [("lane", "standard"), ("stack-sync-plan", "free"), ("plan-preflight", "clear")])
+        self.assertEqual(self.edges(replay)[-3:], [("outline-note", "posted"), ("stack-sync-route", "free"), ("route", "standard")])
         self.assertIsInstance(replay.action, RunCall)
         self.assertEqual((replay.action.step, replay.action.procedure), ("build", "outline-build"))
 
@@ -117,19 +125,20 @@ class DefaultEntryRouteTest(DefaultEntryWalk):
         self.assertNotIn("direct-lane", [item["id"] for item in procedure_document("outline")["steps"]])
 
     def test_a_rerun_after_an_ineligible_stop_grades_the_lane_again_on_what_the_repository_says_now(self):
-        stopped = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "ineligible"))
-        again = self.default(read_issue(DEFAULT_BODY), called("direct-lane", "ineligible"),
+        stopped = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), called("direct-lane", "ineligible"))
+        again = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), called("direct-lane", "ineligible"),
                              [{"type": "reentered", "step": stopped.action.reenter}],
                              reported("issue", "read", {"body": DEFAULT_BODY, "marked": False, "lane_paths": None}))
 
         self.assertEqual(stopped.action, Stop("ineligible", "owner-decision", "issue"))
         # a decide step is no entered step
         self.assertEqual(self.edges(again), [("issue", "read"), ("lane", "standard")])
-        self.assertEqual(again.action.step, "plan-preflight")
+        self.assertEqual(again.action.step, "stack-sync-plan")
 
     def test_with_no_plan_a_marked_issue_stops_at_awaiting_look_with_the_look_gate_marked(self):
         replay = self.default(read_issue(LOOK_BODY, marked=True), outlined(), called("build", "done"),
-                              called("verification", "done"), called("looking", "awaiting-look"))
+                              synced("stack-sync-verify"), called("verification", "done"),
+                              called("looking", "awaiting-look"))
 
         self.assertIn(("lane", "standard"), self.edges(replay))
         self.assertIn(("look-gate", "marked"), self.edges(replay))
@@ -160,7 +169,7 @@ class DefaultShapeTest(unittest.TestCase):
         step = {item["id"]: item for item in default["steps"]}
         self.assertEqual(step["issue"]["on"], {"read": "lane", "error": "no-lane", "refused": "no-lane"})
         self.assertEqual(default["stops"]["no-lane"], {"need": "retry", "reenter": "issue"})
-        self.assertEqual(step["lane"]["on"], {"direct": "route", "standard": "plan-preflight"})
+        self.assertEqual(step["lane"]["on"], {"direct": "stack-sync-route", "standard": "stack-sync-plan"})
         self.assertEqual(step["route"]["on"], {"direct": "direct-lane", "standard": "build"})
         # an ineligible stop reads the issue again, so a rerun grades the lane on what the issue and repository say now
         self.assertEqual(default["stops"]["ineligible"], {"need": "owner-decision", "reenter": "issue"})

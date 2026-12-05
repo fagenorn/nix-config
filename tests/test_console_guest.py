@@ -27,6 +27,7 @@ from agent_tools.console.sessions import SessionState
 from agent_tools.console.signin import SignIn
 from agent_tools.console.spend import Tokens
 from agent_tools.console.sprints import FAILED, STARTED, Manager, Notice
+from agent_tools.console.suite_time import SuiteTime
 from agent_tools.console.view import REGISTERED, derive_view, encode_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_capacity import T, iso, reading_of, report, window
@@ -519,6 +520,7 @@ def guest_inputs():
                      SessionState("sid-x", "/srv/unregistered-zq9", "/srv/unregistered-zq9",
                                   "idle", None, 9, at(9), None)],
         "owner_notices": {"owner/p00": (Notice(1, at(10), "heads-up", "other-notice-zq6"),)},
+        "suite_time": {"owner/p00": SuiteTime((111,), "other-suite-zq5"), "owner/p01": SuiteTime((222,), "own-suite-zq4")},
         "now_ms": 1_000,
     }
 
@@ -535,17 +537,18 @@ class ScopeTest(unittest.TestCase):
         inputs = guest_inputs()
         everything = encode_view(derive_view(**inputs))
         for marker in (b"owner/p00", b"/srv/p00", b"other-goal-zq7", b"other-notice-zq6",
-                       b"unregistered-zq9"):
+                       b"unregistered-zq9", b"other-suite-zq5"):
             self.assertIn(marker, everything)
         kept = guest.scoped(inputs, frozenset({"owner/p01"}))
         self.assertEqual([session.session_id for session in kept["sessions"]], ["sid-p01"])
         self.assertEqual([state.project_id for state in kept["states"]], ["owner/p01"])
         self.assertEqual(kept["owner_notices"], {})
+        self.assertEqual(list(kept["suite_time"]), ["owner/p01"])
         scoped = encode_view(guest.scrub(derive_view(**kept)))
         for marker in (b"owner/p00", b"/srv/p00", b"other-goal-zq7", b"other-notice-zq6",
-                       b"unregistered-zq9"):
+                       b"unregistered-zq9", b"other-suite-zq5"):
             self.assertNotIn(marker, scoped)
-        for marker in (b"own-goal-zq8", b"owner/p01"):
+        for marker in (b"own-goal-zq8", b"owner/p01", b"own-suite-zq4"):
             self.assertIn(marker, scoped)
 
     def test_owner_only_inputs_are_reset(self):

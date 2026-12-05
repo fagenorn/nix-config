@@ -22,11 +22,12 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import comment_lint
+from agent_tools.delivery import touched_tests as touched_tests_module
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    parse_assignments, compare, select, selection, unmatched_globs)
+    parse_assignments, compare, select, selection, unmatched_globs, without_online_only)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
@@ -217,7 +218,7 @@ class BuildTriggerTest(unittest.TestCase):
         self.assertIsNone(build_trigger(["docs/a.md"], ["*.nix", "data/*"]))
 
 
-class TouchedTestsTest(unittest.TestCase):
+class FixtureRepoCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -276,6 +277,62 @@ class TouchedTestsTest(unittest.TestCase):
                         capture=capture or self.capturing())
         return code, out.getvalue(), err.getvalue()
 
+
+class OnlineOnlyTest(FixtureRepoCase):
+    def test_an_online_only_member_is_left_out_of_a_selection_and_a_full_run_but_not_of_the_suite(self):
+        members = ["tests/test_alpha.py", "tests/test_beta.py"]
+        read = reader({})
+        for changed, build in ((["tests/test_beta.py"], []), (["hosts/m.nix"], ["*.nix"])):
+            with self.subTest(changed=changed):
+                chosen = selection(changed, members, read, build_globs=build)
+                self.assertEqual(without_online_only(chosen["selected"], ["tests/test_b*.py"], members),
+                                 ["tests/test_alpha.py"] if build else [])
+                self.assertEqual(selection(changed, members, read, build_globs=build)["selected"],
+                                 members if build else ["tests/test_beta.py"])
+
+    def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
+        members = ["tests/test_alpha.py"]
+        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]})
+        self.assertEqual(without_online_only(chosen["selected"], ["tests/test_*.py"], members),
+                         ["tests/test_guard.py"])
+        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
+                         pairs={"hosts/m.nix": ["tests/test_guard.py"]})
+        self.assertEqual(without_online_only(full["selected"], ["tests/test_*.py"], members),
+                         ["tests/test_guard.py"])
+
+    def test_main_runs_no_online_only_member_a_change_selects(self):
+        code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                     "--online-only", "tests/test_alpha.py")
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertIn("no suite member is touched", out)
+
+    def test_a_retry_carrying_an_online_only_member_runs_only_its_eligible_members(self):
+        out = self.root / "selection.json"
+        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                       "--online-only", "tests/test_beta.py")
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py"])
+
+    def test_main_filters_the_selection_once_after_every_merge(self):
+        out = self.root / "selection.json"
+        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
+        filtered = []
+        real = touched_tests_module.without_online_only
+
+        def counting(selected, online_only, members):
+            filtered.append(list(selected))
+            return real(selected, online_only, members)
+
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}), \
+                mock.patch.object(touched_tests_module, "without_online_only", counting):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", "--online-only", "tests/test_beta.py")
+        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], filtered)
+
+
+class TouchedTestsTest(FixtureRepoCase):
     def test_the_cli_runs_the_selected_members_through_the_suite_runner(self):
         code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
                                    execute=self.stub({"runner": 3}))
@@ -659,6 +716,50 @@ class TouchedTestsTest(unittest.TestCase):
     def test_the_default_capture_returns_the_exit_code_and_stdout(self):
         code, out = default_capture([sys.executable, "-c", "print('A=1')"], self.root)
         self.assertEqual((code, out), (0, "A=1\n"))
+
+
+class ResultsTest(FixtureRepoCase):
+    ENV_FLAGS = ("--source-root", "python", "--build-command", "just build",
+                 "--env-from", "tests/test_alpha.py=just env", "--build-when", "*.nix")
+
+    def writing(self, failing):
+        def execute(argv, cwd, env=None):
+            self.calls.append((argv, cwd))
+            if argv[:3] != RUNNER:
+                return 0
+            members = [word for word in argv[3:] if word.endswith(".py")]
+            path = Path(argv[argv.index("--results") + 1])
+            path.write_text(json.dumps({"tests": [
+                {"name": member, "passed": member != failing, "seconds": 2.5 if member == failing else 1.25}
+                for member in members]}), encoding="utf-8")
+            return 3 if failing in members else 0
+        return execute
+
+    def test_the_results_of_every_run_of_a_selection_are_merged_into_one_common_form(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                   execute=self.writing("tests/test_beta.py"),
+                                   capture=self.capturing("TOOL=/store/tool\n"))
+        merged = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual(code, 3)
+        self.assertEqual(len([argv for argv, _ in self.calls if argv[:3] == RUNNER]), 2)
+        self.assertEqual(sorted(merged["tests"], key=lambda row: row["name"]),
+                         [{"name": "tests/test_alpha.py", "passed": True, "seconds": 1.25},
+                          {"name": "tests/test_beta.py", "passed": False, "seconds": 2.5}])
+        self.assertEqual(list(merged), ["tests"])
+
+    def test_a_selection_that_runs_nothing_writes_an_empty_results_form(self):
+        self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+
+    def test_a_results_file_that_cannot_be_written_is_named_and_leaves_the_exit_status_alone(self):
+        (self.root / "out").write_text("a file, so out/results.json cannot be made", encoding="utf-8")
+        code, _, err = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                     execute=self.writing(None), capture=self.capturing("TOOL=/store/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
+        code, _, err = self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
 
 
 class DotnetSelectionTest(unittest.TestCase):
@@ -1057,6 +1158,14 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
         self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
 
+    def test_an_online_only_member_both_sides_pick_still_overlaps_because_landing_runs_it_in_ci(self):
+        self.main_moves("tests/test_beta.py", "import json\nPATH = 'notes.txt'\n")
+        self.write("notes.txt", "branch\n")
+        self.commit("branch changes the file the member reads")
+        self.assertEqual(compare(self.root, "main", self.RULES)["overlap"], ["tests/test_beta.py"])
+        rules = {**self.RULES, "online_only": ["tests/test_beta.py"]}
+        self.assertEqual(compare(self.root, "main", rules)["overlap"], ["tests/test_beta.py"])
+
     def test_compare_replays_the_cover_table_the_rules_carry_and_an_older_record_without_one_selects_as_before(self):
         self.main_moves("notes.txt", "two\n")
         table = {"steps": {}, "catch_all": {"sources": ["notes.txt"], "members": ["tests/test_beta.py"]}}
@@ -1314,6 +1423,19 @@ class RecipeTest(unittest.TestCase):
     def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
         self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
 
+    def test_the_testing_standard_names_every_online_only_member_the_recipe_leaves_out(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        globs = [words[i + 1] for i, word in enumerate(words) if word == "--online-only"]
+        self.assertTrue(globs, "the recipe passes no --online-only glob")
+        standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
+        sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
+        self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
+        section = sections[0]
+        self.assertIn("--online-only", section)
+        self.assertIn("Agent Workflow Tests", section)
+        for glob in globs:
+            self.assertIn(glob, section)
+
     def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
         fixture = "tests/fixtures/forge-issue-dependencies.json"
         project = "dotnet/Claims.Tests/Claims.Tests.csproj"
@@ -1400,11 +1522,13 @@ class RecipeTest(unittest.TestCase):
                 table.setdefault(source, []).append(member)
         paths = self.recipe_values("--cover-table")
         cover_table = json.loads((REPO_ROOT / paths[0]).read_text(encoding="utf-8")) if paths else None
-        return selection(
-            changed, suite_members(self.justfile, REPO_ROOT),
+        members = suite_members(self.justfile, REPO_ROOT)
+        chosen = selection(
+            changed, members,
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
-            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))["selected"]
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
+        return without_online_only(chosen["selected"], self.recipe_values("--online-only"), members)
 
     def engine_tests(self) -> set[str]:
         return {m for m in suite_members(self.justfile, REPO_ROOT)
@@ -1503,13 +1627,27 @@ class RecipeTest(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertIn(judged, self.selected_by_the_recipe([changed]))
 
-    def test_a_change_to_the_recorded_times_selects_the_test_that_reads_them(self):
-        self.assertIn("tests/test_suite_runner_split.py",
-                      self.selected_by_the_recipe([f"{DELIVERY}/suite_timings.json"]))
-
     def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
+
+    def test_a_change_under_the_dotnet_solution_leaves_out_the_online_only_tools_path_test(self):
+        member = "tests/test_dotnet_tools_path.py"
+        changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
+        members = suite_members(self.justfile, REPO_ROOT)
+        def read(path):
+            return (REPO_ROOT / path).read_text(encoding="utf-8")
+        self.assertIn(member, members)
+        self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
+        self.assertNotIn(member, self.selected_by_the_recipe(changed))
+        self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
+
+    def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
+        helper = "tests/dotnet_solution_copy.py"
+        copy_tests = "tests/test_dotnet_solution_copy.py"
+        self.assertIn(copy_tests, suite_members(self.justfile, REPO_ROOT))
+        self.assertIn(copy_tests, self.selected_by_the_recipe([helper]))
+        self.assertNotIn("tests/test_dotnet_tools_path.py", self.selected_by_the_recipe([helper]))
 
     def test_this_test_is_a_suite_member(self):
         self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))

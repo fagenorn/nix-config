@@ -35,12 +35,14 @@ BODY = "title\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the gree
 START = ("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w"))
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main", "routed": None,
              "route_detail": None, "adopted": None}
+SYNCED = ("stack-sync-verify", "free", {"verdict": "free"})  # a run that is not stacked
 PLANNED = {"deliver": [("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                        ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
-                       ("direct-lane", "done", ended("done"))]}
+                       ("stack-sync-build", "free", {"verdict": "free"}), ("direct-lane", "done", ended("done")), SYNCED]}
 OUTLINED = [("outline", "planned", OUTLINE), ("outline-read", "read", {"text": "o", "digest": "d"}),
-            ("design-review", "pass", DESIGN_PASS), ("outline-note", "posted"), ("build", "done", ended("done"))]
-PLANNED |= {"default": OUTLINED, "outline": OUTLINED}
+            ("design-review", "pass", DESIGN_PASS), ("outline-note", "posted")]
+BUILT = [("build", "done", ended("done")), SYNCED]
+PLANNED |= {"default": [*OUTLINED, ("stack-sync-route", "free", {"verdict": "free"}), *BUILT], "outline": [*OUTLINED, ("stack-sync-build", "free", {"verdict": "free"}), *BUILT]}
 
 
 def tearDownModule() -> None:
@@ -56,11 +58,12 @@ def stopped_delivery(name: str, marked: bool, look: str | None) -> list[dict]:
     stop it raised); a look that is done is followed by a landing a red check stopped at `checks-fix`."""
     issue = ("issue", "read", {"body": BODY, "marked": marked, "lane_paths": {}})
     opened = [START, issue] if name == "deliver" else [("criteria", "clear"), START, issue]
-    walked = [*opened, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name], ("verification", "done", ended("done"))]
+    synced = [("stack-sync-plan", "free", {"verdict": "free"})] if name == "default" else []
+    walked = [*opened, *synced, ("plan-preflight", "clear", PREFLIGHT), *PLANNED[name], ("verification", "done", ended("done"))]
     if look is not None:
         walked.append(("looking", look, ended(look)))
     if look in (None, "done"):
-        walked.append(("landing", "checks-fix", ended("checks-fix")))
+        walked += [("land-gate", "free", {"verdict": "free"}), ("landing", "checks-fix", ended("checks-fix"))]
     return events_of(walked)
 
 
@@ -108,7 +111,7 @@ class ChecksContinueTest(RoundCase):
         self.assertIsInstance(replay.action, RunCall)
         self.assertEqual(replay.action.step, step)
 
-    def test_a_continue_from_a_checks_stop_with_the_head_unchanged_enters_landing(self):
+    def test_a_continue_from_a_checks_stop_with_the_head_unchanged_enters_the_landing_gate(self):
         self.verified_at_head()
 
         for name in NAMES:
@@ -117,7 +120,8 @@ class ChecksContinueTest(RoundCase):
                     replay = self.continued_to(name, marked, look)
 
                     self.assertIn(("reverified", "current"), edges_of(replay))
-                    self.assertCalls(replay, "landing")
+                    self.assertIsInstance(replay.action, RunCommand)  # the gate that stands before the landing
+                    self.assertEqual(replay.action.step, "land-gate")
 
     def test_a_continue_from_a_checks_stop_raised_in_the_look_enters_the_look(self):
         self.verified_at_head()

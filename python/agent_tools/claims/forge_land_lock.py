@@ -334,7 +334,7 @@ def forge_now() -> int:
 
 
 class Attempts:
-    """What earlier tries of one retried `acquire` may have written (issue 740).
+    """What earlier tries of one retried `acquire` or `release` may have written (issue 740).
 
     `unsure` is true once a try sent a create or a swap that was not refused and then raised, so
     its effect is unknown. A later try that finds the lock at its sha cannot tell its own write
@@ -344,6 +344,9 @@ class Attempts:
     def __init__(self) -> None:
         self.wrote = False  # the running try has sent a write not yet known to be refused
         self.unsure = False
+        # The place a `release --keep-place` try wrote whose keeper no try has started: a retry finds the
+        # registration already there, so it carries the place here and starts the keeper.
+        self.unkept: dict[str, int] | None = None
 
     def failed(self) -> None:
         """The running try raised: a write it sent may have taken effect."""
@@ -633,16 +636,22 @@ def _on_branch(slug: str, sha: str, branch: str) -> list[fm.Pull]:
 
     The forge's commit lookup returns only open pull requests for a commit outside the default
     branch and only merged ones for a commit on it, so a holder it left out is found by its head
-    sha instead, and only when no pull request already has that head: first among the open pull
+    sha instead, and only when no pull request already has that head (an open one ends the search; a
+    closed one still leaves the open listing to read): first among the open pull
     requests on `branch` (a head on the default branch, issue 905), then among the closed ones (a
     squash-merged, rebase-merged or closed holder), then, when none is found there, among the
     pull requests headed by `branch`, open ones included, because the lookup can leave an open
     release pull request out. Each listing is read only when the one before it found none.
     """
     pulls = [p for p in fm.commit_pulls(slug, sha) if p.base_ref == branch or _from_branch(p, branch)]
-    if not any(p.head_sha == sha for p in pulls):
+    if not any(p.head_sha == sha and p.state == "open" for p in pulls):
         known = {p.number for p in pulls}
-        for listing in (fm.open_pulls_headed, fm.closed_pulls_headed, fm.pulls_from):
+        # A merged or closed head does not settle it: the lookup lists a default-branch commit's merged pull
+        # requests only, so an open one with the same head (a sync pull request) is left out and only the
+        # open listing finds it.
+        listings = ((fm.open_pulls_headed,) if any(p.head_sha == sha for p in pulls)
+                    else (fm.open_pulls_headed, fm.closed_pulls_headed, fm.pulls_from))
+        for listing in listings:
             headed = [p for p in listing(slug, branch, sha) if p.number not in known]
             if headed:
                 return pulls + headed
@@ -1245,26 +1254,36 @@ def _start_keeper(args: Any, place: dict[str, int]) -> int | None:
         return None  # the registration lapses after LEASE_LAPSE instead
 
 
-def _release(args: Any) -> tuple[int, dict[str, Any]]:
+def _release(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str, Any]]:
     keeping = bool(getattr(args, "keep_place", False))
     if keeping != (getattr(args, "since", None) is not None):
         return 2, result(args, "error", error="usage", detail="--keep-place and --since go together")
     ref = lock_ref(args.branch)
     node_id = fm.repo_node_id(args.repo)
     place, wrote = _keep_place(args, node_id) if keeping else (None, False)
+    if attempts is not None:
+        if wrote and place:
+            attempts.unkept = place
+        elif keeping and attempts.unkept:
+            place, wrote = attempts.unkept, True  # an earlier try wrote this place and raised before its keeper started
     failure = fm.cas_ref(args.repo, node_id, ref, args.sha, fm.ZERO_OID)
     after = fm.read_ref(args.repo, ref)
-    try:  # D13: the leases at the released sha go with the lock
-        drop_leases(args.repo, lambda: node_id, [w for w in read_leases(args.repo, args.branch) if w.oid == args.sha])
-    except forge_api.ForgeError:
-        pass
+    if after != args.sha:
+        try:  # D13: the leases at the released sha go with the lock; a lock still at it keeps them
+            drop_leases(args.repo, lambda: node_id, [w for w in read_leases(args.repo, args.branch) if w.oid == args.sha])
+        except forge_api.ForgeError:
+            pass
     if after == args.sha:
         if wrote and place:
             _forget_place(args, node_id, place["pr"])
+            if attempts is not None:
+                attempts.unkept = None
         raise forge_api.ForgeError(failure.code if failure else "gh_failed",
                             "compare-and-swap delete left the lock at the caller's sha",
                             transient=failure is not None and failure.transient)
     if after is None or (failure is None and after != args.sha):  # the swap applied; another caller may have taken the lock since
+        if attempts is not None:
+            attempts.unkept = None
         extra: dict[str, Any] = {}
         if keeping:
             extra["place"] = place
@@ -1367,5 +1386,6 @@ def run(args: Any, attempts: Attempts | None = None) -> tuple[int, dict[str, Any
     """Run the parsed action; a caller that retries `acquire` passes the same `attempts` each try."""
     if args.action == "acquire":
         return _acquire(args, attempts)
-    return {"release": _release, "status": _status, "refresh": _refresh, "hold": _hold,
-            "keep": _keep}[args.action](args)
+    if args.action == "release":
+        return _release(args, attempts)
+    return {"status": _status, "refresh": _refresh, "hold": _hold, "keep": _keep}[args.action](args)

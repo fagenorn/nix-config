@@ -165,7 +165,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from agent_tools.claims import forge_markers
+from agent_tools.claims import forge_markers, issue_body
 from agent_tools.delivery.rule_reader import FENCE_OPEN
 
 KIND = "look"
@@ -507,6 +507,12 @@ def marker_line(line: str) -> bool:
 def marker_lines(body: str | None) -> frozenset[int]:
     """The 1-based numbers of the look-marker lines `read_look` and `tick_markers` recognize, outside fences."""
     return frozenset(n for n, line in body_lines(body) if LINE.fullmatch(line))
+
+
+def look_acs(body: str | None) -> list[str]:
+    """The AC ids of the acceptance criteria whose body line is a look marker `tick_markers` ticks, in body order; none for a null body."""
+    recognized = marker_lines(body)
+    return [issue_body.ac_id(item) for item in issue_body.acceptance_criteria(body or "") if item.line + 1 in recognized]
 
 
 def merged_head(pull: Any) -> str | None:

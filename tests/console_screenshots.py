@@ -3,7 +3,7 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the sixty-five screens the sprint block, the finished list, the message life, the
+- `STATES` names the sixty-seven screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
@@ -56,6 +56,10 @@ Contract:
   bar's goal field focused so its box is open; `goal-near` is `goal-open` with 1900
   characters typed, so the count reads near the limit; `goal-over` is it with 2100 characters
   typed, so the count reads over the limit, Send is unavailable and the hint beside it says how much to cut (#1214);
+  `goal-picture` is `goal-open` with a small PNG pasted into the goal field by a paste event dispatched in the page
+  (`PASTE_PICTURE`), so the box shows its removable preview, and `sprint-goal-picture` is `sprint-fold-open` whose seeded
+  `goal.stated` row lists one stored picture, so the sprint's goal fold shows its thumbnail; the base console without
+  them is the before picture;
   `inbox-card` is `owner/web`'s question card with
   two options and an owner check beside it, and `owner/api`'s question as the second row; `question-words` and `question-refused` are
   `owner/web`'s look-check question card (Approve, Approve with one fix, Ask for changes, the last
@@ -300,12 +304,12 @@ from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, ho
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
 from .console_test_support import hook_body, write_registry
 
-STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open",
+STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
           "owner-check", "owner-check-steps", "coming-up", "spend-page", "notices-fold",
-          "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over",
+          "notice-post-open", "live-fault", "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", "register-apply",
@@ -320,6 +324,14 @@ STYLE_WIDTHS = (*WIDTHS, *BETWEEN_WIDTHS)
 HEIGHT = 900
 GOAL_NEAR_CHARS = 1900
 GOAL_OVER_CHARS = 2100
+GOAL_PICTURE = stand_ins.solid_png((196, 224, 205), 120, 80)
+PASTE_PICTURE = """(encoded) => {
+  const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+  const data = new DataTransfer();
+  data.items.add(new File([bytes], "pasted.png", {type: "image/png"}));
+  document.querySelector("textarea.goal-text").dispatchEvent(
+    new ClipboardEvent("paste", {clipboardData: data, bubbles: true, cancelable: true}));
+}"""
 MINUTE = 60.0
 PAUSE_REASON, WAIT_REASON = "the lead freed its account for a release", "the daily verification workflow"
 HELD_STATUS = "the last slice waits on the lead's go to grant its deploy key"
@@ -905,15 +917,17 @@ STYLE_CHECKS += (
     _row("goal-filter-min-width", "goal-open", ".goal-filter", "min-width", "equals", "0px",
          "50px"),
     _row("goal-act-flex", "goal-open", ".goal-act", "flex", "equals", "0 0 auto", "1 1 auto"),
-    _row("goal-bar-flex-480", _NOTHING, ".goal-bar", "flex", "equals", "1 0 100%", "1 1 10px",
-         widths=(480,)),
-    _row("goal-bar-max-width-480", _NOTHING, ".goal-bar", "max-width", "equals", "none", "300px",
-         widths=(480,)),
-    _row("goal-bar-flex-1440", _NOTHING, ".goal-bar", "flex", "equals", "1 1 192px", "0 0 10px",
-         widths=(1440,)),
-    _row("goal-bar-min-width-1440", _NOTHING, ".goal-bar", "min-width", "equals", "192px", "10px",
-         widths=(1440,)),
-    _row("goal-bar-max-width-1440", _NOTHING, ".goal-bar", "max-width", "equals", "440px", "300px",
+    # The goal box is a centred block of the main column, not a flex item of the top bar (#2244).
+    *(row for at in _BOTH for row in (
+        _row(f"goal-bar-flex-{at}", _NOTHING, ".goal-bar", "flex", "equals", "0 1 auto",
+             "1 1 192px", widths=(at,)),
+        _row(f"goal-bar-max-width-{at}", _NOTHING, ".goal-bar", "max-width", "equals", "720px",
+             "300px", widths=(at,)),
+        _row(f"goal-bar-margin-inline-start-{at}", _NOTHING, ".goal-bar", "margin-inline-start",
+             "declared", "auto", "0", widths=(at,)),
+        _row(f"goal-bar-margin-inline-end-{at}", _NOTHING, ".goal-bar", "margin-inline-end",
+             "declared", "auto", "0", widths=(at,)))),
+    _row("goal-bar-min-width-1440", _NOTHING, ".goal-bar", "min-width", "in", "auto|0px", "192px",
          widths=(1440,)),
     *_group("placeholder", _NOTHING, ".goal-in .goal-text", (
         ("white-space", "equals", "nowrap", "normal"), ("overflow", "equals", "hidden", "visible"),
@@ -965,10 +979,8 @@ STYLE_CHECKS += (
     _row("brand-white-space", _NOTHING, ".brand", "white-space", "equals", "nowrap", "normal"),
     _row("top-fit-width", _NOTHING, ".top-in > *", "width", "max", "448", "600px", widths=(480,),
          every=True),
-    _row("top-fit-min-width", _NOTHING, ".goal-bar, .cap", "min-width", "max", "448", "600px",
+    _row("top-fit-min-width", _NOTHING, ".cap", "min-width", "max", "448", "600px",
          widths=(480,), every=True),
-    _row("top-fit-flex-basis", _NOTHING, ".goal-bar", "flex-basis", "max", "448", "600px",
-         widths=(480,)),
     StyleCheck("lead-type-font-size", _DESK_STATES, _BOTH, "body", "font-size", "largest_type",
                "24|" + _DISPLAY_LEAD, ".brand { font-size: 30px !important }", fixture=True),
     _row("lead-type-card-font-size", "inbox-card", ".card .q", "font-size", "equals", "24px",
@@ -2134,7 +2146,8 @@ class _Seed:
                stop: float | None = None, held: bool = False,
                look: bool = False, report_extra: Mapping | None = None,
                issues: Sequence[Mapping] | None = None,
-               then: tuple[float, Sequence[Mapping]] | None = None) -> tuple[str, str]:
+               then: tuple[float, Sequence[Mapping]] | None = None,
+               goal_picture: bytes | None = None) -> tuple[str, str]:
         """One approved sprint with a started manager; returns `(sprint_id, goal)`.
 
         `report_extra` is merged into the `sprint.reported` row's `report`; `issues` replaces its default issue
@@ -2143,7 +2156,9 @@ class _Seed:
         sid = f"{self.count:016x}"
         goal = f"{title}."
         base = {"sprint_id": sid, "goal": goal}
-        self.put(started, "goal.stated", project, base)
+        listed = ({"pictures": [pictures.store(self.pictures_dir, goal_picture)[0]]}
+                  if goal_picture is not None else {})
+        self.put(started, "goal.stated", project, {**base, **listed})
         self.put(started - 10, "manager.started", project, {
             "sprint_id": sid, "profile": "work-main",
             "session_name": manager.session_name(project, sid)})
@@ -2390,6 +2405,11 @@ def declares_live_faults() -> bool:
     return hasattr(ConsoleService, "withdraw_live_fault")
 
 
+def shows_goal_pictures() -> bool:
+    """Whether this page can show a goal's pictures (a base commit's `SprintState` has no `goal_pictures`), so a before picture waits for none."""
+    return "goal_pictures" in SprintState.__dataclass_fields__
+
+
 def offers_account_changes() -> bool:
     """Whether this service lets an account be signed out alone (a base commit's service has no such method)."""
     return hasattr(ConsoleService, "sign_out_account")
@@ -2496,8 +2516,10 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             seed.account("colleague-1", 0.95, session=0.5, week_in=2 * 86400, session_in=3 * 3600)
     elif state == "waiting-its-turn":
         seed.sprint(web, "Add resumable uploads", started=60 * MINUTE, report=45 * MINUTE)
-    elif state in ("tell-box-open", "sprint-fold-open", "goal-open", "goal-near", "goal-over"):
-        seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE)
+    elif state in ("tell-box-open", "sprint-fold-open", "sprint-goal-picture", "goal-open", "goal-near", "goal-over",
+                   "goal-picture"):
+        seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE,
+                    goal_picture=GOAL_PICTURE if state == "sprint-goal-picture" else None)
     elif state.startswith("message-"):
         sid, goal = seed.sprint(web, "Add resumable uploads", started=20 * MINUTE,
                                 report=2 * MINUTE)
@@ -3361,9 +3383,12 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         if state == "live-fault" and declares_live_faults():
             for selector in (".sprint-checks .live-fault", ".live-fault-withdraw"):
                 page.wait_for_selector(selector)
-        if state in ("goal-open", "goal-near", "goal-over"):
+        if state in ("goal-open", "goal-near", "goal-over", "goal-picture"):
             page.focus("textarea.goal-text")
             page.wait_for_selector(".goal-box")
+            if state == "goal-picture" and shows_goal_pictures():
+                page.evaluate(PASTE_PICTURE, base64.b64encode(GOAL_PICTURE).decode())
+                page.wait_for_selector(".goal-picture-img")
             if state == "goal-near":
                 page.fill("textarea.goal-text", "x" * GOAL_NEAR_CHARS)
             if state == "goal-over":
@@ -3382,8 +3407,10 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.click("button.tell-open")
             page.wait_for_selector(".tell-hint")
             tell = tuple(page.evaluate(TELL_READING))
-        if state == "sprint-fold-open":
+        if state in ("sprint-fold-open", "sprint-goal-picture"):
             open_end_fold(page)
+        if state == "sprint-goal-picture" and shows_goal_pictures():
+            page.wait_for_selector('.sprint-detail img[src^="blob:"]')
         paneled = (state in ("ask-box", "ask-goal", "questions-open", "question-read",
                              *DEEPER_STATES)
                    and page.query_selector(READING_PANEL) is not None)

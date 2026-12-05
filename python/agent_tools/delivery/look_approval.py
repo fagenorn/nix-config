@@ -207,7 +207,6 @@ from collections.abc import Callable
 from typing import Any, NoReturn
 
 from agent_tools.claims import forge_markers
-from agent_tools.console import inbox
 from agent_tools.delivery import look_marker as lm
 from agent_tools.system import forge_api
 
@@ -328,7 +327,7 @@ def marked(args: argparse.Namespace) -> int:
     look = lm.read_look(body)
     emit({"command": COMMAND, "action": "marked", "repo": args.repo, "issue": args.issue,
           "verdict": "marked" if look.marked else "unmarked", "covers": list(look.covers),
-          "acs": _look_acs(body)})
+          "acs": lm.look_acs(body)})
     return 0
 
 
@@ -350,12 +349,6 @@ def latest(args: argparse.Namespace) -> int:
     else:
         emit({**out, "verdict": "approved", "head": found.fields["head"], "comment_id": found.comment_id})
     return 0
-
-
-def _look_acs(body: str) -> list[str]:
-    """The AC ids of the acceptance criteria whose body line is a look marker `tick` will tick, in body order."""
-    recognized = lm.marker_lines(body)
-    return [inbox.ac_id(c) for c in inbox.acceptance_criteria(body or "") if c.line + 1 in recognized]
 
 
 def _reader(repo: str) -> Callable[[str], Any]:

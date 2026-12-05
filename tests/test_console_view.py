@@ -2733,7 +2733,7 @@ class SprintEndViewTest(unittest.TestCase):
         self.assertEqual(shown["closing"], {
             "at": iso(C), "summary": SUMMARY, "first_line": "Importer resumes after a crash",
             "differently": "cut smaller slices", "landed": [12], "held": [14], "dropped": [13],
-            "counts_text": "1 went in, 1 merged, not yet proven, 1 dropped"})
+            "counts_text": "1 went in, 1 merged, not yet proven, 1 dropped", "missed_needs": []})
         self.assertIs(shown["stoppable"], False)
         self.assertEqual(shown["ended_at"], iso(C))
         self.assertIsNone(shown["stop_text"])
@@ -2944,7 +2944,7 @@ class SprintViewTest(unittest.TestCase):
             "sessions": [], "messages": [], "approval": None, "reach_text": None,
             "tell_text": "The manager picks it up at its next turn.",
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
-            "state_until": None, "pictures": [], "permission_text": None,
+            "state_until": None, "pictures": [], "goal_pictures": [], "permission_text": None,
         "movement": {"sessions": [], "nudged_at": None,
                      "base_at": "2026-11-12T10:00:00+00:00",
                      "issues": [], "engine": {"moving": False, "waits": []}, "engine_issues": [],

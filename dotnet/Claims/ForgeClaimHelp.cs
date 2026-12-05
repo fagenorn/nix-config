@@ -1,7 +1,8 @@
 namespace AgentTools.Claims;
 
 /// <summary>The help texts of forge-claim, byte for byte as argparse 3.13 prints them at its default width (the top-level
-/// text, the five verbs the .NET runs and the <c>owner-action</c> parent and its three actions; <c>land</c> is not built here).</summary>
+/// text, the five verbs the .NET runs and the <c>owner-action</c> parent and its three actions; <c>land</c>'s are
+/// <see cref="ForgeLandHelp"/>).</summary>
 public static class ForgeClaimHelp
 {
     public const string Root = """

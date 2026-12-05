@@ -175,9 +175,10 @@ class LookLandTest(LedgerMaker, Replayed):
                                                  "integration_branch": "main", "routed": [], "route_detail": ""}),
                     ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                     ("plan-review", "pass", {"verdict": "pass", "findings": []}),
-                    ("plan-note", "posted"), ("direct-lane", "done", ended("done")),
-                    ("verification", "done", ended("done")), ("looking", "done", ended("done")),
-                    ("landing", "awaiting-look", ended("awaiting-look")),
+                    ("plan-note", "posted"), ("stack-sync-build", "free", {"verdict": "free"}),
+                    ("direct-lane", "done", ended("done")),
+                    ("stack-sync-verify", "free", {"verdict": "free"}), ("verification", "done", ended("done")), ("looking", "done", ended("done")),
+                    ("land-gate", "free", {"verdict": "free"}), ("landing", "awaiting-look", ended("awaiting-look")),
                     ("looking", "awaiting-look", ended("awaiting-look"))]
 
         handed = self.walk("deliver", *delivery)

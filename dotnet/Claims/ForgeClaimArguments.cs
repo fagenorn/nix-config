@@ -14,18 +14,18 @@ public sealed record OwnerActionParsed(OwnerActionRequest Request) : ParsedArgum
 /// <summary>
 /// forge-claim's command line, as Python 3.13's argparse read it: the grammar of the five verbs, its error texts and its
 /// order of checks, and the grammar of <c>owner-action post|end|status</c>. Pure: it returns every refusal as a value and never
-/// calls gh. <c>land</c> is a choice of the top-level parser but is not built here: it is refused as usage.
+/// calls gh. <c>land</c> goes on to <see cref="ForgeLandArguments"/>; every choice of the top-level parser is built.
 /// </summary>
 public static class ForgeClaimArguments
 {
-    private const int MaxDigits = 4300;
+    internal const int MaxDigits = 4300;
 
     private static readonly string[] Verbs = ["acquire", "renew", "release", "park", "status"];
     private static readonly string[] Commands = [.. Verbs, "owner-action", "land"];
 
-    private const string RepoRegex = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+    internal const string RepoRegex = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
     private const string HolderRegex = "[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._-]*";
-    private const string BranchRegex = "[A-Za-z0-9_][A-Za-z0-9_./-]*";
+    internal const string BranchRegex = "[A-Za-z0-9_][A-Za-z0-9_./-]*";
     private const string ReasonRegex = "[A-Za-z0-9._:/@+-]+";
     private const string StopRegex = "[a-z][a-z0-9-]*";
 
@@ -98,6 +98,11 @@ public static class ForgeClaimArguments
         if (command == "owner-action")
         {
             return ParseOwnerAction(argv[rest..], unrecognized);
+        }
+
+        if (command == "land")
+        {
+            return ForgeLandArguments.Parse(argv[rest..], unrecognized);
         }
 
         if (!Subcommands.TryGetValue(command, out var spec))

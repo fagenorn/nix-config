@@ -723,9 +723,9 @@ class SyncHolderTest(Base):
     """Issue 905: sync pull request 30 is open on BRANCH with head A, a commit on the default
     branch. The commit lookup of A lists only merged release 9, whose head was D."""
 
-    def world_with(self, lock_sha=None, sync=None):
+    def world_with(self, lock_sha=None, sync=None, release_head=D):
         self.lock(lock_sha)
-        self.pulls(A, release_pull(9, state="closed", merged=True, sha=D), by_commit=True)
+        self.pulls(A, release_pull(9, state="closed", merged=True, sha=release_head), by_commit=True)
         self.pulls(B, pull(11, sha=B))
         self.based(sync_pull(30) if sync is None else sync)
 
@@ -768,6 +768,14 @@ class SyncHolderTest(Base):
         self.assertEqual(self.cas_calls(), [])
         self.assertEqual(self.world.refs(), {REF: A})
         self.assertEqual(self.reads(CLOSED_BASED), [])  # the open listing answered first
+
+    def test_an_open_sync_holds_although_a_merged_release_the_lookup_lists_had_the_same_head(self):
+        self.world_with(A, release_head=A)  # the lookup lists merged release 9 at A and leaves open sync 30 out
+        code, out = run(*land("status", B))
+        self.assertEqual((code, out["verdict"], out["pr"]), (0, "held_by", 30))
+        code, out = run(*land("acquire", B))
+        self.assertEqual((code, out["verdict"], out["pr"]), (3, "held_by", 30))
+        self.assertEqual(self.cas_calls(), [])
 
     def test_a_lander_poll_behind_the_sync_pull_request_makes_five_forge_calls(self):
         self.world_with(A)
@@ -848,12 +856,12 @@ class SyncHolderTest(Base):
                 self.assertEqual(self.writes(), [])
 
     def test_the_open_listing_is_read_only_when_the_lookup_lists_no_head(self):
-        """The cost of the fallback: nothing behind a listed head, one read before the closed listing."""
+        """The cost of the fallback: nothing behind a listed open head, a closed one leaves one read of the open listing, and an unlisted head one before the closed listing."""
         self.lock(B)
         self.pulls(A, pull(11, sha=A))
         self.pulls(B, pull(12, state="closed", merged=True, sha=B), by_commit=True)
         run(*land("acquire", A))
-        self.assertEqual((self.reads(OPEN_BASED), self.reads(CLOSED_BASED)), ([], []))
+        self.assertEqual((len(self.reads(OPEN_BASED)), self.reads(CLOSED_BASED)), (1, []))
         self.world.reset()
         self.lock(B)
         self.pulls(A, pull(11, sha=A))

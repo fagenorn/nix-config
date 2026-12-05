@@ -110,7 +110,8 @@ DELIVERED = [("start", "done", ended("done", details="d", merged_refs=[], branch
                                           "integration_branch": "main", "routed": [], "route_detail": ""}),
              ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
              ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
-             ("direct-lane", "done", ended("done")), ("verification", "done", ended("done"))]
+             ("stack-sync-build", "free", {"verdict": "free"}), ("direct-lane", "done", ended("done")), ("stack-sync-verify", "free", {"verdict": "free"}),
+             ("verification", "done", ended("done"))]
 
 
 class Replayed(unittest.TestCase):
