@@ -627,6 +627,24 @@ class FloorRecordTest(WatchCase):
         saved = self.read_state()
         self.assertEqual((saved["floor_kills_seen"], saved["floor_log"]), (2, []))
 
+    def test_a_pressure_kill_alert_names_the_pressure_figure_not_the_floor(self):
+        self.put_state(state(floor_kills_seen=1))
+        self.floor(kills=2, pressure_line_bytes=115 * GIB, recent=[
+            kill(2, reason="pressure", pressure_bytes=int(135.4 * GIB), available_before_bytes=41 * GIB,
+                 available_after_bytes=44 * GIB)])
+        self.health()
+        self.settings_on()
+        done = self.sample()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.texts(), [
+            "eleven-m5: the memory floor ended anis's workload node vitest run (46 processes, 146.0 GiB, "
+            "compressor plus unowned memory 135.4 GiB over the 115 GiB pressure line). Available 41.0 GiB "
+            "before, 44.0 GiB after. " + SEE])
+        self.assertIn("reason=pressure", done.stdout)
+        (day,) = (self.state_dir / "samples").glob("*.jsonl")
+        (event,) = [e for e in json.loads(day.read_text().splitlines()[-1])["events"] if e["kind"] == "floor_kill"]
+        self.assertEqual((event["reason"], event["pressure_gib"]), ("pressure", 135.4))
+
     def test_a_long_workload_command_is_cut_in_the_alert_as_in_the_log(self):
         self.put_state(state(floor_kills_seen=1))
         self.floor(kills=2, recent=[kill(2, root_command="x" * 5000)])

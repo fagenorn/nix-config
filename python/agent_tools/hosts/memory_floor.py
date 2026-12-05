@@ -90,7 +90,7 @@ reach-the-floor sum does not apply, and the protected pids (oMLX and its descend
 It ends at most one tree in a sample, and none in a sample that already ended one for the floor or the run
 bound. The kill entry has reason `pressure` and `pressure_bytes`, the figure that triggered it. The time of
 the last pressure kill is kept in the record as `pressure_last_kill_at` and read back by `restore_loop`, so
-the gap holds across a daemon restart; a time older than the gap holds nothing back. Without `--pressure-gib`
+the gap holds across a daemon restart, and the line is kept as `pressure_line_bytes` for the watch's alert; a time older than the gap holds nothing back. Without `--pressure-gib`
 there is no pressure trigger.
 
 launchd ignores this daemon's `JetsamProperties` for oMLX, so the kernel jetsam priority is set
@@ -1016,7 +1016,7 @@ def _stamp(
     record.setdefault("slow_reading_recent", [])
     record.update(
         at=at, floor_bytes=limits.floor_bytes, run_bound_bytes=limits.run_bound_bytes,
-        min_tree_bytes=limits.min_tree_bytes,
+        min_tree_bytes=limits.min_tree_bytes, pressure_line_bytes=limits.pressure_bytes,
         streak=loop.streak, interval_seconds=interval, floor_unmet_open=loop.unmet_open,
     )
     if available is not None and available_at is not None:
