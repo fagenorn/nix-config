@@ -9,7 +9,8 @@ tools-path integration test, which `just test-touched` leaves out, runs in a req
 and that its own limits fit that job's timeout.
 """
 
-import ast
+import contextlib
+import importlib
 import os
 import re
 import shlex
@@ -17,9 +18,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery.suite_patterns import directory_listing, expand
 from agent_tools.delivery.suite_runner import SUITE_RECIPE
+from tests import test_dotnet_tools_path
 from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
@@ -297,7 +300,13 @@ def run_commands(key, path):
             if body.strip() and len(body) - len(body.lstrip()) <= len(run.group(1)):
                 break
             commands.append(body.strip())
-    return commands
+    joined = []
+    for command in commands:
+        if joined and joined[-1].endswith("\\"):
+            joined[-1] = f"{joined[-1][:-1]} {command}"
+        else:
+            joined.append(command)
+    return joined
 
 
 def runs_the_recipe(tokens, index):
@@ -358,41 +367,31 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
     return jobs
 
 
-def timeout_seconds(source):
-    """The `timeout=` of every `subprocess.run` call the module's `test_*` methods reach, in order, a call
-    that a helper method (`self.name()`) or a module function makes counted once for each time it is called:
-    a literal or a module-level integer constant, None for a call that passes no timeout.
-    A call (or helper call) inside a loop or comprehension raises ValueError: its repeat count is not read."""
-    tree = ast.parse(source)
-    constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
-                 and isinstance(node.value, ast.Constant) for target in node.targets
-                 if isinstance(target, ast.Name)}
-    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+def recorded_timeouts(case, **replaced):
+    """The `timeout=` of every `subprocess.run` call that running the test case class `case` makes, in order,
+    each call counted as often as it happens (None for a call that passes none).
 
-    def reached(function):
-        for loop in ast.walk(function):
-            if isinstance(loop, (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
-                                 ast.DictComp, ast.GeneratorExp)):
-                for node in ast.walk(loop):
-                    if isinstance(node, ast.Call):
-                        name = ast.unparse(node.func)
-                        if name == "subprocess.run" or name.removeprefix("self.") in functions:
-                            raise ValueError(f"line {node.lineno}: a repeated call has no bound this reader can sum")
-        seconds = []
-        calls = sorted((n for n in ast.walk(function) if isinstance(n, ast.Call)),
-                       key=lambda n: (n.lineno, n.col_offset))
-        for call in calls:
-            name = ast.unparse(call.func)
-            if name == "subprocess.run":
-                value = next((k.value for k in call.keywords if k.arg == "timeout"), None)
-                seconds.append(constants[value.id] if isinstance(value, ast.Name)
-                               else getattr(value, "value", None))
-            elif name.removeprefix("self.") in functions and function is not functions[name.removeprefix("self.")]:
-                seconds.extend(reached(functions[name.removeprefix("self.")]))
-        return seconds
+    The cases run through unittest's own lifecycle (`setUp`, the test, `tearDown`) with `subprocess.run`
+    answering success without starting anything; `replaced` names the module-level helpers of the case's
+    module to swap out for the run. A run that does not pass raises AssertionError.
+    """
+    seconds = []
 
-    return [limit for name, function in functions.items() if name.startswith("test_")
-            for limit in reached(function)]
+    def record(command, *args, **kwargs):
+        seconds.append(kwargs.get("timeout"))
+        return subprocess.CompletedProcess(command, 0, stdout="/nix/store/stub", stderr="")
+
+    result = unittest.TestResult()
+    module = importlib.import_module(case.__module__)
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(subprocess, "run", side_effect=record))
+        for name, helper in replaced.items():
+            stack.enter_context(mock.patch.object(module, name, helper))
+        unittest.defaultTestLoader.loadTestsFromTestCase(case).run(result)
+    problems = [text for _, text in [*result.errors, *result.failures]]
+    if problems or result.testsRun == 0:
+        raise AssertionError(f"{case.__name__} ran {result.testsRun} tests: {problems}")
+    return seconds
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
@@ -413,6 +412,8 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
             "  options:\n    steps:\n      - run: nix shell --command just agent-workflow-tests --jobs 2\n"
             "  left-out:\n    steps:\n      - run: |\n          echo start\n"
             f"          just agent-workflow-tests '!{TOOLS_PATH_TEST}'\n"
+            "  continued:\n    steps:\n      - run: |\n          just agent-workflow-tests \\\n"
+            f"            '!{TOOLS_PATH_TEST}'\n"
             "  printed:\n    steps:\n      - run: echo just agent-workflow-tests\n"
             "      - run: echo nix shell --command just agent-workflow-tests\n"
             "  other-recipe:\n    steps:\n      - run: just agent-workflow-tests-on-dotnet\n"
@@ -424,32 +425,39 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
 
     def test_the_tools_path_tests_own_limits_fit_the_timeout_of_the_job_that_runs_it(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        seconds = timeout_seconds((REPO_ROOT / TOOLS_PATH_TEST).read_text(encoding="utf-8"))
+        seconds = recorded_timeouts(test_dotnet_tools_path.DotnetToolsPathTest,
+                                    copy_solution=lambda *_: None)
         self.assertGreater(len(seconds), 0)
         self.assertTrue(all(isinstance(limit, int) and limit > 0 for limit in seconds), seconds)
         job = job_body(suite_jobs_running(TOOLS_PATH_TEST)[0], WORKFLOW)
         minutes = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
         self.assertLess(sum(seconds), minutes * 60)
 
-    def test_a_call_with_a_larger_limit_than_the_job_allows_is_summed_in(self):
+    def test_a_limit_set_in_setup_or_repeated_in_a_loop_is_counted_where_it_runs(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        source = ("BUILD_TIMEOUT = 600\nclass T:\n  def test_a(self):\n"
-                  "    subprocess.run(a, timeout=BUILD_TIMEOUT)\n    subprocess.run(b, timeout=3600)\n"
-                  "    subprocess.run(c, timeout=BUILD_TIMEOUT)\n")
-        self.assertEqual([600, 3600, 600], timeout_seconds(source))
+        class Case(unittest.TestCase):
+            def setUp(self):
+                subprocess.run(["a"], timeout=600)
 
-    def test_a_subprocess_call_without_a_timeout_is_read_as_unlimited(self):
-        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        source = "class T:\n  def test_a(self):\n    subprocess.run(a, timeout=600)\n    subprocess.run(b)\n"
-        self.assertEqual([600, None], timeout_seconds(source))
+            def test_a(self):
+                for _ in range(2):
+                    subprocess.run(["b"], timeout=900)
+                subprocess.run(["c"])
 
-    def test_a_helper_called_twice_counts_its_limits_twice(self):
+        self.assertEqual([600, 900, 900, None], recorded_timeouts(Case))
+
+    def test_a_case_that_fails_or_runs_nothing_is_refused(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        source = ("class T:\n  def helper(self):\n    subprocess.run(a, timeout=600)\n"
-                  "  def test_a(self):\n    self.helper()\n    self.helper()\n"
-                  "    subprocess.run(b, timeout=900)\n"
-                  "  def test_b(self):\n    subprocess.run(c, timeout=60)\n")
-        self.assertEqual([600, 600, 900, 60], timeout_seconds(source))
+        class Failing(unittest.TestCase):
+            def test_a(self):
+                self.fail("x")
+
+        class Empty(unittest.TestCase):
+            pass
+
+        for case in (Failing, Empty):
+            with self.subTest(case=case.__name__), self.assertRaises(AssertionError):
+                recorded_timeouts(case)
 
     def test_an_exclusion_beside_the_runner_arguments_takes_the_member_out_of_the_job(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
@@ -467,16 +475,6 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertIn(line, text)
         left_out = text.replace(line, line.replace(" \\\n", " '!" + TOOLS_PATH_TEST + "' \\\n"), 1)
         self.assertEqual([], suite_jobs_running(TOOLS_PATH_TEST, justfile_text=left_out))
-
-    def test_a_subprocess_call_in_a_loop_is_refused_as_unbounded(self):
-        """Checks the test module's own reader: a retry loop repeats a limit that one call site shows once."""
-        looped = ("class T:\n  def helper(self):\n    subprocess.run(a, timeout=600)\n"
-                  "  def test_a(self):\n    for _ in range(2):\n      self.helper()\n")
-        with self.assertRaises(ValueError):
-            timeout_seconds(looped)
-        direct = ("class T:\n  def test_a(self):\n    while True:\n      subprocess.run(a, timeout=600)\n")
-        with self.assertRaises(ValueError):
-            timeout_seconds(direct)
 
 
 if __name__ == "__main__":
