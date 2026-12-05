@@ -27,7 +27,7 @@ from agent_tools.console import account_add, answer, approve, event_log, picture
 from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
-from .console_screenshot_controls import OPEN_SPRINT_FOLDS
+from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -179,6 +179,15 @@ def fake_browser(present):
                 self.row_open_reads += 1
                 return {"links": [{"width": 30, "height": 24} for _ in range(shots.REPORT_TASKS)],
                         "probe": {"width": 26, "height": 24}}
+            if expression == shots.ROW_OPEN_PARTS:
+                stops = ("stop-ask", "stop-confirm", "stop-cancel", "withdraw") if page.clicks.count(
+                    "#projects li.sprint button.stop") else ("stop", "withdraw")
+                return {"tell": {"top": 400, "bottom": 440}, "before": {"top": 900, "bottom": 924},
+                        "more": {"top": 940, "bottom": 1100},
+                        "stops": [{"cls": cls, "top": 960 + 40 * i, "bottom": 990 + 40 * i} for i, cls in enumerate(stops)]}
+            if expression == shots.ROW_OPEN_FOLD:
+                shut = page.clicks.count(shots.SPRINT_FOLD) % 2 == 0
+                return {"open": not shut, "tell_shown": not shut}
             if expression == shots.ACTS_ROW:
                 return []
             if expression == shots.SCROLL_Y:
@@ -1278,7 +1287,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
             browser, page = fake_browser(set())
             with mock.patch.object(shots, "opens_rows", return_value=True):
                 shot = shots._shoot(browser, "http://console.test/", "desk-row-open", 1440, Path(tmp))
-        self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD, END_FOLD, "#projects li.sprint button.stop",
+                                       shots.SPRINT_FOLD, shots.SPRINT_FOLD])
         self.assertEqual(page.row_open_reads, 1)
         self.assertEqual(shot.row_open, ())
 

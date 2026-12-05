@@ -12,7 +12,10 @@ work, one queued, one landed and just finished, one held), a thread of two lead 
 declared live fault. The shot leaves the Messages and Evidence folds closed. Its titles come from the stand-in tracker.
 
 After its picture the `desk-row-open` shot reads `ROW_OPEN_LINKS`, and `row_open_misses` judges it: all five report links are
-drawn, each one at least 24 by 24 px, and so is an untitled task's link.
+drawn, each one at least 24 by 24 px, and so is an untitled task's link. The shot then opens End the sprint and asks a stop
+(`ROW_OPEN_PARTS` after each), and taps the report fold twice (`ROW_OPEN_FOLD` after each): every stopping control sits at or
+below the row's last part before the End fold, the fold's rule has 12 px of clear space above it, no stopping control lies
+beside Tell or within 24 px under it, the second tap closes the row and hides Tell and the third opens it with Tell shown.
 
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
@@ -20,6 +23,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+
+from .console_screenshot_controls import END_FOLD, END_OPEN, SPRINT_FOLD
 
 if TYPE_CHECKING:
     from .console_screenshots import _Seed
@@ -79,13 +84,80 @@ ROW_OPEN_LINKS = """() => {
 }"""
 
 
+STOPS_BY_PHASE = {"end": {"stop", "withdraw"}, "asking": {"stop-ask", "stop-confirm", "stop-cancel", "withdraw"}}
+CLEAR_SPACE = 12
+TELL_GAP = 24
+
+# The top and bottom of Tell, of the row's last part before the End fold (its `previousElementSibling`), of the End fold, and
+# of every drawn stopping control. The controls are selected from the row, not from the End fold, so one drawn outside the fold
+# is still measured. `cls` is the control's first class.
+ROW_OPEN_PARTS = """() => {
+  const drawn = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const span = (node) => { if (!node) return null; const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; };
+  const more = document.querySelector('#projects li.sprint details.sprint-more');
+  const stops = [...document.querySelectorAll(
+    '#projects li.sprint :is(button.stop, .stop-ask, button.stop-confirm, button.stop-cancel, button.withdraw)')].filter(drawn)
+    .map((node) => ({ cls: node.classList[0], ...span(node) }));
+  return {
+    tell: span(document.querySelector('#projects li.sprint .sprint-detail > .sprint-acts')),
+    before: span(more && more.previousElementSibling),
+    more: span(more),
+    stops: stops,
+  };
+}"""
+
+# Whether the sprint's own fold is open and whether Tell is drawn. A closed fold's body keeps client rects in Chromium, so Tell
+# counts as drawn only when `checkVisibility` agrees.
+ROW_OPEN_FOLD = """() => ({
+  open: document.querySelector('#projects li.sprint details.sprint-detail').open,
+  tell_shown: [...document.querySelectorAll('#projects li.sprint .sprint-acts')].some(
+    (node) => node.getClientRects().length > 0 && node.checkVisibility()),
+})"""
+
+
 def read_row_open(page) -> dict:
-    """The opened row's report links and the untitled-link probe, as `ROW_OPEN_LINKS` reads them."""
-    return page.evaluate(ROW_OPEN_LINKS)
+    """The opened row's report links, then its stop controls after End the sprint opens and while a stop is asked, then the fold
+    after a second and a third tap on its summary. It clicks through the row, so it is the last reading of the shot."""
+    reading = page.evaluate(ROW_OPEN_LINKS)
+    page.click(END_FOLD)
+    page.wait_for_selector(END_OPEN)
+    reading["end"] = page.evaluate(ROW_OPEN_PARTS)
+    page.click("#projects li.sprint button.stop")
+    page.wait_for_selector("#projects li.sprint .stop-ask")
+    reading["asking"] = page.evaluate(ROW_OPEN_PARTS)
+    page.click(SPRINT_FOLD)
+    reading["shut"] = page.evaluate(ROW_OPEN_FOLD)
+    page.click(SPRINT_FOLD)
+    reading["reopened"] = page.evaluate(ROW_OPEN_FOLD)
+    return reading
+
+
+def stop_misses(phase: str, parts: dict) -> list[str]:
+    """What a `ROW_OPEN_PARTS` reading of one phase gets wrong about where the stopping controls sit."""
+    missing = [name for name in ("tell", "before", "more") if parts[name] is None]
+    if missing:
+        return [f"{phase}: the row has no {name} part" for name in missing]
+    tell, before, more, stops = parts["tell"], parts["before"], parts["more"], parts["stops"]
+    misses = []
+    classes = {stop["cls"] for stop in stops}
+    if classes != STOPS_BY_PHASE[phase]:
+        misses.append(f"{phase}: stop controls are {sorted(classes)}, not {sorted(STOPS_BY_PHASE[phase])}")
+    if more["top"] - before["bottom"] < CLEAR_SPACE:
+        misses.append(f"{phase}: only {more['top'] - before['bottom']:g} px of clear space above the End fold, under {CLEAR_SPACE}")
+    for stop in stops:
+        where = f"{stop['top']:g}-{stop['bottom']:g} px"
+        if stop["top"] < before["bottom"]:
+            misses.append(f"{phase}: stop {stop['cls']} at {where} sits above the last part before the End fold, "
+                          f"which ends at {before['bottom']:g} px")
+        if not (stop["bottom"] <= tell["top"] or stop["top"] >= tell["bottom"] + TELL_GAP):
+            misses.append(f"{phase}: stop {stop['cls']} at {where} is beside or under Tell at {tell['top']:g}-{tell['bottom']:g} px")
+    return misses
 
 
 def row_open_misses(reading: dict) -> tuple[str, ...]:
-    """What the opened row gets wrong in a `ROW_OPEN_LINKS` reading: a missing report link, or one under 24 by 24 px."""
+    """What the opened row gets wrong in a `read_row_open` reading: a missing or small report link, a stopping control above the
+    last part before the End fold or beside or under Tell, no clear space above the fold's rule, and a second tap on the
+    report fold that does not close the row and hide Tell, or a third that does not open it with Tell shown."""
     links = reading["links"]
     probe = reading["probe"]
     misses = []
@@ -97,6 +169,12 @@ def row_open_misses(reading: dict) -> tuple[str, ...]:
         misses.append("no report group for an untitled link")
     elif probe["width"] < LINK_FLOOR or probe["height"] < LINK_FLOOR:
         misses.append(f"untitled report link {probe['width']:g}x{probe['height']:g} px")
+    for phase in STOPS_BY_PHASE:
+        misses += stop_misses(phase, reading[phase])
+    if reading["shut"] != {"open": False, "tell_shown": False}:
+        misses.append(f"a second tap on the report fold leaves {reading['shut']}, not a closed row with no Tell")
+    if reading["reopened"] != {"open": True, "tell_shown": True}:
+        misses.append(f"a third tap on the report fold leaves {reading['reopened']}, not an open row with Tell shown")
     return tuple(misses)
 
 
