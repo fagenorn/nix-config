@@ -21,7 +21,7 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 <text>}` entry that names the item and why, and it absorbs every case target of that file:
 
 - a changed line outside every class: a module-level helper, constant or import, a fixture
-  (`setUpModule`, `tearDownModule`, `part_finished`, `load_tests`) or other module text;
+  (`setUpModule`, `tearDownModule`, `part_finished`) or other module text;
 - a change in a helper class, one that is no such case class (it would run no test);
 - a change in a class that another class of the same file subclasses, a method of it included;
 - a change to the decorator of a class;
@@ -29,7 +29,7 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 - a file that does not parse on either side, or cannot be read.
 
 `cases` gives such a file whole. `proof_cases` reads a file whose only reasons are module-level statements or helper
-classes by name, with `changed_names` (issues 2232 and 2251, ADR-delivery-039).
+classes by name, with `added_names` (issue 2232, ADR-delivery-039).
 
 Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
 is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
@@ -58,7 +58,7 @@ from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from agent_tools.delivery.added_names import MODULE_FIXTURES, changed_members, changed_names, inheritors, reach
+from agent_tools.delivery.added_names import MODULE_FIXTURES, added_members, added_names, reach
 from agent_tools.delivery.new_test_judges import NEW_TEST_JUDGES, added_since, adds_test_file, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import suite_members, test_classes
@@ -107,7 +107,7 @@ class Mapped(NamedTuple):
 
 
 class Narrowable(NamedTuple):
-    """A changed file that `changed_names` or `changed_members` may still narrow: its texts, the names its lines touch before a
+    """A changed file that `added_names` or `added_members` may still narrow: its texts, the names its lines touch before a
     class that holds a touched name is dropped for its tests, and whether it is given whole for a module-level reason."""
     base_text: str
     work_text: str
@@ -263,8 +263,7 @@ def line_touch(side: Side, number: int) -> Touch | None:
 def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mapped:
     """The case names of one file that its changed ranges touch, in working-text line order, the reasons
     its cases cannot be named (empty when they can), and whether every reason is a module-level statement or
-    a helper class, or a touch of a test or a member of a class that the file subclasses (`narrowable`: `changed_names` and
-    `changed_members` may still name the cases; the touched names are kept for it)."""
+    a helper class (`narrowable`: `added_names` may still name the cases)."""
     if base_text is None:
         return Mapped([], ["new test file"], False)
     base, work = parse_side(base_text), parse_side(work_text)
@@ -281,10 +280,8 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
         reason = touch.reason
         narrow = touch.narrowable
         if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
-            narrow = reason is None
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
-            if narrow:
-                names.add(touch.name)
+            narrow = False
         if reason is None:
             names.add(touch.name)
         elif reason not in reasons:
@@ -453,7 +450,7 @@ def stood_for(tree: ast.Module, tests: dict[str, list[str] | None]) -> dict[str,
 
 
 def line_measured(base_tree: ast.Module, work_tree: ast.Module) -> set[str]:
-    """The classes that `cases` measures by line, `changed_names` leaving them out: the case classes of both sides, a class
+    """The classes that `cases` measures by line, `added_names` leaving them out: the case classes of both sides, a class
     that only one side has included, but never a class that is a case on one side alone."""
     base_cases, work_cases = class_tests(base_tree), class_tests(work_tree)
     base_classes = {node.name for node in base_tree.body if isinstance(node, ast.ClassDef)}
@@ -463,35 +460,28 @@ def line_measured(base_tree: ast.Module, work_tree: ast.Module) -> set[str]:
 
 
 def narrowed(path: str, narrowable: Narrowable, tests: dict[str, list[str] | None]) -> list[str] | None:
-    """The cases of a changed file read by name: its line-based case names, with each class that `changed_members` finds only
-    added or edited members in (and whose tests can be listed) replaced by its tests that reach them, and, for a file given
-    whole for module-level statements and helper classes, the tests that reach a name it adds or edits. None when
-    `changed_names` gives a reason, and the file stays whole."""
+    """The cases of a changed file read by name: its line-based case names, with each class that `added_members` finds only
+    added members in (and whose tests can be listed) replaced by its tests that reach them, and, for a file given whole
+    for module-level statements and helper classes, the tests that reach a name it adds. None when `added_names` gives a
+    reason, and the file stays whole."""
     try:
         base_tree, work_tree = ast.parse(narrowable.base_text), ast.parse(narrowable.work_text)
     except SyntaxError:
         return None
-    # Read for a class-only touch too: the file-wide fallbacks (a star import) bind it as well.
-    found = changed_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, work_tree))
-    if isinstance(found, str):
-        return None
-    added = found
+    added: frozenset[str] = frozenset()
+    if narrowable.module:
+        found = added_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, work_tree))
+        if isinstance(found, str):
+            return None
+        added = found
     base_cases = class_tests(base_tree)
     members: dict[str, frozenset[str]] = {}
     for owner in (name for name in narrowable.touched if "." not in name):
-        found_members = changed_members(narrowable.base_text, narrowable.work_text, owner)
+        found_members = added_members(narrowable.base_text, narrowable.work_text, owner)
         if not isinstance(found_members, str) and base_cases.get(owner) is not None and tests.get(owner) is not None:
             members[owner] = found_members
-    # An edited helper class is reached by a load of its name, and by a lookup of one of its edited members through the class.
-    helpers = {name: changed for name in sorted(added)
-               if not isinstance(changed := changed_members(narrowable.base_text, narrowable.work_text, name), str)}
-    subclassed = {_base_name(base) for node in work_tree.body if isinstance(node, ast.ClassDef) for base in node.bases}
-    if any(owner in subclassed and owner not in members for owner in narrowable.touched if "." not in owner):
-        return None
     kept = drop_covered(name for name in narrowable.touched if name not in members)
-    copies = [copy for name in kept if "." in name and name.partition(".")[0] in subclassed
-              for copy in inheritors(narrowable.work_text, *name.split(".", 1), tests)]
-    return [f"{path}::{name}" for name in [*kept, *copies, *reach(narrowable.work_text, added, tests, {**helpers, **members})]]
+    return [f"{path}::{name}" for name in [*kept, *reach(narrowable.work_text, added, tests, members)]]
 
 
 def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
@@ -503,29 +493,19 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     in the working tree before and after the change's non-test part is removed. `cases` names what changed in a
     file; a class or a whole file is expanded to its test methods, a file that does not parse stays whole.
 
-    A class of which only non-test members are added or edited is read by name too: it is measured as its added or
-    edited tests plus the tests that reach a changed member through `self`, `cls`, `<Class>` or another member
-    (`changed_members`). An added member that `unittest.TestCase` names (`setUp` and the like) or a dunder, an edited hook
-    or dunder, a removed member, a changed header or plain class-level statement, an added member that a base of the class
-    in the file defines or that the base text already reaches, an edited member that a class-level statement reads, and a
-    class whose tests cannot be listed keep the whole class.
-
-    A touch inside a class that another class of the file subclasses (a test, a non-test member) is read by name too (issue
-    2251): an edited or added test method `C.test_x` is also measured as `D.test_x` for each in-file descendant `D` that
-    inherits it without overriding it (a descendant whose tests cannot be listed, as the class), and the members that
-    `changed_members` finds on `C` are reached by the tests of every class whose in-file lineage holds `C`. A changed header,
-    decorator, plain class-level statement or hook of a subclassed class, and a subclassed class whose tests cannot be
-    listed, keep the whole file; so do the reasons that follow.
+    A class of which only non-test members are added (a helper method, a class attribute) is read by name too: it is
+    measured as its added or edited tests plus the tests that reach an added member through `self`, `cls`, `<Class>` or
+    another member (`added_members`). An added member that `unittest.TestCase` names (`setUp` and the like) or a dunder,
+    an edit or removal of a member of the base, an added member that a base of the class in the file defines or that the
+    base text already reaches, and a class whose tests cannot be listed keep the whole class.
 
     A file that `cases` gives whole only for module-level statements, or for helper classes that hold no test, is read
-    by name (issues 2232 and 2251, ADR-delivery-039): when its changes only add or edit names (an import alias, a
-    constant, a def, a helper class), it is measured as its line-based cases plus the tests that reach a changed name
-    (`changed_names`), and the file's other tests are not run; an edited helper class is reached by a load of its name, or by
-    a lookup through it of a member `changed_members` finds edited, not by a lookup of another member. When a changed statement binds no name, a base name is
-    removed or rebound, an import or a class that holds a test or a decorated def is edited, a star import,
-    `setUpModule`, a `global` or a name that the base text already loads (for an added name) is involved, or a changed
-    class is subclassed or an added one decorated, the file is measured whole as before. A test that reaches a changed
-    name only dynamically (`getattr`, a `mock.patch` string, `importlib`) is not measured.
+    by name (issue 2232, ADR-delivery-039): when its changes only add names (an import alias, a constant, a def, a
+    helper class), it is measured as its line-based cases plus the tests that reach an added name (`added_names`), and
+    the file's other tests are not run. When a changed statement binds no name, a base name is edited, removed or
+    rebound, a star import, `setUpModule`, a `global` or a name that the base text already loads is involved, or an
+    added class is subclassed or decorated, the file is measured whole as before. A test that reaches an added name only
+    dynamically (`getattr`, a `mock.patch` string, `importlib`) is not measured.
 
     A base class is never its own target when its tests cannot be listed (an imported base that is neither `*TestCase`
     nor `object`), it holds no test method of its own and another class of the file subclasses it: run alone it would

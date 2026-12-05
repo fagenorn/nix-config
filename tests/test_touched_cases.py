@@ -363,6 +363,7 @@ class ProofCases(unittest.TestCase):
         rows = [
             ("an added setUp", self.CLASSES, old_gains("    def setUp(self):\n        pass")),
             ("an added __init__", self.CLASSES, old_gains("    def __init__(self, *args):\n        super().__init__(*args)")),
+            ("an edit of an existing helper method", self.CLASSES, self.CLASSES.replace("return 2", "return 3")),
             ("an added member that an in-file base defines", self.CLASSES,
              old_gains("    def shared(self):\n        return 5")),
             ("an added member that an unchanged method reaches through self", reached,
@@ -376,65 +377,6 @@ class ProofCases(unittest.TestCase):
                 targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
 
                 self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
-
-    def test_an_edit_of_an_existing_helper_method_is_the_tests_that_reach_it(self):
-        reached = self.CLASSES.replace("def test_b(self):\n        self.assertEqual(self.shared(), 1)",
-                                       "def test_b(self):\n        self.assertEqual(self.helper(), 2)")
-        rows = [("a test that reaches the helper", reached, ["tests/test_old.py::Old.test_b"]),
-                ("no test reaches the helper", self.CLASSES, [])]
-        for label, base_text, expected in rows:
-            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
-                root = self.repo_of(scratch, base_text)
-                (root / "tests/test_old.py").write_text(base_text.replace("return 2", "return 3"), encoding="utf-8")
-
-                self.assertEqual(proof_cases(root, "HEAD", ["tests/test_old.py"]), expected)
-
-    def test_an_edit_of_a_helper_method_in_a_file_with_a_star_import_is_every_test_of_the_class(self):
-        starred = self.CLASSES.replace("import unittest\n", "import unittest\nfrom os import *\n")
-        with tempfile.TemporaryDirectory() as scratch:
-            root = self.repo_of(scratch, starred)
-            (root / "tests/test_old.py").write_text(starred.replace("return 2", "return 3"), encoding="utf-8")
-
-            targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
-
-        self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
-
-    def test_an_edit_of_a_helper_that_an_import_time_statement_calls_is_every_test_of_the_file(self):
-        base = ("import unittest\n\nREGISTRY = {}\n\n\ndef register():\n    REGISTRY['value'] = 1\n\n\nregister()\n\n\n"
-                "class T(unittest.TestCase):\n    def test_reads_registry(self):\n        self.assertEqual(REGISTRY['value'], 1)\n\n"
-                "    def test_unrelated(self):\n        pass\n")
-        with tempfile.TemporaryDirectory() as scratch:
-            root = self.repo_of(scratch, base)
-            (root / "tests/test_old.py").write_text(base.replace("= 1\n\n\nregister", "= 2\n\n\nregister"), encoding="utf-8")
-
-            targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
-
-        self.assertEqual(targets, ["tests/test_old.py::T.test_reads_registry", "tests/test_old.py::T.test_unrelated"])
-
-    def test_an_edit_of_a_test_that_a_descendant_overrides_and_calls_super_is_measured_in_the_descendant(self):
-        base = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(1, 1)\n\n"
-                "    def test_y(self):\n        pass\n\n\nclass Child(Base):\n    def test_x(self):\n        super().test_x()\n\n"
-                "    def test_z(self):\n        pass\n")
-        with tempfile.TemporaryDirectory() as scratch:
-            root = self.repo_of(scratch, base)
-            (root / "tests/test_old.py").write_text(base.replace("assertEqual(1, 1)", "assertEqual(1, 2)"), encoding="utf-8")
-
-            targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
-
-        self.assertEqual(targets, ["tests/test_old.py::Base.test_x", "tests/test_old.py::Child.test_x"])
-
-    def test_an_edit_of_one_method_of_a_helper_class_is_the_tests_that_reach_that_method_or_an_instance(self):
-        base = ("import unittest\n\n\nclass Helpers:\n    @staticmethod\n    def one():\n        return 1\n\n    @staticmethod\n"
-                "    def two():\n        return 2\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n"
-                "        self.assertEqual(Helpers.one(), 1)\n\n    def test_two(self):\n        self.assertEqual(Helpers.two(), 2)\n\n"
-                "    def test_instance(self):\n        self.assertEqual(Helpers().two(), 2)\n")
-        with tempfile.TemporaryDirectory() as scratch:
-            root = self.repo_of(scratch, base)
-            (root / "tests/test_old.py").write_text(base.replace("return 1", "return 10"), encoding="utf-8")
-
-            targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
-
-        self.assertEqual(targets, ["tests/test_old.py::T.test_one", "tests/test_old.py::T.test_instance"])
 
     def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
         mixin_call = self.BASE.replace("def test_shared(self):\n        pass", "def test_shared(self):\n        len([])")
