@@ -252,6 +252,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
             ("parity: 166 cases, 0 differ", 0, True),
             ("parity: 165 cases, 0 differ", 0, False),
             ("parity: 166 cases, 1 differ", 1, False),
+            ("parity: 166 cases, 1 differ", 0, False),
             ("parity: 166 cases, 0 differ", 1, False),
         ):
             with self.subTest(last=last, code=code), tempfile.TemporaryDirectory() as scratch:

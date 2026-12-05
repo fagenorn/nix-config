@@ -39,6 +39,26 @@ public sealed class OwnerActionsRefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task ARepoNamedWithALeadingDotIsAFleetRepo()
+    {
+        var dot = "octo/.github";
+        Register(Checkout(Path.Combine(world.Root, "d"), dot));
+        Assert.Equal(new HashSet<string> { dot }, OwnerActions.FleetSlugs().ToHashSet());
+        world.Respond(Search(dot), Answer([]));
+
+        var code = await new OwnerActionsCommand(world.Forge, new NoStart(), TextReader.Null)
+            .RunAsync(["refresh", "--repo", dot], new StringWriter(), new StringWriter(), Token);
+
+        Assert.Equal(0, code);
+        Assert.Equal(0, OwnerActions.ReadEntry(dot)!.Count);
+    }
+
+    private sealed class NoStart : IRefreshStarter
+    {
+        public void Start(IReadOnlyList<string> arguments, string log, string claim) => throw new InvalidOperationException("refresh starts nothing");
+    }
+
+    [Fact]
     public void ACorruptRegistryPropagates()
     {
         var path = AgentPlatform.RegistryPath();
