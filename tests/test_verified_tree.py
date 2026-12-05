@@ -946,30 +946,26 @@ class RunTest(RunCase):
         self.assertLess(seconds, 20)
 
     def test_a_timed_out_command_whose_group_refuses_both_signals_does_not_hang_the_run(self):
-        ignore = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)"
-        self.declare({"lint": ignore, "test": ""})
-        survivors = []
-        real_popen = subprocess.Popen
-
-        def tracked(*args, **kwargs):
-            survivors.append(real_popen(*args, **kwargs))
-            return survivors[-1]
-
-        def cleanup():
-            for child in survivors:  # the stub left the group running; end it for real
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                child.wait()
-
-        self.addCleanup(cleanup)
-        with mock.patch.object(verified_tree.os, "killpg", side_effect=PermissionError(1, "refused")), \
-                mock.patch.object(verified_tree.subprocess, "Popen", tracked):
-            answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        release = self.scratch / "release"  # the test creates it right after the run; the sleeper never signals
+        hold = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);end=time.monotonic()+30\n"
+                f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": hold, "test": ""})
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            try:
+                answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+            finally:
+                release.touch()
         lint, _ = answer["results"]
         self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
         self.assertLess(seconds, 15)
+        self.assertTrue(lint["summary"].splitlines()[0].startswith("timed out after "))
+        # a failure outside the empty diff is rerun once, so each attempt refuses one SIGTERM and one SIGKILL
+        calls = refused.call_args_list
+        self.assertEqual([call.args[1] for call in calls], [signal.SIGTERM, signal.SIGKILL] * (len(calls) // 2))
+        self.assertGreaterEqual(len(calls), 2)
+        for attempt in range(0, len(calls), 2):
+            self.assertEqual(calls[attempt].args[0], calls[attempt + 1].args[0])
 
     def test_a_descendant_holding_the_output_does_not_turn_a_passing_command_into_a_timeout(self):
         leave = "import subprocess;subprocess.Popen(['sleep','30']);sys.exit(0)"
