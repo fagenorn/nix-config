@@ -9,7 +9,8 @@ a `subprocess` timeout and the fake `gh` keep real time.
 A background process the land lock would start (`hold --detach`'s beater, a kept place's keeper) is not started:
 its argv, from `land` on, is appended as a JSON line to the file `CLAIMS_PARITY_SPAWNED` names, and the
 answer is the pid 4242, so a run is deterministic and the harness records what would have started. The
-owner it names is the fake one `CLAIMS_PARITY_OWNER` gives (`<pid> <start time>`), none when unset.
+owner it names is the fake one `CLAIMS_PARITY_OWNER` gives (`<pid> <start time>`), none when unset; a keeper started
+from a step follows the session above it, `CLAIMS_PARITY_OWNER_ABOVE`.
 """
 import json
 import os
@@ -41,8 +42,8 @@ class NotStarted:
             spawned.write(json.dumps(argv[argv.index("land"):]) + "\n")
 
 
-def owner() -> tuple[int, str] | None:
-    pid, _, started = os.environ.get("CLAIMS_PARITY_OWNER", "").partition(" ")
+def owner(above: int = 0) -> tuple[int, str] | None:
+    pid, _, started = os.environ.get("CLAIMS_PARITY_OWNER_ABOVE" if above else "CLAIMS_PARITY_OWNER", "").partition(" ")
     return (int(pid), started) if pid else None
 
 

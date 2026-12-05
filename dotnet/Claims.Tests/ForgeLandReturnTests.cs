@@ -27,7 +27,7 @@ public sealed class ForgeLandReturnTests
         /// <summary>What starting raises, as a spawn that cannot be made does; null for a start that answers its pid.</summary>
         public Exception? Failure { get; init; }
 
-        public int? StartKeeper(IReadOnlyList<string> argv)
+        public int? StartKeeper(IReadOnlyList<string> argv, bool fromStep)
         {
             Started.Add(argv);
             return Failure is null ? 4343 : throw Failure;
