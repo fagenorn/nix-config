@@ -14,7 +14,8 @@ public sealed record ProcessStart(string Method, bool Detached);
 /// <c>Process.Start</c>, <c>Process</c> or <c>ProcessStartInfo</c> resolved through the assembly's metadata. A
 /// spelling in source (a <c>using static</c>, an alias, a comment, a string) neither hides a start nor counts as one.
 /// A start inside an async state machine or a lambda counts for the method that wrote it, and that method is
-/// detached when none of its compiled bodies waits for a process to exit.
+/// detached when none of its compiled bodies waits for a process to exit. Methods are told apart by name, so a name that
+/// several overloads declare is reported once per declaration: a second overload beside a start is a second start.
 /// </summary>
 public static class ProcessStarts
 {
@@ -35,7 +36,7 @@ public static class ProcessStarts
 
     public static IReadOnlyList<ProcessStart> Find(IEnumerable<string> assemblies)
     {
-        var methods = new SortedDictionary<string, (bool Starts, bool Waits)>(StringComparer.Ordinal);
+        var methods = new SortedDictionary<string, (bool Starts, bool Waits, int Declared)>(StringComparer.Ordinal);
         foreach (var assembly in assemblies)
         {
             using var stream = File.OpenRead(assembly);
@@ -52,18 +53,22 @@ public static class ProcessStarts
                         continue;
                     }
 
-                    var name = LogicalName(reader, type, reader.GetMethodDefinition(method));
+                    var (name, declared) = LogicalName(reader, type, reader.GetMethodDefinition(method));
                     methods.TryGetValue(name, out var seen);
-                    methods[name] = (seen.Starts || starts, seen.Waits || waits);
+                    methods[name] = (seen.Starts || starts, seen.Waits || waits, declared);
                 }
             }
         }
 
-        return [.. methods.Where(m => m.Value.Starts).Select(m => new ProcessStart(m.Key, !m.Value.Waits))];
+        return
+        [
+            .. methods.Where(m => m.Value.Starts)
+                .SelectMany(m => Enumerable.Repeat(new ProcessStart(m.Key, !m.Value.Waits), m.Value.Declared)),
+        ];
     }
 
-    /// <summary>The method as written: a state machine's <c>MoveNext</c> and a lambda belong to the method that holds them.</summary>
-    private static string LogicalName(MetadataReader reader, TypeDefinition type, MethodDefinition method)
+    /// <summary>The method as written (a state machine's <c>MoveNext</c> and a lambda belong to the method that holds them), and how many methods its type declares by that name.</summary>
+    private static (string Name, int Declared) LogicalName(MetadataReader reader, TypeDefinition type, MethodDefinition method)
     {
         var methodName = reader.GetString(method.Name);
         var owner = type;
@@ -85,7 +90,8 @@ public static class ProcessStarts
 
         var ns = reader.GetString(owner.Namespace);
         var outer = reader.GetString(owner.Name);
-        return (ns.Length == 0 ? outer : $"{ns}.{outer}") + "." + methodName;
+        var declared = Math.Max(1, owner.GetMethods().Count(handle => reader.GetString(reader.GetMethodDefinition(handle).Name) == methodName));
+        return ((ns.Length == 0 ? outer : $"{ns}.{outer}") + "." + methodName, declared);
     }
 
     /// <summary>Whether a body starts a process, and whether it waits for one to exit.</summary>

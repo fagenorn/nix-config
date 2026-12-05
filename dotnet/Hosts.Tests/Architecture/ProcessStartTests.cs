@@ -44,6 +44,22 @@ public sealed class ProcessStartTests
     }
 
     [Fact]
+    public void ASecondOverloadOfTheSameNameIsASecondStart()
+    {
+        using var planted = new PlantedAssembly();
+        planted.Method("Planted.Twice", il =>
+        {
+            il.Emit(OpCodes.Ldstr, "agent-tools");
+            il.Emit(OpCodes.Call, typeof(global::System.Diagnostics.Process).GetMethod("Start", [typeof(string)])!);
+            il.Emit(OpCodes.Pop);
+        }, overloads: 2);
+
+        Assert.Equal(
+            [new ProcessStart("Planted.Twice.M", Detached: true), new ProcessStart("Planted.Twice.M", Detached: true)],
+            ProcessStarts.Find([planted.Save()]));
+    }
+
+    [Fact]
     public void AStartThatWaitsForExitIsAttached()
     {
         using var planted = new PlantedAssembly();
@@ -108,13 +124,17 @@ public sealed class ProcessStartTests
 
         public PlantedAssembly() => module = assembly.DefineDynamicModule("Planted");
 
-        public void Method(string typeName, Action<ILGenerator> body)
+        public void Method(string typeName, Action<ILGenerator> body, int overloads = 1)
         {
             var type = module.DefineType(typeName, TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
-            var method = type.DefineMethod("M", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes);
-            var il = method.GetILGenerator();
-            body(il);
-            il.Emit(OpCodes.Ret);
+            for (var overload = 0; overload < overloads; overload++)
+            {
+                var method = type.DefineMethod("M", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Enumerable.Repeat(typeof(int), overload).ToArray());
+                var il = method.GetILGenerator();
+                body(il);
+                il.Emit(OpCodes.Ret);
+            }
+
             type.CreateType();
         }
 
