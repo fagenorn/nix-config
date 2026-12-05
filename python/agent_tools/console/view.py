@@ -537,7 +537,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "text": "<text>", "what": "<text>" | null, "until_text": "<text>" | null,
                       "to_text": "<text>" | null, "at": "<time>", "owner": <bool>}
     <live fault entry> = {"id": <int>, "issue": <int>, "observed", "when", "proven",
-                          "at": "<time>", "text": "<text>"}
+                          "at": "<time>", "text": "<text>", "hit_text": "<text>", "evidence_text": "<text>"}
     <overlap entry> = {"sprints": [<earlier-started sprint id>, <other sprint id>],
                        "files": ["<path>", ...], "text": "<text>"}
     <sprint entry> = {"type": "sprint", "sprint_id", "title", "goal",
@@ -556,6 +556,9 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "progress": {"landed", "in_delivery", "queued", "held", "total"} | null,
                       "progress_text": "<text>" | null, "work_text": "<sentence>" | null,
                       "now_titled": <bool>, "legend": [{"group", "count", "text"}, ...] | null,
+                      "finished_text": "<sentence>" | null, "next_text": "<sentence>" | null,
+                      "done_text": "<text>" | null,
+                      "report_groups": [{"group", "text", "issues": [{"issue", "title", "url"}, ...]}, ...] | null,
                       "status": "<status line>" | null, "status_at": "<report time>" | null,
                       "next": "<text>" | null, "milestone": "<text>" | null,
                       "tracker_url": "<url>" | null,
@@ -664,7 +667,14 @@ by issue title (`issue_titles`, project id to issue number to title, read from t
 in work, those the latest report moved to landed (`Report.finished`) and the next queued one; a title is left out when it
 is missing, names an issue or repeats the sprint's title, and an issue left out is counted, never numbered. `now_text` is that
 sentence (or its `NOW_QUIET_TEXT` form) with `now_titled` true when the sprint is progressing and no earlier rule spoke;
-`work_text` is the sentence when progressing and `now_text` is some other rule's, else null. Observations come only from the sprint's fold,
+`work_text` is the sentence when progressing and `now_text` is some other rule's, else null.
+`finished_text` and `next_text` (#1794) are the `Just finished:` and `Next:` clauses of that sentence
+(`deliveries.work_parts`), each null when the sprint is not progressing or the clause has nothing to say. `done_text` is
+`deliveries.DONE_TEXT` over the landed and the not-dropped issues ("1 of 5 tasks done", `task` when one), null when the sprint is not
+progressing. `report_groups` is null then too; otherwise it is the not-dropped issues in the groups `delivery` ("Working now"),
+`queued` ("Next"), `landed` ("Done") and `held` ("Waiting for proof it works") in that order, an empty group left out,
+each `{"group", "text", "issues": [{"issue", "title", "url"}, ...]}` with `title` the `shown_title` or null and `url`
+`ISSUE_URL` (`https://github.com/<project id>/issues/<n>`, as the tracker cards build it). Observations come only from the sprint's fold,
 never from the `deliveries` mapping: a run leaves that mapping once its final record exists, while
 the fold keeps its last stage and movement, so they outlive the run. `waiting` is the number of
 open inbox items of registered projects whose project is the sprint's and whose issue is one of the
@@ -824,7 +834,8 @@ is `OVERLAP_UNSETTLED_TEXT` over the two sprints' titles in that order and the f
 `inbox`, count, headline, sentence or `stale` (#1347, ADR-console-085).
 Every sprint entry, running or finished, carries `live_faults`: the sprint's standing live-fault
 declarations (`open_faults`, so never a withdrawn one) in id order, `[]` when none. `text` is
-`LIVE_FAULT_TEXT` over the issue, `observed`, `when` and `proven`; `at` is the declaration's own time, unchanged. A live fault is never an inbox item and changes no `inbox`, count, headline, sentence or
+`LIVE_FAULT_TEXT` over the issue, `observed`, `when` and `proven`; `hit_text` (#1794) is `LIVE_FAULT_HIT_TEXT` over `observed`
+("Users hit: <observed>") and `evidence_text` is `LIVE_FAULT_EVIDENCE_TEXT` ("Seen <when> on #<issue>, proven by <proven>"); `at` is the declaration's own time, unchanged. A live fault is never an inbox item and changes no `inbox`, count, headline, sentence or
 `stale` (#1432).
 Every entry carries `owner`, false for a sprint's notice. The project's open owner notices
 (`owner_notices`, a map from project id to its folded owner notices, default none; only
@@ -1054,6 +1065,9 @@ FINISHED_LABEL = "Finished sprints"
 QUESTIONS_LABEL = "Questions"
 UNMANAGED_LABEL = "Not yet managed"
 LIVE_FAULT_TEXT = "Fault users meet now in production on #{issue}: {observed}, seen {when}, proven by {proven}"
+LIVE_FAULT_HIT_TEXT = "Users hit: {observed}"
+LIVE_FAULT_EVIDENCE_TEXT = "Seen {when} on #{issue}, proven by {proven}"
+ISSUE_URL = "https://github.com/{project_id}/issues/{issue}"
 OVERLAP_UNSETTLED_TEXT = card_entries.OVERLAP_UNSETTLED_TEXT
 ASK_WORKING_TEXT = "Working on it"
 ASK_ANSWERED_TEXT = "Answered"
@@ -2011,6 +2025,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
+    parts = (None, None, None) if report is None else work_words.work_parts(
+        groups, report.finished, titles, sprint_title(state))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
@@ -2045,6 +2061,12 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "progress_text": work_words.progress_text(counts) if progressing else None,
         "work_text": work if progressing and not now_titled else None, "now_titled": now_titled,
         "legend": work_words.progress_legend(counts) if progressing else None,
+        "finished_text": parts[1] if progressing else None,
+        "next_text": parts[2] if progressing else None,
+        "done_text": work_words.done_text(counts["landed"], len(groups)) if progressing else None,
+        "report_groups": (work_words.report_groups(
+            groups, titles, sprint_title(state),
+            lambda issue: ISSUE_URL.format(project_id=state.project_id, issue=issue)) if progressing else None),
         "status": report.status if progressing else None,
         "status_at": report.at if progressing else None,
         "next": report.next_step if progressing else None,
@@ -2059,7 +2081,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                    for r in checks],
         "waits": [dict(w) for w in wait_lines],
         "live_faults": [{**fault_entry(f), "text": LIVE_FAULT_TEXT.format(
-            issue=f.issue, observed=f.observed, when=f.when, proven=f.proven)}
+            issue=f.issue, observed=f.observed, when=f.when, proven=f.proven),
+                         "hit_text": LIVE_FAULT_HIT_TEXT.format(observed=f.observed),
+                         "evidence_text": LIVE_FAULT_EVIDENCE_TEXT.format(
+                             when=f.when, issue=f.issue, proven=f.proven)}
                         for f in open_faults(state)],
         "sessions": [_session_entry(s, deliveries, now_ms, STATE_TEXT, waits_of)
                      for s in _ordered(sessions)],
