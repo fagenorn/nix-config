@@ -1346,7 +1346,9 @@ def _keep(args: Any) -> tuple[int, dict[str, Any]]:
                     prefix=return_prefix(args.branch))
         regs, freed = read_returns(args.repo, args.branch)
         if not any(f.pr == args.pr for f in freed):  # `land forget` took the free time after the read above
-            drop_leases(args.repo, node, [w for w in regs if w.pr == args.pr])
+            left = drop_leases(args.repo, node, [w for w in regs if w.pr == args.pr])
+            if left:
+                raise forge_api.ForgeError("gh_failed", f"{left[0].ref} was not deleted")
             return 0, result(args, "ended", pr=args.pr)
         left = args.seconds - (monotonic() - start)
         if left <= 0:

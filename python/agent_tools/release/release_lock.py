@@ -24,7 +24,8 @@ retries an `acquire` that fails with a transient forge error (a `gh` timeout, an
 connection failure) once more, after its 20 s first backoff, as `forge-claim` retries a one-shot
 `land acquire`; a `release` is tried once, since it runs after the merge and a lock left behind
 is stale. `call` never raises: a lock that cannot be released must not fail a published release,
-and a child that cannot start or prints a line that is no answer is an `error` verdict. A lock
+and a child that cannot start or prints a line that is no answer, or an `already_held` or `acquired` that does not
+name `sha` as the lock's, is an `error` verdict. A lock
 left behind is taken over by the staleness rules of `forge_land_lock` (D3 once the release pull
 request is merged or closed, D4 after 45 minutes idle).
 """
@@ -55,6 +56,8 @@ def call(action: str, repository: str, branch: str, sha: str) -> dict[str, Any]:
                 "--repo", repository, "--branch", branch, "--sha", sha, *OPTIONS[action]]
         result = land_lock_adapter.land(argv)
         detail = None
+        if action == "acquire" and result["verdict"] in (HELD, "acquired") and result["lock_sha"] != sha:
+            raise ValueError(f"the {result['verdict']} answer holds {result['lock_sha']!r}, not {sha}")
         if result["verdict"] == "error":
             detail = f"{result.get('error')}: {result.get('detail')}"[:DETAIL_LIMIT]
         elif result["pr"] is not None and result["verdict"] in ("held_by", "lost_to", "not_held"):

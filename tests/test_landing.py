@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from agent_tools.claims import forge_land_lock, forge_markers, land_lock_adapter
@@ -1224,6 +1225,26 @@ class ReleaseTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual((status, freed["verdict"]), (0, "released"), freed)
         self.assertNotIn(LOCK_REF, land.forge.refs())
         self.assertEqual(children.argvs[1:], [[*base, "land", "status", *tail], [*base, "land", "release", *tail, "--tries", "1"]])
+
+    def test_a_status_answer_without_a_sha_is_an_unreleased_lock_not_a_release_or_a_crash(self):
+        class Answers:
+            def __init__(self, line):
+                self.line, self.argvs = line, []
+
+            def run(self, argv, **kwargs):
+                self.argvs.append(list(argv))
+                return SimpleNamespace(stdout=json.dumps(self.line) + "\n", returncode=0)
+
+        land, holder, _ = self.world(SHA)
+        for line in ({"verdict": "held_by"}, {"verdict": "held_by", "lock_sha": [SHA]}, {"verdict": "bogus"}):
+            with self.subTest(line=line):
+                children = Answers(line)
+                install(self, children)
+                status, freed = self.free(land, holder)
+                self.assertEqual((status, freed["verdict"]), (0, "unreleased"), freed)
+                self.assertIn("payload_invalid", freed["detail"])
+                self.assertEqual([argv[argv.index("land") + 1] for argv in children.argvs], ["status"])
+        self.assertEqual(land.forge.refs()[LOCK_REF], SHA)
 
     def test_a_land_lock_child_that_cannot_start_is_a_closed_failure_and_an_unreleased_lock(self):
         class Unstartable:

@@ -103,6 +103,15 @@ class ReleaseLockCallTest(unittest.TestCase):
         self.assertEqual(lock["verdict"], "error")
         self.assertEqual(lock["detail"], "no_open_pr: no_open_pr: x")
 
+    def test_an_acquire_that_does_not_name_the_requested_sha_is_an_error_verdict(self):
+        for verdict in ("already_held", "acquired"):
+            for lock_sha in (None, OTHER, [COMMIT]):
+                with self.subTest(verdict=verdict, lock_sha=lock_sha):
+                    lock, _ = self.run_call("acquire", {"verdict": verdict, "lock_sha": lock_sha, "pr": None,
+                                                        "by": None})
+                    self.assertEqual((lock["verdict"], lock["lock_sha"]), ("error", None))
+                    self.assertIn("not " + COMMIT, lock["detail"])
+
     def test_a_malformed_line_or_a_failed_child_is_an_error_verdict_not_a_raise(self):
         for stdout in ("", "not json\n", '{"verdict": "released"}\n'):
             with self.subTest(stdout=stdout):

@@ -234,13 +234,9 @@ bound for the process (0: `checks` answers `pending` after one read and `lock` a
 waiting); any other value is ignored. The lock wait is the `--bound` of the `forge-claim land acquire --wait` child
 (`LANDING_BOUND_SECONDS` capped at 3000, the child's own bound when the variable is unset).
 
-Every lock call is one `forge-claim land` child run through `land_lock_adapter`, and the answer's `verdict` and `error`
-are graded, not an exit status: `no_open_pr` is `no-pull`, `usage` a `usage` failure, any other `error` a failure with
-its code, detail and `transient`, `land-contended`, `held_by` and `lost_to` are `contended`; a line that is no JSON
-answer, or a `dotnet` row without `AGENT_TOOLS_DOTNET`, is `payload_invalid`. A one-shot `acquire` and a release that
-keeps no place pass `--tries 1`; `free` reads `land status` only when a lock step held a sha, passing one of them.
-`release` ends the attempt with one `land forget --repo --branch --pr <opened pr>` child, its answer ignored: a
-registration it leaves lapses after the land lock's `LEASE_LAPSE`. Landing imports no `forge_land_lock`.
+Every lock call is one `forge-claim land` child, run and graded by `lock_child` (the answer's `verdict` and `error`, not
+an exit status). `free` reads `land status` only when a lock step held a sha, passing one of them. `release` ends the
+attempt with one `land forget --repo --branch --pr <opened pr>` child. Landing imports no `forge_land_lock`.
 
 `criteria_close(body)` and `placement(repo_root, issue)` are the policy the engine's later
 steps import: whether the issue's criteria let a pull request close it, and the branch, the
@@ -261,11 +257,12 @@ from datetime import datetime
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from agent_tools.claims import issue_body, land_lock_adapter
-from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, look_approval, stdin_args,
+from agent_tools.claims import issue_body
+from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, lock_child, look_approval, stdin_args,
                                   touched_tests, unrelated_red)
+from agent_tools.delivery.lock_child import Failure
 from agent_tools.project_contract import resolve_project, size_findings
-from agent_tools.system import forge_api, siblings
+from agent_tools.system import forge_api
 from agent_tools.verification import suite_record, verified_tree, verify_checks
 
 GIT_TIMEOUT = 120
@@ -273,8 +270,6 @@ CUT_FIX_NOTES = "the session was cut by its wall bound after committing, so it r
 CHECK_POLL_SECONDS = 30
 CHECK_BOUND_SECONDS = 3000
 LOCK_BOUND: int | None = None  # `LANDING_BOUND_SECONDS` for `land acquire --wait --bound`; none leaves the child's own bound
-LOCK_BOUND_MAX = 3000  # the largest `--bound` the child takes
-CONTENDED = ("land-contended", "held_by", "lost_to")  # the acquire verdicts of a lock another pull request holds
 NO_RUN_GRACE_SECONDS = 300
 CHECK_FIELDS = "headRefOid,mergeable,statusCheckRollup"
 GREEN_CONCLUSIONS = ("SUCCESS", "SKIPPED", "NEUTRAL")
@@ -287,6 +282,7 @@ UNSETTLED_STATES = ("PENDING", "EXPECTED")
 TREE_ID = re.compile(r"^[0-9a-f]{40}$")
 STARTED_AT = re.compile(r"^(19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 LOCK_HELD = ("already_held", "moved")
+STATUS_HELD = ("held_by", "stale")  # the `land status` verdicts of a lock that exists, with its `lock_sha`
 # `mergeStateStatus` readings that let a branch behind `main` merge as it is, and the rule a `BEHIND` one names.
 DISJOINT_STATES = ("CLEAN", "UNSTABLE", "HAS_HOOKS")
 FORCED_RULE = land_tally.FORCED_RULE
@@ -307,16 +303,6 @@ REMOVED_FROM_TITLE = re.compile("[\"'$`\\\\!\r\n]")
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
                   "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
                   "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE")
-
-
-class Failure(Exception):
-    """A closed failure: the code, its detail and whether a retry may succeed."""
-
-    def __init__(self, code: str, detail: object, transient: bool = False) -> None:
-        super().__init__(code)
-        self.code = code
-        self.detail = detail
-        self.transient = transient
 
 
 class _Parser(argparse.ArgumentParser):
@@ -622,60 +608,18 @@ def merged(args: argparse.Namespace) -> dict:
 
 def _land_lock(action: str, args: argparse.Namespace, *, wait: bool, tries: int | None = None,
                bound: int | None = None) -> dict:
-    """`_lock_call` on the delivery's repository, integration branch and head; a failure is a `Failure`."""
-    return _lock_call(action, args.repo, args.integration_branch, args.head, wait=wait, tries=tries, bound=bound)
-
-
-def _lock_call(action: str, repo: str, branch: str, sha: str, *, wait: bool = False, since: int | None = None,
-               tries: int | None = None, bound: int | None = None) -> dict:
-    """The answer of one `forge-claim land <action>` child; a `since` makes a release keep the caller's place at it
-    (ADR-claims-013), `tries` caps its tries and `bound` its wait. A line that is no answer is a `Failure`."""
-    tail = ["land", action, "--repo", repo, "--branch", branch, "--sha", sha]
-    tail += ["--wait"] if wait else []
-    tail += ["--bound", str(bound)] if bound is not None else []
-    tail += ["--tries", str(tries)] if tries is not None else []
-    # `--from-step`: this process ends with the step, so the keeper follows the session above it, as it did in process
-    tail += ["--keep-place", "--since", str(since), "--from-step"] if since is not None else []
-    try:
-        answer = land_lock_adapter.land([*siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW), *tail])
-    except (ValueError, OSError, siblings.DotnetToolUnset) as error:
-        raise Failure("payload_invalid", f"the land lock answered no line: {error}") from None
-    if not isinstance(answer, dict) or not isinstance(answer.get("verdict"), str):
-        raise Failure("payload_invalid", "the land lock answered no verdict")
-    return answer
-
-
-def _lock_failure(answer: dict) -> Failure:
-    """The `Failure` of an `error` answer: its code, detail and transient, as the forge failure it reports."""
-    code = answer.get("error")
-    return Failure(code if isinstance(code, str) else "payload_invalid", answer.get("detail"),
-                   answer.get("transient") is True)
-
-
-def _lock_reading(answer: dict, held: Mapping[str, str]) -> dict:
-    """The verdict of an acquire answer: `held` maps the lock verdicts that are not contention."""
-    verdict = answer["verdict"]
-    if verdict == "error" and answer.get("error") == "no_open_pr":
-        return {"verdict": "no-pull", "lock": answer}
-    if verdict == "error" and answer.get("error") == "usage":
-        raise Failure("usage", answer.get("detail"))
-    if verdict == "error":
-        raise _lock_failure(answer)
-    if verdict in held:
-        return {"verdict": held[verdict], "lock": answer}
-    if verdict in CONTENDED:
-        return {"verdict": "contended", "lock": answer}
-    raise Failure("payload_invalid", f"the land lock answered {verdict}")
+    """`lock_child.ask` on the delivery's repository, integration branch and head; a failure is a `Failure`."""
+    return lock_child.ask(action, args.repo, args.integration_branch, args.head, wait=wait, tries=tries, bound=bound)
 
 
 def lock(args: argparse.Namespace) -> dict:
     answer = _land_lock("acquire", args, wait=True, bound=LOCK_BOUND)
-    return _lock_reading(answer, {"acquired": "held", "already_held": "held", "moved": "held"})
+    return lock_child.reading(answer, {"acquired": "held", "already_held": "held", "moved": "held"})
 
 
 def held(args: argparse.Namespace) -> dict:
     answer = _land_lock("acquire", args, wait=False, tries=1)
-    reading = _lock_reading(answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
+    reading = lock_child.reading(answer, {"acquired": "retaken", "already_held": "held", "moved": "held"})
     if reading["verdict"] != "held" or args.holder is None or not _tally(land_tally.looked, args.holder):
         return reading
     if args.issue is None or args.pr is None:
@@ -801,19 +745,23 @@ def _free(repo: str, integration_branch: str, holder: str, *, keep_place: bool =
         shas = _held_shas(holder)
         if not shas:
             return {"verdict": "released"}  # a lock no step held is none of this delivery's: no forge read
-        reading = _lock_call("status", repo, integration_branch, min(shas))
+        reading = lock_child.ask("status", repo, integration_branch, min(shas))
         if reading["verdict"] == "error":
-            raise _lock_failure(reading)
+            raise lock_child.failure(reading)
+        if reading["verdict"] == "free":
+            return {"verdict": "released"}
         sha = reading.get("lock_sha")
-        if reading["verdict"] == "free" or sha not in shas:
+        if reading["verdict"] not in STATUS_HELD or not isinstance(sha, str):
+            raise Failure("payload_invalid", f"the land status answered {reading['verdict']} with no lock sha")
+        if sha not in shas:
             return {"verdict": "released"}
         since = _tally(land_tally.first_since, holder) if keep_place else None
         if since is None:
-            answer = _lock_call("release", repo, integration_branch, sha, tries=1)
+            answer = lock_child.ask("release", repo, integration_branch, sha, tries=1)
         else:
-            answer = _lock_call("release", repo, integration_branch, sha, since=since)
+            answer = lock_child.ask("release", repo, integration_branch, sha, since=since)
         if answer["verdict"] == "error":
-            raise _lock_failure(answer)
+            raise lock_child.failure(answer)
     except (Failure, land_tally.TallyError) as failure:
         return {"verdict": "unreleased", "detail": f"{failure.code}: {failure.detail}"}
     if answer["verdict"] in ("released", "not_held"):
@@ -835,10 +783,8 @@ def _forget_place(repo: str, integration_branch: str, holder: str) -> None:
         pr = opened.get("pr") if isinstance(opened, dict) else None
         if not isinstance(pr, int) or isinstance(pr, bool):
             return
-        argv = [*siblings.platform_argv(land_lock_adapter.NAME, land_lock_adapter.ROW), "land", "forget",
-                "--repo", repo, "--branch", integration_branch, "--pr", str(pr)]
-        land_lock_adapter.land(argv)
-    except (ValueError, OSError, siblings.DotnetToolUnset, land_tally.TallyError):
+        lock_child.forget(repo, integration_branch, pr)
+    except land_tally.TallyError:
         pass  # it lapses by itself after LEASE_LAPSE
 
 
@@ -1519,7 +1465,7 @@ def _apply_bound() -> None:
     if text.isascii() and text.isdigit():
         global CHECK_BOUND_SECONDS, LOCK_BOUND
         CHECK_BOUND_SECONDS = int(text)
-        LOCK_BOUND = min(int(text), LOCK_BOUND_MAX)
+        LOCK_BOUND = min(int(text), lock_child.LOCK_BOUND_MAX)
 
 
 def main(argv: list[str] | None = None) -> int:

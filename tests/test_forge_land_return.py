@@ -195,20 +195,47 @@ class ReturnPlaceTest(base.QueueTest):
     def test_a_forget_that_runs_between_a_keepers_read_and_its_write_leaves_no_registration(self):
         self.world.set_ref(f"{RETURN}freed-11-{EPOCH}", A)
         self.world.set_ref(f"{RETURN}{EPOCH}-11-{EPOCH}", A)
-        real, forgot = land_lock.write_lease, []
+        real, forgot, written = land_lock.write_lease, [], []
 
         def forgotten_first(*args, **kwargs):
             if not forgot:
                 forgot.append(run(*self.forget_args()))  # the landing's forget lands after the keeper's read
-            return real(*args, **kwargs)
+            wrote = real(*args, **kwargs)
+            written.append(self.returned())
+            return wrote
 
-        clock = self.clock(lambda elapsed: None)
+        clock = self.clock(lambda elapsed: None, offset=60)  # the keeper's beat is a new name, not the seeded one
         with mock.patch.object(land_lock, "write_lease", forgotten_first), \
                 mock.patch.object(land_lock, "monotonic", clock.monotonic), mock.patch.object(land_lock, "sleep", clock.sleep):
             code, out = run(*land("keep", A, "--pr", "11", "--since", str(EPOCH), "--seconds", "600"))
         self.assertEqual((forgot[0][0], forgot[0][1]["verdict"]), (0, "forgotten"))
         self.assertEqual((code, out["verdict"]), (0, "ended"))
-        self.assertEqual(self.returned(), {})
+        self.assertEqual(written, [{f"{EPOCH}-11-{EPOCH + 60}": A}])  # the keeper wrote a beat after the forget...
+        self.assertEqual(self.returned(), {})  # ...and took it back
+
+    def test_a_keeper_that_cannot_take_back_its_late_beat_reports_the_ref_that_survives(self):
+        self.world.set_ref(f"{RETURN}freed-11-{EPOCH}", A)
+        self.world.set_ref(f"{RETURN}{EPOCH}-11-{EPOCH}", A)
+        real, swapped, forgot = land_lock.write_lease, land_lock.fm.cas_ref, []
+
+        def forgotten_first(*args, **kwargs):
+            if not forgot:
+                forgot.append(run(*self.forget_args()))
+            return real(*args, **kwargs)
+
+        def refused_after_the_forget(*args, **kwargs):
+            if forgot:
+                raise land_lock.fm.ForgeError("gh_failed", "forge refused the delete", transient=True)
+            return swapped(*args, **kwargs)
+
+        clock = self.clock(lambda elapsed: None, offset=60)
+        with mock.patch.object(land_lock, "write_lease", forgotten_first), \
+                mock.patch.object(land_lock.fm, "cas_ref", refused_after_the_forget), \
+                mock.patch.object(land_lock, "monotonic", clock.monotonic), mock.patch.object(land_lock, "sleep", clock.sleep):
+            code, out = run(*land("keep", A, "--pr", "11", "--since", str(EPOCH), "--seconds", "600"))
+        self.assertEqual((code, out["verdict"], out["error"]), (1, "error", "gh_failed"))
+        self.assertIn(f"{EPOCH}-11-{EPOCH + 60}", out["detail"])
+        self.assertEqual(self.returned(), {f"{EPOCH}-11-{EPOCH + 60}": A})
 
     def test_a_forget_removes_the_registration_a_keeper_rewrote_after_the_free_time_went(self):
         self.world.set_ref(f"{RETURN}freed-11-{EPOCH}", A)

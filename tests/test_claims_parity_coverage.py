@@ -10,8 +10,8 @@ normalization the recorder stores); values never count. The sources it reads:
   `preflight.branch` is `--branch`), and a `check` taking its step's members;
 - `engine_runs`: the `forge-claim` call of `engine_runs.py`, found in its syntax tree;
 - `deliver-standard.js` and `deliver-batch.js`: the command strings of their prompts;
-- `landing.py`: the argv written out whole (`_forget_place`'s `land forget --repo --branch --pr`), and the `_land_lock` and
-  `_lock_call` calls with a constant action, read from its syntax tree (`wait=True`
+- `landing.py` and `lock_child.py`: the argv written out whole (`lock_child.forget`'s `land forget --repo --branch --pr`),
+  and the `_land_lock` and `lock_child.ask` calls with a constant action, read from their syntax trees (`wait=True`
   is `--wait`, a `since=` is `--keep-place --since --from-step`, `tries=` and `bound=` are `--tries` and `--bound`), each the CLI
   form with `--repo --branch --sha`;
 - `release_lock.py`: its `OPTIONS`, each action the CLI form with `--repo --branch --sha` and the `--` flags of its
@@ -62,9 +62,10 @@ NIX_FILES = ("home/common/claude-code/default.nix", "home/common/verify-pending/
              "home/common/verify-pending/*.sh")
 LANDING = REPO / "python" / "agent_tools" / "delivery" / "landing.py"
 LAND_LOCK = REPO / "python" / "agent_tools" / "claims" / "forge_land_lock.py"
+LOCK_CHILD = REPO / "python" / "agent_tools" / "delivery" / "lock_child.py"
 RELEASE_LOCK = REPO / "python" / "agent_tools" / "release" / "release_lock.py"
-SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "landing.py", "release_lock.py",
-           "forge_land_lock.py", "skills", "standards", "nix")
+SOURCES = ("engine", "engine_runs", "deliver-standard.js", "deliver-batch.js", "landing.py", "lock_child.py",
+           "release_lock.py", "forge_land_lock.py", "skills", "standards", "nix")
 
 # ship-release's resume form, spelled only as prose, so no extractor reads it: it is named here.
 RESUME_FORM = ("forge-claim", "land acquire --branch --release --repo --sha --wait")
@@ -184,12 +185,13 @@ LAND_ARGS = ["--repo", "--branch", "--sha"]
 
 
 def landing_sites(path: Path) -> list[Site]:
-    """The `_land_lock(<action>, args, wait=, tries=, bound=)` and `_lock_call(<action>, repo, branch, sha, wait=,
-    since=, tries=, bound=)` calls of `landing.py` with a constant action: the CLI form each makes as a child."""
+    """The `_land_lock(<action>, args, wait=, tries=, bound=)` and `lock_child.ask(<action>, repo, branch, sha, wait=,
+    since=, tries=, bound=)` calls of `path` with a constant action: the CLI form each makes as a child."""
     sites = []
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in ("_land_lock", "_lock_call") and node.args
+        callee = node.func.id if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) else \
+            node.func.attr if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) else None
+        if not (callee in ("_land_lock", "ask") and node.args
                 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
             continue
         keywords = {keyword.arg: keyword.value for keyword in node.keywords}
@@ -199,8 +201,8 @@ def landing_sites(path: Path) -> list[Site]:
         flags += ["--keep-place", "--since", "--from-step"] if "since" in keywords else []
         sites.append(site("forge-claim", ["land", node.args[0].value], flags, path.name, path.name))
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):  # an argv written out whole, as `land forget` is
-        words = [item.value for item in node.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)] \
-            if isinstance(node, ast.List) else []
+        items = node.elts if isinstance(node, ast.List) else node.args if isinstance(node, ast.Call) else []
+        words = [item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, str)]
         if "land" in words and words.index("land") + 1 < len(words) and not words[words.index("land") + 1].startswith("-"):
             tail = words[words.index("land") + 1:]
             sites.append(site("forge-claim", ["land", tail[0]], [word for word in tail if word.startswith("--")],
@@ -260,7 +262,8 @@ def all_text_sites(text: str, source: str, where: str) -> list[Site]:
 def repository_sites(root: Path = REPO) -> list[Site]:
     """Every call site of the repository, `land` included."""
     sites = procedure_sites(root / PROCEDURES.relative_to(REPO)) + engine_runs_sites(root / ENGINE_RUNS.relative_to(REPO))
-    sites += landing_sites(root / LANDING.relative_to(REPO)) + release_lock_sites(root / RELEASE_LOCK.relative_to(REPO))
+    sites += landing_sites(root / LANDING.relative_to(REPO)) + landing_sites(root / LOCK_CHILD.relative_to(REPO))
+    sites += release_lock_sites(root / RELEASE_LOCK.relative_to(REPO))
     sites += spawn_sites(root / LAND_LOCK.relative_to(REPO))
     for name in ("deliver-standard.js", "deliver-batch.js"):
         path = root / PROGRAMS.relative_to(REPO) / name
@@ -319,7 +322,7 @@ class CallFormCoverageTest(unittest.TestCase):
             ("keep", "--pr --seconds --since"), ("keep", "--owner --owner-start --pr --seconds --since"))}
         expected.add("land forget --branch --pr --repo")
         self.assertEqual(set(found), expected)
-        self.assertEqual(found["land forget --branch --pr --repo"], {"landing.py"})
+        self.assertEqual(found["land forget --branch --pr --repo"], {"lock_child.py"})
         for form in ("land acquire --branch --lease --repo --sha", "land acquire --branch --lease --repo --sha --wait"):
             self.assertTrue({"deliver-standard.js", "deliver-batch.js"} <= found[form], form)
         self.assertIn("landing.py", found["land release --branch --from-step --keep-place --repo --sha --since"])
