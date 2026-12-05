@@ -20,12 +20,10 @@ public sealed record LandResult(
     int? WaitedS = null,
     IReadOnlyDictionary<string, object?>? Extras = null)
 {
-    private static readonly string[] Actions = ["acquire", "release", "status", "refresh", "hold", "keep", "forget"];
-
     /// <summary>The answer of a usage error: only the action (when argv names one) is known, every other key null.</summary>
     public static LandResult Usage(IReadOnlyList<string> argv, string detail) =>
         new(
-            argv.Count > 1 && Actions.Contains(argv[1]) ? argv[1] : null,
+            argv.Count > 1 && ForgeLandArguments.IsAction(argv[1]) ? argv[1] : null,
             null,
             null,
             null,

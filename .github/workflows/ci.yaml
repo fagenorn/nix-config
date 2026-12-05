@@ -109,10 +109,8 @@ jobs:
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"
           HOME="$RUNNER_TEMP/dotnet-home" DOTNET_CLI_TELEMETRY_OPTOUT=1 "$exe" commands > "$RUNNER_TEMP/commands.txt"
           grep -qx commands "$RUNNER_TEMP/commands.txt"
-      # The recorded forge-claim corpus replays against the executable just built (the package path is already
-      # in the store): a differing case, or a missing forge-claim row, exits 1 and fails the job, and a replay that does not
-      # end on exactly the 120 recorded cases (a case removed from the corpus) fails it too. The 120 are the 73 claim, usage
-      # and help cases, the 41 one-shot land cases (forget included) and the 6 land/acquire-wait/ cases; land/hold/ stays out until #2203 builds it.
+      # The recorded forge-claim corpus replays against the executable just built: a differing case, or a missing
+      # forge-claim row, fails the job. The count is pinned so a case removed from the corpus fails it too.
       - name: Replay the claims parity corpus
         run: |
           exe="$(nix build --no-link --print-out-paths '.#packages.x86_64-linux.agent-tools-dotnet')/bin/agent-tools"

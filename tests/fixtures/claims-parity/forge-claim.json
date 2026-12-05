@@ -6334,7 +6334,8 @@
    ],
    "stdin": null,
    "env": {
-    "CLAIMS_PARITY_OWNER": "4321 Mon Nov  2 10:00:00 2026"
+    "CLAIMS_PARITY_OWNER": "4321 Mon Nov  2 10:00:00 2026",
+    "CLAIMS_PARITY_OWNER_ABOVE": "4000 Mon Nov  2 09:00:00 2026"
    },
    "arrange": {
     "repo": "octo/widgets",
@@ -6496,9 +6497,9 @@
       "--seconds",
       "2400",
       "--owner",
-      "4321",
+      "4000",
       "--owner-start",
-      "Mon Nov  2 10:00:00 2026"
+      "Mon Nov  2 09:00:00 2026"
      ]
     ]
    }

@@ -16,8 +16,6 @@ internal static class ForgeLandArguments
 {
     private const string ShaRegex = "[0-9a-f]{40}";
 
-    private static readonly string[] Actions = ["acquire", "release", "status", "refresh", "hold", "keep", "forget"];
-
     private static readonly Option Help = new(["-h", "--help"], "help");
     private static readonly Option Repo = new(["--repo"], "repo", Required: true);
     private static readonly Option Branch = new(["--branch"], "branch", Required: true);
@@ -58,6 +56,9 @@ internal static class ForgeLandArguments
         ["branch"] = (Whole(ForgeClaimArguments.BranchRegex), ForgeClaimArguments.BranchRegex),
         ["sha"] = (Whole(ShaRegex), ShaRegex),
     };
+
+    /// <summary>Whether <paramref name="name"/> is an action the parser takes.</summary>
+    internal static bool IsAction(string name) => Subcommands.ContainsKey(name);
 
     private static readonly Regex Digits = new(@"\A[0-9]+\z", RegexOptions.CultureInvariant);
 
@@ -104,9 +105,9 @@ internal static class ForgeLandArguments
             throw Refuse("the following arguments are required: action");
         }
 
-        if (!Actions.Contains(action))
+        if (!IsAction(action))
         {
-            throw Refuse($"argument action: invalid choice: {PythonRepr.Of(action)} (choose from {string.Join(", ", Actions)})");
+            throw Refuse($"argument action: invalid choice: {PythonRepr.Of(action)} (choose from {string.Join(", ", Subcommands.Keys)})");
         }
 
         var (options, help) = Subcommands[action];

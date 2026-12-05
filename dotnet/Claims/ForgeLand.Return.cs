@@ -118,7 +118,7 @@ public sealed partial class ForgeLand
         ];
         try
         {
-            return processes?.StartKeeper(argv);
+            return processes?.StartKeeper(argv, request.FromStep);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

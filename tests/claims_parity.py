@@ -45,6 +45,7 @@ started under replay: the environment carries `CLAIMS_PARITY_SPAWNED`, a file th
 line to for each, its argv from the verb `land` on, and it answers the pid 4242; the harness records the lines as
 `spawned` in a result that has any, and a difference there is a difference of the run. `CLAIMS_PARITY_OWNER` (a
 case's `env`) is the owner process, `<pid> <start time>`, the implementation names to it; unset, it has none.
+`CLAIMS_PARITY_OWNER_ABOVE` is the owner of a keeper started from a step (`--from-step`): the session above it.
 
 A transient forge error sleeps for forge-claim's backoff (20 s, then 40 s) on the fake clock, so the corpus holds
 non-transient errors and the transient ones whose hidden `--tries` caps the retry at one or two tries.
@@ -891,7 +892,7 @@ def land_cases() -> list[tuple[str, dict]]:
                   at("release", A, "--keep-place", "--since", str(ago(300))), {LOCK: A}, [*ahead, now_reply()], env=owner),
         land_case("release/keep-place-from-a-step-starts-a-keeper-owned-by-its-session",
                   at("release", A, "--keep-place", "--since", str(ago(300)), "--from-step"), {LOCK: A},
-                  [*ahead, now_reply()], env=owner),
+                  [*ahead, now_reply()], env={**owner, "CLAIMS_PARITY_OWNER_ABOVE": "4000 Mon Nov  2 09:00:00 2026"}),
         land_case("release/keep-place-starts-a-keeper-without-an-owner",
                   at("release", A, "--keep-place", "--since", str(ago(300))), {LOCK: A}, [*ahead, now_reply()]),
         land_case("forget/drops-only-its-registrations", ["forget", "--repo", SLUG, "--branch", BRANCH, "--pr", "7"],
