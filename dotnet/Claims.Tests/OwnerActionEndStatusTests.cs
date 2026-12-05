@@ -384,6 +384,8 @@ public sealed class OwnerActionEndStatusTests
 
         Assert.Equal(0, exit);
         Assert.Equal([30], Ids(line, "ended"));
+        // The end marker of 30 is never trusted here (no posted association), yet 30 stays ended in the label re-check: the label is dropped and not put back.
+        Assert.Equal([.. Ends((30, "resolved")), OwnerActionKit.AnsweredRemove, OwnerActionRemove], world.Mutations());
     }
 
     [Fact]
