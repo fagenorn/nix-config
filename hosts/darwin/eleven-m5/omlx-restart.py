@@ -20,9 +20,11 @@ message naming the server's user, before any kill.
 first line of stdin and asks the authenticated `/api/status` for the requests in flight. It restarts only
 when no request is active or waiting and no model but a `--pinned-model` is loaded or loading, and it
 sends the key to a loopback `http` URL only, through a read that follows no redirect, and only after
-`lsof` shows that this account's `omlx-server` is the listener on the status port (a health answer
-cannot tell whose server answered). Every state it
-cannot read defers. Exit 0 is restarted, 75 deferred (one stderr line), 1 the kill failed.
+`lsof` (`-Fpcu`) shows the pid and uid of each listener on the status port and `ps -o uid=,comm= -p <pid>`
+(`--ps-bin`, default /bin/ps) shows that every one is this account's `omlx-server`, the name `pkill -x`
+matches (a health answer cannot tell whose server answered). lsof's own name for the process, the kernel's
+short `Python` for the running server, never decides. A ps that fails or a pid that has left defers. Every
+state it cannot read defers. Exit 0 is restarted, 75 deferred (one stderr line), 1 the kill failed.
 """
 
 import argparse
@@ -43,6 +45,7 @@ DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 DEFERRED = 75
 LISTENER_BIN = "/usr/sbin/lsof"
+PS_BIN = "/bin/ps"
 SERVER_NAME = "omlx-server"
 
 
@@ -173,13 +176,31 @@ def classify_health(health_url):
     return f"server state unknown: status {status} with an unexpected body"
 
 
-def own_server_listens(listener_bin, status_url):
+def program_of(ps_bin, pid):
+    """The (uid, name) `ps -o uid=,comm= -p <pid>` prints, or None when ps fails or the pid has left."""
+    try:
+        found = subprocess.run(
+            [ps_bin, "-o", "uid=,comm=", "-p", pid],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=HEALTH_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = found.stdout.splitlines()
+    if found.returncode != 0 or len(lines) != 1:
+        return None
+    uid, _, name = lines[0].strip().partition(" ")
+    return (uid, name.strip()) if uid and name.strip() else None
+
+
+def own_server_listens(listener_bin, status_url, ps_bin=PS_BIN):
     """True when every listener `listener_bin` (lsof) shows on the status port is this account's oMLX server.
 
-    lsof lists only this account's sockets, so a listener of another account shows as none."""
+    lsof gives each listener's pid and uid; the program name is `ps -o comm=`, the name `pkill -x` matches,
+    because lsof's own name is the kernel's short one (`Python` for the running server). lsof lists only
+    this account's sockets, so a listener of another account shows as none. A ps that fails or a pid that
+    has left is not the server."""
     port = urllib.parse.urlsplit(status_url).port or 80
-    uid = os.getuid()
-    argv = [listener_bin, "+c", "0", "-nP", "-a", "-u", str(uid), f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcu"]
+    uid = str(os.getuid())
+    argv = [listener_bin, "+c", "0", "-nP", "-a", "-u", uid, f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcu"]
     try:
         found = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=HEALTH_TIMEOUT_SECONDS)
@@ -188,14 +209,20 @@ def own_server_listens(listener_bin, status_url):
     owners: list[dict] = []
     for line in found.stdout.splitlines():
         if line.startswith("p"):
-            owners.append({})
-        elif owners and line[:1] in ("c", "u"):
-            owners[-1][line[0]] = line[1:]
-    return bool(owners) and all(
-        owner.get("c") == SERVER_NAME and owner.get("u") == str(uid) for owner in owners)
+            owners.append({"p": line[1:]})
+        elif owners and line[:1] == "u":
+            owners[-1]["u"] = line[1:]
+    if not owners:
+        return False
+    for owner in owners:
+        if not owner["p"].isdigit() or owner.get("u") != uid:
+            return False
+        if program_of(ps_bin, owner["p"]) != (uid, SERVER_NAME):
+            return False
+    return True
 
 
-def classify_reactive(health_url, status_url, key, pinned, listener_bin=LISTENER_BIN):
+def classify_reactive(health_url, status_url, key, pinned, listener_bin=LISTENER_BIN, ps_bin=PS_BIN):
     """Return None when the server holds no request and no unpinned model, else why to wait."""
     if not (loopback(health_url) and loopback(status_url)):
         return "endpoint is not loopback"
@@ -205,7 +232,7 @@ def classify_reactive(health_url, status_url, key, pinned, listener_bin=LISTENER
     if why is not None:
         return why
     # The health answer proves nothing about who answered: the key goes only to this account's server.
-    if not own_server_listens(listener_bin, status_url):
+    if not own_server_listens(listener_bin, status_url, ps_bin):
         return "listener is not the oMLX server"
     try:
         status, raw = read_status(status_url, key)
@@ -259,6 +286,7 @@ def main(argv=None):
     parser.add_argument("--status-url", default="http://127.0.0.1:8000/api/status")
     parser.add_argument("--pinned-model", action="append", default=[])
     parser.add_argument("--listener-bin", default=LISTENER_BIN)
+    parser.add_argument("--ps-bin", default=PS_BIN)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--now", action="store_true", help="restart without reading /health")
     mode.add_argument("--reactive", action="store_true", help="restart only while no request is in flight")
@@ -266,7 +294,7 @@ def main(argv=None):
 
     if args.reactive:
         key = sys.stdin.readline().strip()
-        why = classify_reactive(args.health_url, args.status_url, key, args.pinned_model, args.listener_bin)
+        why = classify_reactive(args.health_url, args.status_url, key, args.pinned_model, args.listener_bin, args.ps_bin)
         if why is not None:
             print(f"oMLX: restart deferred ({why})", file=sys.stderr)
             return DEFERRED
