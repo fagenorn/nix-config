@@ -251,6 +251,52 @@ class InstanceOfATestClassTests(unittest.TestCase):
         self.assertEqual(reached, ["Other.test_b"])
 
 
+class InheritedMemberLoadTests(unittest.TestCase):
+    def test_a_load_of_a_subclass_that_inherits_an_edited_member_reaches_it(self):
+        text = ("import unittest\n\n\nclass Walk(unittest.TestCase):\n    def compute(self):\n        return 1\n\n"
+                "    def test_a(self):\n        pass\n\n\nclass Sub(Walk):\n    def test_s(self):\n        pass\n\n\n"
+                "class Other(unittest.TestCase):\n    def test_b(self):\n"
+                "        self.assertEqual(Sub('test_a').compute(), 1)\n\n    def test_c(self):\n        pass\n")
+
+        reached = reach(text, set(), {"Other": ["test_b", "test_c"]}, {"Walk": {"compute"}})
+
+        self.assertEqual(reached, ["Other.test_b"])
+
+
+class MetaclassTests(unittest.TestCase):
+    def test_a_metaclass_runs_at_import_through_a_class_header_that_names_it(self):
+        base = ("import unittest\n\nREGISTRY = {}\n\n\nclass Meta(type):\n    def __new__(mcs, name, bases, body):\n"
+                "        REGISTRY[name] = 1\n        return super().__new__(mcs, name, bases, body)\n\n\n"
+                "class Plugin(metaclass=Meta):\n    pass\n\n\nclass T(unittest.TestCase):\n"
+                "    def test_registry(self):\n        self.assertEqual(REGISTRY['Plugin'], 1)\n\n"
+                "    def test_other(self):\n        pass\n")
+        work = base.replace("REGISTRY[name] = 1", "REGISTRY[name] = 2")
+
+        changed = changed_names(base, work, ("T",))
+
+        self.assertEqual(changed, frozenset({"Meta"}))
+        self.assertEqual(reach(work, changed, {"T": ["test_registry", "test_other"]}), ["T.test_registry", "T.test_other"])
+
+
+class LoadTestsHookTests(unittest.TestCase):
+    BASE = ("import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n"
+            "    def test_b(self):\n        self.fail('b')\n\n\ndef names():\n    return ('test_a',)\n\n\n"
+            "def load_tests(loader, tests, pattern):\n    return unittest.TestSuite(T(name) for name in names())\n")
+
+    def test_an_edited_load_tests_keeps_the_file_whole(self):
+        work = self.BASE.replace("for name in names()", "for name in ('test_a', 'test_b')")
+
+        self.assertIsInstance(changed_names(self.BASE, work, ("T",)), str)
+
+    def test_an_edited_helper_of_load_tests_reaches_every_test(self):
+        work = self.BASE.replace("return ('test_a',)", "return ('test_a', 'test_b')")
+
+        changed = changed_names(self.BASE, work, ("T",))
+
+        self.assertEqual(changed, frozenset({"names"}))
+        self.assertEqual(reach(work, changed, {"T": ["test_a", "test_b"]}), ["T.test_a", "T.test_b"])
+
+
 class OverridingDescendantTests(unittest.TestCase):
     TEXT = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_x(self):\n        pass\n\n    def test_y(self):\n"
             "        pass\n\n\nclass Child(Base):\n    def test_x(self):\n        super().test_x()\n\n    def test_z(self):\n"
@@ -264,6 +310,20 @@ class OverridingDescendantTests(unittest.TestCase):
         self.assertEqual(inheritors(self.TEXT, "Base", "test_x", self.TESTS), ["Child.test_x"])
         self.assertEqual(inheritors(qualified, "Base", "test_x", self.TESTS), ["Child.test_x"])
         self.assertEqual(inheritors(plain, "Base", "test_x", self.TESTS), [])
+
+    def test_a_class_call_resolves_from_that_class_past_a_middle_override_that_never_calls_on(self):
+        text = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(1, 1)\n\n\n"
+                "class Mid(Base):\n    def test_x(self):\n        pass\n\n\n"
+                "class Child(Mid):\n    def test_x(self):\n        Base.test_x(self)\n")
+        tests = {"Base": ["test_x"], "Mid": ["test_x"], "Child": ["test_x"]}
+
+        self.assertEqual(inheritors(text, "Base", "test_x", tests), ["Child.test_x"])
+
+    def test_a_class_call_to_the_class_itself_does_not_loop(self):
+        text = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_x(self):\n        pass\n\n\n"
+                "class Child(Base):\n    def test_x(self):\n        Child.test_x(self)\n")
+
+        self.assertEqual(inheritors(text, "Base", "test_x", {"Base": ["test_x"], "Child": ["test_x"]}), [])
 
 
 class LookupCostTests(unittest.TestCase):

@@ -21,7 +21,7 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 <text>}` entry that names the item and why, and it absorbs every case target of that file:
 
 - a changed line outside every class: a module-level helper, constant or import, a fixture
-  (`setUpModule`, `tearDownModule`, `part_finished`) or other module text;
+  (`setUpModule`, `tearDownModule`, `part_finished`, `load_tests`) or other module text;
 - a change in a helper class, one that is no such case class (it would run no test);
 - a change in a class that another class of the same file subclasses, a method of it included;
 - a change to the decorator of a class;

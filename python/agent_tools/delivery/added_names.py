@@ -16,7 +16,7 @@ undecorated and bound once on each side. Every reason is a fallback to the whole
   added name bound twice or bound inside another statement;
 - a changed statement that binds no name (a docstring, an `if`, a call, a `__future__` import);
 - a star import;
-- an added or changed `setUpModule`, `tearDownModule` or `part_finished`;
+- an added or changed `setUpModule`, `tearDownModule`, `part_finished` or `load_tests`;
 - a `global` statement that is added or removed, or that the file holds when a name changes;
 - an added or edited class that is subclassed in the file, an added class that is decorated, and an added decorated function;
 - an added name that the base text already loads, which the base code would now read differently;
@@ -36,13 +36,14 @@ subclass that overrides it without `super()` is not reached, and a `<Class>.<nam
 `<Class>.<name>` call runs read `cls` as that class. A statement that binds no name of its own (an `if`, a `try`) is the
 statement of every name bound inside it; a statement that binds no name at all, and a statement that calls or decorates
 (`RESULT = register()`, a `for` loop, a `@register` def, a mutation such as `cache.append(value())`) whether or not it also
-binds a name, runs at import, so it is a root of every test, as are the module fixtures and each member of the test's class
+binds a name, runs at import, as does a class header with keywords (`metaclass=Meta`), so it is a root of every test, as are the module fixtures and each member of the test's class
 that `unittest.TestCase` names or that is a dunder (`run`, `debug`, `__call__`, `__init__`, the hooks), which the framework
 calls with no reference in a test body. An edited member of a helper class, or of a test class, is reached by a load of the
-class name (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
+class name or of a class that inherits it in the file (an instance; a base named in a class header is not one) and by a `<Class>.<name>` lookup that finds it, not by
 a lookup of another member. `inheritors(work_text, owner, test, tests)` lists
 the copies of an edited or added test method of `owner` that its in-file descendants run: those that inherit it, and those
-that override it and call `super().<test>` or `<Class>.<test>`. A class whose tests cannot be listed is one case,
+that override it and call `super().<test>` (the lookup goes on down the lineage) or `<Class>.<test>` (it runs what `<Class>`
+resolves to, whatever a farther class of the lineage does). A class whose tests cannot be listed is one case,
 reached through any member of it. The closure is read over the working
 text, which is sound for an edit: a test's path to a changed name can change only through a statement that was itself
 changed, and that statement is reached in the working text. It over-approximates (a local variable that shadows a module
@@ -75,7 +76,7 @@ import unittest
 from collections.abc import Collection, Iterable, Mapping
 from typing import NamedTuple
 
-MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
+MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished", "load_tests")
 HOOKS = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
 DEFINITIONS = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
@@ -351,12 +352,13 @@ class _Closure(NamedTuple):
     used: set[str]
 
 
-def _hit(found: _Closure, added: set[str], wanted: Mapping[str, Collection[str]]) -> bool:
+def _hit(found: _Closure, added: set[str], wanted: Mapping[str, Collection[str]], loadable: Collection[str]) -> bool:
     """Whether a reach holds a changed name, a changed member (`wanted` maps a class to them) that a lookup resolved to
     (the class that defines the member, its name), a load of a class (not as a base in a class header) that has a changed
-    member, which reaches the member of an instance, or `<Class>.<name>` of a changed class that has no member-level change."""
+    member or inherits one in the file (`loadable`), which reaches the member of an instance, or `<Class>.<name>` of a
+    changed class that has no member-level change."""
     return bool(found.names & added
-                or found.used & wanted.keys()
+                or found.used & set(loadable)
                 or any(attribute in wanted.get(definer, ()) for definer, attribute in found.resolved)
                 or any(owner in added and owner not in wanted for owner, _attribute in found.qualified))
 
@@ -386,9 +388,10 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
             pieces = [(piece, None) for piece in _header(node)]
         else:
             pieces = [(node, None)]
+        # A class header with keywords (`metaclass=Meta`) runs the metaclass at import with no call node.
         runs = (not bound_units(node) and not _hidden(node)) or (
-            bool(getattr(node, "decorator_list", ())) or any(isinstance(inner, ast.Call) for piece, _ in pieces
-                                                              for inner in ast.walk(piece)))
+            bool(getattr(node, "decorator_list", ())) or (isinstance(node, ast.ClassDef) and bool(node.keywords))
+            or any(isinstance(inner, ast.Call) for piece, _ in pieces for inner in ast.walk(piece)))
         imported += [_Walk(piece, owner, owner) for piece, owner in pieces] if runs else []
     wanted = members or {}
     changed = set(added)
@@ -405,6 +408,9 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         if name not in winnings:
             winnings[name] = _winning(lineage(name))
         return winnings[name]
+
+    # A load of a class whose lineage in the file holds a class with a changed member builds an instance that inherits it.
+    loadable = [name for name in classes if any(node.name in wanted for node in lineage(name))]
 
     def members_of(node: ast.ClassDef) -> dict[str, list[ast.AST]]:
         if id(node) not in own:
@@ -483,27 +489,37 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         family = lineage(owner)
         shared = roots_of(owner, family)
         if listed is None:
-            if _hit(closure([*shared, *(_Walk(node, node.name, owner) for node in family)], family), changed, wanted):
+            if _hit(closure([*shared, *(_Walk(node, node.name, owner) for node in family)], family), changed, wanted,
+                    loadable):
                 reached.append(owner)
             continue
         for test in listed:
             hit = winning(owner).get(test)
             roots = [_Walk(node, hit.definer.name, owner) for node in hit.nodes] if hit is not None else []
-            if _hit(closure([*shared, *roots], family), changed, wanted):
+            if _hit(closure([*shared, *roots], family), changed, wanted, loadable):
                 reached.append(f"{owner}.{test}")
     return reached
 
 
-def _runs_through(family: list[ast.ClassDef], owner: str, test: str, classes: Mapping[str, ast.ClassDef]) -> bool:
+def _runs_through(family: list[ast.ClassDef], owner: str, test: str, classes: Mapping[str, ast.ClassDef],
+                  seen: tuple[str, ...] = ()) -> bool:
     """Whether the lookup of `test` through `family` runs the body that `owner` defines: `owner` is the first class that defines
-    it, or each nearer class that defines it calls `super().<test>` or `<Class>.<test>` and so goes on to a farther one."""
+    it, or each nearer class that defines it calls `super().<test>` and so goes on to a farther one, or calls `<Class>.<test>`
+    and so runs what `<Class>` resolves to (a call to a class already followed runs nothing new). The walk of the family stops
+    at a nearer class that calls neither."""
+    seen = (*seen, family[0].name)
     for node in family:
         if test not in (defined := _members(node)):
             continue
         if node.name == owner:
             return True
         reads = [_Reads(member, classes) for member in defined[test]]
-        if not any(test in read.supers or any(attribute == test for _owner, attribute in read.qualified) for read in reads):
+        for read in reads:
+            for called, attribute in sorted(read.qualified):
+                if attribute == test and called not in seen and (
+                        called == owner or _runs_through(_lineage(classes, called), owner, test, classes, seen)):
+                    return True
+        if not any(test in read.supers for read in reads):
             return False
     return False
 
