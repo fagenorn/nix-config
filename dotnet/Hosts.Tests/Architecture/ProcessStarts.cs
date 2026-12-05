@@ -6,10 +6,15 @@ using System.Reflection.PortableExecutable;
 
 namespace AgentTools.Hosts.Tests.Architecture;
 
+/// <summary>One method that starts a process; <paramref name="Detached"/> when it never waits for the child to exit.</summary>
+public sealed record ProcessStart(string Method, bool Detached);
+
 /// <summary>
-/// Finds the types that start a process, by what their compiled methods call: a call or construction of
+/// Finds the methods that start a process, by what their compiled bodies call: a call or construction of
 /// <c>Process.Start</c>, <c>Process</c> or <c>ProcessStartInfo</c> resolved through the assembly's metadata. A
 /// spelling in source (a <c>using static</c>, an alias, a comment, a string) neither hides a start nor counts as one.
+/// A start inside an async state machine or a lambda counts for the method that wrote it, and that method is
+/// detached when none of its compiled bodies waits for a process to exit.
 /// </summary>
 public static class ProcessStarts
 {
@@ -28,9 +33,9 @@ public static class ProcessStarts
         Path.Combine(AppContext.BaseDirectory, "agent-tools.dll"),
     ];
 
-    public static IReadOnlyList<string> Find(IEnumerable<string> assemblies)
+    public static IReadOnlyList<ProcessStart> Find(IEnumerable<string> assemblies)
     {
-        var found = new SortedSet<string>(StringComparer.Ordinal);
+        var methods = new SortedDictionary<string, (bool Starts, bool Waits)>(StringComparer.Ordinal);
         foreach (var assembly in assemblies)
         {
             using var stream = File.OpenRead(assembly);
@@ -39,34 +44,60 @@ public static class ProcessStarts
             foreach (var handle in reader.TypeDefinitions)
             {
                 var type = reader.GetTypeDefinition(handle);
-                if (type.GetMethods().Any(method => Starts(reader, pe, reader.GetMethodDefinition(method))))
+                foreach (var method in type.GetMethods())
                 {
-                    found.Add(Outermost(reader, type));
+                    var (starts, waits) = Scan(reader, pe, reader.GetMethodDefinition(method));
+                    if (!starts && !waits)
+                    {
+                        continue;
+                    }
+
+                    var name = LogicalName(reader, type, reader.GetMethodDefinition(method));
+                    methods.TryGetValue(name, out var seen);
+                    methods[name] = (seen.Starts || starts, seen.Waits || waits);
                 }
             }
         }
 
-        return [.. found];
+        return [.. methods.Where(m => m.Value.Starts).Select(m => new ProcessStart(m.Key, !m.Value.Waits))];
     }
 
-    private static string Outermost(MetadataReader reader, TypeDefinition type)
+    /// <summary>The method as written: a state machine's <c>MoveNext</c> and a lambda belong to the method that holds them.</summary>
+    private static string LogicalName(MetadataReader reader, TypeDefinition type, MethodDefinition method)
     {
-        while (!type.GetDeclaringType().IsNil)
+        var methodName = reader.GetString(method.Name);
+        var owner = type;
+        while (!owner.GetDeclaringType().IsNil)
         {
-            type = reader.GetTypeDefinition(type.GetDeclaringType());
+            var typeName = reader.GetString(owner.Name);
+            if (typeName.StartsWith('<') && typeName.IndexOf('>') > 1)
+            {
+                methodName = typeName[1..typeName.IndexOf('>')];
+            }
+
+            owner = reader.GetTypeDefinition(owner.GetDeclaringType());
         }
 
-        var ns = reader.GetString(type.Namespace);
-        return ns.Length == 0 ? reader.GetString(type.Name) : $"{ns}.{reader.GetString(type.Name)}";
+        if (methodName.StartsWith('<') && methodName.IndexOf('>') > 1)
+        {
+            methodName = methodName[1..methodName.IndexOf('>')];
+        }
+
+        var ns = reader.GetString(owner.Namespace);
+        var outer = reader.GetString(owner.Name);
+        return (ns.Length == 0 ? outer : $"{ns}.{outer}") + "." + methodName;
     }
 
-    private static bool Starts(MetadataReader reader, PEReader pe, MethodDefinition method)
+    /// <summary>Whether a body starts a process, and whether it waits for one to exit.</summary>
+    private static (bool Starts, bool Waits) Scan(MetadataReader reader, PEReader pe, MethodDefinition method)
     {
         if (method.RelativeVirtualAddress == 0)
         {
-            return false;
+            return (false, false);
         }
 
+        var starts = false;
+        var waits = false;
         var il = pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
         for (var at = 0; at < il.Length;)
         {
@@ -80,11 +111,9 @@ public static class ProcessStarts
             switch (opcode.OperandType)
             {
                 case OperandType.InlineMethod:
-                    if (Starts(reader, MetadataTokens.EntityHandle(BitConverter.ToInt32(il, at))))
-                    {
-                        return true;
-                    }
-
+                    var callee = MetadataTokens.EntityHandle(BitConverter.ToInt32(il, at));
+                    starts |= Starts(reader, callee);
+                    waits |= Waits(reader, callee);
                     at += 4;
                     break;
                 case OperandType.InlineNone:
@@ -107,7 +136,21 @@ public static class ProcessStarts
             }
         }
 
-        return false;
+        return (starts, waits);
+    }
+
+    private static bool Waits(MetadataReader reader, EntityHandle callee)
+    {
+        if (callee.Kind != HandleKind.MemberReference)
+        {
+            return false;
+        }
+
+        var member = reader.GetMemberReference((MemberReferenceHandle)callee);
+        return member.Parent.Kind == HandleKind.TypeReference
+            && reader.GetString(reader.GetTypeReference((TypeReferenceHandle)member.Parent).Namespace) == Namespace
+            && reader.GetString(reader.GetTypeReference((TypeReferenceHandle)member.Parent).Name) == "Process"
+            && reader.GetString(member.Name) is "WaitForExit" or "WaitForExitAsync";
     }
 
     private static bool Starts(MetadataReader reader, EntityHandle callee)

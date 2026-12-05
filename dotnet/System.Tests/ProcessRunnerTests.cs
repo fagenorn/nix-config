@@ -88,4 +88,35 @@ public sealed class ProcessRunnerTests
         Assert.True(result.TimedOut);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"the run took {watch.Elapsed}");
     }
+
+    [Fact]
+    [global::System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task StartDetachedTruncatesTheLog()
+    {
+        var directory = Directory.CreateTempSubdirectory("start-detached-");
+        try
+        {
+            var log = Path.Combine(directory.FullName, "run.log");
+            await File.WriteAllTextAsync(log, "earlier text that is much longer than the child's output\n", TestContext.Current.CancellationToken);
+            // The child stands in for the tool: it reports its argument, a caller variable, the marker, its directory and stdin.
+            var script = "printf 'out:%s:%s:%s:%s:' \"$1\" \"$CALLER\" \"$" + ProcessRunner.DetachedMarker + "\" \"$(pwd)\"; cat | wc -c | tr -d ' '; printf err >&2";
+            var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance, self: ["/bin/sh", "-c", script, "self"]);
+
+            runner.StartDetached(["refresh"], log, new Dictionary<string, string> { ["CALLER"] = "kept" });
+
+            var expected = "out:refresh:kept:1:/:0\nerr";
+            var seen = "";
+            for (var attempt = 0; attempt < 300 && seen != expected; attempt++)
+            {
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+                seen = await File.ReadAllTextAsync(log, TestContext.Current.CancellationToken);
+            }
+
+            Assert.Equal(expected, seen);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }
