@@ -1,48 +1,54 @@
-"""The module-level names a changed test file adds, and the tests that reach them (issue 2232).
+"""The module-level names a changed test file adds or edits, and the tests that reach them (issues 2232, 2251).
 
 `touched_cases` maps a changed line of a test file to a test case. A line outside every test class (an import
 alias, a constant, a helper class) cannot be mapped, so it gave the whole file. Such a change is read here by name
 instead: the base and working texts are parsed with `ast`, and the module-level statements of each side are compared
 by the name each binds (an import alias, an assignment target, a def, a class).
 
-`added_names(base_text, work_text, cases)` returns the `frozenset` of names the working text adds, or the reason (a
-`str`) the file must be measured whole. `cases` names the test classes that `touched_cases` measures by line: they
-are left out of the comparison. Every reason is a fallback to the whole file:
+`changed_names(base_text, work_text, cases)` returns the `frozenset` of names the working text adds or edits, or the
+reason (a `str`) the file must be measured whole. `cases` names the test classes that `touched_cases` measures by line:
+they are left out of the comparison. An edited name is a def, an assignment or a helper class that holds no test method,
+undecorated and bound once on each side. Every reason is a fallback to the whole file:
 
-- a base name that is edited, removed or rebound, a base statement moved past another (the order of the base's
-  statements is kept: a constant moved across the rebinding of a name it loads is a changed fixture), or an added name
-  bound twice or bound inside another statement;
+- a base name that is removed or rebound, an edited import, an edited class that holds a test method, an edited decorated
+  def, an edited module fixture, a base statement moved past another (the order of the base's names is kept, compared by
+  name and not by statement text: a constant moved across the rebinding of a name it loads is a changed fixture), or an
+  added name bound twice or bound inside another statement;
 - a changed statement that binds no name (a docstring, an `if`, a call, a `__future__` import);
 - a star import;
 - an added or changed `setUpModule`, `tearDownModule` or `part_finished`;
 - a `global` statement that is added or removed;
-- an added class that is decorated or subclassed in the file, and an added decorated function;
+- an added or edited class that is subclassed in the file, an added class that is decorated, and an added decorated function;
 - an added name that the base text already loads, which the base code would now read differently;
 - a text that does not parse.
 
-`reach(work_text, added, tests)` lists the tests whose reach contains an added name. `tests` is `touched_cases.class_tests`
+`reach(work_text, changed, tests)` lists the tests whose reach contains a changed name. `tests` is `touched_cases.class_tests`
 of the working text. A test's reach starts from its method and the method's decorators and defaults, the hook members
 (`setUp` and its kin) and class-level statements of its class and of its bases in the file, and the module fixtures.
 It follows each loaded name into the module-level statement that binds it and each `self.<name>`, `cls.<name>` and
 `super().<name>` into the members of the class and of its bases in the file; a `<Class>.<name>` follows the class whole.
-A class whose tests cannot be listed is one case, reached through any member of it. The closure over-approximates
-(a local variable that shadows a module name still counts), which only measures more tests.
+A class whose tests cannot be listed is one case, reached through any member of it. The closure is read over the working
+text, which is sound for an edit: a test's path to a changed name can change only through a statement that was itself
+changed, and that statement is reached in the working text. It over-approximates (a local variable that shadows a module
+name still counts), which only measures more tests.
 
-`added_members(base_text, work_text, owner)` does the same for the members of one test class that `touched_cases` would
-measure whole for a changed non-test member: it returns the `frozenset` of members the working text adds to the class,
-or the reason the whole class is measured. A non-test method or class attribute that is absent at the base is reached by
+`changed_members(base_text, work_text, owner)` does the same for the members of one test class that `touched_cases` would
+measure whole for a changed non-test member: it returns the `frozenset` of members the working text adds to or edits in the
+class, or the reason the whole class is measured. A non-test method or class attribute that is added or edited is reached by
 a test through `self.<name>`, `cls.<name>`, `<Class>.<name>` or another member that reaches it, and `reach` takes those
-added members of each class beside the module-level names. Every reason is a fallback to the whole class:
+changed members of each class beside the module-level names. Every reason is a fallback to the whole class:
 
-- an edit or removal of a member that existed at the base, a changed header, decorator or class-level statement that binds
-  no name, an added member bound twice;
+- a removed member, an edited hook (`setUp`, `tearDown`, `setUpClass` and the like) or dunder, an edited member bound twice
+  or read by a class-level statement of the class, a changed header, decorator or class-level statement that binds no name,
+  an added member bound twice;
 - an added member that `unittest.TestCase` or `IsolatedAsyncioTestCase` names (`setUp`, `tearDown`, `setUpClass`,
   `asyncSetUp`, `run` and the like) or a dunder: the framework calls it with no reference in a test body;
 - an added member whose name a base of the class in the file defines, or that the base text reaches already through
   `self`, `cls`, `super()` or a class-level statement.
 
-Accepted gap (ADR-delivery-039): a test that reaches an added name only dynamically, through `getattr`, a
-`mock.patch` string target, `importlib` or a name that a decorator injects, is not measured.
+Accepted gap (ADR-delivery-039): a test that reaches an added or edited name only dynamically, through `getattr`, a
+`mock.patch` string target, `importlib` or a name that a decorator injects, is not measured. An edited name used to keep
+the whole file, so such a test was measured then; it is not now.
 """
 
 from __future__ import annotations
@@ -109,7 +115,7 @@ class Survey:
                 self.plain.append(ast.dump(node))
                 self.order.append(("", ast.dump(node)))
                 self.hidden |= _hidden(node)
-            self.order.extend(units)
+            self.order.extend((name, "") for name, _text in units)
             for name, text in units:
                 self.named.setdefault(name, []).append(text)
                 self.nodes.setdefault(name, node)
@@ -128,8 +134,30 @@ def _base_names(node: ast.ClassDef) -> list[str]:
     return [base.id for base in node.bases if isinstance(base, ast.Name)]
 
 
-def added_names(base_text: str, work_text: str, cases: Collection[str]) -> frozenset[str] | str:
-    """The module-level names `work_text` adds to `base_text`, or the reason the file is measured whole."""
+def _holds_test(node: ast.stmt) -> bool:
+    return isinstance(node, ast.ClassDef) and any(_is_test_method(member) for member in node.body)
+
+
+def _refused_edit(name: str, base: Survey, work: Survey) -> str | None:
+    """The reason an edited base name keeps the whole file: it is removed, rebound, a fixture or an import, an edited class that holds
+    a test, or decorated. None for an edited def, assignment or helper class bound once on each side."""
+    texts, found = base.named[name], work.named.get(name)
+    if found is None or len(texts) > 1 or len(found) > 1 or name in base.hidden | work.hidden:
+        return f"the base name `{name}` is removed or rebound"
+    if name in MODULE_FIXTURES:
+        return f"the module fixture `{name}` is edited"
+    for node in (base.nodes[name], work.nodes[name]):
+        if not isinstance(node, DEFINITIONS | ast.Assign | ast.AnnAssign | ast.AugAssign):
+            return f"the edited base name `{name}` is not a def, an assignment or a helper class"
+        if _holds_test(node):
+            return f"the edited class `{name}` holds a test method"
+        if getattr(node, "decorator_list", []):
+            return f"the edited `{name}` is decorated"
+    return None
+
+
+def changed_names(base_text: str, work_text: str, cases: Collection[str]) -> frozenset[str] | str:
+    """The module-level names `work_text` adds to or edits in `base_text`, or the reason the file is measured whole."""
     try:
         base_tree, work_tree = ast.parse(base_text), ast.parse(work_text)
     except SyntaxError as error:
@@ -139,9 +167,12 @@ def added_names(base_text: str, work_text: str, cases: Collection[str]) -> froze
         return "a star import"
     if base.plain != work.plain:
         return "a changed statement that binds no name"
+    edited: set[str] = set()
     for name, texts in base.named.items():
         if work.named.get(name) != texts:
-            return f"the base name `{name}` is edited, removed or rebound"
+            if (reason := _refused_edit(name, base, work)) is not None:
+                return reason
+            edited.add(name)
     if _globals(base_tree) != _globals(work_tree):
         return "a global rebinding"
     if [unit for unit in work.order if not unit[0] or unit[0] in base.named] != base.order:
@@ -158,10 +189,11 @@ def added_names(base_text: str, work_text: str, cases: Collection[str]) -> froze
             return f"the added name `{name}` is loaded by the base text"
         if getattr(node, "decorator_list", []):
             return f"the added `{name}` is decorated"
+    changed = added | edited
     subclassed = {base_name for node in work_tree.body if isinstance(node, ast.ClassDef) for base_name in _base_names(node)}
-    if subclassed & added:
-        return f"the added class `{sorted(subclassed & added)[0]}` is subclassed in the file"
-    return added
+    if subclassed & changed:
+        return f"the changed class `{sorted(subclassed & changed)[0]}` is subclassed in the file"
+    return frozenset(changed)
 
 
 def _header(node: FUNCTIONS) -> Iterable[ast.AST]:
@@ -259,8 +291,8 @@ def _hit(found: _Closure, owner: str, added: set[str], members: set[str]) -> boo
 
 def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] | None],
           members: Mapping[str, Collection[str]] | None = None) -> list[str]:
-    """The cases `<Class>.<method>`, or `<Class>` for a class whose tests cannot be listed, whose reach holds an added
-    name, or an added member of its class (`members` maps a class to the members `added_members` found)."""
+    """The cases `<Class>.<method>`, or `<Class>` for a class whose tests cannot be listed, whose reach holds a changed
+    name, or a changed member of its class (`members` maps a class to the members `changed_members` found)."""
     tree = ast.parse(work_text)
     statements: dict[str, list[ast.stmt]] = {}
     classes = _classes(tree)
@@ -336,8 +368,8 @@ def _header_text(node: ast.ClassDef) -> list[str]:
     return [ast.dump(inner) for inner in (*node.bases, *node.keywords, *node.decorator_list)]
 
 
-def added_members(base_text: str, work_text: str, owner: str) -> frozenset[str] | str:
-    """The non-test members `work_text` adds to the class `owner`, or the reason the whole class is measured."""
+def changed_members(base_text: str, work_text: str, owner: str) -> frozenset[str] | str:
+    """The non-test members `work_text` adds to or edits in the class `owner`, or the reason the whole class is measured."""
     try:
         base_tree, work_tree = ast.parse(base_text), ast.parse(work_text)
     except SyntaxError as error:
@@ -352,9 +384,21 @@ def added_members(base_text: str, work_text: str, owner: str) -> frozenset[str] 
     work, work_plain = _member_units(work_class)
     if base_plain != work_plain:
         return f"a class-level statement of `{owner}` that binds no name is changed"
+    class_level = {inner.id for statement in _class_level_of(base_class) for inner in ast.walk(statement)
+                   if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)}
+    edited: set[str] = set()
     for name, texts in base.items():
-        if work.get(name) != texts:
-            return f"the member `{name}` of `{owner}` is edited, removed or rebound"
+        if work.get(name) == texts:
+            continue
+        if name not in work:
+            return f"the member `{name}` of `{owner}` is removed"
+        if (name.startswith("__") and name.endswith("__")) or name in TESTCASE_NAMES:
+            return f"the member `{name}` that unittest.TestCase names or a dunder is edited"
+        if len(texts) > 1 or len(work[name]) > 1:
+            return f"the member `{name}` of `{owner}` is rebound"
+        if name in class_level:
+            return f"the edited member `{name}` is read by a class-level statement of `{owner}`"
+        edited.add(name)
     added = frozenset(work) - frozenset(base)
     base_family, work_family = _lineage(base_classes, owner), _lineage(work_classes, owner)
     inherited = {name for parent in work_family[1:] for name in _members(parent)}
@@ -373,4 +417,4 @@ def added_members(base_text: str, work_text: str, owner: str) -> frozenset[str] 
             return f"the added member `{name}` is defined by a base of `{owner}` in the file"
         if name in read:
             return f"the added member `{name}` is reached by the base text"
-    return added
+    return added | edited

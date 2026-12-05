@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from agent_tools.delivery.added_names import added_members, added_names, reach
+from agent_tools.delivery.added_names import changed_members, changed_names, reach
 
 TIER = "fast"
 
@@ -68,8 +68,8 @@ class AddedNamesTests(unittest.TestCase):
         moved = "VALUE = 1\nVALUE = 2\nEXPECTED = VALUE\nNEW = 3\n"
         appended = base + "NEW = 3\n"
 
-        self.assertIsInstance(added_names(base, moved, ()), str)
-        self.assertEqual(added_names(base, appended, ()), frozenset({"NEW"}))
+        self.assertIsInstance(changed_names(base, moved, ()), str)
+        self.assertEqual(changed_names(base, appended, ()), frozenset({"NEW"}))
 
     def test_an_added_async_hook_keeps_the_whole_class_though_no_test_loads_it(self):
         base = "import unittest\n\n\nclass T(unittest.IsolatedAsyncioTestCase):\n    def test_a(self):\n        pass\n"
@@ -78,10 +78,10 @@ class AddedNamesTests(unittest.TestCase):
             with self.subTest(hook):
                 work = base + f"\n    async def {hook}(self):\n        pass\n"
 
-                self.assertIsInstance(added_members(base, work, "T"), str)
+                self.assertIsInstance(changed_members(base, work, "T"), str)
 
         helper = base + "\n    def helper(self):\n        pass\n"
-        self.assertEqual(added_members(base, helper, "T"), frozenset({"helper"}))
+        self.assertEqual(changed_members(base, helper, "T"), frozenset({"helper"}))
 
 
 if __name__ == "__main__":

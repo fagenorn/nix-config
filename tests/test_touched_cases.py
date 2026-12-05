@@ -363,7 +363,6 @@ class ProofCases(unittest.TestCase):
         rows = [
             ("an added setUp", self.CLASSES, old_gains("    def setUp(self):\n        pass")),
             ("an added __init__", self.CLASSES, old_gains("    def __init__(self, *args):\n        super().__init__(*args)")),
-            ("an edit of an existing helper method", self.CLASSES, self.CLASSES.replace("return 2", "return 3")),
             ("an added member that an in-file base defines", self.CLASSES,
              old_gains("    def shared(self):\n        return 5")),
             ("an added member that an unchanged method reaches through self", reached,
@@ -377,6 +376,18 @@ class ProofCases(unittest.TestCase):
                 targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
 
                 self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
+
+    def test_an_edit_of_an_existing_helper_method_is_the_tests_that_reach_it(self):
+        reached = self.CLASSES.replace("def test_b(self):\n        self.assertEqual(self.shared(), 1)",
+                                       "def test_b(self):\n        self.assertEqual(self.helper(), 2)")
+        rows = [("a test that reaches the helper", reached, ["tests/test_old.py::Old.test_b"]),
+                ("no test reaches the helper", self.CLASSES, [])]
+        for label, base_text, expected in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo_of(scratch, base_text)
+                (root / "tests/test_old.py").write_text(base_text.replace("return 2", "return 3"), encoding="utf-8")
+
+                self.assertEqual(proof_cases(root, "HEAD", ["tests/test_old.py"]), expected)
 
     def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
         mixin_call = self.BASE.replace("def test_shared(self):\n        pass", "def test_shared(self):\n        len([])")
