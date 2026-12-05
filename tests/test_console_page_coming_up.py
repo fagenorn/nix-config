@@ -6,7 +6,7 @@ from agent_tools.console import service
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_guest_page import harness
 from .test_console_page import (
-    ANSWERABLE, SENT_TEXT, START, answers, check_item, frame, full, has_class, item, nodes, render, role, visible)
+    ANSWERABLE, SENT_TEXT, START, answers, check_item, checks, frame, full, has_class, item, nodes, render, role, visible)
 
 TIER = "integration"
 NOT_READY = "Not ready yet; the .NET sprint will tell you."
@@ -53,6 +53,12 @@ class PageComingUpTest(unittest.TestCase):
         self.assertIn(SENT_TEXT, full(sent["inbox"]))
         self.assertNotIn(SENT_TEXT, full(again["inbox"]))
         self.assertIn("ans-passed", [n["cls"].split()[0] for n in visible(lines(again)[0]) if n["tag"] == "button"])
+
+    def test_a_wait_that_arrives_before_the_undo_time_cancels_the_pending_answer(self) -> None:
+        (late,) = render([START, {"frame": VIEW}, {"open": KEY}, {"click": "ans-passed"}, {"frame": WAITS_VIEW},
+                          {"clock": 5000}, {"snapshot": True}])
+        self.assertEqual(checks(late), [], "a check that waits is answered by nobody until it is due")
+        self.assertNotIn(SENT_TEXT, full(late["inbox"]))
 
     def test_a_guest_sees_the_same_single_line_and_no_waiting_row_for_it(self) -> None:
         snap = harness([START, {"frame": VIEW}, {"snapshot": "page"}], service.GUEST_PAGE)[-1]

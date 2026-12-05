@@ -183,7 +183,8 @@ LOOK_FILES_PATH = ".github/look-files.json"
 PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_clock.py",
                       "tests/console_screenshot_actions.py", "tests/console_screenshot_coming_up.py",
                       "tests/console_screenshot_desk_rows.py",
-                      "tests/console_land_queue.py", "tests/console_screenshot_controls.py")
+                      "tests/console_land_queue.py", "tests/console_screenshot_controls.py",
+                      "tests/console_screenshot_held_check.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3

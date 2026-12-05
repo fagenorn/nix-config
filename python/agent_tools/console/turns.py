@@ -58,11 +58,21 @@ class Turn(NamedTuple):
 NO_TURN = Turn(None, None, None)
 
 
+def _clock_time(until: str | None) -> str | None:
+    """`until` when it reads as a time with a zone (what `count_line` compares), else None: a stored pause end that
+    reads as no time, as `manager.waiting`'s `until` can, pauses with no time instead of failing the desk."""
+    try:
+        return until if until is not None and datetime.fromisoformat(until).tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def sprint_turn(rule: str | None, ball: str | None, until: str | None = None) -> Turn:
     """The turn of the sprint whose now-sentence `rule` wrote (None: the sprint ended), `ball` its ball and `until` the
     end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none."""
     if rule is None:
         return NO_TURN
+    until = _clock_time(until)
     if rule == RULE_OWNER:
         return Turn(OWNER, OWNER_TEXT, None)
     if rule in (RULE_QUOTA, RULE_WAIT_UNTIL, RULE_LATER):

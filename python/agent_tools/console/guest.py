@@ -134,7 +134,7 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` becomes `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
@@ -912,6 +912,8 @@ def scrub(view: Mapping, pool: Mapping | None = None,
             reason = node.get("not_ready")
             if isinstance(reason, Mapping) and reason.get("elsewhere"):
                 result["not_ready"] = _hidden_elsewhere(reason)
+            if isinstance(node.get("blocked_elsewhere"), list):
+                result["blocked_elsewhere"] = [ELSEWHERE_HIDDEN] * len(node["blocked_elsewhere"])
             return result
         if isinstance(node, list):
             return [labelled(member) for member in node]

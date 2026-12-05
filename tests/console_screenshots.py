@@ -169,7 +169,7 @@ Contract:
   390; the style rows are read only at the widths they name, so a width outside `STYLE_WIDTHS` reads none. Each
   width waits for what the owner judges to be visible, which fails the run when it is not:
   `guest-steer` the door check of `guest-page`, then `.started-by`, `Answered by`, `.guest-wait` and
-  `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`; both open every running sprint's fold first (`open_sprint_folds`, since `.started-by` sits in a fold and the actors are on different sprints), as do the pooled guest shots and the four `message-*` shots; `live-fault` and `tell-box-open` click the one fold (`SPRINT_FOLD`) before their `.live-fault` line and Tell. The rows are seeded
+  `#inbox button.approve`; `owner-actors` `.started-by` and `Answered by`; both open every running sprint's fold first (`open_sprint_folds`, since `.started-by` sits in a fold and the actors are on different sprints), as do the pooled guest shots, `desk-spend` (the running sprint's spend figure sits in its fold) and the four `message-*` shots; `live-fault` and `tell-box-open` click the one fold (`SPRINT_FOLD`) before their `.live-fault` line and Tell. The rows are seeded
   straight into the event log, so the base commit's service, which ignores `by`, serves a page
   without those parts. On a page whose service does not read the actor (`reads_actors()` is False,
   `SprintState` having no `started_by`) those waits are skipped, so a base run still writes every
@@ -3326,7 +3326,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         # only the first), and a state of one sprint's single moved part clicks that one fold.
         pooled = state in ("guest-page", "guest-steer") and page.query_selector("#pool") is not None
         if (pooled or (state in ("guest-steer", "owner-actors") and reads_actors())
-                or state.startswith("message-")):
+                or state.startswith("message-") or state == "desk-spend"):
             open_sprint_folds(page)
         elif (state == "live-fault" and declares_live_faults()) or state == "tell-box-open":
             page.click(SPRINT_FOLD)

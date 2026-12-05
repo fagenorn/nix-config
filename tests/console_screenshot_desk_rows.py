@@ -29,7 +29,11 @@ LONG_AGO = 10 * 3600.0  # past the digest's eight hours
 
 # Each running row's top and bottom in the page, how many folds are open and where the last owner card ends.
 FIT_READING = """() => {
-  const rect = (node) => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; };
+  const rect = (node) => {
+    const r = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return { top: r.top, bottom: r.bottom, width: r.width, shown: style.display !== 'none' && style.visibility === 'visible' };
+  };
   const cards = [...document.querySelectorAll('#inbox article.card, #inbox li.row')].filter((n) => n.getClientRects().length > 0);
   return {
     scroll: window.scrollY,
@@ -38,6 +42,12 @@ FIT_READING = """() => {
     rows: [...document.querySelectorAll('li.sprint')].map(rect),
   };
 }"""
+
+
+def whole_rows(rows: list[dict], floor: float, screen: float) -> list[dict]:
+    """The `FIT_READING` rows drawn in full between `floor` and `screen`: shown, with a positive width and height."""
+    return [r for r in rows if r["shown"] and r["width"] > 0 and r["bottom"] > r["top"]
+            and r["top"] >= floor and r["bottom"] <= screen]
 
 
 def seed_desk_rows(seed: _Seed, web: str) -> None:

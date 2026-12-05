@@ -1070,6 +1070,21 @@ class GuestSteerPageTest(unittest.TestCase):
         (count,) = named(snap["projects"], "turn-count")
         self.assertEqual(full(count), "1 waits on you, 1 moving on its own")
 
+    def test_a_row_whose_only_open_item_is_their_steerable_tracker_card_waits_on_them(self) -> None:
+        mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True, "started_by": COLLEAGUE,
+                "now_text": "waiting for you", "issues": [{"issue": 30, "stage": "building", "stage_text": "building"}]}
+        other = {**mine, "sprint_id": "b" * 16, "title": "Other", "issues": [{"issue": 31, "stage": "building",
+                                                                              "stage_text": "building"}]}
+        card = check_item("owner/p01#30/9001", "manual-check", project_id="owner/p01", issue=30, steer=True)
+        self.assertNotIn("sprint_id", card)
+        frame = owner_frame_with([mine, other], inbox={"open": [card], "answered": []})
+        frame["turns"] = {"text": "2 wait on you", "until": None, "order": [mine["sprint_id"], other["sprint_id"]]}
+        snap = page_of(GUEST, [START, {"frame": frame}])
+        self.assertIn("waits on you", full(sprint_of(snap, "Mine")))
+        self.assertIn("waits on the owner", full(sprint_of(snap, "Other")))
+        (count,) = named(snap["projects"], "turn-count")
+        self.assertEqual(full(count), "1 waits on you, 1 waits on the owner")
+
     def test_a_mixed_round_names_the_owner_for_an_owner_only_first_question(self) -> None:
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
                 "started_by": COLLEAGUE, "now_text": "waiting for your answer: Which store?"}

@@ -109,6 +109,14 @@ class DeskCountTest(unittest.TestCase):
                 running(ids["c"], 5, 12), running(ids["d"], 4, 13), refused(running(ids["e"], 3, 14)),
                 running(ids["f"], 2, 15), running(ids["g"], 1, 16))
 
+    def test_a_first_manager_wait_with_a_time_no_clock_reads_pauses_with_no_time_and_the_desk_renders(self):
+        for until in ("unknown", "2026-11-12T12:00:00"):
+            with self.subTest(until=until):
+                waiting = dataclasses.replace(sprint(A), manager=Manager("waiting", iso(R), None, None, None, until))
+                got = self.desk([waiting])
+                self.assertEqual(got["turns"], {"text": "1 paused", "until": None, "order": [A]})
+                self.assertEqual(reading(got["entries"][0]["sprints"][0]), ("paused", "paused", None))
+
     def test_seven_sprints_order_by_whose_turn_under_one_count_line(self):
         ids = self.IDS
         got = self.desk(self.seven(), {("p00", "k1"): open_item("p00", "k1", 13)})

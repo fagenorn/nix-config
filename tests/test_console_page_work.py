@@ -78,7 +78,11 @@ class SprintWorkPageTest(unittest.TestCase):
         row = row_of(sprint)
         face = top_text(row)
         (sentence,) = [n for n in top(row) if has_class(n, "sp-now")]
-        self.assertEqual(full(sentence), sprint["now_text"])
+        self.assertEqual(sprint["now_text"].count("\n"), 2, "the reading is three statements")
+        self.assertEqual(full(sentence), "Working on: “Resume a broken upload”")
+        self.assertEqual(sentence["title"], full(sentence))
+        self.assertNotIn("Just finished", face)
+        self.assertNotIn("Next", face)
         self.assertEqual([n for n in top(row) if has_class(n, "sp-work")], [])
         (work,) = [n for n in nodes(detail(row)) if has_class(n, "sp-work")]
         self.assertEqual([full(line) for line in work["children"]], [

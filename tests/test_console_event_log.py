@@ -1039,7 +1039,9 @@ class RetentionTest(unittest.TestCase):
         log.append([row("inbox.seen", "o/a", "k5", blocked_elsewhere=["other/repo#7"])])
         log.append([row("inbox.seen", "o/a", "k6", blocked_elsewhere=["other/repo#7"])])
         log.append([row("inbox.changed", "o/a", "k6", blocked_elsewhere=[])])
-        self.assertEqual(self.retain_at(log, NOW), 9)
+        log.append([row("inbox.seen", "o/a", "k7", blocked_elsewhere=[7])])
+        log.append([row("inbox.seen", "o/a", "k8", blocked_elsewhere=["other/repo#7", 7])])
+        self.assertEqual(self.retain_at(log, NOW), 11)
         self.assertEqual([(r[0], r[2], r[3]) for r in rows(self.store)],
                          [(2, "inbox.changed", "o/a"), (9, "inbox.seen", "o/a")])
         self.assertEqual(json.loads(rows(self.store)[0][4])["blocked_by"], [40, 41])

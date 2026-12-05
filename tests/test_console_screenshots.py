@@ -27,6 +27,7 @@ from agent_tools.console import account_add, answer, approve, event_log, picture
 from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
+from .console_screenshot_controls import OPEN_SPRINT_FOLDS
 from .test_console_screenshot_clock import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -1245,6 +1246,16 @@ class ScreenshotFixtureTest(unittest.TestCase):
                             self.assertLess(order.index(selector), order.index("shot"))
                         else:
                             self.assertNotIn(selector, page.waits)
+
+    def test_the_desk_spend_shot_opens_every_sprint_fold_so_the_running_sprints_figure_shows(self) -> None:
+        for state, opens in (("desk-spend", True), ("finished-list", False)):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(set())
+                evaluated = []
+                evaluate = page.evaluate
+                page.evaluate = lambda expression, arg=None: (evaluated.append(expression), evaluate(expression, arg))[1]
+                shots._shoot(browser, "http://console.test/", state, 1440, Path(tmp))
+                self.assertEqual(OPEN_SPRINT_FOLDS in evaluated, opens)
 
     def test_the_live_fault_withdraw_is_not_jargon(self) -> None:
         self.assertIn("button.live-fault-withdraw", shots.JARGON_COUNT)

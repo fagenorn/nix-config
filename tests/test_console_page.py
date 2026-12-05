@@ -376,7 +376,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(self.text.count("link.href = sprint.tracker_url;"), 1)
         self.assertEqual(self.text.count("link.href = item.url;"), 1)
         self.assertEqual(self.text.count("link.href = wait.url;"), 1)
-        self.assertEqual(self.text.count("if (isHttps(wait.url)) {"), 1)
+        self.assertEqual(self.text.count("if (isHttps(wait.url) && plain !== true) {"), 1)
         self.assertNotIn("adoption.url", self.text)
         self.assertEqual(self.text.count("if (isHttps(item.url)) {"), 1)
         self.assertIn('sprint.tracker_url.startsWith("https:")', self.text)

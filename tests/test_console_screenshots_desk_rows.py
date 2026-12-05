@@ -4,7 +4,7 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshot_clock as shot_clock
 from . import console_screenshots as shots
-from .console_screenshot_desk_rows import DESK_ROWS_STATE, FIT_READING, SPRINT_COUNT
+from .console_screenshot_desk_rows import DESK_ROWS_STATE, FIT_READING, SPRINT_COUNT, whole_rows
 from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip, own_tempdir
 
 TIER = "integration"  # it serves the seeded console and drives Chromium
@@ -38,11 +38,18 @@ class DeskRowsFitTest(unittest.TestCase):
         wide, phone = self.read(1440), self.read(390)
         for reading in (wide, phone):
             self.assertEqual((reading["scroll"], reading["open_folds"], len(reading["rows"])), (0, 0, SPRINT_COUNT))
-        whole = [r for r in wide["rows"] if r["top"] >= 0 and r["bottom"] <= SCREEN]
-        self.assertGreaterEqual(len(whole), 4, wide["rows"])
+        self.assertGreaterEqual(len(whole_rows(wide["rows"], 0, SCREEN)), 4, wide["rows"])
         self.assertGreater(phone["owner_bottom"], 0, "the seeded failed start is an owner card above the rows")
-        below = [r for r in phone["rows"] if r["top"] >= phone["owner_bottom"] and r["bottom"] <= SCREEN]
-        self.assertGreaterEqual(len(below), 1, phone)
+        self.assertGreaterEqual(len(whole_rows(phone["rows"], phone["owner_bottom"], SCREEN)), 1, phone)
+
+    def test_a_row_that_is_not_drawn_never_counts_as_a_whole_row(self) -> None:
+        hidden = {"top": 0, "bottom": 0, "width": 0, "shown": False}
+        flat = {"top": 10, "bottom": 10, "width": 400, "shown": True}
+        unseen = {"top": 10, "bottom": 110, "width": 400, "shown": False}
+        drawn = {"top": 10, "bottom": 110, "width": 400, "shown": True}
+        self.assertEqual(whole_rows([hidden] * SPRINT_COUNT, 0, SCREEN), [])
+        self.assertEqual(whole_rows([hidden, flat, unseen, drawn], 0, SCREEN), [drawn])
+        self.assertEqual(whole_rows([drawn], 50, SCREEN), [])
 
 
 if __name__ == "__main__":

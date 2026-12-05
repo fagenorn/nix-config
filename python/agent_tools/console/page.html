@@ -1049,9 +1049,11 @@ function openCheckCard(check) {
   focusCard(inboxCards.get(check.project_id + "#" + check.key));
 }
 // A sprint the colleague started that holds one of their own open cards: the two texts naming "you" are true for them.
-function steersHere(sprint) {
+// A tracker card carries no sprint id: it is the sprint's when the sprint names its issue in the card's project.
+function steersHere(sprint, project) {
   return guestDoor && sprint.steer === true && lastView !== null && lastView.inbox !== undefined
-    && lastView.inbox.open.some((open) => open.steer === true && open.sprint_id === sprint.sprint_id);
+    && lastView.inbox.open.some((open) => open.steer === true && (open.sprint_id === sprint.sprint_id
+      || (open.sprint_id === undefined && open.project_id === project && (sprint.issues || []).some((i) => i.issue === open.issue))));
 }
 // The card the sprint's `now_text` speaks of: its brief, or its first unanswered question (the order the view reads).
 function nowSteers(sprint) {
@@ -1068,7 +1070,7 @@ function nowWords(text, acts) {
 }
 function drawSprint(item, entry, sprint) {
   const state = withdrawals.get(sprint.sprint_id);
-  const yours = steersHere(sprint);
+  const yours = steersHere(sprint, entry.project_id);
   latestSprints.set(sprint.sprint_id, { entry, sprint });
   item.dataset.sprintId = sprint.sprint_id;
   const before = Array.from(item.children).find((c) => c.className === "sprint-detail");
@@ -1092,7 +1094,7 @@ function drawSprint(item, entry, sprint) {
     ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
     : el("span", "sprint-ball " + look.tone, turnText));
   const titled = sprint.now_titled === true;
-  const nowText = nowWords(sprint.now_text, nowSteers(sprint));
+  const nowText = nowWords(titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text, nowSteers(sprint));
   const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
   const now = typeof sprint.now_until === "string"
     ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
@@ -5432,6 +5434,12 @@ function drawInbox(view, guest = null) {
       if (!present.has(id)) dropBriefState(id, state, briefs);
       continue;
     }
+    // A wait that arrives while an answer's undo time runs takes the answer back: nobody answers a check until it is due.
+    if (state.phase === "waiting" && coming.some((c) => itemId(c) === id && c.not_ready.wait !== undefined)) {
+      clearTimeout(state.timer);
+      state.timer = null;
+      state.phase = "choosing";
+    }
     // A plan answer still in flight whose question left the view (the plan running again) and came back has its outcome in that frame, which supersedes the late acknowledgment.
     if (state.pending && state.pending.plan && state.phase === "sending") {
       if (!present.has(id)) state.vanished = true;
@@ -6786,7 +6794,7 @@ function turnCountText(text, running) {
   const found = /^(\d+) waits? on you(.*)$/.exec(text);
   if (!guestDoor || found === null) return ownerWords(text);
   const total = Number(found[1]);
-  const mine = Math.min(total, running.filter(({ sprint }) => sprint.turn === "owner" && steersHere(sprint)).length);
+  const mine = Math.min(total, running.filter(({ entry, sprint }) => sprint.turn === "owner" && steersHere(sprint, entry.project_id)).length);
   const part = (n, who) => n + (n === 1 ? " waits on " : " wait on ") + who;
   const parts = [mine > 0 ? part(mine, "you") : null, total - mine > 0 ? part(total - mine, "the owner") : null].filter((p) => p !== null);
   return parts.join(", ") + ownerWords(found[2]);
