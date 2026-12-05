@@ -17,11 +17,16 @@ ACCEPTED = {
     "money": "- [ ] [evidence] the monthly bill stays flat after the change — measured: the invoice, command: lint",
     "customer": "- [ ] [human] the customer who reported the fault confirms it is gone — measured: the customer, by reply",
     "threshold": "- [ ] [evidence] the p95 latency is under 300 ms after a deploy — measured: the metric, command: lint",
+    "count of changes": "- [ ] [evidence] every run passes over the next 20 changes — measured: the runner, command: lint",
+    "count with a negation": "- [ ] [evidence] no failures over the next 10 changes — measured: command: lint",
+    "literal money": "- [ ] [human] the transfer moves real money to the account — measured: the owner, on the bank page",
+    "currency amount": "- [ ] [evidence] the refund is under $5 — measured: the ledger, command: lint",
 }
 REFUSED = {
     "demo": f"- [ ] [human] {DEMO} — measured: the lead, on eleven-m5",
     "internal tooling": "- [ ] [human] the owner confirms the console looks right — measured: the owner",
     "host setting": "- [ ] [evidence] the host has the new setting — measured: the setting is present, command: lint",
+    "shell variable": "- [ ] [evidence] the host has the new setting — measured: the file exists, command: `test -d $HOME/.config`",
 }
 
 

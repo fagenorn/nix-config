@@ -15,12 +15,13 @@ number with a threshold that only a deploy, an activation or elapsed time shows.
 the criterion text, any case, and lives in this one place so the lists can be tuned:
 
 - a production term: `production`, `prod`, `live`, `outage`, `incident`, `uptime`;
-- a money term: `cost`, `bill`, `billing`, `payment`, `price`, `spend`, `invoice`, `revenue`, `refund` or a
-  currency sign (`$`, `€`, `£`, `¥`);
+- a money term: `money`, `cost`, `bill`, `billing`, `payment`, `price`, `spend`, `invoice`, `revenue`, `refund` or
+  a currency amount (a currency sign `$`, `€`, `£`, `¥` followed by a digit, so `$HOME` is not money);
 - a customer term: `customer`, `client`, `subscriber`;
 - a threshold: a comparator (`under`, `below`, `over`, `above`, `at most`, `at least`, `no more than`,
   `no fewer than`, `less than`, `more than`, `fewer than`, `within`, `<`, `<=`, `>`, `>=`, `≤`, `≥`) followed by
-  a number, a currency sign allowed between them.
+  a number, a currency sign allowed between them and `the next`, `the last` or `the first` too, so R10's
+  "over the next N changes" is a threshold.
 
 A `[code]` or `[note]` criterion, a criterion with no kind and a look marker are never refused. The module imports
 nothing but `re`, `dataclasses` and `agent_tools.claims.issue_body`."""
@@ -46,15 +47,15 @@ COMMAND_DETAIL = (
 
 _TERMS = re.compile(
     r"\b(?:production|prod|live|outages?|incidents?|uptime"
-    r"|costs?|bills?|billing|payments?|prices?|spend(?:ing)?|invoices?|revenue|refunds?"
-    r"|customers?|clients?|subscribers?)\b|[$€£¥]",
+    r"|money|costs?|bills?|billing|payments?|prices?|spend(?:ing)?|invoices?|revenue|refunds?"
+    r"|customers?|clients?|subscribers?)\b|[$€£¥]\s*\d",
     re.IGNORECASE,
 )
 _COMPARATOR = (
     r"(?:\b(?:under|below|over|above|at\s+most|at\s+least|no\s+more\s+than|no\s+fewer\s+than"
     r"|less\s+than|more\s+than|fewer\s+than|within)\b|<=|>=|<|>|≤|≥)"
 )
-_THRESHOLD = re.compile(_COMPARATOR + r"\s*[$€£¥]?\s*\d", re.IGNORECASE)
+_THRESHOLD = re.compile(_COMPARATOR + r"\s*(?:the\s+(?:next|last|first)\s+)?[$€£¥]?\s*\d", re.IGNORECASE)
 _LOOK = re.compile(r"before\s+merge\s*:", re.IGNORECASE)
 
 
