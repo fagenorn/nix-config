@@ -111,6 +111,19 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         Assert.Fail(message);
     }
 
+    /// <summary>Asserts the one <c>gh</c> call is the search of <see cref="Slug"/>: its whole argv but the query text, which the Claims tests pin.</summary>
+    private void AssertOneSearch()
+    {
+        var call = Assert.Single(gh.Calls);
+        Assert.Equal(10, call.Count);
+        Assert.Equal(["api", "graphql", "-f"], call.Take(3));
+        Assert.StartsWith("query=", call[3], StringComparison.Ordinal);
+        Assert.Equal(
+            ["-f", "owner=octo", "-f", "name=widgets", "-f", "search=repo:octo/widgets is:open label:owner-action,agent:human-required,owner-answered"],
+            call.Skip(4));
+        Assert.Empty(gh.GitCalls);
+    }
+
     private bool Refreshed() => File.ReadAllText(Entry).Contains("\"count\": 2", StringComparison.Ordinal) && ClaimFree();
 
     [Fact]
@@ -125,8 +138,7 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"the statusline took {watch.Elapsed}");
         Assert.Equal((0, Printed, ""), result);
         await WaitForAsync(Refreshed, "the detached refresh never rewrote the cache and released the claim");
-        var call = Assert.Single(gh.Calls);
-        Assert.Equal(["api", "graphql"], call.Take(2));
+        AssertOneSearch();
         Assert.Contains("\"refreshed\": [\"octo/widgets\"]", File.ReadAllText(Log));
     }
 
@@ -136,13 +148,12 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         gh.Answers(items: 2, seconds: 2);
         var processes = Enumerable.Range(0, 4).Select(_ => Start()).ToList();
 
-        foreach (var process in processes)
-        {
-            Assert.Equal((0, Printed, ""), await FinishAsync(process, widgets));
-        }
+        // Every input is released at once, so the four claim attempts overlap instead of following each other's exit.
+        var results = await Task.WhenAll(processes.Select(process => FinishAsync(process, widgets)));
 
+        Assert.All(results, result => Assert.Equal((0, Printed, ""), result));
         await WaitForAsync(Refreshed, "the detached refresh never rewrote the cache and released the claim");
-        Assert.Single(gh.Calls);
+        AssertOneSearch();
     }
 
     [Fact]
@@ -162,7 +173,7 @@ public sealed class OwnerActionsEndToEndTests : IDisposable
         // A start always rewrites the attempt time first, so an unchanged claim proves none happened.
         Assert.Equal(claim, File.ReadAllBytes(Claim));
         Assert.True(ClaimFree());
-        Assert.Single(gh.Calls);
+        AssertOneSearch();
         Assert.Equal(before, File.ReadAllBytes(Entry));
         Assert.Equal(log, File.ReadAllBytes(Log));
     }

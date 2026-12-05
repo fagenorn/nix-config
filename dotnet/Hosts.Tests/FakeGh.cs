@@ -19,6 +19,14 @@ public sealed class FakeGh : IDisposable
         cat "$here/answer.json"
         """;
 
+    // A git that only records its calls: the statusline reads a checkout's remote from its files and must never start one.
+    private const string GitScript = """
+        #!/bin/sh
+        here=$(dirname "$0")
+        printf '%s\0' "$@" > "$here/git-calls/$$"
+        exit 1
+        """;
+
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("fake-gh-");
 
     public FakeGh()
@@ -28,15 +36,24 @@ public sealed class FakeGh : IDisposable
         var program = Path.Combine(Folder, "gh");
         File.WriteAllText(program, Script + "\n");
         File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Directory.CreateDirectory(Path.Combine(Folder, "git-calls"));
+        var git = Path.Combine(Folder, "git");
+        File.WriteAllText(git, GitScript + "\n");
+        File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     /// <summary>The directory to put first on a PATH.</summary>
     public string Folder => directory.FullName;
 
     /// <summary>The argv of every call so far, one list per call.</summary>
-    public IReadOnlyList<IReadOnlyList<string>> Calls =>
+    public IReadOnlyList<IReadOnlyList<string>> Calls => Recorded("calls");
+
+    /// <summary>The argv of every <c>git</c> call so far.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> GitCalls => Recorded("git-calls");
+
+    private IReadOnlyList<IReadOnlyList<string>> Recorded(string folder) =>
     [
-        .. Directory.GetFiles(Path.Combine(Folder, "calls"))
+        .. Directory.GetFiles(Path.Combine(Folder, folder))
             .Select(file => (IReadOnlyList<string>)[.. Encoding.UTF8.GetString(File.ReadAllBytes(file)).Split('\0', StringSplitOptions.RemoveEmptyEntries)]),
     ];
 
