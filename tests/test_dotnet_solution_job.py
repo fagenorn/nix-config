@@ -372,7 +372,7 @@ def timeout_seconds(source):
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
     def test_a_required_job_runs_the_tools_path_test_on_every_pull_request(self):
-        """Guards the unchanged CI wiring that runs the tools-path test in a required job on every pull request, so it passes before and after the change."""
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
         jobs = suite_jobs_running(TOOLS_PATH_TEST)
         self.assertEqual(["agent-workflow-tests-shard"], jobs)
         self.assertEqual("github.event_name != 'schedule'", job_if_expression(jobs[0], WORKFLOW))
@@ -381,7 +381,7 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertIn("Agent Workflow Tests", required_contexts())
 
     def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):
-        """Checks the test module's own reader of .github/workflows/ci.yaml, which the criteria use to measure whether the tools-path test runs online and within the job's limit. It reads no code under change, so it passes before and after the change; it keeps that measuring logic honest."""
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
         workflow = (
             "name: t\njobs:\n"
             "  named-only:\n    steps:\n      - name: Run just agent-workflow-tests\n        run: echo nothing\n"
@@ -398,7 +398,7 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
             self.assertEqual(["options"], suite_jobs_running(TOOLS_PATH_TEST, path))
 
     def test_the_tools_path_tests_own_limits_fit_the_timeout_of_the_job_that_runs_it(self):
-        """The limits sit in a test file the change only lowers and the job timeout is unchanged, so it passes without the change; it guards the budget."""
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
         seconds = timeout_seconds((REPO_ROOT / TOOLS_PATH_TEST).read_text(encoding="utf-8"))
         self.assertGreater(len(seconds), 0)
         self.assertTrue(all(isinstance(limit, int) and limit > 0 for limit in seconds), seconds)
@@ -407,13 +407,13 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertLess(sum(seconds), minutes * 60)
 
     def test_a_call_with_a_larger_limit_than_the_job_allows_is_summed_in(self):
-        """Checks the test module's own reader of .github/workflows/ci.yaml, which the criteria use to measure whether the tools-path test runs online and within the job's limit. It reads no code under change, so it passes before and after the change; it keeps that measuring logic honest."""
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
         source = ("BUILD_TIMEOUT = 600\nsubprocess.run(a, timeout=BUILD_TIMEOUT)\n"
                   "subprocess.run(b, timeout=3600)\nsubprocess.run(c, timeout=BUILD_TIMEOUT)\n")
         self.assertEqual([600, 3600, 600], timeout_seconds(source))
 
     def test_a_subprocess_call_without_a_timeout_is_read_as_unlimited(self):
-        """Checks the test module's own reader of .github/workflows/ci.yaml, which the criteria use to measure whether the tools-path test runs online and within the job's limit. It reads no code under change, so it passes before and after the change; it keeps that measuring logic honest."""
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
         self.assertEqual([600, None], timeout_seconds("subprocess.run(a, timeout=600)\nsubprocess.run(b)\n"))
 
 
