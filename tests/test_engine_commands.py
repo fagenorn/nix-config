@@ -676,6 +676,43 @@ class GradeTest(unittest.TestCase):
         else:
             self.fail("the grandchild outlived the timeout")
 
+    def test_a_timed_out_command_whose_group_refuses_the_kill_still_returns_the_timeout(self):
+        pidfile = os.path.join(self.tmp, "grandchild")
+        entry = project("hold", pidfile, "0", cwd=self.tmp)
+        pids: list[int] = []
+        signalled: list[tuple[int, int]] = []
+        pollers: set[threading.Thread] = set()
+        errors: list[BaseException] = []
+
+        def refused(pid, number):
+            pollers.add(threading.current_thread())
+            signalled.append((pid, number))
+            raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch.object(engine_stop.os, "killpg", refused), \
+                mock.patch.object(threading, "excepthook", lambda args: errors.append(args.exc_value)):
+            ran = run(table(hold=entry), "hold", None, (), guard=self.allow, on_start=pids.append, timeout=1)
+            for poller in pollers:
+                poller.join(10)
+        self.assertEqual((ran.outcome, ran.timed_out, ran.result), (engine_commands.TIMED_OUT, True, {}))
+        self.assertIn(b"marker-hold", ran.stdout)
+        self.assertIn(pids[0], {pid for pid, _ in signalled})
+        self.assertEqual({poller.name for poller in pollers}, {"end-trees"})
+        self.assertEqual([poller for poller in pollers if poller.is_alive()], [])
+        self.assertEqual(errors, [])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pids[0], 0)
+        grandchild = int(Path(pidfile).read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the grandchild outlived the timeout")
+
     def test_an_interrupted_timed_run_kills_its_group_before_the_interrupt_propagates(self):
         pidfile = os.path.join(self.tmp, "grandchild")
         entry = project("hold", pidfile, "0", cwd=self.tmp)
