@@ -51,8 +51,10 @@ and fails the member. Where no scratch root applies (a host without `/dev/shm`, 
 `SUITE_RUNNER_SCRATCH=disk`) the run's `suite-runner-tmp-*` directory is created in the
 inherited temporary directory for that purpose and removed when the run ends. A serial run
 (`--jobs 1`) is unchanged: one member at a time shares the run's directory or the inherited one.
-A run killed before its cleanup leaves its directory; the next run removes this user's
-`suite-runner-tmp-*` directories there that are a day old (`sweep_stale_scratch`).
+A run killed before its cleanup leaves its directory. The next start renames this user's
+day-old `suite-runner-tmp-*` directories there to `suite-runner-swept-*`, makes each directory it
+empties writable, and stops all of that work after `SCRATCH_SWEEP_SECONDS`, leaving the rest to
+the next start (`sweep_stale_scratch`).
 
 Bytecode cache (issue 499). It is one directory per run. Before the first member starts the
 runner creates a `suite-runner-pycache-*` directory in the default temporary directory, sets
@@ -197,13 +199,14 @@ import json
 import math
 import os
 import re
-import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
@@ -237,6 +240,11 @@ SCRATCH_PREFIX = "suite-runner-tmp-"
 # the disk would have taken.
 SCRATCH_FREE_BYTES = 2 * 1024 ** 3
 SCRATCH_STALE_SECONDS = 24 * 3600
+# The sweep's share of a run start: the stale-scratch sweep stops after this many seconds of
+# `sweep_clock`, and the rest of its work waits for the next start.
+SCRATCH_SWEEP_SECONDS: float = 2.0
+SWEPT_PREFIX = "suite-runner-swept-"
+sweep_clock = time.monotonic
 # Appended to every member's GIT_CONFIG_PARAMETERS, in the form `git -c` exports
 # (issue 496).
 SUITE_GIT_CONFIG = "'maintenance.auto'='false' 'gc.auto'='0'"
@@ -634,21 +642,149 @@ def _runs(script: str) -> bool:
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
 
 
-def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE_SECONDS) -> None:
-    """Remove this user's `suite-runner-tmp-*` directories in `root` not modified for
-    `older_than` seconds: what a run killed before its cleanup left behind. Errors are ignored."""
+def sweep_stale_scratch(root: str, now: float, older_than: float = SCRATCH_STALE_SECONDS, *,
+                        budget: float | None = None,
+                        clock: Callable[[], float] | None = None) -> None:
+    """Remove what a run killed before its cleanup left in `root`, within a time budget.
+
+    One walk of `root` renames this user's `suite-runner-tmp-*` directories not modified for
+    `older_than` seconds to `suite-runner-swept-*`; each one it renames, and every
+    `suite-runner-swept-*` directory of this user it meets, whatever its age, is emptied at
+    once, before the walk goes on, so a walk that alone fills the budget still removes what it
+    found. A tree is emptied depth first through open directory descriptors: each directory is
+    opened with `O_NOFOLLOW` from its parent's descriptor, so a directory replaced by a link
+    after it was seen is never entered, and made owner-readable, -writable and -searchable
+    before it is scanned (a copy of a Nix store tree is read-only), files and links are
+    unlinked, never followed, and emptied directories are removed. `clock` (default
+    `sweep_clock`) is read before each unit of work, and once it passes its entry reading plus
+    `budget` (default `SCRATCH_SWEEP_SECONDS`) the sweep returns, leaving the rest to the next
+    start. Every `OSError` is ignored and costs the entry it came from."""
+    clock = sweep_clock if clock is None else clock
+    deadline = clock() + (SCRATCH_SWEEP_SECONDS if budget is None else budget)
+    uid = os.getuid()
+    emptied: set[str] = set()
+    if clock() >= deadline:
+        return
     try:
-        entries = list(os.scandir(root))
+        walk = os.scandir(root)
     except OSError:
         return
-    for entry in entries:
+    with walk:
+        while clock() < deadline:
+            try:
+                entry = next(walk)
+            except (StopIteration, OSError):
+                return
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                status = entry.stat(follow_symlinks=False)
+                if status.st_uid != uid:
+                    continue
+                path = entry.path
+                if entry.name.startswith(SCRATCH_PREFIX):
+                    if now - status.st_mtime < older_than:
+                        continue
+                    path = os.path.join(root, SWEPT_PREFIX + uuid.uuid4().hex)
+                    os.rename(entry.path, path)
+                elif not entry.name.startswith(SWEPT_PREFIX):
+                    continue
+            except OSError:
+                continue
+            if path not in emptied:
+                emptied.add(path)
+                if not _empty_tree(path, deadline, clock):
+                    return
+
+
+def _empty_tree(top: str, deadline: float, clock: Callable[[], float]) -> bool:
+    """Empty the directory `top` depth first with an explicit stack of open directory
+    descriptors; False once the deadline has passed. Entries that cannot be removed are
+    skipped, and `top` and every directory below it is opened without following a link."""
+    owner = stat.S_IRWXU
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    stack: list[tuple[str, int, os.scandir]] = []
+
+    def opened(name: str, parent: int | None):
+        """The (descriptor, scan) of directory `name` below descriptor `parent` (`top` itself
+        when None), or None when it could not be opened or is not a directory."""
+        if clock() >= deadline:
+            raise TimeoutError
         try:
-            status = entry.stat(follow_symlinks=False)
-            if (entry.name.startswith(SCRATCH_PREFIX) and entry.is_dir(follow_symlinks=False)
-                    and status.st_uid == os.getuid() and now - status.st_mtime >= older_than):
-                shutil.rmtree(entry.path, ignore_errors=True)
+            try:
+                descriptor = os.open(name, flags, dir_fd=parent)
+            except PermissionError:  # a directory with no read permission: grant it, then open again
+                os.chmod(name, owner, dir_fd=parent, follow_symlinks=False)
+                if clock() >= deadline:
+                    raise TimeoutError
+                descriptor = os.open(name, flags, dir_fd=parent)
+        except TimeoutError:  # a subclass of OSError: the deadline is not an entry that failed
+            raise
+        except (OSError, NotImplementedError):
+            return None
+        try:
+            if os.fstat(descriptor).st_mode & owner != owner:
+                os.fchmod(descriptor, owner)
+                if clock() >= deadline:
+                    raise TimeoutError
+            return descriptor, os.scandir(descriptor)
+        except TimeoutError:
+            os.close(descriptor)
+            raise
         except OSError:
-            continue
+            os.close(descriptor)
+            return None
+
+    def close(descriptor: int, scan: os.scandir) -> None:
+        scan.close()
+        os.close(descriptor)
+
+    try:
+        first = opened(top, None)
+        if first is None:
+            return True
+        stack.append((top, *first))
+        while stack:
+            name, descriptor, scan = stack[-1]
+            if clock() >= deadline:
+                raise TimeoutError
+            try:
+                entry = next(scan)
+            except StopIteration:
+                stack.pop()
+                parent = stack[-1][1] if stack else None
+                if clock() >= deadline:
+                    stack.append((name, descriptor, scan))
+                    raise TimeoutError
+                try:
+                    os.rmdir(name, dir_fd=parent)
+                except OSError:
+                    pass
+                close(descriptor, scan)
+                continue
+            except OSError:
+                stack.pop()
+                close(descriptor, scan)
+                continue
+            try:
+                descend = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if descend:
+                child = opened(entry.name, descriptor)
+                if child is not None:
+                    stack.append((entry.name, *child))
+                continue
+            try:
+                os.unlink(entry.name, dir_fd=descriptor)
+            except OSError:
+                pass
+        return True
+    except TimeoutError:
+        return False
+    finally:
+        for _, descriptor, scan in stack:
+            close(descriptor, scan)
 
 
 def validate_members(members: Sequence[str], cwd: Path) -> None:
