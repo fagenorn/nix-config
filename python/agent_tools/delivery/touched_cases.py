@@ -471,12 +471,11 @@ def narrowed(path: str, narrowable: Narrowable, tests: dict[str, list[str] | Non
         base_tree, work_tree = ast.parse(narrowable.base_text), ast.parse(narrowable.work_text)
     except SyntaxError:
         return None
-    added: frozenset[str] = frozenset()
-    if narrowable.module:
-        found = changed_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, work_tree))
-        if isinstance(found, str):
-            return None
-        added = found
+    # Read for a class-only touch too: the file-wide fallbacks (a star import) bind it as well.
+    found = changed_names(narrowable.base_text, narrowable.work_text, line_measured(base_tree, work_tree))
+    if isinstance(found, str):
+        return None
+    added = found
     base_cases = class_tests(base_tree)
     members: dict[str, frozenset[str]] = {}
     for owner in (name for name in narrowable.touched if "." not in name):

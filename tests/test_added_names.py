@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from agent_tools.delivery.added_names import changed_members, changed_names, reach
+from agent_tools.delivery.added_names import changed_members, changed_names, inheritors, reach
 
 TIER = "fast"
 
@@ -54,7 +54,8 @@ class ReachTests(unittest.TestCase):
                                    "Prepared.test_first", "Prepared.test_second"])
 
     def test_a_test_is_reached_by_an_added_member_of_its_class_only_through_self(self):
-        text = REACHED.replace("self.assertEqual(self.helper(), 1)", "self.assertEqual(self.added(), 1)")
+        text = (REACHED.replace("self.assertEqual(self.helper(), 1)", "self.assertEqual(self.added(), 1)")
+                .replace("    def helper(self):", "    def added(self):\n        return 1\n\n    def helper(self):"))
         tests = {"Plain": ["test_reaches_the_name", "test_reaches_it_through_a_helper", "test_is_unrelated"]}
 
         reached = reach(text, set(), tests, {"Plain": {"added"}})
@@ -82,6 +83,56 @@ class AddedNamesTests(unittest.TestCase):
 
         helper = base + "\n    def helper(self):\n        pass\n"
         self.assertEqual(changed_members(base, helper, "T"), frozenset({"helper"}))
+
+
+class ReachResolutionTests(unittest.TestCase):
+    def test_a_test_that_calls_a_changed_member_of_a_class_outside_its_lineage_through_the_class_is_reached(self):
+        text = ("import unittest\n\n\nclass Base:\n    def helper(self):\n        return 2\n\n\n"
+                "class Other(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(Base.helper(self), 2)\n\n"
+                "    def test_unrelated(self):\n        pass\n")
+
+        reached = reach(text, set(), {"Other": ["test_value", "test_unrelated"]}, {"Base": {"helper"}})
+
+        self.assertEqual(reached, ["Other.test_value"])
+
+    def test_a_name_that_both_branches_of_an_unchanged_conditional_bind_reaches_the_test_that_reads_it(self):
+        text = ("import unittest\n\nFLAG = 1\nif FLAG:\n    EXPECTED = 1\nelse:\n    EXPECTED = 2\n\n\n"
+                "class T(unittest.TestCase):\n    def test_reads(self):\n        self.assertEqual(EXPECTED, 1)\n\n"
+                "    def test_unrelated(self):\n        pass\n")
+
+        reached = reach(text, {"FLAG"}, {"T": ["test_reads", "test_unrelated"]})
+
+        self.assertEqual(reached, ["T.test_reads"])
+
+    def test_a_changed_member_is_reached_through_self_only_by_the_class_whose_lookup_finds_it(self):
+        text = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def helper(self):\n        return 1\n\n"
+                "    def test_a(self):\n        self.assertEqual(self.helper(), 1)\n\n\n"
+                "class Child(Base):\n    def helper(self):\n        return 2\n\n"
+                "class Delegating(Base):\n    def helper(self):\n        return super().helper() + 1\n")
+        tests = {"Base": ["test_a"], "Child": ["test_a"], "Delegating": ["test_a"]}
+
+        reached = reach(text, set(), tests, {"Base": {"helper"}})
+
+        self.assertEqual(reached, ["Base.test_a", "Delegating.test_a"])
+
+
+class LineageTests(unittest.TestCase):
+    def test_an_inherited_test_follows_the_method_resolution_order_of_a_diamond(self):
+        text = ("import unittest\n\n\nclass Root(unittest.TestCase):\n    def test_x(self):\n        pass\n\n\n"
+                "class Left(Root):\n    pass\n\n\nclass Right(Root):\n    def test_x(self):\n        pass\n\n\n"
+                "class Leaf(Left, Right):\n    pass\n")
+        tests = {name: ["test_x"] for name in ("Root", "Left", "Right", "Leaf")}
+
+        self.assertEqual(inheritors(text, "Root", "test_x", tests), ["Left.test_x"])
+        self.assertEqual(inheritors(text, "Right", "test_x", tests), ["Leaf.test_x"])
+
+
+class GlobalTests(unittest.TestCase):
+    def test_an_edit_under_an_existing_global_declaration_keeps_the_file_whole(self):
+        base = "VALUE = 0\n\n\ndef configure():\n    global VALUE\n    VALUE = 1\n\n\nconfigure()\n"
+
+        self.assertIsInstance(changed_names(base, base.replace("VALUE = 1", "VALUE = 2"), ()), str)
+        self.assertIsInstance(changed_names(base, base + "NEW = 3\n", ()), str)
 
 
 if __name__ == "__main__":

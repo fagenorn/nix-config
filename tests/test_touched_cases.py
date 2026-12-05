@@ -389,6 +389,16 @@ class ProofCases(unittest.TestCase):
 
                 self.assertEqual(proof_cases(root, "HEAD", ["tests/test_old.py"]), expected)
 
+    def test_an_edit_of_a_helper_method_in_a_file_with_a_star_import_is_every_test_of_the_class(self):
+        starred = self.CLASSES.replace("import unittest\n", "import unittest\nfrom os import *\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = self.repo_of(scratch, starred)
+            (root / "tests/test_old.py").write_text(starred.replace("return 2", "return 3"), encoding="utf-8")
+
+            targets = proof_cases(root, "HEAD", ["tests/test_old.py"])
+
+        self.assertEqual(targets, ["tests/test_old.py::Old.test_a", "tests/test_old.py::Old.test_b"])
+
     def test_a_whole_file_change_is_every_case_of_the_file_and_a_shell_test_is_its_own_target(self):
         mixin_call = self.BASE.replace("def test_shared(self):\n        pass", "def test_shared(self):\n        len([])")
         rows = [
