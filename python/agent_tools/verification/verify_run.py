@@ -76,6 +76,12 @@ for each held issue, then `pass_repo` reconciles the open issues carrying either
 it never settles another writer's owner-action. `approve_all_live` is the owner's bulk tick of the
 live approve prompts of a repository, outside any pass.
 
+A run that never judged the check is `could_not_run`, never `fail` or `miss` (issue 2274): its tool is missing
+(`missing_tool`), its login was refused (`unauthorized`, 401), it hit a rate limit (`rate_limited`, 429) or its
+trigger has not fired (`not_yet`, exit 75). The pass writes the one `verify-due` marker and no result, label or
+follow-up, so the next pass runs the check again. A pass of a check is a `verify-result` and the close, and posts
+no owner prompt.
+
 A run a signal ended is `interrupted`, never a result: the pass starts that check once more after the
 back-off `verify_interrupt` computes, still under the lease, and a second interruption holds the check
 `interrupted_twice` until the next pass, whose back-off is longer. Any run that ends without a signal
@@ -125,7 +131,10 @@ APPROVE_QUERY = (
     'nodes { fullDatabaseId authorAssociation body createdAt updatedAt } } } } } }'
 )
 FINAL = ("pass", "hit", "miss", "expired", "rejected")
-PENDING_OUTCOMES = ("not_yet", "timeout", "exit_unexpected", "interrupted", "interrupted_twice")
+PENDING_OUTCOMES = ("timeout", "exit_unexpected", "interrupted", "interrupted_twice")
+# A run that never judged the check: its tool is missing, its login was refused (401), it hit a rate limit (429)
+# or its trigger has not fired (75). It is recorded as `could_not_run`, never a failure, and run again next pass.
+COULD_NOT_RUN = ("missing_tool", "unauthorized", "rate_limited", "not_yet")
 OWNER_GATES = ("owner_check", "effects_live", "effects_paid")
 # The gate reasons this runner asks the owner about: `OWNER_GATES` plus a command no host runs unattended.
 # `verify_wait` reuses `OWNER_GATES` alone, so the console never mistakes a command check for an owner wait.
@@ -608,11 +617,13 @@ class _Pass:
             self.prompt(verify_owner.DECISION, index, {"on": "expire"}, f"{ac} expired: the owner decides.",
                         self.decision_boxes(), ("on",))
         outcome, code, output, command, facts = self.run_interruptible(index, check, ac)
-        if outcome in PENDING_OUTCOMES:
+        if outcome in PENDING_OUTCOMES or outcome in COULD_NOT_RUN:
+            could_not = outcome in COULD_NOT_RUN
             if waiting is None:
                 self.write(verify_issues.DUE, {**key, "host": self.host},
-                           f"{ac} is not yet resolved on {self.host}.", key)
-            return self.line(index, ac, "pending", outcome)
+                           f"{ac} could not run on {self.host}: {outcome}." if could_not
+                           else f"{ac} is not yet resolved on {self.host}.", key)
+            return self.line(index, ac, "could_not_run" if could_not else "pending", outcome)
         assertion = check.get("mode", "assert") == "assert"
         state = ("pass" if outcome == "met" else "fail") if assertion else (
             "hit" if outcome == "met" else "miss")
@@ -672,7 +683,8 @@ class _Pass:
         except verify_exec.WorkspaceError:
             return "exit_unexpected", None, "", "", {}
         output = verify_exec.trim(result.stdout + result.stderr)
-        return verify_exec.classify(result, expect), result.exit, output, json.dumps(argv), {}
+        outcome = verify_exec.could_not_run(result) or verify_exec.classify(result, expect)
+        return outcome, result.exit, output, json.dumps(argv), {}
 
     def record(self, index: int, ac: str, state: str, code: int | None, facts: Mapping[str, str],
                command: str, output: str, **extra: str) -> Marker:

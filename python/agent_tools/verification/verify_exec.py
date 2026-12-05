@@ -302,6 +302,31 @@ def classify(result: Result, expect: Mapping | None) -> str:
     return "exit_unexpected"
 
 
+_UNAUTHORIZED = re.compile(r"\bHTTP[/ 0-9.]*\b401\b|\b401 Unauthorized\b|\bBad credentials\b", re.IGNORECASE)
+_RATE_LIMITED = re.compile(r"\bHTTP[/ 0-9.]*\b429\b|\b429 Too Many Requests\b|\brate limit(?:ed| exceeded)?\b",
+                           re.IGNORECASE)
+
+
+def could_not_run(result: Result) -> str | None:
+    """Why a run that did not pass never got to judge the check, or None.
+
+    `missing_tool`: the program could not be started (no exit), or the shell found it missing or not
+    runnable (126, 127). `unauthorized`: its output names a refused login (HTTP 401, `Bad credentials`).
+    `rate_limited`: its output names a rate limit (HTTP 429, `rate limit exceeded`). A run that passed, timed
+    out, ended on a signal or asked to be run later (75) has none, and neither has an exit-1 run that
+    names none of these: that one is a failure of the check."""
+    if result.timed_out or result.exit == 0 or result.exit == 75 or signal_of(result.exit) is not None:
+        return None
+    if result.exit is None or result.exit in (126, 127):
+        return "missing_tool"
+    text = result.stdout + "\n" + result.stderr
+    if _UNAUTHORIZED.search(text):
+        return "unauthorized"
+    if _RATE_LIMITED.search(text):
+        return "rate_limited"
+    return None
+
+
 def trim(text: str, limit: int = OUTPUT_LIMIT) -> str:
     """The last `limit` characters of `text`."""
     return text[-limit:] if limit > 0 else ""
