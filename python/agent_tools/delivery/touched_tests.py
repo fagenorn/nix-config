@@ -62,9 +62,9 @@ the pair tests of changed pair sources that are not members. With no match no bu
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
 (exit 2), as is a `--pair` or `--cover` value with no `=` or an empty side.
 
-Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that only CI's
-`Agent Workflow Tests` runs: a member it matches is dropped from every selection, a full one and a member
-changed under its own name included, and `rules` gains `online_only`, the globs, only when the flag is
+Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) names suite members that `test-touched` leaves to
+the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
+full one, a retry's and one changed under its own name included, and `rules` gains `online_only`, the globs, only when the flag is
 given, which `compare` replays.
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
@@ -862,7 +862,6 @@ def main(argv: Sequence[str] | None = None, *,
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
-        chosen["selected"] = without_online_only(chosen["selected"], args.online_only)
     chosen["unmatched"] = unmatched_globs(cover_table, tree_files(root)) if cover_table else []
     if chosen["unmatched"]:
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
@@ -872,6 +871,7 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
+    chosen["selected"] = without_online_only(chosen["selected"], args.online_only)  # after every merge: a retry too
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:

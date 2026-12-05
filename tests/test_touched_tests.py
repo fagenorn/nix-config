@@ -294,6 +294,16 @@ class OnlineOnlyTest(FixtureRepoCase):
         self.assertEqual((code, self.calls), (0, []))
         self.assertIn("no suite member is touched", out)
 
+    def test_a_retry_carrying_an_online_only_member_runs_only_its_eligible_members(self):
+        out = self.root / "selection.json"
+        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                       "--online-only", "tests/test_beta.py")
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py"])
+
 
 class TouchedTestsTest(FixtureRepoCase):
     def test_the_cli_runs_the_selected_members_through_the_suite_runner(self):
@@ -1576,7 +1586,8 @@ class RecipeTest(unittest.TestCase):
         member = "tests/test_dotnet_tools_path.py"
         changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
         members = suite_members(self.justfile, REPO_ROOT)
-        read = lambda path: (REPO_ROOT / path).read_text(encoding="utf-8")
+        def read(path):
+            return (REPO_ROOT / path).read_text(encoding="utf-8")
         self.assertIn(member, members)
         self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
         self.assertNotIn(member, self.selected_by_the_recipe(changed))

@@ -9,16 +9,17 @@ tools-path integration test, which `just test-touched` leaves out, runs in a req
 and that its own limits fit that job's timeout.
 """
 
-import fnmatch
+import ast
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery.suite_runner import suite_members
-from tests.test_dotnet_tools_path import BUILD_TIMEOUT, TEST_TIMEOUT
+from agent_tools.delivery.suite_patterns import directory_listing, expand
+from agent_tools.delivery.suite_runner import SUITE_RECIPE
 from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
@@ -277,23 +278,85 @@ class DotnetSolutionJobTest(unittest.TestCase):
 
 
 TOOLS_PATH_TEST = "tests/test_dotnet_tools_path.py"
-SUITE_RUN_RE = re.compile(r"just agent-workflow-tests((?: '[^']*')*)\s*$")
+RUN_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
+VALUE_OPTIONS = ("--jobs", "--changed-since", "--proof-base", "--results")
 
 
-def suite_jobs_running(member):
-    """The jobs of `ci.yaml` whose `just agent-workflow-tests` run selects `member`, by job key."""
-    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-    suite = suite_members(justfile, REPO_ROOT)
+def run_commands(key, path):
+    """The lines the job's `run:` entries execute: a one-line value, or the lines of a `|` or `>` block."""
+    lines = job_body(key, path).splitlines()
+    commands = []
+    for number, line in enumerate(lines):
+        run = RUN_RE.match(line)
+        if run is None:
+            continue
+        if run.group(2) not in ("|", ">", "|-", ">-"):
+            commands.append(run.group(2))
+            continue
+        for body in lines[number + 1:]:
+            if body.strip() and len(body) - len(body.lstrip()) <= len(run.group(1)):
+                break
+            commands.append(body.strip())
+    return commands
+
+
+def suite_entries_run(command):
+    """The member entries a `just agent-workflow-tests` call in `command` passes, options left out; None without one."""
+    if "agent-workflow-tests" not in command:
+        return None
+    tokens = shlex.split(command.rstrip("\\ "))
+    for index in range(len(tokens) - 1):
+        if tokens[index:index + 2] != ["just", "agent-workflow-tests"]:
+            continue
+        entries, skip = [], False
+        for token in tokens[index + 2:]:
+            if token in ("&&", "||", ";", "|"):
+                break
+            if skip:
+                skip = False
+            elif token in VALUE_OPTIONS:
+                skip = True
+            elif not token.startswith("--"):
+                entries.append(token)
+        return entries
+    return None
+
+
+def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
+    """The jobs of the workflow whose `run:` command of `just agent-workflow-tests` selects `member`, by job key.
+
+    The runner gets the call's entries first, then the recipe's own, and expands them together.
+    """
+    justfile = justfile_text or (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    lines = justfile.splitlines()
+    recipe = []
+    for line in lines[lines.index(SUITE_RECIPE) + 2:]:
+        if not line.startswith("  "):
+            break
+        recipe.append(line.strip().removesuffix(" \\"))
     jobs = []
-    for key in job_blocks(WORKFLOW):
-        for line in job_body(key, WORKFLOW).splitlines():
-            run = SUITE_RUN_RE.search(line)
-            if run is None:
-                continue
-            left_out = [a.strip("'")[1:] for a in re.findall(r"'[^']*'", run.group(1)) if a.startswith("'!")]
-            if member in suite and not any(fnmatch.fnmatchcase(member, g) for g in left_out):
+    for key in job_blocks(path):
+        for command in run_commands(key, path):
+            entries = suite_entries_run(command)
+            if entries is not None and member in expand([*entries, *recipe], directory_listing(REPO_ROOT)):
                 jobs.append(key)
+                break
     return jobs
+
+
+def timeout_seconds(source):
+    """The `timeout=` value of every call in `source`, each a literal or a module-level integer constant."""
+    tree = ast.parse(source)
+    constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                 and isinstance(node.value, ast.Constant) for target in node.targets
+                 if isinstance(target, ast.Name)}
+    seconds = []
+    for call in ast.walk(tree):
+        for keyword in call.keywords if isinstance(call, ast.Call) else ():
+            if keyword.arg == "timeout":
+                value = keyword.value
+                seconds.append(constants[value.id] if isinstance(value, ast.Name) else value.value)
+    return seconds
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
@@ -305,13 +368,30 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
         self.assertIn(f"    needs: {jobs[0]}", gate)
         self.assertIn("Agent Workflow Tests", required_contexts())
 
+    def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):
+        workflow = (
+            "name: t\njobs:\n"
+            "  named-only:\n    steps:\n      - name: Run just agent-workflow-tests\n        run: echo nothing\n"
+            "  options:\n    steps:\n      - run: nix shell --command just agent-workflow-tests --jobs 2\n"
+            "  left-out:\n    steps:\n      - run: |\n          echo start\n"
+            f"          just agent-workflow-tests '!{TOOLS_PATH_TEST}'\n"
+            "  other-recipe:\n    steps:\n      - run: just agent-workflow-tests-on-dotnet\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch, "ci.yaml")
+            path.write_text(workflow, encoding="utf-8")
+            self.assertEqual(["options"], suite_jobs_running(TOOLS_PATH_TEST, path))
+
     def test_the_tools_path_tests_own_limits_fit_the_timeout_of_the_job_that_runs_it(self):
-        source = (REPO_ROOT / TOOLS_PATH_TEST).read_text(encoding="utf-8")
-        builds, tests = source.count("timeout=BUILD_TIMEOUT"), source.count("timeout=TEST_TIMEOUT")
-        self.assertGreater(builds + tests, 0)
+        seconds = timeout_seconds((REPO_ROOT / TOOLS_PATH_TEST).read_text(encoding="utf-8"))
+        self.assertGreater(len(seconds), 0)
         job = job_body(suite_jobs_running(TOOLS_PATH_TEST)[0], WORKFLOW)
         minutes = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
-        self.assertLess(builds * BUILD_TIMEOUT + tests * TEST_TIMEOUT, minutes * 60)
+        self.assertLess(sum(seconds), minutes * 60)
+
+    def test_a_call_with_a_larger_limit_than_the_job_allows_is_summed_in(self):
+        source = "BUILD_TIMEOUT = 600\nrun(a, timeout=BUILD_TIMEOUT)\nrun(b, timeout=3600)\nrun(c, timeout=BUILD_TIMEOUT)\n"
+        self.assertEqual([600, 3600, 600], timeout_seconds(source))
 
 
 if __name__ == "__main__":
