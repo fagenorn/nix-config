@@ -225,7 +225,7 @@ class InterruptedPassTest(PassBase):
         second = self.run_pass()
         mode.write_text("term")
         self.run_pass()
-        self.assertEqual(second, [line(0, "AC1", "pending", "not_yet")])
+        self.assertEqual(second, [line(0, "AC1", "could_not_run", "not_yet")])
         self.assertEqual(self.waits, [60, 60])
         self.assertEqual(self.run_count(), 5)
 
