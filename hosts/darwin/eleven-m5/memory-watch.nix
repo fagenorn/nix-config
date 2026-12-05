@@ -95,6 +95,9 @@ in
         "--run-bound-gib ${toString budget.runBoundGiB}"
         "--min-tree-gib ${toString budget.floorMinTreeGiB}"
         "--omlx-jetsam-priority ${toString budget.omlxJetsamPriority}"
+        "--pressure-gib ${toString budget.floorPressureGiB}"
+        "--pressure-gap-minutes ${toString budget.floorPressureGapMinutes}"
+        "--census-record ${censusRecord}"
         "--agent-user ${username}"
       ]
       ++ map (root: "--agent-root ${lib.escapeShellArg root}") agentRoots

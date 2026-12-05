@@ -39,6 +39,12 @@ rec {
   floorMarginGiB = 16;
   # A fall in available memory between two samples that also earns the fast interval.
   floorFallGiB = 2;
+  # Compressor plus unowned memory over which the floor daemon ends one agent workload whatever memory is
+  # free. The three recorded kernel kills of oMLX read 117.9 to 176.7 GiB at the kill, and 2 Dec's stretch
+  # before its kill sat at 117.9 to 119.6 GiB, so a line above that would lose it.
+  floorPressureGiB = 115;
+  # The shortest time between two pressure kills (the same as omlxRestartMinMinutes).
+  floorPressureGapMinutes = 30;
   # The smallest workload the floor daemon may end: a smaller tree frees too little to matter.
   floorMinTreeGiB = 1;
   # The floor daemon's sampling interval near the floor or while memory falls.

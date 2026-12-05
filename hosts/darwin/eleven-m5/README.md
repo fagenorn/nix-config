@@ -119,6 +119,8 @@ owner's capacity number: whether it holds is a question for the lead.
 | `floorGraceSeconds` | 5 | How long a workload has to exit on SIGTERM before SIGKILL. | The owner's choice. |
 | `floorMarginGiB` | 16 | How far above `floorGiB` `memory-floor` samples at the fast interval. | The owner's choice. |
 | `floorFallGiB` | 2 | A fall in available memory between two samples that also earns the fast interval. | The owner's choice. |
+| `floorPressureGiB` | 115 | Compressor plus unowned memory over which `memory-floor` ends one agent workload whatever memory is free. | The three recorded kernel kills of oMLX read 117.9 to 176.7 GiB, and 2 Dec's stretch before its kill sat at 117.9 to 119.6 GiB; available memory read 20 to 41 GiB throughout. |
+| `floorPressureGapMinutes` | 30 | The shortest time between two pressure kills. | The lead's choice of 5 Dec: the same as `omlxRestartMinMinutes`. |
 | `floorMinTreeGiB` | 1 | The smallest workload `memory-floor` ends under the floor; a smaller tree frees too little to matter. | The owner's choice; on 25 Nov the floor ended 47 trees of 0.0 to 0.1 GiB that freed nothing. |
 | `fastSampleSeconds` | 2 | `memory-floor`'s sampling interval near the floor or while memory falls, and the relaunch gate's polling interval. | The owner's choice. |
 | `slowSampleSeconds` | 10 | `memory-floor`'s sampling interval otherwise. | The owner's choice. |
@@ -298,6 +300,17 @@ it may end would bring memory over the floor, it ends nothing and logs one
 `floor_unmet available_gib=<n> largest_gib=<n>` line per episode (`largest_gib` is the largest
 candidate, 0.0 with none), keeps it in its record, and the sampler sends one `floor_unmet`
 alert. It logs again only when memory has been over the floor and a new episode starts.
+
+The floor has a second trigger, pressure: the kernel ended oMLX three times while available memory
+read 20 to 41 GiB, because the compressor had swollen. Each sample reads the compressor from the same
+`vm_stat` output as available memory and the `unowned_bytes` of the census record (`--census-record`,
+`/var/db/memory-watch/census.json`) when it is at most 150 s old; without a fresh census the compressor
+counts alone. When that sum is over `floorPressureGiB` and the last pressure kill is at least
+`floorPressureGapMinutes` old, the floor ends the first workload in the class order above (a larger tree
+first within a class), under the same minimum-tree and earlier-class rules but without the sum that must
+reach the floor. It ends at most one tree per sample, never oMLX or a process below it. The record's kill
+entry carries `reason` `pressure` and `pressure_bytes`; the time of the last pressure kill is kept
+in the record (`pressure_last_kill_at`), so a daemon restart keeps the gap.
 
 A reading slower than `fastSampleSeconds` (available memory, the service list,
 oMLX's pid, the process table or the verify-slot holder records) logs one
