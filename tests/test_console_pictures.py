@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import event_log, pictures, service, sprint, sprints, write_guard
+from agent_tools.console import event_log, guest, pictures, service, sprint, sprints, write_guard
 from agent_tools.console.event_log import PICTURE_STORED, Event
 from agent_tools.console.pictures import SIGNATURE
 
@@ -944,6 +944,19 @@ class PictureGoalTest(PictureCase):
             age(self.pictures_dir / picture_id, 3 * 86400)
         svc.retain()
         self.assertEqual(self.entries(), sorted(ids))
+
+    def test_the_sprint_entry_lists_the_goals_pictures_and_the_guest_door_serves_them(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable", [WIDE, PIXEL])
+        other = svc.state_goal("owner/p01", "a goal with no pictures")
+        ids = [hashlib.sha256(body).hexdigest() for body in (WIDE, PIXEL)]
+        view = view_of(svc)
+        entries = {s["sprint_id"]: s for e in view["entries"] for s in e.get("sprints", [])}
+        self.assertEqual(entries[sid]["goal_pictures"],
+                         [{"id": ids[0], "line": "Picture 1 of the goal", "pair": None},
+                          {"id": ids[1], "line": "Picture 2 of the goal", "pair": None}])
+        self.assertEqual(entries[other]["goal_pictures"], [])
+        self.assertLessEqual(set(ids), guest.picture_ids(view))
 
 
 def values(headers, name):

@@ -143,7 +143,7 @@ organisation or
 proxy account id reaches a guest, and `spend` stays None: money is the owner's bill, and a spend
 per account or per project would show work on projects the colleague is not listed for.
 `picture_ids(view)` is the set of every picture id in the scoped view, found by walking every list
-stored under a key `pictures`: a picture read is answered to a guest only for an id this walk
+stored under a key `pictures` or `goal_pictures` (a sprint's goal pictures, #2245): a picture read is answered to a guest only for an id this walk
 finds in that guest's scoped view.
 
 `reading(access, name, hosts, forwarded_hosts, logins, forwarded, probes)` is what one guest-door request
@@ -966,7 +966,7 @@ def picture_ids(view: object) -> frozenset[str]:
                 if isinstance(identifier, str):
                     found.add(identifier)
             for key, member in node.items():
-                if key == "pictures" and isinstance(member, list):
+                if key in ("pictures", "goal_pictures") and isinstance(member, list):
                     for picture in member:
                         walk(picture, True)
                 else:

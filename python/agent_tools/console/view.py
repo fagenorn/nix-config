@@ -185,6 +185,9 @@ counts in `inbox_items` and the headline. Its entry is
 
 `started_by` is the login of the guest who stated the sprint's goal, null for the owner (#1263).
 
+A sprint entry's `goal_pictures` (#2245) is one `{id, line, pair}` per id of `SprintState.goal_pictures`, in order: the
+line is `Picture <n> of the goal` (`GOAL_PICTURE_LINE`, n from 1) and `pair` is null; it is `[]` for a goal with none.
+
 `pictures` is `_picture_entries(brief.pictures)`, `[]` for a brief with none, each line cut to
 `MAX_PICTURE_LINE_CHARS` and never refused; `brief` holds the six parts only.
 
@@ -570,6 +573,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                                          "missed_needs": [{"issue", "question", "at"}, ...]},
                       "state_until": "<time>" | null,
                       "pictures": [{"id", "line", "pair"}, ...],
+                      "goal_pictures": [{"id", "line": "Picture <n> of the goal", "pair": null}, ...],
                       "movement": {"sessions": [{"session_id", "manager": <bool>,
                                                  "read_at": "<ISO time>" | null}, ...],
                                    "nudged_at": "<time>" | null, "base_at": "<ISO time>",
@@ -1007,6 +1011,7 @@ from agent_tools.console.sprints import (
 from agent_tools.verification import verify_owner
 
 SHOWN_MESSAGES = 10
+GOAL_PICTURE_LINE = "Picture {n} of the goal"
 REGISTERED = "project.registered"
 FOLD_AFTER = 3
 NEW_REPLY_TEXT = "New reply from the manager of {title}"
@@ -1961,6 +1966,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "sprint_id": state.sprint_id,
         "title": sprint_title(state),
         "goal": state.goal,
+        "goal_pictures": [{"id": picture, "line": GOAL_PICTURE_LINE.format(n=n), "pair": None}
+                          for n, picture in enumerate(state.goal_pictures, 1)],
         "state": name,
         "state_text": text,
         "ball": ball,
