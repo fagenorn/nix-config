@@ -3,12 +3,22 @@
 `copy_solution` (in `tests/dotnet_solution_copy.py`) carries the solution sources and the
 files its tests read, leaves out `bin`, `obj` and the tool-state folders `.devenv` and
 `.direnv`, copies a file link as the file and never follows a folder link, so the Nix
-store content behind `dotnet/.devenv` is not copied.
+store content behind `dotnet/.devenv` is not copied. It also returns the environment a run in
+the copy sets (`TMPDIR` inside the copy), so `dotnet`'s own temporary files live in the copy:
+a normal end removes them with it and a killed run leaves one directory. Two cases run the
+tools-path test over a stand-in `dotnet` in a child process and measure what a normal end and
+a killed run leave in the inherited `TMPDIR`.
 Run: just test-files tests/test_dotnet_solution_copy.py
 """
 
+import contextlib
+import os
 import re
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,7 +26,21 @@ from tests.dotnet_solution_copy import FIXTURES, copy_solution
 
 ROOT = Path(__file__).resolve().parent.parent
 
-TIER = "fast"  # in-process copies of a planted tree in a temporary directory
+# in-process copies of a planted tree in a temporary directory; two cases run the
+# tools-path test in a child process over a stand-in `dotnet` that never builds anything
+TIER = "fast"
+
+CHILD = """
+import sys
+import unittest
+from pathlib import Path
+
+import tests.test_dotnet_tools_path as t
+
+t.ROOT = Path(sys.argv[1])
+t.DotnetToolsPathTest.tools_directory = lambda self: sys.argv[2]
+unittest.main(module=t, argv=["t"], exit=False)
+"""
 
 
 class CopySolutionTest(unittest.TestCase):
@@ -115,3 +139,81 @@ class CopySolutionTest(unittest.TestCase):
         for fixture in sorted(read):
             self.assertIn(fixture, FIXTURES)
             self.assertIn(f"../{fixture.as_posix()}", nix)
+
+
+class KilledRunTest(unittest.TestCase):
+    """The tools-path test over a stand-in `dotnet`, in a child process with its own `TMPDIR`."""
+
+    def planted(self, last_line):
+        """Plant a source tree, a stand-in `dotnet` and the child's empty `TMPDIR`; start the child."""
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source, outer, tools = scratch / "source", scratch / "outer", scratch / "tools"
+        outside = scratch / "outside"
+        outer.mkdir()
+        tools.mkdir()
+        outside.mkdir()
+        for number in range(50):
+            (outside / f"store-{number}.txt").write_text("store content")
+        copied = ["dotnet/AgentTools.slnx", "dotnet/Hosts/Hosts.cs",
+                  "docs/guides/architecture.md", *(fixture.as_posix() for fixture in FIXTURES)]
+        for name in copied:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(name)
+        (source / "dotnet/.devenv").mkdir()
+        (source / "dotnet/.devenv/profile").symlink_to(outside, target_is_directory=True)
+        self.marker = scratch / "marker"
+        dotnet = tools / "dotnet"
+        dotnet.write_text(
+            "#!/bin/sh\n"
+            'echo temp > "$TMPDIR/dotnet-temp"\n'
+            f'echo "$TMPDIR" > "{self.marker}"\n'
+            f"{last_line}\n"
+        )
+        dotnet.chmod(0o755)
+        self.outer = outer
+        self.expected_bytes = sum(len(name) for name in copied) + len(b"temp\n")
+        self.expected_files = len(copied) + 1
+        self.child = subprocess.Popen(
+            [sys.executable, "-c", CHILD, str(source), str(tools)],
+            cwd=ROOT,
+            env={**os.environ, "TMPDIR": str(outer),
+                 "PYTHONPATH": f"{ROOT / 'python'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}"},
+            start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.child.pid, signal.SIGKILL)
+        self.child.wait()
+        self.child.stdout.close()
+
+    def wait_for_marker(self):
+        deadline = time.monotonic() + 30
+        while not self.marker.exists():
+            if self.child.poll() is not None:
+                self.fail(f"the child ended before the stand-in ran:\n{self.child.stdout.read()}")
+            if time.monotonic() > deadline:
+                self.fail("the stand-in `dotnet` did not run within 30 s")
+            time.sleep(0.05)
+
+    def test_a_killed_tools_path_run_leaves_only_its_own_scratch_with_dotnets_temp_inside(self):
+        self.planted("exec /bin/sleep 60")
+        self.wait_for_marker()
+        os.killpg(self.child.pid, signal.SIGKILL)
+        self.child.wait()
+        left = os.listdir(self.outer)
+        self.assertEqual(1, len(left), left)
+        scratch = self.outer / left[0]
+        self.assertEqual(str(scratch / ".dotnet-tmp"), self.marker.read_text().strip())
+        self.assertTrue((scratch / ".dotnet-tmp/dotnet-temp").is_file())
+        files = [p for p in self.outer.rglob("*") if p.is_file()]
+        self.assertEqual([], [p for p in files if ".devenv" in p.parts])
+        self.assertEqual(self.expected_files, len(files), sorted(files))
+        self.assertEqual(self.expected_bytes, sum(p.stat().st_size for p in files))
+
+    def test_a_finished_tools_path_run_leaves_nothing_in_its_tmpdir(self):
+        self.planted("exit 0")
+        output, _ = self.child.communicate(timeout=60)
+        self.assertIn("OK", output)
+        self.assertEqual([], os.listdir(self.outer))
