@@ -5080,11 +5080,13 @@ def more_fold(line: dict) -> dict:
 
 class PageSprintControlsTest(unittest.TestCase):
     def test_a_sprint_shows_tell_the_manager_and_more_until_used(self) -> None:
-        bare, telling, more = render([
-            START, {"frame": with_sprints([SPRINT])}, {"open": DETAIL_KEY}, {"snapshot": True},
+        shut, bare, telling, more = render([
+            START, {"frame": with_sprints([SPRINT])}, {"snapshot": True}, {"open": DETAIL_KEY}, {"snapshot": True},
             {"click": "tell-open"}, {"snapshot": True},
             {"open": MORE_KEY}, {"snapshot": True},
         ])
+        (line,) = sprint_lines(shut)
+        self.assertEqual(in_line(line, "button", "tell-open"), [], "the closed row holds no control")
         (line,) = sprint_lines(bare)
         self.assertEqual([n for n in visible(line) if n["tag"] == "textarea"], [])
         self.assertEqual([n for n in visible(line) if has_class(n, "withdraw")], [])
@@ -5151,6 +5153,7 @@ class PageSprintControlsTest(unittest.TestCase):
         ])
         first, second = sprint_lines(snap)
         (fold,) = detail_nodes(first)
+        self.assertIn("sp-status", [c["cls"] for c in fold["children"]], "the fold holds the sprint's status words")
         (status,) = [c for c in fold["children"] if has_class(c, "report-status")]
         self.assertEqual((status["tag"], status["cls"], full(status)),
                          ("p", "report-status", REPORTED["status"]))
@@ -5160,12 +5163,14 @@ class PageSprintControlsTest(unittest.TestCase):
         self.assertEqual(of_class(second, "p", "report-status"), [])
 
     def test_escape_or_leaving_an_empty_field_closes_it(self) -> None:
-        escaped, left, within = render([
-            START, {"frame": with_sprints([SPRINT])}, {"open": DETAIL_KEY}, {"click": "tell-open"},
+        shut, escaped, left, within = render([
+            START, {"frame": with_sprints([SPRINT])}, {"snapshot": True}, {"open": DETAIL_KEY}, {"click": "tell-open"},
             {"key": "Escape", "on": "tell"}, {"snapshot": True},
             {"click": "tell-open"}, {"blur_on": "tell"}, {"snapshot": True},
             {"click": "tell-open"}, {"blur_on": "tell", "to": "tell-send"}, {"snapshot": True},
         ])
+        (line,) = sprint_lines(shut)
+        self.assertEqual(in_line(line, "button", "tell-open"), [], "the closed row holds no control")
         for snap in (escaped, left):
             (line,) = sprint_lines(snap)
             self.assertEqual(in_line(line, "textarea", "tell"), [])
@@ -5216,15 +5221,18 @@ class PageSprintControlsTest(unittest.TestCase):
 
     def test_a_failed_manager_start_and_its_retry_need_no_opening(self) -> None:
         reason = "could not start a manager: the directory is not trusted"
-        (snap,) = render([
+        (shut, snap) = render([
             START,
             {"frame": with_sprints([
                 {**SPRINT, "manager_state": "failed", "manager_text": reason, "retry": True}
             ])},
-            {"open": DETAIL_KEY},
+            {"snapshot": True}, {"open": DETAIL_KEY},
             {"respond": {"status": 409, "text": "this sprint has a manager\n"}},
             {"click": "retry"}, {"snapshot": True},
         ])
+        (line,) = sprint_lines(shut)
+        self.assertNotIn(reason, visible_text(line), "the reason and its retry sit in the fold, none on the closed row")
+        self.assertEqual(in_line(line, "button", "retry"), [])
         (line,) = sprint_lines(snap)
         self.assertIn(reason, visible_text(line))
         (again,) = in_line(line, "button", "retry")
@@ -5236,11 +5244,13 @@ class PageSprintControlsTest(unittest.TestCase):
     def test_the_newest_message_shows_and_the_rest_sit_in_the_earlier_fold(self) -> None:
         many = {**SPRINT, "messages": PageMessageTest.messages(None), "reach_text": None}
         one = {**SPRINT, "messages": [message_entry(3, "text", "sent")], "reach_text": None}
-        closed, opened, single = render([
-            START, {"frame": with_sprints([many])}, {"open": DETAIL_KEY}, {"snapshot": True},
+        shut, closed, opened, single = render([
+            START, {"frame": with_sprints([many])}, {"snapshot": True}, {"open": DETAIL_KEY}, {"snapshot": True},
             {"open": EARLIER_KEY}, {"snapshot": True},
             {"frame": with_sprints([one])}, {"snapshot": True},
         ])
+        (line,) = sprint_lines(shut)
+        self.assertNotIn("a third note", visible_text(line), "the messages sit in the sprint's fold")
         (line,) = sprint_lines(closed)
         shown = visible_text(line)
         self.assertIn("a third note", shown)
@@ -6142,7 +6152,7 @@ class PageSprintBlockTest(unittest.TestCase):
         (snap,) = render([START, {"frame": with_sprints([stuck])}, {"snapshot": True}])
         (block,) = sprint_lines(snap)
         shown = visible_text(block)
-        self.assertIn("may be stuck", shown)
+        self.assertEqual([full(n) for n in of_class(block, "span", "sprint-ball")], ["may be stuck"])
         self.assertNotIn("on track", shown)
         self.assertNotIn("manager idle", shown)
         (mark,) = of_class(block, "span", "sic")
@@ -6153,13 +6163,14 @@ class PageSprintBlockTest(unittest.TestCase):
             running_sprint("a", ball="manager", turn="moving", turn_text="moving on its own"),
             running_sprint("b", ball="owner", turn="owner", turn_text="waits on you"),
             running_sprint("c", ball="nobody", turn="moving", turn_text="may be stuck"),
+            running_sprint("d", ball="owner", turn="lead", turn_text="waits on the lead"),
         ]
         (snap,) = render([START, {"frame": with_sprints(sprints)}, {"snapshot": True}])
         tones = []
         for block in sprint_lines(snap):
             (ball,) = of_class(block, "span", "sprint-ball")
             tones.append([t for t in ("st-go", "needs", "st-wait") if has_class(ball, t)])
-        self.assertEqual(tones, [["st-go"], ["needs"], ["st-wait"]])
+        self.assertEqual(tones, [["st-go"], ["needs"], ["st-wait"], []], "the turn, not the ball, makes it peach")
 
     def test_the_work_heading_counts_only_running_sprints(self) -> None:
         done = ended_sprint("c", HOUR_MS, CLOSING)

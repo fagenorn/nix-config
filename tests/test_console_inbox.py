@@ -1232,6 +1232,7 @@ class ItemsFromNodeTest(unittest.TestCase):
             with self.subTest(found=found):
                 self.assertFalse(inbox.is_not_ready({"blocked_by": [], "blocked_elsewhere": found}))
         self.assertFalse(inbox.is_not_ready({"blocked_by": []}))
+        self.assertTrue(inbox.is_not_ready({"blocked_by": [], "blocked_elsewhere": ["other/repo#7"]}))
 
 
 class LongIssueTest(unittest.TestCase):
