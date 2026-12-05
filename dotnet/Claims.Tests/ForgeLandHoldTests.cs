@@ -49,30 +49,6 @@ public sealed class ForgeLandHoldTests
         }
     }
 
-    /// <summary>A gh over the world that, as the first lease is written, has a release delete the lock and every lease first: the
-    /// release that runs between the hold's reads and its write.</summary>
-    private sealed class Releasing(ForgeLandWorld world) : IGh
-    {
-        private bool released;
-
-        public async Task<ProcessResult> RunAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken)
-        {
-            if (!released
-                && argv.Take(4).SequenceEqual(["api", "-X", "POST", $"repos/{Slug}/git/refs"])
-                && argv.Any(part => part.StartsWith($"ref={Leases}", StringComparison.Ordinal)))
-            {
-                released = true;
-                world.Refs.Set(Ref, null);
-                foreach (var lease in world.Refs.Refs().Keys.Where(name => name.StartsWith(Leases, StringComparison.Ordinal)))
-                {
-                    world.Refs.Set(lease, null);
-                }
-            }
-
-            return await world.Refs.RunAsync(argv, cancellationToken);
-        }
-    }
-
     /// <summary>The forge's clock <paramref name="elapsed"/> seconds after the test began.</summary>
     private static void ServerAt(ForgeLandWorld world, double elapsed) =>
         world.Refs.Scripted.Respond(
@@ -189,23 +165,6 @@ public sealed class ForgeLandHoldTests
 
         Assert.Equal((0, "unleased", A), (exit, answer["verdict"]!.GetValue<string>(), answer["lock_sha"]!.GetValue<string>()));
         Assert.Empty(world.Writes());
-    }
-
-    [Fact]
-    public async Task ABeatThatAReleaseLandedBeforeItsWriteIsTakenBackAndAnsweredNotHeld()
-    {
-        var world = Leased(-30, -30);
-        var command = new ForgeClaimCommand(
-            new ForgeClaim(world.Forge, new ClaimHost(_ => null)),
-            NullLogger<ForgeClaimCommand>.Instance,
-            land: new ForgeLand(new Forge(new Releasing(world), NullLogger<Forge>.Instance), new FakeLandClock(), null));
-        var output = new StringWriter();
-
-        var exit = await command.RunAsync(["land", "hold", "--repo", Slug, "--branch", Branch, "--sha", A, "--seconds", "0"], output, Token);
-
-        var answer = (JsonObject)JsonNode.Parse(output.ToString())!;
-        Assert.Equal((3, "not_held"), (exit, answer["verdict"]!.GetValue<string>()));
-        Assert.Empty(world.Refs.Refs()); // the lease the late beat wrote is deleted again: no lease outlives the lock
     }
 
     [Theory]

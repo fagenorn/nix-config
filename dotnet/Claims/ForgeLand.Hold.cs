@@ -98,20 +98,6 @@ public sealed partial class ForgeLand
 
             var (since, beat) = await WriteLeaseAsync(
                 request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
-            // A release that ran between the read above and the write has deleted the lock and the lease it saw: the beat just written
-            // is a lease no lock backs, which would lapse on its own only after LeaseLapse, so it is taken back, as `LeaseAsync` does.
-            var written = new Waiter(since, prior.Pr, beat, string.Create(CultureInfo.InvariantCulture, $"{LeasePrefixOf(request.Branch)}{since}-{prior.Pr}-{beat}"), request.Sha);
-            var movedTo = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
-            if (movedTo != request.Sha)
-            {
-                if ((await DropLeasesAsync(request.Repo, Node, [written], cancellationToken)).Count > 0)
-                {
-                    await DropLeasesAsync(request.Repo, Node, [written], cancellationToken);
-                }
-
-                return await NotHeldAsync(request, movedTo, cancellationToken);
-            }
-
             var left = (double)request.Seconds - (clock.Now - start);
             if (left <= 0)
             {
