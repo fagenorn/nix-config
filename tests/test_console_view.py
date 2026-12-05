@@ -2942,6 +2942,7 @@ class SprintViewTest(unittest.TestCase):
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "checks": [], "waits": [], "live_faults": [], "now_titled": False, "legend": None,
+            "finished_text": None, "next_text": None, "done_text": None, "report_groups": None,
             "sessions": [], "messages": [], "approval": None, "reach_text": None,
             "tell_text": "The manager picks it up at its next turn.",
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,

@@ -40,6 +40,13 @@ DOCUMENTS = {"reply": {"status": "done", "notes": "n", "tests": [],
                        "documents": [{"test": NEW_TEST, "behaviour": BEHAVIOUR}]}, "same_head": {}}
 
 
+GUARDS = "checks/check_guards.py"
+GUARDS_BASE = ("def helper():\n    return True\n\n\ndef check_guard_one():\n    return helper()\n\n\n"
+               "def check_guard_two():\n    return helper()\n")
+HELPER_EDITED = GUARDS_BASE.replace("    return True\n", "    return not False\n", 1)
+HELPED = {**IMPLEMENTED, "reply": {**IMPLEMENTED["reply"], "tests": [GUARDS]},
+          "commit_again": {"path": GUARDS, "text": HELPER_EDITED}}
+
 NAMED = [{"finding": NEW_TEST, "restates": "a test that passes without the change"}]
 PASSING = {"verdict": "passing", "measured": True, "reason": "", "passing": [NEW_TEST], "named": NAMED,
            "tests": [{"name": NEW_TEST, "passes_with_change": True, "fails_without_change": False, "seconds": 0.5}]}
@@ -88,6 +95,21 @@ class FailProofStopTests(Landing):
         self.assertEqual((row["name"], row["fails_without_change"], row["documents"]), (NEW_TEST, False, BEHAVIOUR))
         prompt = (direct / "sessions" / "lite-review.1.prompt.md").read_text(encoding="utf-8")
         self.assertIn(json.dumps(BEHAVIOUR), prompt)
+
+
+    def test_a_run_whose_only_passing_tests_are_untouched_goes_on_to_the_review_with_warnings(self):
+        run = self.stubbed(tests="untouched", extra_files={GUARDS: GUARDS_BASE}, replies={"implement": HELPED})
+
+        self.finish(run, "done")
+
+        self.assertEqual(self.keys(run), ["applies", "implement", "lite-review"])  # no prove-answer
+        direct = self.child(run, "direct")
+        self.assertEqual(run.transitions(direct)[:3], [("preflight", "clear"), ("implement", "done"), ("prove", "proved")])
+        stored = self.stored(direct, "prove")
+        self.assertEqual((stored["verdict"], stored["passing"], stored["warnings"]),
+                         ("proved", [], [f"{GUARDS}::check_guard_one", f"{GUARDS}::check_guard_two"]))
+        self.assertTrue(stored["tests"])
+        self.assertTrue(all(row["untouched"] for row in stored["tests"]), stored["tests"])
 
 
 class ProveAnswerRouteTests(DirectWalk):

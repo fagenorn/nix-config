@@ -574,6 +574,7 @@ class GoalRouteTest(Case):
             "manager_state": "unavailable", "manager_until": None, "retry": False, "move": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "now_titled": False, "legend": None,
+            "finished_text": None, "next_text": None, "done_text": None, "report_groups": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "sessions": [], "messages": [], "approval": None,
             "tell_text": "The manager picks it up at its next turn.", "reach_text": None,

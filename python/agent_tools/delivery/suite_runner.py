@@ -172,6 +172,8 @@ form of the fail proof, `{"tests": [{"name", "passed", "seconds"}]}`, after the 
 name the member as given (a case keeps its `::`), `passed` its verdict and `seconds` its full-precision wall time.
 A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof reads as an error
 naming the member, never as a failing test; it is written only when false, so every other entry keeps exactly those three.
+With `--proof-base`, an entry that the selection marks as a case the change neither adds nor edits (issue 2251) carries
+`"untouched": true` too, written only when true.
 Each run replaces the file whole, parent directories created; a run that selects no member (`--changed-since`
 with nothing changed) writes `{"tests": []}`; an interrupted run writes none.
 
@@ -201,7 +203,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterable, Mapping, Sequence
+from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
 from agent_tools.delivery import host_admission
 from agent_tools.delivery.suite_part import FAILED_CLASSES
@@ -978,10 +980,12 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
     return report
 
 
-def results_form(results: Sequence[MemberResult]) -> dict:
-    """The common results form of the fail proof (issue 2139): one entry per member, in member order."""
+def results_form(results: Sequence[MemberResult], untouched: Collection[str] = frozenset()) -> dict:
+    """The common results form of the fail proof (issue 2139): one entry per member, in member order, `"untouched": true`
+    on a member of `untouched` (issue 2251)."""
     return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
-                       **({} if result.ran else {"ran": False})}
+                       **({} if result.ran else {"ran": False}),
+                       **({"untouched": True} if result.member in untouched else {})}
                       for result in sorted(results, key=lambda result: result.index)]}
 
 
@@ -1004,7 +1008,8 @@ def write_report(path: Path, report: dict) -> None:
 def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               timings: Mapping[str, float] | None = None,
               shard: tuple[int, int] | None = None,
-              results_path: Path | None = None) -> int:
+              results_path: Path | None = None,
+              untouched: Collection[str] = frozenset()) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
     `unit_order`, serial runs start whole members in list order.
@@ -1023,8 +1028,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     When `REPORT_ENV` is non-empty, its value is resolved against the working directory
     before the first member starts, and after the report lines `write_report` writes the
     timing report there, with `shard` recorded in it when given; an `OSError` propagates
-    (issue 1385). With `results_path`, `results_form` of the members' results is written there after the
-    report (issue 2139).
+    (issue 1385). With `results_path`, `results_form` of the members' results, with `untouched` marked, is written there
+    after the report (issue 2139).
     """
     output = _Output(out)
     report_value = os.environ.get(REPORT_ENV, "")
@@ -1079,7 +1084,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             write_report(report_path, timing_report(
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
         if results_path is not None:
-            write_report(results_path, results_form(results))
+            write_report(results_path, results_form(results, untouched))
         return 0 if all(result.passed for result in results) else 1
 
 
@@ -1148,13 +1153,13 @@ def changed_targets(cwd: Path, ref: str, out: BinaryIO) -> list[str]:
     return targets
 
 
-def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> list[str]:
-    """The suite runner targets of `touched_cases.proof_cases(cwd, ref, paths)`: one per test case of the named test
-    paths. A git failure raises `UsageError`."""
+def proof_targets(cwd: Path, ref: str, paths: Sequence[str]) -> tuple[list[str], frozenset[str]]:
+    """The suite runner targets of `touched_cases.proof_selection(cwd, ref, paths)`: one per test case of the named test
+    paths, and those of them the change neither adds nor edits. A git failure raises `UsageError`."""
     from agent_tools.delivery import touched_cases  # imports this module: a top-level import would cycle
 
     try:
-        return touched_cases.proof_cases(cwd, ref, paths)
+        return tuple(touched_cases.proof_selection(cwd, ref, paths))
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or "").strip() or f"git exited {error.returncode}"
         raise UsageError(f"--proof-base {ref}: {detail}") from None
@@ -1184,9 +1189,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     results_path = None if args.results is None else Path.cwd() / args.results
     if args.proof_base is not None and args.changed_since is not None:
         parser.error("--proof-base and --changed-since are not given together")
+    untouched: frozenset[str] = frozenset()
     try:
         if args.proof_base is not None:
-            args.members = proof_targets(Path.cwd(), args.proof_base, args.members)
+            args.members, untouched = proof_targets(Path.cwd(), args.proof_base, args.members)
             if not args.members:
                 sys.stdout.buffer.write(_line(f"{PREFIX} no test case changed since {args.proof_base}"))
                 sys.stdout.buffer.flush()
@@ -1224,7 +1230,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"shard {index} of {count} has no member")
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
-                         timings=timings, shard=shard, results_path=results_path)
+                         timings=timings, shard=shard, results_path=results_path,
+                         untouched=untouched)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 

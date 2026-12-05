@@ -6,7 +6,9 @@ is read: a repository-relative file or another command, whose stdout is the one 
 
     {"tests": [{"name": str, "passed": bool, "seconds": number}]}
 
-where a row may also carry `"ran": false`, written only when false, for a target in which no test ran
+where a row may also carry `"ran": false`, written only when false, for a target in which no test ran,
+and `"untouched": true`, written only when true, for a test the change neither adds nor edits; a row without it is one
+the change adds or edits, so an adapter that cannot tell them apart keeps every stop
 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
 `passing` and `unmeasured`, 1 for `error`, 2 for usage.
@@ -49,10 +51,13 @@ step reported is model text, which never rides this command's line.
    `{"test", "behaviour"}`, each naming a test that passes without the change and the existing behaviour it covers.
    It reaches the command on standard input (`stdin_args`), since it is model text. A malformed list is an `error`; an
    entry whose `test` or `behaviour` is blank documents nothing, so its test is still undocumented.
-7. The verdict is `proved` when every test fails without the change or is documented, else `passing` with the names
+7. The verdict is `proved` when every test the change adds or edits fails without the change or is documented, else `passing` with the names
    of the tests that still pass, undocumented, in `passing` and, as `named`, the restated findings the engine's stop
    `test-passes` names. A documented test that passes without the change keeps `fails_without_change` false and
-   carries the behaviour as `documents` on its row. `measured` is true for both.
+   carries the behaviour as `documents` on its row. `measured` is true for both. A row marked untouched never makes the
+   verdict passing: it keeps `"untouched": true`, and when it passes without the change its name is in `warnings`, which
+   every measured result carries (empty when none) and the engine stores with the step's result in the run record
+   (issue 2251, ADR-delivery-039).
 8. A measured result of a `--branch` call is kept for the checks run (issue 2140), through `suite_record.write_proof`, in
    `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
    with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
@@ -204,13 +209,15 @@ def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> d
         if not (isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]
                 and isinstance(entry.get("passed"), bool)
                 and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
-                and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)):
+                and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)
+                and isinstance(entry.get("untouched", False), bool)):
             raise ProofError(f"{what} reported a test that is not name, passed and seconds")
         if entry.get("ran", True) is False:
             raise ProofError(f"{what} ran no tests in {entry['name']} (exit {exit_code})")
         if entry["name"] in found:
             raise ProofError(f"{what} reported {entry['name']} twice")
-        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds}
+        found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds,
+                                "untouched": entry.get("untouched", False)}
     return found
 
 
@@ -336,11 +343,15 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
               "fails_without_change": not without[name]["passed"],
               "seconds": row["seconds"]} for name, row in sorted(with_change.items())]
     for row in tests:
+        if with_change[row["name"]]["untouched"]:
+            row["untouched"] = True
         if not row["fails_without_change"] and row["name"] in documented:
             row["documents"] = documented[row["name"]]
-    passing = [row["name"] for row in tests if not row["fails_without_change"] and "documents" not in row]
+    passing = [row["name"] for row in tests
+               if not row["fails_without_change"] and "documents" not in row and "untouched" not in row]
+    warnings = [row["name"] for row in tests if not row["fails_without_change"] and "untouched" in row]
     result = {"verdict": "passing" if passing else "proved", "measured": True, "reason": "",
-              "tests": tests, "passing": passing}
+              "tests": tests, "passing": passing, "warnings": warnings}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
     if keep_for is not None:

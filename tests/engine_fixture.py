@@ -70,12 +70,18 @@ SCREENSHOTS = {
 SCREENSHOT_OUTPUT = "shots"
 # The stub test-proof commands a fixture may declare (`tests=`): run as `python -c <source> <base> <test paths...>`, each
 # writes `out/results.json` in the common form: `declared` passes every test it is given, `dependent` passes them only
-# while `fixture/farewell.py` (the stub implementer's change) exists.
+# while `fixture/farewell.py` (the stub implementer's change) exists, `untouched` passes two cases of each path it is
+# given, both marked `"untouched": true` (tests the change neither adds nor edits).
 TESTS = {
     "declared": ("import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
                  "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
                  "[{'name': name, 'passed': True, 'seconds': 0.1} for name in sys.argv[2:]]}))\n"),
 }
+TESTS["untouched"] = (
+    "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
+    "pathlib.Path('out/results.json').write_text(json.dumps({'tests': "
+    "[{'name': f'{name}::{case}', 'passed': True, 'seconds': 0.1, 'untouched': True} "
+    "for name in sys.argv[2:] for case in ('check_guard_one', 'check_guard_two')]}))\n")
 TESTS["dependent"] = (
     "import json, pathlib, sys\npathlib.Path('out').mkdir(exist_ok=True)\n"
     "alive = pathlib.Path('fixture/farewell.py').exists()  # the change's non-test file\n"

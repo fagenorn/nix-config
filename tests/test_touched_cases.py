@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery.touched_cases import cases, proof_cases
+from agent_tools.delivery.touched_cases import cases, proof_cases, proof_selection
 
 TIER = "fast"
 
@@ -407,3 +407,84 @@ class ProofCases(unittest.TestCase):
             targets = proof_cases(root, "HEAD", ["tests/test_old.py", "tests/test-shell.sh"])
 
         self.assertEqual(targets, ["tests/test-shell.sh"])
+
+    INHERITED = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_a(self):\n        pass\n\n"
+                 "    def test_b(self):\n        pass\n\n    def test_c(self):\n        pass\n\n\n"
+                 "class Sub(Base):\n    def test_b(self):\n        pass\n\n    def test_d(self):\n        pass\n")
+    DIAMOND = ("import unittest\n\n\nclass Root(unittest.TestCase):\n    def test_x(self):\n        pass\n\n\n"
+               "class Left(Root):\n    pass\n\n\nclass Right(Root):\n    def test_x(self):\n        pass\n\n\n"
+               "class Leaf(Left, Right):\n    pass\n")
+    OPAQUE = ("import unittest\nfrom elsewhere import Foreign\n\n\ndef helper():\n    return 1\n\n\n"
+              "class Opaque(Foreign):\n    def test_x(self):\n        pass\n\n\n"
+              "class Other(Foreign):\n    def test_y(self):\n        pass\n")
+
+    HOOKED = ("import unittest\n\n\nclass Checks(unittest.TestCase):\n    def setUp(self):\n        self.k = 1\n\n"
+              "    def _helper(self):\n        return 1\n\n"
+              "    def test_one(self):\n        self.assertEqual(self._helper(), 1)\n\n"
+              "    def test_two(self):\n        self.assertEqual(self._helper() * self.k, 1)\n")
+    DECORATED = ("import unittest\n\n\ndef configure(level):\n    return lambda cls: cls\n\n\n"
+                 "@configure(1)\nclass Checks(unittest.TestCase):\n    def test_one(self):\n        pass\n\n\n"
+                 "class Other(unittest.TestCase):\n    def test_two(self):\n        pass\n")
+
+    def test_proof_selection_marks_untouched_every_case_but_an_added_or_edited_test(self):
+        path = "tests/test_old.py"
+        edit = "def test_{0}(self):\n        self.assertTrue(1)"
+        inherited = self.INHERITED.replace("def test_a(self):\n        pass", edit.format("a"), 1).replace(
+            "def test_b(self):\n        pass", edit.format("b"), 1)
+        root_edited = self.DIAMOND.replace("def test_x(self):\n        pass", "def test_x(self):\n        self.assertTrue(1)", 1)
+        right_edited = self.DIAMOND.replace("class Right(Root):\n    def test_x(self):\n        pass",
+                                            "class Right(Root):\n    def test_x(self):\n        self.assertTrue(1)")
+        opaque = self.OPAQUE.replace("return 1", "return 2 - 1").replace(
+            "def test_x(self):\n        pass", "def test_x(self):\n        self.assertTrue(helper())")
+        in_file_base = ("import unittest\n\n\nclass BackendChecks:\n    def test_roundtrip(self):\n        pass\n\n\n"
+                        "class TestOld(BackendChecks, unittest.TestCase):\n    backend = 1\n")
+        in_file_work = in_file_base + "\n\nclass TestNew(BackendChecks, unittest.TestCase):\n    backend = 2\n"
+        imported_base = ("import unittest\n\nfrom shared import BackendChecks\n\n\n"
+                         "class TestOld(BackendChecks, unittest.TestCase):\n    pass\n")
+        imported_work = imported_base + "\n\nclass TestNew(BackendChecks, unittest.TestCase):\n    pass\n"
+        reconfigured = in_file_base.replace("backend = 1", "backend = 3")
+        checks = [f"{path}::Checks.test_one", f"{path}::Checks.test_two"]
+        decorated = self.DECORATED.replace("configure(1)", "configure(2)")
+        rows = [
+            ("an edited helper method of a test class", self.HOOKED, self.HOOKED.replace("return 1", "return 2 - 1"),
+             checks, set(checks)),
+            ("an edited setUp of a test class", self.HOOKED, self.HOOKED.replace("self.k = 1", "self.k = 2 - 1"),
+             checks, set(checks)),
+            ("an edited class decorator", self.DECORATED, decorated,
+             [f"{path}::Checks.test_one", f"{path}::Other.test_two"], {f"{path}::Other.test_two"}),
+            ("added class that only inherits its tests, in file", in_file_base, in_file_work,
+             [f"{path}::TestNew.test_roundtrip"], set()),
+            ("added class that only inherits its tests, imported", imported_base, imported_work,
+             [f"{path}::TestNew"], set()),
+            ("class whose own lines changed", in_file_base, reconfigured, [f"{path}::TestOld.test_roundtrip"], set()),
+            ("inherited copies", self.INHERITED, inherited,
+             [f"{path}::{name}" for name in ("Base.test_a", "Base.test_b", "Base.test_c", "Sub.test_a", "Sub.test_b",
+                                              "Sub.test_c", "Sub.test_d")],
+             {f"{path}::{name}" for name in ("Base.test_c", "Sub.test_b", "Sub.test_c", "Sub.test_d")}),
+            ("diamond, an edit of the root", self.DIAMOND, root_edited,
+             [f"{path}::{name}.test_x" for name in ("Root", "Left", "Right", "Leaf")],
+             {f"{path}::Right.test_x", f"{path}::Leaf.test_x"}),
+            ("diamond, an edit of the right branch", self.DIAMOND, right_edited,
+             [f"{path}::{name}.test_x" for name in ("Root", "Left", "Right", "Leaf")],
+             {f"{path}::Root.test_x", f"{path}::Left.test_x"}),
+            ("class target", self.OPAQUE, opaque, [f"{path}::Opaque", f"{path}::Other"], {f"{path}::Other"}),
+            ("does not parse", self.BASE, self.BASE + "\ndef broken(:\n", [path], set()),
+        ]
+        for label, base_text, work_text, targets, untouched in rows:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                root = self.repo_of(scratch, base_text)
+                (root / path).write_text(work_text, encoding="utf-8")
+
+                selection = proof_selection(root, "HEAD", [path])
+
+                self.assertEqual(selection.targets, proof_cases(root, "HEAD", [path]))
+                self.assertEqual(selection.targets, targets)
+                self.assertEqual(selection.untouched, untouched)
+        with self.subTest("new file"), tempfile.TemporaryDirectory() as scratch:
+            root = self.repo(scratch)
+            (root / "tests/test_new.py").write_text(self.NEW, encoding="utf-8")
+
+            selection = proof_selection(root, "HEAD", ["tests/test_new.py"])
+
+            self.assertEqual(selection.targets, proof_cases(root, "HEAD", ["tests/test_new.py"]))
+            self.assertEqual(selection.untouched, frozenset())

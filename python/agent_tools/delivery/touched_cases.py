@@ -29,7 +29,11 @@ When the cases cannot be named the file is given whole, as one `{"target": <file
 - a file that does not parse on either side, or cannot be read.
 
 `cases` gives such a file whole. `proof_cases` reads a file whose only reasons are module-level statements or helper
-classes by name, with `added_names` (issue 2232, ADR-delivery-039).
+classes by name, with `added_names` (issue 2232, ADR-delivery-039). `proof_selection` also marks each target that the
+change neither adds nor edits (issue 2251, ADR-delivery-039): a test method whose own lines the change touches, or
+an added one, is touched; so is the copy of an inherited test that the method resolution order reaches first, and
+every case of a test class that is added or whose own lines outside every method (a class attribute, its header or
+decorator) the change touches. An edit of a non-test method (`setUp`, a helper) edits no case.
 
 Only the text of a test file is read: any other path, an untracked binary or a directory symlink included,
 is used by its name alone. A changed path that is not a test file maps to the suite members that the `steps` entries of
@@ -97,6 +101,7 @@ class Touch(NamedTuple):
     owner: str | None
     reason: str | None
     narrowable: bool = False
+    edited: str | None = None  # the test method or class whose own lines this line edits; a helper or fixture edits none
 
 
 class Mapped(NamedTuple):
@@ -104,6 +109,7 @@ class Mapped(NamedTuple):
     reasons: list[str]
     narrowable: bool
     touched: tuple[str, ...] = ()
+    edited: frozenset[str] | None = None
 
 
 class Narrowable(NamedTuple):
@@ -118,6 +124,13 @@ class Narrowable(NamedTuple):
 class Selection(NamedTuple):
     entries: list[Entry]
     narrowable: dict[str, Narrowable]
+    edited: dict[str, frozenset[str] | None]
+
+
+class ProofSelection(NamedTuple):
+    """The fail proof's targets, and those of them the change neither adds nor edits."""
+    targets: list[str]
+    untouched: frozenset[str]
 
 
 class Ranges(NamedTuple):
@@ -252,12 +265,14 @@ def line_touch(side: Side, number: int) -> Touch | None:
             return Touch(None, None, f"{module_item(node)} changed outside every class", True)
         return None if blank else Touch(None, None, f"module-level text at line {number} changed", True)
     if number in owner.decorators:
-        return Touch(None, owner.name, f"decorator of class `{owner.name}` changed")
+        return Touch(None, owner.name, f"decorator of class `{owner.name}` changed", edited=owner.name)
     if not owner.is_test and not blank:
         return Touch(None, owner.name, f"helper class `{owner.name}` changed, it holds no test", True)
     if method is not None:
-        return Touch(method.name if method.is_test else owner.name, owner.name, None)
-    return None if blank else Touch(owner.name, owner.name, None)
+        # a non-test method (`setUp`, a helper) names the class's cases but edits none of them
+        return Touch(method.name if method.is_test else owner.name, owner.name, None,
+                     edited=method.name if method.is_test else None)
+    return None if blank else Touch(owner.name, owner.name, None, edited=owner.name)
 
 
 def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mapped:
@@ -276,9 +291,14 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
     reasons: list[str] = []
     narrowable: set[str] = set()
     names: set[str] = set()
+    edited: set[str] = set()
     for touch in [*touches(work, ranges.work), *touches(base, ranges.base)]:
         reason = touch.reason
         narrow = touch.narrowable
+        if touch.edited is not None:
+            # a test method's own lines (`Class.method`) or a case class's own lines outside its methods (`Class`: a class
+            # attribute, its header or decorator, an added class), kept when the next check makes the file whole
+            edited.add(touch.edited)
         if (reason is None or reason.startswith("helper class")) and touch.owner in subclassed:
             reason = f"class `{touch.owner}` is subclassed by `{subclassed[touch.owner]}` in the same file"
             narrow = False
@@ -291,7 +311,7 @@ def file_entries(base_text: str | None, work_text: str, ranges: Ranges) -> Mappe
     names &= existing.keys()
     touched = sorted(names, key=lambda name: existing[name].first)
     return Mapped(drop_covered(touched), reasons, bool(reasons) and all(reason in narrowable for reason in reasons),
-                  tuple(touched))
+                  tuple(touched), frozenset(edited & existing.keys()))
 
 
 def drop_covered(names: Iterable[str]) -> list[str]:
@@ -340,6 +360,7 @@ def select_cases(root: Path, base: str, only: Collection[str] | None = None) -> 
     wholes: dict[str, list[str]] = {}
     found: dict[str, list[str]] = {}
     narrowable: dict[str, Narrowable] = {}
+    edited: dict[str, frozenset[str] | None] = {}
     for path in sorted(ranges):
         if not (path.endswith(".py") if only is not None else is_test_file(path, members)):
             for member, name in ([] if only is not None else step_members(root, path, all_members)):
@@ -361,6 +382,7 @@ def select_cases(root: Path, base: str, only: Collection[str] | None = None) -> 
         if path in untracked:
             ranges[path].work.append(range(1, 1 + len(work_text.splitlines())))
         mapped = file_entries(base_text, work_text, ranges[path])
+        edited[path] = mapped.edited
         if mapped.reasons:
             wholes.setdefault(path, []).extend(mapped.reasons)
             if mapped.narrowable and base_text is not None:
@@ -387,7 +409,7 @@ def select_cases(root: Path, base: str, only: Collection[str] | None = None) -> 
             targets.append({"target": path, "reason": "; ".join(wholes[path])})
         else:
             targets.extend(f"{path}::{name}" for name in found[path])
-    return Selection(targets, narrowable)
+    return Selection(targets, narrowable, edited)
 
 
 def class_tests(tree: ast.Module) -> dict[str, list[str] | None]:
@@ -513,8 +535,74 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     (`stood_for`), and still run the tests it inherits from a mixin. A base that the unittest loader lists (`suite_part
     --list`, read where the proof runs) collects a test from its imported base, which a subclass may override, so it is
     its own target as well; a listing that fails keeps the stand-ins alone. The file stays whole when such a class is
-    touched."""
+    touched.
+
+    `proof_selection` gives the same targets and the ones the change neither adds nor edits."""
+    return proof_selection(root, base, paths).targets
+
+
+def in_file_mro(tree: ast.Module, owner: str) -> list[str] | None:
+    """The C3 linearization of `owner` over the module-level classes of `tree`, as `type.mro()` orders it: a base that
+    is not a module-level class of `tree` is left out. None when there is no consistent order, the bases cycle, or
+    `owner` is no class of `tree`."""
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+    def linearize(name: str, path: frozenset[str]) -> list[str] | None:
+        if name in path:
+            return None
+        parents = [_base_name(base) for base in classes[name].bases if _base_name(base) in classes]
+        sequences = [linearize(parent, path | {name}) for parent in parents]
+        if any(sequence is None for sequence in sequences):
+            return None
+        pending = [sequence for sequence in [*sequences, parents] if sequence]
+        merged = [name]
+        while pending:
+            head = next((sequence[0] for sequence in pending
+                         if not any(sequence[0] in other[1:] for other in pending)), None)
+            if head is None:
+                return None
+            merged.append(head)
+            pending = [rest for sequence in pending if (rest := (sequence[1:] if sequence[0] == head else sequence))]
+        return merged
+
+    try:
+        return linearize(owner, frozenset()) if owner in classes else None
+    except RecursionError:
+        return None
+
+
+def defines(tree: ast.Module, owner: str, method: str) -> bool:
+    return any(isinstance(node, ast.ClassDef) and node.name == owner
+               and any(isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef) and member.name == method
+                       for member in node.body) for node in tree.body)
+
+
+def touched_target(tree: ast.Module, name: str, edited: frozenset[str]) -> bool:
+    """Whether the case `name` (`Class.method` or `Class`) of the working `tree` is an added or edited test, given the
+    test methods (`Class.method`) and the classes (`Class`) whose own lines the change touches, an added class
+    included: a method is the copy the method resolution order of its class reaches first, or any case of a class of
+    that order whose own lines changed, a class is any class of its order holding an edited method or edited itself. A
+    class whose order cannot be read is touched."""
+    owner, _, method = name.partition(".")
+    order = in_file_mro(tree, owner)
+    if order is None:
+        return True
+    if method:
+        return (any(found in edited for found in order)
+                or next((f"{found}.{method}" in edited for found in order if defines(tree, found, method)), False))
+    return any(edit.partition(".")[0] in order for edit in edited)
+
+
+def proof_selection(root: Path, base: str, paths: Collection[str]) -> ProofSelection:
+    """`proof_cases` and, of its targets, those the change neither adds nor edits (issue 2251, ADR-delivery-039): in a
+    file whose lines `select_cases` read for edited test methods, a `<file>::<Class>.<method>` target is untouched
+    unless the copy of `method` that the method resolution order of `Class` reaches first is an edited or added test
+    or a class of that order is added or has its own lines changed, and a `<file>::<Class>` target unless an edited
+    test belongs to a class of its order or such a class is added or changed. A target of a file new at the
+    base, of a file that does not parse, a file as it is, and every target of a path that is not a `.py` file is never
+    untouched."""
     targets: list[str] = []
+    trees: dict[str, ast.Module] = {}
     selection = select_cases(root, base, paths)
     entries = selection.entries
     for path in sorted({*paths}):
@@ -528,6 +616,7 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
         except (OSError, ValueError, SyntaxError):
             targets += [path] if mine else []
             continue
+        trees[path] = tree
         by_name = narrowed(path, selection.narrowable[path], tests) if path in selection.narrowable else None
         if by_name is not None:
             mine = by_name
@@ -551,4 +640,11 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
                     targets.append(f"{path}::{owner}")
                 else:
                     targets += [f"{path}::{owner}.{test}" for test in listed]
-    return list(dict.fromkeys(targets))
+    found = list(dict.fromkeys(targets))
+    untouched: set[str] = set()
+    for target in found:
+        path, separator, name = target.partition("::")
+        edited = selection.edited.get(path)
+        if separator and edited is not None and path in trees and not touched_target(trees[path], name, edited):
+            untouched.add(target)
+    return ProofSelection(found, frozenset(untouched))
