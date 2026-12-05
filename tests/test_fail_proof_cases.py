@@ -206,7 +206,12 @@ G_BASE = '''import unittest
 import feature
 
 
-class Walk(unittest.TestCase):
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.start = feature.old()
+
+
+class Walk(Case):
     def test_edited(self):
         self.assertEqual(feature.old(), 0)
 
@@ -219,7 +224,12 @@ class SyncWalk(Walk):
         self.assertEqual(feature.old(), 0)
 
 
-class Plain(unittest.TestCase):
+class Timing(Case):
+    def test_timing_untouched(self):
+        self.assertEqual(self.start, 0)
+
+
+class Plain(Case):
     def test_plain_untouched_one(self):
         self.assertEqual(feature.old(), 0)
 
@@ -233,7 +243,7 @@ G_WORK = (G_BASE.replace("import feature\n", "import feature\nfrom feature impor
         self.assertEqual(feature.feature(), 2)
 
     def test_added(self):
-        self.assertEqual(feature.feature() + feature.old(), 2)
+        self.assertEqual(feature.feature() + origin(), 2)
 """) + '''
     def total(self, value):
         return value + origin()

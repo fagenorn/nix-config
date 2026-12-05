@@ -115,6 +115,23 @@ class ReachResolutionTests(unittest.TestCase):
 
         self.assertEqual(reached, ["Base.test_a", "Delegating.test_a"])
 
+    def test_a_base_named_in_a_class_header_does_not_bring_its_other_methods_into_a_subclass_test(self):
+        text = ("import unittest\n\nfrom feature import old as origin\n\n\nclass Walk(unittest.TestCase):\n"
+                "    def test_added(self):\n        self.assertEqual(origin(), 0)\n\n"
+                "    def test_walk_untouched(self):\n        pass\n\n\n"
+                "class SyncWalk(Walk):\n    def test_sync_untouched(self):\n        pass\n\n\n"
+                "class Helper:\n    def value(self):\n        return origin()\n\n"
+                "    def unused(self):\n        return origin()\n\n\n"
+                "class Sub(Helper, unittest.TestCase):\n    def test_uses_value(self):\n"
+                "        self.assertEqual(self.value(), 0)\n\n    def test_other(self):\n        pass\n")
+        tests = {"Walk": ["test_added", "test_walk_untouched"],
+                 "SyncWalk": ["test_added", "test_walk_untouched", "test_sync_untouched"],
+                 "Sub": ["test_uses_value", "test_other"]}
+
+        reached = reach(text, {"origin"}, tests)
+
+        self.assertEqual(reached, ["Walk.test_added", "SyncWalk.test_added", "Sub.test_uses_value"])
+
 
 class LineageTests(unittest.TestCase):
     def test_an_inherited_test_follows_the_method_resolution_order_of_a_diamond(self):

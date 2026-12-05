@@ -25,8 +25,10 @@ undecorated and bound once on each side. Every reason is a fallback to the whole
 `reach(work_text, changed, tests)` lists the tests whose reach contains a changed name. `tests` is `touched_cases.class_tests`
 of the working text. A test's reach starts from its method and the method's decorators and defaults, the hook members
 (`setUp` and its kin) and class-level statements of its class and of its bases in the file, and the module fixtures.
-It follows each loaded name into the module-level statement that binds it and each `self.<name>`, `cls.<name>` and
-`super().<name>` into the members of the class and of its bases in the file; a `<Class>.<name>` follows the class whole.
+It follows each loaded name into the module-level statement that binds it, except a class of the test's own lineage,
+whose class level is already in the reach: a base named in a class header does not bring in the base's methods. It
+follows each `self.<name>`, `cls.<name>` and `super().<name>` into the members of the class and of its bases in the
+file, and a `<Class>.<name>` into that class's class level and the member its lookup finds.
 A lookup follows the method resolution order of the file's classes (C3, depth first when the file's bases have none): a
 changed member is reached through `self`, `cls` or `<Class>.<name>` only by the test whose lookup finds that member, so a
 subclass that overrides it without `super()` is not reached, and a `<Class>.<name>` call reaches it from any class. A
@@ -370,7 +372,7 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
             reads = _Reads(queue.pop(), classes)
             for name in reads.names - found.names:
                 found.names.add(name)
-                queue += statements.get(name, [])
+                queue += [node for node in statements.get(name, []) if node not in family]
             for attribute in reads.attributes - found.attributes:
                 found.attributes.add(attribute)
                 queue += winning.get(attribute, [])
