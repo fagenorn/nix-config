@@ -147,6 +147,23 @@ class DirectFixAnswerTest(OutlineScenario):
         self.assertTrue(any(e["event"] == "result_stored" and (e["step"], e["visit"]) == ("lite-fix", 2)
                             for e in run.events(builds[0])))
 
+    def test_a_kill_after_the_carried_fix_committed_adopts_the_child_the_call_event_names(self):
+        run, builds, count = self.stopped_at_direct_fix()
+        root = run.runs()[0]
+        child_count = len(run.events(builds[0]))
+        run.deliver(plan=None, answer=self.answer_file(run))
+        self.truncate(root, count, lambda e: e["event"] == "call" and e["step"] == "build")  # the call precedes the walk
+        self.truncate(builds[0], child_count,
+                      lambda e: e["event"] == "result_stored" and (e["step"], e["visit"]) == ("lite-fix", 2))
+        cut_at, child_cut = len(run.events(root)), len(run.events(builds[0]))
+
+        run.deliver(plan=None)
+
+        self.assertEqual(self.named(run, "outline-build"), builds)
+        for directory, cut_from in ((root, cut_at), (builds[0], child_cut)):
+            entered = [e["step"] for e in run.events(directory)[cut_from:] if e["event"] == "step_entered"]
+            self.assertEqual([step for step in entered if step in BUILD_STEPS], [], directory.name)
+
     @staticmethod
     def truncate(run_dir: Path, after: int, last) -> None:
         """Cut the run's `events.jsonl` just after the first event past `after` events that `last` accepts."""
