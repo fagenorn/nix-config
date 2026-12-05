@@ -44,7 +44,9 @@ for file in "$@"; do
     *) passed=true ;;
   esac
   [ "$file" = tests/gone.sh ] && [ ! -f src/feature.txt ] && continue
-  printf '%s{"name": "%s", "passed": %s, "seconds": %s}' "$sep" "$file" "$passed" "$seconds" >> out/results.json
+  extra=''
+  if [ -f src/feature.txt ]; then case " $UNTOUCHED " in *" $file "*) extra=', "untouched": true' ;; esac; fi
+  printf '%s{"name": "%s", "passed": %s, "seconds": %s%s}' "$sep" "$file" "$passed" "$seconds" "$extra" >> out/results.json
   sep=','
 done
 printf ']}' >> out/results.json
@@ -60,7 +62,7 @@ def git(root, *args):
 
 
 def snapshot(root, tests, adapter="adapter.sh"):
-    commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root), "env": ["PROOF_LOG"]},
+    commands = {"prove": {"argv": ["sh", adapter], "cwd": str(root), "env": ["PROOF_LOG", "UNTOUCHED"]},
                 "form": {"argv": ["sh", "-c", "cat out/results.json"], "cwd": str(root), "env": []}}
     return {"project": {"root": str(root), "id": "example/fixture"},
             "bindings": {"commands": commands, "workflow": {"tests": tests} if tests else {}}}
@@ -95,11 +97,11 @@ class ProveTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def prove(self, tests, expect=0, documents=None, which=None):
+    def prove(self, tests, expect=0, documents=None, which=None, untouched=""):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
-                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log)}), \
+                mock.patch.dict(os.environ, {"PROOF_LOG": str(self.log), "UNTOUCHED": untouched}), \
                 contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root),
                                     "--integration-branch", "main",
@@ -140,6 +142,23 @@ class ProveTest(unittest.TestCase):
         self.assertEqual((result["verdict"], result["measured"], result["reason"], result["tests"]),
                          ("unmeasured", False, "no tests declaration", []))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_an_untouched_test_that_passes_without_the_change_is_a_warning_and_never_a_stop(self):
+        result = self.prove(self.declared(), untouched="tests/indep.sh")
+        self.assertEqual((result["verdict"], result["passing"], result["warnings"]),
+                         ("proved", [], ["tests/indep.sh"]))
+        self.assertNotIn("named", result)
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertEqual(by_name["tests/indep.sh"], {
+            "name": "tests/indep.sh", "passes_with_change": True,
+            "fails_without_change": False, "seconds": 7.5, "untouched": True})
+        self.assertNotIn("untouched", by_name["tests/dep.sh"])
+        result = self.prove(self.declared(), untouched="tests/dep.sh")
+        self.assertEqual((result["verdict"], result["passing"], result["warnings"]),
+                         ("passing", ["tests/indep.sh"], []))
+        by_name = {row["name"]: row for row in result["tests"]}
+        self.assertTrue(by_name["tests/dep.sh"]["untouched"])
+        self.assertTrue(by_name["tests/dep.sh"]["fails_without_change"])
 
     def test_a_measured_proof_of_a_branch_is_kept_with_its_head_for_the_checks_run(self):
         kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \

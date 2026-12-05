@@ -77,6 +77,8 @@ class SuiteRunnerResultsTests(unittest.TestCase):
              ["tests/test_lone.py::Lone", "ran no tests"]),
             ("a ran that is not a boolean is not the form", {"tests": [{**lone, "ran": "no"}]}, ["tests/test_lone.py"],
              ["is not name, passed and seconds"]),
+            ("an untouched that is not a boolean is not the form", {"tests": [{**lone, "untouched": "yes"}]},
+             ["tests/test_lone.py"], ["is not name, passed and seconds"]),
         ]
         for label, form, paths, words in rows:
             with self.subTest(label), self.assertRaises(fail_proof.ProofError) as refused:
