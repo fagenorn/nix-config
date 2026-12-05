@@ -21,11 +21,12 @@ public static class CommandTable
                 // One clock for the land lock and the command's retry backoffs: under replay both advance it without waiting.
                 var clock = new LandClock(environment);
                 var forge = new Forge(gh, loggers.CreateLogger<Forge>());
+                var runner = new ProcessRunner(loggers.CreateLogger<ProcessRunner>());
                 return new ForgeClaimCommand(
                     new ForgeClaim(forge, new ClaimHost()),
                     loggers.CreateLogger<ForgeClaimCommand>(),
                     clock.SleepAsync,
-                    new ForgeLand(forge, clock, new LandProcesses(environment))).RunAsync(rest, output, cancellationToken);
+                    new ForgeLand(forge, clock, new LandProcesses(environment, (arguments, timeout, token) => runner.RunAsync("/bin/ps", arguments, [], timeout, token)))).RunAsync(rest, output, cancellationToken);
             },
             ["owner-actions"] = (rest, output, gh, loggers, _, cancellationToken) =>
                 new OwnerActionsCommand(

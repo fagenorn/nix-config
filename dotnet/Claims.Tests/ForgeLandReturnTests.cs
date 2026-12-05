@@ -32,6 +32,8 @@ public sealed class ForgeLandReturnTests
             Started.Add(argv);
             return Failure is null ? 4343 : throw Failure;
         }
+
+        public Task<bool> OwnerAliveAsync(int pid, string? start, CancellationToken cancellationToken) => Task.FromResult(true);
     }
 
     /// <summary>A gh that runs <paramref name="after"/> once each call has been applied by <paramref name="inner"/>.</summary>

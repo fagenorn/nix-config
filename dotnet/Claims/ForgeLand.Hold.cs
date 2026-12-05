@@ -1,0 +1,77 @@
+using global::System.Numerics;
+
+namespace AgentTools.Claims;
+
+public sealed partial class ForgeLand
+{
+    /// <summary>How often a hold rewrites its lease's beat, in seconds (the Python's <c>LEASE_BEAT</c>).</summary>
+    public const int LeaseBeat = 60;
+
+    /// <summary>D13: keeps the lease of the lock at <c>--sha</c> beating for <c>--seconds</c> (the Python's <c>_hold</c>). Before each
+    /// read an owner that is gone ends the hold as <c>abandoned</c>, so a dead lander's lease lapses; a lock not at <c>--sha</c> is
+    /// <c>not_held</c> (exit 3), which stops the beater; no trusted lease at the sha is <c>unleased</c> and nothing is written.</summary>
+    private async Task<LandOutcome> HoldAsync(LandRequest request, CancellationToken cancellationToken)
+    {
+        var cached = new List<string>();
+        async Task<string> Node(CancellationToken token)
+        {
+            if (cached.Count == 0)
+            {
+                cached.Add(await ForgeMarkers.RepoNodeIdAsync(forge, request.Repo, token));
+            }
+
+            return cached[0];
+        }
+
+        var start = clock.Now;
+        while (true)
+        {
+            if (request.Owner is { } owner
+                && processes is not null
+                && !await processes.OwnerAliveAsync((int)owner, request.OwnerStart, cancellationToken))
+            {
+                return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "abandoned", LockSha: request.Sha), ForgeClaimExit.Ok);
+            }
+
+            var lockSha = await ForgeMarkers.ReadRefAsync(forge, request.Repo, LockRef(request.Branch), cancellationToken);
+            if (lockSha != request.Sha)
+            {
+                var pr = await PrOfAsync(request.Repo, request.Branch, lockSha, cancellationToken);
+                var by = await HolderAsync(request.Repo, pr, cancellationToken);
+                return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "not_held", lockSha, pr, by), ForgeClaimExit.Contended);
+            }
+
+            var now = new BigInteger((await forge.ServerNowAsync(cancellationToken)).ToUnixTimeSeconds());
+            var mine = Trusted((await ReadLeasesAsync(request.Repo, request.Branch, cancellationToken)).Where(lease => lease.Oid == request.Sha), now);
+            if (Effective(mine) is not { } prior)
+            {
+                return new(new LandResult(request.Action, request.Repo, request.Branch, request.Sha, "unleased", LockSha: lockSha), ForgeClaimExit.Ok);
+            }
+
+            var (since, beat) = await WriteLeaseAsync(
+                request.Repo, request.Branch, Node, prior.Pr, request.Sha, prior.Since, [.. mine.Where(lease => lease.Pr == prior.Pr)], now, null, cancellationToken);
+            var left = (double)request.Seconds - (clock.Now - start);
+            if (left <= 0)
+            {
+                var heldS = new BigInteger((await forge.ServerNowAsync(cancellationToken)).ToUnixTimeSeconds()) - since;
+                return new(
+                    new LandResult(
+                        request.Action,
+                        request.Repo,
+                        request.Branch,
+                        request.Sha,
+                        "held",
+                        lockSha,
+                        prior.Pr,
+                        Extras: new Dictionary<string, object?>
+                        {
+                            ["lease"] = new Dictionary<string, object?> { ["since"] = since, ["beat"] = beat },
+                            ["held_s"] = heldS,
+                        }),
+                    ForgeClaimExit.Ok);
+            }
+
+            await clock.SleepAsync(TimeSpan.FromSeconds(Math.Min(LeaseBeat, left)), cancellationToken);
+        }
+    }
+}
