@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
+from agent_tools.delivery import added_names
 from agent_tools.delivery.added_names import changed_members, changed_names, inheritors, reach
 
 TIER = "fast"
@@ -142,6 +144,95 @@ class LineageTests(unittest.TestCase):
 
         self.assertEqual(inheritors(text, "Root", "test_x", tests), ["Left.test_x"])
         self.assertEqual(inheritors(text, "Right", "test_x", tests), ["Leaf.test_x"])
+
+
+class ImportTimeTests(unittest.TestCase):
+    TESTS = {"T": ["test_reads", "test_unrelated"]}
+
+    def test_a_statement_that_binds_no_name_reaches_every_test_through_what_it_calls(self):
+        rows = [
+            ("a call that fills a registry",
+             "import unittest\n\nREGISTRY = {}\n\n\ndef register():\n    REGISTRY['value'] = 1\n\n\nregister()\n\n\n"
+             "class T(unittest.TestCase):\n    def test_reads(self):\n        self.assertEqual(REGISTRY['value'], 1)\n\n"
+             "    def test_unrelated(self):\n        pass\n", "register"),
+            ("a class attribute set from a call",
+             "import unittest\n\n\ndef limit():\n    return 1\n\n\nunittest.TestCase.maxDiff = limit()\n\n\n"
+             "class T(unittest.TestCase):\n    def test_reads(self):\n        self.assertEqual(self.maxDiff, 1)\n\n"
+             "    def test_unrelated(self):\n        pass\n", "limit"),
+            ("a mutation of a module list",
+             "import unittest\n\n\n\ndef value():\n    return 1\n\n\ncache = []\ncache.append(value())\n\n\n"
+             "class T(unittest.TestCase):\n    def test_reads(self):\n        self.assertEqual(cache[0], 1)\n\n"
+             "    def test_unrelated(self):\n        pass\n", "value"),
+        ]
+        for label, text, name in rows:
+            with self.subTest(label):
+                self.assertEqual(reach(text, {name}, self.TESTS), ["T.test_reads", "T.test_unrelated"])
+
+    def test_an_overridden_run_reaches_every_test_through_what_it_calls(self):
+        text = ("import unittest\n\n\ndef helper():\n    return 1\n\n\nclass T(unittest.TestCase):\n"
+                "    def run(self, result=None):\n        self.value = helper()\n        return super().run(result)\n\n"
+                "    def test_reads(self):\n        self.assertEqual(self.value, 1)\n\n    def test_unrelated(self):\n        pass\n")
+
+        self.assertEqual(reach(text, {"helper"}, self.TESTS), ["T.test_reads", "T.test_unrelated"])
+
+
+class ReceiverTests(unittest.TestCase):
+    def test_a_member_reached_through_a_class_call_is_read_with_that_class_as_cls(self):
+        text = ("import unittest\n\n\nclass Producer:\n    @classmethod\n    def wrapper(cls):\n        return cls.helper()\n\n"
+                "    @classmethod\n    def helper(cls):\n        return 1\n\n\n"
+                "class Caller(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(Producer.wrapper(), 1)\n\n"
+                "    def test_y(self):\n        pass\n")
+
+        reached = reach(text, set(), {"Caller": ["test_x", "test_y"]}, {"Producer": {"helper"}})
+
+        self.assertEqual(reached, ["Caller.test_x"])
+
+    def test_super_stops_at_the_nearest_base_that_defines_the_member(self):
+        text = ("import unittest\n\n\nclass A(unittest.TestCase):\n    def helper(self):\n        return 1\n\n\n"
+                "class B(A):\n    def helper(self):\n        return 2\n\n\n"
+                "class C(B):\n    def test_x(self):\n        self.assertEqual(super().helper(), 2)\n")
+        delegating = text.replace("        return 2\n", "        return super().helper() + 1\n")
+
+        self.assertEqual(reach(text, set(), {"C": ["test_x"]}, {"A": {"helper"}}), [])
+        self.assertEqual(reach(delegating, set(), {"C": ["test_x"]}, {"A": {"helper"}}), ["C.test_x"])
+
+    def test_an_edited_member_of_a_helper_class_is_reached_by_a_call_through_the_class_to_it_or_by_an_instance(self):
+        text = ("import unittest\n\n\nclass Helpers:\n    def one(self):\n        return 1\n\n    @staticmethod\n    def two():\n"
+                "        return 2\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(Helpers.one(None), 1)\n\n"
+                "    def test_two(self):\n        self.assertEqual(Helpers.two(), 2)\n\n"
+                "    def test_instance(self):\n        self.assertEqual(Helpers().two(), 2)\n")
+        tests = {"T": ["test_one", "test_two", "test_instance"]}
+
+        self.assertEqual(reach(text, {"Helpers"}, tests, {"Helpers": {"one"}}), ["T.test_one", "T.test_instance"])
+        self.assertEqual(reach(text, {"Helpers"}, tests), ["T.test_one", "T.test_two", "T.test_instance"])
+
+
+class OverridingDescendantTests(unittest.TestCase):
+    TEXT = ("import unittest\n\n\nclass Base(unittest.TestCase):\n    def test_x(self):\n        pass\n\n    def test_y(self):\n"
+            "        pass\n\n\nclass Child(Base):\n    def test_x(self):\n        super().test_x()\n\n    def test_z(self):\n"
+            "        pass\n")
+    TESTS = {"Base": ["test_x", "test_y"], "Child": ["test_x", "test_y", "test_z"]}
+
+    def test_a_descendant_that_overrides_a_test_and_calls_super_runs_the_edited_body(self):
+        plain = self.TEXT.replace("super().test_x()", "pass")
+        qualified = self.TEXT.replace("super().test_x()", "Base.test_x(self)")
+
+        self.assertEqual(inheritors(self.TEXT, "Base", "test_x", self.TESTS), ["Child.test_x"])
+        self.assertEqual(inheritors(qualified, "Base", "test_x", self.TESTS), ["Child.test_x"])
+        self.assertEqual(inheritors(plain, "Base", "test_x", self.TESTS), [])
+
+
+class LookupCostTests(unittest.TestCase):
+    def test_the_members_of_a_class_are_read_once_however_many_tests_it_has(self):
+        def reads(count: int) -> int:
+            body = "".join(f"    def test_{index}(self):\n        self.assertEqual(self.helper(), {index})\n\n"
+                           for index in range(count))
+            text = "import unittest\n\n\nclass T(unittest.TestCase):\n    def helper(self):\n        return 1\n\n" + body
+            with mock.patch.object(added_names, "_members", wraps=added_names._members) as spy:
+                reach(text, set(), {"T": [f"test_{index}" for index in range(count)]}, {"T": {"helper"}})
+            return spy.call_count
+
+        self.assertEqual(reads(40), reads(10))
 
 
 class GlobalTests(unittest.TestCase):

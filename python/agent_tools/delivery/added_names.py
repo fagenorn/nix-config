@@ -32,8 +32,14 @@ file, and a `<Class>.<name>` into that class's class level and the member its lo
 A lookup follows the method resolution order of the file's classes (C3, depth first when the file's bases have none): a
 changed member is reached through `self`, `cls` or `<Class>.<name>` only by the test whose lookup finds that member, so a
 subclass that overrides it without `super()` is not reached, and a `<Class>.<name>` call reaches it from any class. A
-statement that binds no name of its own (an `if`, a `try`) is the statement of every name bound inside it. `inheritors(work_text, owner, test, tests)` lists the copies of an edited or added test method of
-`owner` that its in-file descendants inherit without overriding it. A class whose tests cannot be listed is one case,
+`super().<name>` finds the first base after the class that holds the call, never a farther one, and the members a
+`<Class>.<name>` call runs read `cls` as that class. A statement that binds no name of its own (an `if`, a `try`) is the
+statement of every name bound inside it; a statement that binds no name at all (a call, a mutation such as
+`cache.append(value())`) runs at import, so it is a root of every test, as are the module fixtures and an overridden `run`,
+`debug` or `__call__`. An edited member of a helper class is reached by a load of the class name (an instance) and by a
+`<Class>.<name>` lookup that finds it, not by a lookup of another member. `inheritors(work_text, owner, test, tests)` lists
+the copies of an edited or added test method of `owner` that its in-file descendants run: those that inherit it, and those
+that override it and call `super().<test>` or `<Class>.<test>`. A class whose tests cannot be listed is one case,
 reached through any member of it. The closure is read over the working
 text, which is sound for an edit: a test's path to a changed name can change only through a statement that was itself
 changed, and that statement is reached in the working text. It over-approximates (a local variable that shadows a module
@@ -68,6 +74,8 @@ from typing import NamedTuple
 
 MODULE_FIXTURES = ("setUpModule", "tearDownModule", "part_finished")
 HOOKS = ("setUp", "tearDown", "setUpClass", "tearDownClass", "asyncSetUp", "asyncTearDown")
+# What the framework calls with no reference in a test body: the hooks and the entry points that run a test.
+ROOTS = (*HOOKS, "run", "debug", "__call__")
 FUNCTIONS = ast.FunctionDef | ast.AsyncFunctionDef
 DEFINITIONS = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 TESTCASE_NAMES = frozenset(dir(unittest.TestCase("run"))) | frozenset(dir(unittest.IsolatedAsyncioTestCase)) | frozenset(HOOKS)
@@ -259,9 +267,10 @@ class _Reads:
                 self.qualified.add((owner.id, inner.attr))
                 qualified_owners.add(id(owner))
             elif _is_self(owner):
-                self.attributes.add(inner.attr)
                 if isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name) and owner.func.id == "super":
                     self.supers.add(inner.attr)
+                else:
+                    self.attributes.add(inner.attr)
         self.names = {inner.id for inner in ast.walk(node)
                       if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and id(inner) not in qualified_owners}
 
@@ -305,49 +314,41 @@ def _lineage(classes: Mapping[str, ast.ClassDef], name: str) -> list[ast.ClassDe
         return _depth_first(classes, name)
 
 
-def _definer(family: list[ast.ClassDef], attribute: str) -> ast.ClassDef | None:
-    """The class of `family` whose `attribute` a lookup through the family finds: the first that defines it."""
-    return next((node for node in family if attribute in _members(node)), None)
+class _Found(NamedTuple):
+    """What a lookup through a family finds for a member name: the class that defines it and the nodes it binds there."""
+    definer: ast.ClassDef
+    nodes: list[ast.AST]
 
 
-def _members_of(family: list[ast.ClassDef]) -> dict[str, list[ast.AST]]:
-    members: dict[str, list[ast.AST]] = {}
+def _winning(family: list[ast.ClassDef]) -> dict[str, _Found]:
+    """Each member name of the family with what a lookup finds: the first class that defines it. One pass over the family."""
+    found: dict[str, _Found] = {}
     for node in family:
         for name, nodes in _members(node).items():
-            members.setdefault(name, []).extend(nodes)
-    return members
+            found.setdefault(name, _Found(node, nodes))
+    return found
 
 
-def _winning(family: list[ast.ClassDef]) -> dict[str, list[ast.AST]]:
-    """Each member name of the family with the nodes of the first class that defines it: what a lookup finds."""
-    return {name: _members(definer)[name] for name in _members_of(family) if (definer := _definer(family, name)) is not None}
-
-
-def _class_level(family: list[ast.ClassDef]) -> list[ast.AST]:
-    return [inner for node in family for inner in _class_level_of(node)]
+class _Walk(NamedTuple):
+    """A node a reach reads, the class whose body holds it (the start of its `super()` lookup) and the class that `self` and
+    `cls` stand for in it (the running test's class, or the receiver of a `<Class>.<name>` call); None outside a class."""
+    node: ast.AST
+    defining: str | None
+    head: str | None
 
 
 class _Closure(NamedTuple):
     names: set[str]
-    attributes: set[str]
-    supers: set[str]
+    resolved: set[tuple[str, str]]
     qualified: set[tuple[str, str]]
 
 
-def _hit(found: _Closure, added: set[str], wanted: Mapping[str, Collection[str]], family: list[ast.ClassDef],
-         classes: Mapping[str, ast.ClassDef]) -> bool:
-    """Whether a reach holds a changed name, or a changed member (`wanted` maps a class to them) that the lookup of the
-    running class `family` finds through `self` or `cls`, that `super()` may find in a base, or that `<Class>.<name>` finds
-    in the lineage of `<Class>`, a class of the file."""
-    def found_in(lineage: list[ast.ClassDef], attribute: str) -> bool:
-        definer = _definer(lineage, attribute)
-        return definer is not None and attribute in wanted.get(definer.name, ())
-
+def _hit(found: _Closure, added: set[str], wanted: Mapping[str, Collection[str]]) -> bool:
+    """Whether a reach holds a changed name, a changed member (`wanted` maps a class to them) that a lookup resolved to
+    (the class that defines the member, its name), or `<Class>.<name>` of a changed class that has no member-level change."""
     return bool(found.names & added
-                or any(found_in(family, attribute) for attribute in found.attributes)
-                or any(attribute in wanted.get(parent.name, ()) for attribute in found.supers for parent in family[1:])
-                or any(found_in(_lineage(classes, owner), attribute) for owner, attribute in found.qualified
-                       if owner in classes))
+                or any(attribute in wanted.get(definer, ()) for definer, attribute in found.resolved)
+                or any(owner in added and owner not in wanted for owner, _attribute in found.qualified))
 
 
 def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] | None],
@@ -361,63 +362,136 @@ def reach(work_text: str, added: Collection[str], tests: Mapping[str, list[str] 
         # A statement that binds no name of its own (an `if`, a `try`, a `with`) binds the names inside it.
         for name in [unit for unit, _text in bound_units(node)] or _hidden(node):
             statements.setdefault(name, []).append(node)
-    fixtures = [node for name in MODULE_FIXTURES for node in statements.get(name, [])]
+    # What runs at import and every test sees: the module fixtures, and each statement that binds no name (a call, a mutation
+    # such as `cache.append(value())`, an `if`), which no test names and so no name load could reach.
+    imported = [node for name in MODULE_FIXTURES for node in statements.get(name, [])]
+    imported += [node for node in tree.body if not bound_units(node) and not _hidden(node)]
     wanted = members or {}
+    changed = set(added)
+    lineages: dict[str, list[ast.ClassDef]] = {}
+    winnings: dict[str, dict[str, _Found]] = {}
+    own: dict[int, dict[str, list[ast.AST]]] = {}
 
-    def closure(roots: list[ast.AST], family: list[ast.ClassDef]) -> _Closure:
-        found = _Closure(set(), set(), set(), set())
-        reachable, winning = _members_of(family), _winning(family)
-        queue = list(roots)
+    def lineage(name: str) -> list[ast.ClassDef]:
+        if name not in lineages:
+            lineages[name] = _lineage(classes, name)
+        return lineages[name]
+
+    def winning(name: str) -> dict[str, _Found]:
+        if name not in winnings:
+            winnings[name] = _winning(lineage(name))
+        return winnings[name]
+
+    def members_of(node: ast.ClassDef) -> dict[str, list[ast.AST]]:
+        if id(node) not in own:
+            own[id(node)] = _members(node)
+        return own[id(node)]
+
+    def after(defining: str, head: str) -> list[ast.ClassDef]:
+        """The classes `super()` searches from a body of `defining`, for an instance of `head`."""
+        chain = lineage(head)
+        if all(node.name != defining for node in chain):
+            chain = lineage(defining)
+        return chain[[node.name for node in chain].index(defining) + 1:]
+
+    def statement_walk(node: ast.stmt) -> _Walk:
+        return _Walk(node, node.name, node.name) if isinstance(node, ast.ClassDef) else _Walk(node, None, None)
+
+    def closure(roots: list[_Walk], family: list[ast.ClassDef]) -> _Closure:
+        found = _Closure(set(), set(), set())
+        visited: set[tuple[int, str | None, str | None]] = set()
+        queue: list[_Walk] = []
+        followed: set[str] = set()
+        leveled: set[str] = set()
+
+        def push(walks: Iterable[_Walk]) -> None:
+            for walk in walks:
+                if (key := (id(walk.node), walk.defining, walk.head)) not in visited:
+                    visited.add(key)
+                    queue.append(walk)
+
+        def resolve(attribute: str, found_in: _Found, heads: Iterable[str | None]) -> None:
+            found.resolved.add((found_in.definer.name, attribute))
+            push(_Walk(node, found_in.definer.name, head) for node in found_in.nodes for head in heads)
+
+        push(roots)
         while queue:
-            reads = _Reads(queue.pop(), classes)
-            for name in reads.names - found.names:
-                found.names.add(name)
-                queue += [node for node in statements.get(name, []) if node not in family]
-            for attribute in reads.attributes - found.attributes:
-                found.attributes.add(attribute)
-                queue += winning.get(attribute, [])
-            for attribute in reads.supers - found.supers:
-                found.supers.add(attribute)
-                queue += reachable.get(attribute, [])
-            for owner, attribute in reads.qualified - found.qualified:
+            walk = queue.pop()
+            reads = _Reads(walk.node, classes)
+            found.names.update(reads.names)
+            for name in reads.names - followed:
+                followed.add(name)
+                push(statement_walk(node) for node in statements.get(name, []) if node not in family)
+            if walk.head is not None:
+                for attribute in reads.attributes:
+                    if (hit := winning(walk.head).get(attribute)) is not None:
+                        resolve(attribute, hit, [walk.head])
+                for attribute in reads.supers if walk.defining is not None else ():
+                    for parent in after(walk.defining, walk.head):
+                        if attribute in members_of(parent):
+                            resolve(attribute, _Found(parent, members_of(parent)[attribute]), [walk.head])
+                            break
+            for owner, attribute in reads.qualified:
                 found.qualified.add((owner, attribute))
-                if owner not in found.names:
-                    found.names.add(owner)
-                    queue += _class_level(_lineage(classes, owner))
-                lineage = _lineage(classes, owner)
-                definer = _definer(lineage, attribute)
-                queue += _members(definer).get(attribute, []) if definer is not None else []
+                if owner not in leveled:
+                    leveled.add(owner)
+                    push(_Walk(inner, node.name, owner) for node in lineage(owner) for inner in _class_level_of(node))
+                if (hit := winning(owner).get(attribute)) is not None:
+                    # `<Class>.<name>()` may run with `<Class>` as `cls` or with the caller's `self` passed in.
+                    resolve(attribute, hit, [owner, *([walk.head] if walk.head not in (None, owner) else [])])
         return found
+
+    def roots_of(owner: str, family: list[ast.ClassDef]) -> list[_Walk]:
+        def walks(name: str) -> list[_Walk]:
+            hit = winning(owner).get(name)
+            return [_Walk(node, hit.definer.name, owner) for node in hit.nodes] if hit is not None else []
+
+        return [*(_Walk(node, None, None) for node in imported), *(walk for name in ROOTS for walk in walks(name)),
+                *(_Walk(inner, node.name, owner) for node in family for inner in _class_level_of(node))]
 
     reached: list[str] = []
     for owner, listed in tests.items():
         if owner not in classes:
             continue
-        family = _lineage(classes, owner)
-        winning = _winning(family)
-        shared = [*fixtures, *(hook for name in HOOKS for hook in winning.get(name, [])), *_class_level(family)]
+        family = lineage(owner)
+        shared = roots_of(owner, family)
         if listed is None:
-            if _hit(closure([*shared, *family], family), set(added), wanted, family, classes):
+            if _hit(closure([*shared, *(_Walk(node, node.name, owner) for node in family)], family), changed, wanted):
                 reached.append(owner)
             continue
         for test in listed:
-            if _hit(closure([*shared, *winning.get(test, [])], family), set(added), wanted, family, classes):
+            hit = winning(owner).get(test)
+            roots = [_Walk(node, hit.definer.name, owner) for node in hit.nodes] if hit is not None else []
+            if _hit(closure([*shared, *roots], family), changed, wanted):
                 reached.append(f"{owner}.{test}")
     return reached
 
 
+def _runs_through(family: list[ast.ClassDef], owner: str, test: str, classes: Mapping[str, ast.ClassDef]) -> bool:
+    """Whether the lookup of `test` through `family` runs the body that `owner` defines: `owner` is the first class that defines
+    it, or each nearer class that defines it calls `super().<test>` or `<Class>.<test>` and so goes on to a farther one."""
+    for node in family:
+        if test not in (defined := _members(node)):
+            continue
+        if node.name == owner:
+            return True
+        reads = [_Reads(member, classes) for member in defined[test]]
+        if not any(test in read.supers or any(attribute == test for _owner, attribute in read.qualified) for read in reads):
+            return False
+    return False
+
+
 def inheritors(work_text: str, owner: str, test: str, tests: Mapping[str, list[str] | None]) -> list[str]:
-    """The cases of the in-file descendants of `owner` that inherit its test method `test` without overriding it:
-    `<Class>.<test>`, or `<Class>` for a descendant whose tests cannot be listed (a class that overrides it, directly or
-    through a nearer base of the file, is left out)."""
+    """The cases of the in-file descendants of `owner` that run its test method `test`: `<Class>.<test>`, or `<Class>` for a
+    descendant whose tests cannot be listed. A descendant that inherits it, or overrides it and calls `super().<test>` or
+    `<Class>.<test>`, is one; a class that overrides it without such a call, directly or through a nearer base of the
+    file, is left out."""
     classes = _classes(ast.parse(work_text))
     found: list[str] = []
     for name, listed in tests.items():
         if name == owner or name not in classes:
             continue
-        family = _lineage(classes, name)
-        defining = next((node for node in family if test in _members(node)), None)
-        if defining is None or defining.name != owner:
+        if not _runs_through(_lineage(classes, name), owner, test, classes):
             continue
         if listed is None:
             found.append(name)
@@ -492,7 +566,7 @@ def changed_members(base_text: str, work_text: str, owner: str) -> frozenset[str
     read: set[str] = set()
     for node in base_family:
         reads = _Reads(node, base_classes)
-        read |= reads.attributes | {attribute for _owner, attribute in reads.qualified}
+        read |= reads.attributes | reads.supers | {attribute for _owner, attribute in reads.qualified}
         read |= {inner.id for statement in _class_level_of(node) for inner in ast.walk(statement)
                  if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)}
     for name in sorted(added):

@@ -482,13 +482,16 @@ def narrowed(path: str, narrowable: Narrowable, tests: dict[str, list[str] | Non
         found_members = changed_members(narrowable.base_text, narrowable.work_text, owner)
         if not isinstance(found_members, str) and base_cases.get(owner) is not None and tests.get(owner) is not None:
             members[owner] = found_members
+    # An edited helper class is reached by a load of its name, and by a lookup of one of its edited members through the class.
+    helpers = {name: changed for name in sorted(added)
+               if not isinstance(changed := changed_members(narrowable.base_text, narrowable.work_text, name), str)}
     subclassed = {_base_name(base) for node in work_tree.body if isinstance(node, ast.ClassDef) for base in node.bases}
     if any(owner in subclassed and owner not in members for owner in narrowable.touched if "." not in owner):
         return None
     kept = drop_covered(name for name in narrowable.touched if name not in members)
     copies = [copy for name in kept if "." in name and name.partition(".")[0] in subclassed
               for copy in inheritors(narrowable.work_text, *name.split(".", 1), tests)]
-    return [f"{path}::{name}" for name in [*kept, *copies, *reach(narrowable.work_text, added, tests, members)]]
+    return [f"{path}::{name}" for name in [*kept, *copies, *reach(narrowable.work_text, added, tests, {**helpers, **members})]]
 
 
 def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
@@ -517,7 +520,8 @@ def proof_cases(root: Path, base: str, paths: Collection[str]) -> list[str]:
     A file that `cases` gives whole only for module-level statements, or for helper classes that hold no test, is read
     by name (issues 2232 and 2251, ADR-delivery-039): when its changes only add or edit names (an import alias, a
     constant, a def, a helper class), it is measured as its line-based cases plus the tests that reach a changed name
-    (`changed_names`), and the file's other tests are not run. When a changed statement binds no name, a base name is
+    (`changed_names`), and the file's other tests are not run; an edited helper class is reached by a load of its name, or by
+    a lookup through it of a member `changed_members` finds edited, not by a lookup of another member. When a changed statement binds no name, a base name is
     removed or rebound, an import or a class that holds a test or a decorated def is edited, a star import,
     `setUpModule`, a `global` or a name that the base text already loads (for an added name) is involved, or a changed
     class is subclassed or an added one decorated, the file is measured whole as before. A test that reaches a changed
