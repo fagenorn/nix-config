@@ -27,12 +27,14 @@ from tests.test_branch_protection import (
     REPO_ROOT,
     REQUIRED_CONTEXTS,
     CONFORMANCE_WORKFLOW,
+    SHARD_JOB,
     WORKFLOW,
     job_blocks,
     job_body,
     job_if_expression,
     required_contexts,
     required_jobs,
+    shard_job_problems,
     step_blocks,
     trigger_block,
     with_value,
@@ -367,18 +369,18 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None):
     return jobs
 
 
-def recorded_timeouts(case, **replaced):
-    """The `timeout=` of every `subprocess.run` call that running the test case class `case` makes, in order,
-    each call counted as often as it happens (None for a call that passes none).
+def recorded_calls(case, **replaced):
+    """Every `subprocess.run` call that running the test case class `case` makes, in order, as
+    (command, `timeout=`), each call counted as often as it happens (None for a call that passes no timeout).
 
     The cases run through unittest's own lifecycle (`setUp`, the test, `tearDown`) with `subprocess.run`
     answering success without starting anything; `replaced` names the module-level helpers of the case's
     module to swap out for the run. A run that does not pass raises AssertionError.
     """
-    seconds = []
+    calls = []
 
     def record(command, *args, **kwargs):
-        seconds.append(kwargs.get("timeout"))
+        calls.append((list(command), kwargs.get("timeout")))
         return subprocess.CompletedProcess(command, 0, stdout="/nix/store/stub", stderr="")
 
     result = unittest.TestResult()
@@ -391,17 +393,32 @@ def recorded_timeouts(case, **replaced):
     problems = [text for _, text in [*result.errors, *result.failures]]
     if problems or result.testsRun == 0:
         raise AssertionError(f"{case.__name__} ran {result.testsRun} tests: {problems}")
-    return seconds
+    return calls
+
+
+def limits_of_a_run_of_the_solution(case, **replaced):
+    """The `timeout=` of every `subprocess.run` call of `case`, in order, once the case has run `dotnet test`
+    of the solution (a `dotnet` command: `test`, `dotnet/AgentTools.slnx`); AssertionError when it never did,
+    since limits that bound no .NET run say nothing about the job that runs it."""
+    calls = recorded_calls(case, **replaced)
+    if not any(Path(command[0]).name == "dotnet" and command[1:] == ["test", "dotnet/AgentTools.slnx"]
+               for command, _ in calls):
+        raise AssertionError(f"{case.__name__} never ran dotnet test of the solution: {calls}")
+    return [limit for _, limit in calls]
+
+
+def runs_in_the_required_shard(member, path=WORKFLOW):
+    """True when the required shard job's `just agent-workflow-tests` call selects `member`, whatever other jobs run it."""
+    return SHARD_JOB in suite_jobs_running(member, path)
 
 
 class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
     def test_a_required_job_runs_the_tools_path_test_on_every_pull_request(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        jobs = suite_jobs_running(TOOLS_PATH_TEST)
-        self.assertEqual(["agent-workflow-tests-shard"], jobs)
-        self.assertEqual("github.event_name != 'schedule'", job_if_expression(jobs[0], WORKFLOW))
+        self.assertTrue(runs_in_the_required_shard(TOOLS_PATH_TEST))
+        self.assertEqual([], shard_job_problems())  # the shard job runs the whole suite on every event but the schedule
         gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
-        self.assertIn(f"    needs: {jobs[0]}", gate)
+        self.assertIn(f"    needs: {SHARD_JOB}", gate)
         self.assertIn("Agent Workflow Tests", required_contexts())
 
     def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):
@@ -425,11 +442,11 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
 
     def test_the_tools_path_tests_own_limits_fit_the_timeout_of_the_job_that_runs_it(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
-        seconds = recorded_timeouts(test_dotnet_tools_path.DotnetToolsPathTest,
-                                    copy_solution=lambda *_: None)
+        seconds = limits_of_a_run_of_the_solution(test_dotnet_tools_path.DotnetToolsPathTest,
+                                                  copy_solution=lambda *_: None)
         self.assertGreater(len(seconds), 0)
         self.assertTrue(all(isinstance(limit, int) and limit > 0 for limit in seconds), seconds)
-        job = job_body(suite_jobs_running(TOOLS_PATH_TEST)[0], WORKFLOW)
+        job = job_body(SHARD_JOB, WORKFLOW)
         minutes = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
         self.assertLess(sum(seconds), minutes * 60)
 
@@ -444,7 +461,7 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
                     subprocess.run(["b"], timeout=900)
                 subprocess.run(["c"])
 
-        self.assertEqual([600, 900, 900, None], recorded_timeouts(Case))
+        self.assertEqual([(["a"], 600), (["b"], 900), (["b"], 900), (["c"], None)], recorded_calls(Case))
 
     def test_a_case_that_fails_or_runs_nothing_is_refused(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
@@ -457,7 +474,41 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
 
         for case in (Failing, Empty):
             with self.subTest(case=case.__name__), self.assertRaises(AssertionError):
-                recorded_timeouts(case)
+                recorded_calls(case)
+
+    def test_limits_that_bound_no_dotnet_test_of_the_solution_are_refused(self):
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
+        class Nix(unittest.TestCase):
+            def test_a(self):
+                subprocess.run(["nix", "eval"], timeout=600)
+                subprocess.run(["nix", "build"], timeout=600)
+
+        class Other(Nix):
+            def test_a(self):
+                subprocess.run(["/nix/store/x/bin/dotnet", "test", "dotnet/Other.slnx"], timeout=900)
+
+        class Solution(Nix):
+            def test_a(self):
+                subprocess.run(["nix", "eval"], timeout=600)
+                subprocess.run(["/nix/store/x/bin/dotnet", "test", "dotnet/AgentTools.slnx"], timeout=900)
+
+        for case in (Nix, Other):
+            with self.subTest(case=case.__name__), self.assertRaises(AssertionError):
+                limits_of_a_run_of_the_solution(case)
+        self.assertEqual([600, 900], limits_of_a_run_of_the_solution(Solution))
+
+    def test_a_second_job_that_runs_the_member_leaves_the_required_shard_running_it(self):
+        """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
+        run = "      - run: just agent-workflow-tests\n"
+        workflow = f"jobs:\n  {SHARD_JOB}:\n    steps:\n{run}  extra:\n    steps:\n{run}"
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch, "ci.yaml")
+            path.write_text(workflow, encoding="utf-8")
+            self.assertEqual([SHARD_JOB, "extra"], suite_jobs_running(TOOLS_PATH_TEST, path))
+            self.assertTrue(runs_in_the_required_shard(TOOLS_PATH_TEST, path))
+            path.write_text(workflow.replace(f"  {SHARD_JOB}:\n    steps:\n{run}", f"  {SHARD_JOB}:\n    steps:\n      - run: true\n"),
+                            encoding="utf-8")
+            self.assertFalse(runs_in_the_required_shard(TOOLS_PATH_TEST, path))
 
     def test_an_exclusion_beside_the_runner_arguments_takes_the_member_out_of_the_job(self):
         """Checks the test module's own reader, which the criteria use to measure where and within what limit the tools-path test runs. It reads no code under change, so it passes before and after; it keeps that measuring logic honest."""
