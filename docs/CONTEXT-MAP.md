@@ -42,6 +42,7 @@
 | Compiled policy | Guard |
 | Console | Console |
 | Console service | Console |
+| Could not run | Verification |
 | Decision prompt | Claims |
 | Delivery | Delivery |
 | Delivery run | Console |
