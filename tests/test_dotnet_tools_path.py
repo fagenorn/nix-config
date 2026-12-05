@@ -51,11 +51,10 @@ class DotnetToolsPathTest(unittest.TestCase):
 
     def test_dotnet_test_of_the_solution_passes_with_only_the_tools_directory_on_path(self):
         tools = self.tools_directory()
-        env = child_env(tools)
-        self.assertEqual(tools, env["PATH"])
         with tempfile.TemporaryDirectory() as scratch:
             copy = Path(scratch)
-            copy_solution(ROOT, copy)
+            env = {**child_env(tools), **(copy_solution(ROOT, copy) or {})}
+            self.assertEqual(tools, env["PATH"])
             done = subprocess.run(
                 [f"{tools}/dotnet", "test", SOLUTION],
                 cwd=copy, capture_output=True, text=True, timeout=TEST_TIMEOUT, env=env,

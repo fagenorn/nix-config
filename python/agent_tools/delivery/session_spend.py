@@ -9,6 +9,9 @@ other shape (invalid UTF-8 or JSON included, a usage with no count of a known fi
 
 A `--resume` launch reuses the session id and appends to the same file, so the transcript already records every launch of
 the session. Its total therefore stands for the whole visit and is never added to an earlier reading.
+
+A session cut at its bound also stores `doing`, the last tool call its transcript records (`last_tool_call`): the call's
+name and the first of `DOING_KEYS` its input holds, whitespace collapsed and cut to `DOING_CHARS` characters.
 """
 
 from __future__ import annotations
@@ -28,6 +31,10 @@ from agent_tools.hosts import model_pricing
 # TOKEN_COUNTS key -> the field of a usage object (the keys of `engine_session._USAGE_KEYS`)
 USAGE_FIELDS = {"input": "input_tokens", "cache_write": "cache_creation_input_tokens",
                 "cache_read": "cache_read_input_tokens", "output": "output_tokens"}
+
+
+DOING_CHARS = 300
+DOING_KEYS = ("command", "file_path", "pattern", "path", "url", "description")
 
 
 class Spent(NamedTuple):
@@ -101,6 +108,43 @@ def read(session: str, roots: Sequence[Path]) -> Spent | None:
     spend = sum(model_pricing.usage_cost(model if isinstance(model, str) else None, usage)[0]
                 for model, usage in largest.values())
     return Spent(tokens, spend)
+
+
+def last_tool_call(session: str, roots: Sequence[Path]) -> str | None:
+    """The last tool call of the session's transcript as `<name>: <detail>` (`<name>` when its input holds none of
+    `DOING_KEYS` as a non-empty string), whitespace collapsed and cut to `DOING_CHARS`; None when there is none."""
+    path = _transcript(session, roots)
+    if path is None:
+        return None
+    try:
+        lines = path.read_bytes().split(b"\n")
+    except OSError:
+        return None
+    last: tuple[str, dict] | None = None
+    for line in lines:
+        try:
+            record = json.loads(line.decode("utf-8"))
+            content = record["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(record, dict) or record.get("type") != "assistant" or not isinstance(content, list):
+            continue
+        for block in content:
+            if (isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str)
+                    and isinstance(block.get("input"), dict)):
+                last = (block["name"], block["input"])
+    if last is None:
+        return None
+    name, given = last
+    detail = next((given[key] for key in DOING_KEYS if isinstance(given.get(key), str) and given[key]), None)
+    text = name if detail is None else f"{name}: {detail}"
+    return " ".join(text.split())[:DOING_CHARS]
+
+
+def doing(session: str) -> dict[str, str]:
+    """`{"doing": <last tool call>}` of the session's transcript, `{}` when it records none."""
+    call = last_tool_call(session, planner_reads.projects_roots(os.environ, Path.home()))
+    return {} if call is None else {"doing": call}
 
 
 def applied(session: str, reading: Reading) -> Reading:

@@ -2,6 +2,8 @@
 
 It lives outside the test files so that the fail proof, which keeps every test file as it
 is when it removes a change, runs the old copy behaviour in its run without the change.
+A run inside the copy sets the environment `copy_solution` returns (`TMPDIR` inside the
+copy), so what `dotnet` writes to its temporary directory is removed with the copy.
 Run: just test-files tests/test_dotnet_solution_copy.py
 """
 
@@ -46,6 +48,10 @@ def copy_solution(source_root, destination):
     The solution tests find the guide at `../docs/guides/architecture.md` and the recorded
     forge fixture at `../tests/fixtures/forge-issue-dependencies.json` from the solution
     root, so each lands at the same relative path and a run builds clean.
+
+    It makes `destination / ".dotnet-tmp"` and returns the environment a run inside the copy
+    sets, `{"TMPDIR": <that directory>}`, so `dotnet`'s own temporary files live in the copy:
+    a normal end removes them with it and a killed run leaves one directory.
     """
     if (source_root / "dotnet").is_symlink():
         raise ValueError(f"{source_root / 'dotnet'} is a folder link; the copy would follow it")
@@ -53,3 +59,6 @@ def copy_solution(source_root, destination):
     for read in (Path("docs/guides/architecture.md"), *FIXTURES):
         (destination / read).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_root / read, destination / read)
+    temp = destination / ".dotnet-tmp"
+    temp.mkdir()
+    return {"TMPDIR": str(temp)}
