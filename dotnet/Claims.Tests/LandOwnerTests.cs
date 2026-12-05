@@ -5,7 +5,9 @@ using Xunit;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The owner walk of the land lock's beater and keeper, ported from the owner tests of
-/// <c>tests/test_forge_land_lease.py</c>: the answers of a fake <c>ps -o ppid=,lstart=,comm= -p &lt;pid&gt;</c>.</summary>
+/// <c>tests/test_forge_land_lease.py</c>: the answers of a fake <c>ps -o ppid=,lstart=,comm= -p &lt;pid&gt;</c>. One test sets the process's PATH,
+/// as the owner-actions refresh tests do, so the class joins their collection and no two PATH changes run together.</summary>
+[Collection(OwnerActionsWorld.Name)]
 public sealed class LandOwnerTests
 {
     private const string Started = "Thu Nov 26 07:28:26 2026";
